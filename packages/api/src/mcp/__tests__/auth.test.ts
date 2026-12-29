@@ -1,12 +1,15 @@
 import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
+import type { ParsedServerConfig } from '../types';
 import {
   getUserMCPAuthMap,
   getMCPAuthEntries,
   rejectReservedPluginAuth,
   saveMCPAuthEntries,
   getServerCustomUserVars,
+  findFilledServers,
 } from '../auth';
+import { withOwnAccessCheck } from '~/agents/ownAccess';
 import { getPluginAuthMap } from '~/agents/auth';
 
 jest.mock('~/agents/auth', () => ({
@@ -474,5 +477,66 @@ describe('saveMCPAuthEntries', () => {
     await expect(saveMCPAuthEntries([], writer)).resolves.toEqual({ results: [] });
     expect(writer.update).not.toHaveBeenCalled();
     expect(writer.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe('a server that an agent fills with its own secrets, in a run that others can read', () => {
+  const server = {
+    type: 'streamable-http',
+    url: 'https://files.example.test/mcp',
+    requiresOAuth: false,
+    customUserVars: { KEY: { title: 'Key', description: '' } },
+  } as unknown as ParsedServerConfig;
+  const agent = { id: 'agent_1', secret_tools: ['mcp_files'] };
+  const find = (values: Record<string, string>) =>
+    new Promise<ReadonlySet<string>>((resolve, reject) =>
+      withOwnAccessCheck(
+        { allow: async () => false },
+        () =>
+          void findFilledServers({
+            agent,
+            findConfig: async () => server,
+            readServerKey: async () => values,
+          }).then(resolve, reject),
+      ),
+    );
+
+  it('has nothing read that the person saved for it', async () => {
+    mockGetPluginAuthMap.mockImplementation(async ({ pluginKeys }) =>
+      Object.fromEntries(pluginKeys.map((key) => [key, { KEY: 'saved' }])),
+    );
+    const read = async (except: ReadonlySet<string>) =>
+      getUserMCPAuthMap({
+        userId: 'user123',
+        tools: ['read_mcp_files', 'send_mcp_mail'],
+        findPluginAuthsByKeys: mockFindPluginAuthsByKeys,
+        except,
+      });
+    await expect(read(await find({ KEY: 'made-up' }))).resolves.toEqual({
+      mcp_mail: { KEY: 'saved' },
+    });
+    await expect(read(await find({}))).resolves.toEqual({
+      mcp_files: { KEY: 'saved' },
+      mcp_mail: { KEY: 'saved' },
+    });
+  });
+
+  it.each(['', '   ', undefined, 7])('does not take %j for a filled field', async (value) => {
+    await expect(find({ KEY: value as string })).resolves.toEqual(new Set());
+  });
+
+  it('takes the shortened spelling of a server name for the same server', async () => {
+    mockGetPluginAuthMap.mockImplementation(async ({ pluginKeys }) =>
+      Object.fromEntries(pluginKeys.map((key) => [key, { KEY: 'saved' }])),
+    );
+    await expect(
+      getUserMCPAuthMap({
+        userId: 'user123',
+        tools: ['read_mcp_files_prod'],
+        serverNames: ['files/prod'],
+        findPluginAuthsByKeys: mockFindPluginAuthsByKeys,
+        except: new Set(['files/prod']),
+      }),
+    ).resolves.toEqual({});
   });
 });

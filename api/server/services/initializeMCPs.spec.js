@@ -62,6 +62,8 @@ const mockMCPManagerInstance = {
   getAppToolFunctions: jest.fn(),
 };
 
+const mockReadServerKey = jest.fn();
+
 jest.mock('~/config', () => ({
   getMCPServersRegistry: jest.fn(() => ({})),
   get createMCPServersRegistry() {
@@ -103,6 +105,7 @@ jest.mock('@librechat/api', () => ({
   },
   agentSigningKeys: jest.fn(() => ['signing-key']),
   createMCPAppBindingCodec: jest.fn(() => mockAppBindingCodec),
+  createServerKeyReader: jest.fn(() => mockReadServerKey),
   get createMCPPolicyResolver() {
     return mockCreateMCPPolicyResolver;
   },
@@ -408,6 +411,7 @@ describe('initializeMCPs', () => {
           catalogRecoveryMaxStateEntries: undefined,
           catalogRecoveryMaxDetachedDiscoveries: undefined,
           appBindingCodec: mockAppBindingCodec,
+          readServerKey: mockReadServerKey,
         },
       );
     });
@@ -425,6 +429,7 @@ describe('initializeMCPs', () => {
         catalogRecoveryMaxStateEntries: undefined,
         catalogRecoveryMaxDetachedDiscoveries: undefined,
         appBindingCodec: mockAppBindingCodec,
+        readServerKey: mockReadServerKey,
       });
     });
 
@@ -451,6 +456,7 @@ describe('initializeMCPs', () => {
           catalogRecoveryMaxStateEntries: 2500,
           catalogRecoveryMaxDetachedDiscoveries: 8,
           appBindingCodec: mockAppBindingCodec,
+          readServerKey: mockReadServerKey,
         },
       );
       expect(mockStartMCPAuthorizationFenceRetryWorker).toHaveBeenCalledWith(
@@ -642,6 +648,7 @@ describe('initializeMCPs', () => {
           catalogRecoveryMaxStateEntries: undefined,
           catalogRecoveryMaxDetachedDiscoveries: undefined,
           appBindingCodec: mockAppBindingCodec,
+          readServerKey: mockReadServerKey,
         },
       );
     });

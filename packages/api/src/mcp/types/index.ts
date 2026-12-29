@@ -21,6 +21,7 @@ import type {
   SearchResultData,
   UIResource,
   TMCPAppOperationLimits,
+  Agent,
 } from 'librechat-data-provider';
 import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { TokenMethods, IUser } from '@librechat/data-schemas';
@@ -407,6 +408,8 @@ export interface RequestScopedMCPConnectionStore {
 export interface MCPInstructionsOptions {
   requestScopedConnections?: RequestScopedMCPConnectionStore;
   agentId?: string;
+  /** Whose secrets are used: for a server with one, only the agent's own connection is read. */
+  agent?: Partial<Pick<Agent, 'id' | 'secret_tools'>> | null;
   capabilityProfile?: import('../capabilities').MCPClientCapabilityProfile;
 }
 

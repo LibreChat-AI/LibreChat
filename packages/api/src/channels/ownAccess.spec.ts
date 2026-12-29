@@ -9,8 +9,17 @@ import {
 import type { AgentGraphNode, AppConfig, ChannelRunRecord, IUser } from '@librechat/data-schemas';
 import type { OwnAccessDependencies } from './ownAccess';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { digestServerTarget } from '~/agents/credentials/server';
+import { encryptCredential } from '~/crypto/credentials';
 import { requireOwnAccess } from '~/agents/ownAccess';
 import { createOwnAccessCheck } from './ownAccess';
+
+/** The package reads its key while it loads, so a made-up one has to be there before. */
+jest.mock('@librechat/data-schemas', () => {
+  process.env.CREDS_KEY ??= 'a'.repeat(64);
+  process.env.CREDS_IV ??= 'b'.repeat(32);
+  return jest.requireActual('@librechat/data-schemas');
+});
 
 const run = { agentId: 'main', principal: { userId: 'user' } } as ChannelRunRecord;
 const server = (config: object) =>
@@ -74,6 +83,7 @@ function check(world: World, overrides: Partial<OwnAccessDependencies> = {}) {
           AgentCapabilities.stateful_code_sessions,
           AgentCapabilities.agent_builder,
           AgentCapabilities.artifact_tools,
+          AgentCapabilities.secrets,
         ],
         statefulCodeSessions: {
           environments: [
@@ -103,6 +113,7 @@ function check(world: World, overrides: Partial<OwnAccessDependencies> = {}) {
       ({ open_weather: ['WEATHER_KEY||WEATHER_KEY_OLD'], image_gen_oai: ['IMAGE_KEY'] })[tool] ??
       [],
     loadAuthValues: loadAuthValues(world.saved ?? []),
+    findToolSecrets: async () => [],
     findAccessibleResources: async () => world.shared ?? [],
     getAgentGraphNodes: async (ids) => nodes.filter(({ id }) => ids.includes(id)),
     resolveAgentGraphAccess: async () => ({ unrestricted: true }) as never,
@@ -325,5 +336,74 @@ describe('whether a run uses the access of its person', () => {
       servers: { mail: server({ source: 'user', dbId: 'stored' }) },
     };
     await expect(check(stored, { findAccessibleResources: down })).rejects.toThrow('database down');
+  });
+});
+
+/** What an agent has saved for one of its tools, for the address the server has now or had. */
+const secrets =
+  (fields: string[], where?: ParsedServerConfig): OwnAccessDependencies['findToolSecrets'] =>
+  async () =>
+    Promise.all(
+      fields.map(async (field) => ({
+        name: field,
+        field,
+        target: where && digestServerTarget(where),
+        value: await encryptCredential('made-up'),
+      })),
+    );
+
+describe('whether a run takes anything of its person where the agent has a secret', () => {
+  const files = server({ customUserVars: { KEY: { title: 'Key' } } });
+  const pair = server({ customUserVars: { KEY: { title: 'Key' }, TEAM: { title: 'Team' } } });
+  const mine = { ...mail(), secret_tools: ['mcp_mail'] };
+  const weather = { tools: ['open_weather'], secret_tools: ['open_weather'] };
+
+  it('says no for a server and a tool that take everything from the agent', async () => {
+    await expect(
+      check(
+        { agent: mine, servers: { mail: files } },
+        { findToolSecrets: secrets(['KEY'], files) },
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      check(
+        { agent: weather, saved: ['WEATHER_KEY'] },
+        { findToolSecrets: secrets(['WEATHER_KEY']) },
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it('says yes when another agent of the run uses the same server without a secret', async () => {
+    const world = {
+      agent: { ...mine, edges: [{ from: 'main', to: 'second', edgeType: 'handoff' as const }] },
+      others: [{ id: 'second', ...mail() }],
+      servers: { mail: files },
+    };
+    await expect(check(world, { findToolSecrets: secrets(['KEY'], files) })).resolves.toBe(true);
+  });
+
+  it('says yes for a server with a field that the person fills', async () => {
+    const world = { agent: mine, servers: { mail: pair } };
+    await expect(check(world, { findToolSecrets: secrets(['KEY'], pair) })).resolves.toBe(true);
+  });
+
+  it.each<[string, World, OwnAccessDependencies['findToolSecrets']]>([
+    ['a server whose secret is missing', { agent: mine, servers: { mail: files } }, secrets([])],
+    [
+      'a server whose secret was saved for another address',
+      { agent: mine, servers: { mail: files } },
+      secrets(['KEY'], server({ ...files, url: 'https://before.example.com' })),
+    ],
+    ['a tool whose secret is missing', { agent: weather }, secrets([])],
+    ['a tool whose secret leaves a field unfilled', { agent: weather }, secrets(['OTHER_KEY'])],
+    [
+      'a tool whose secret cannot be looked up',
+      { agent: weather },
+      async () => {
+        throw new Error('database down');
+      },
+    ],
+  ])('says yes for %s', async (_name, world, findToolSecrets) => {
+    await expect(check(world, { findToolSecrets })).resolves.toBe(true);
   });
 });

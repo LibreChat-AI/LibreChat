@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import {
   Tools,
   Constants,
@@ -15,25 +16,42 @@ import {
 import type {
   IUser,
   IAction,
+  AllMethods,
   AppConfig,
   AgentGraphNode,
   ChannelRunRecord,
 } from '@librechat/data-schemas';
 import type { RequirementDeps } from '~/agents/authority/requirements';
+import type { AgentSecretReader } from '~/agents/credentials/store';
+import type { ServerKeyReader } from '~/agents/credentials/server';
+import type { SecretAgent } from '~/agents/credentials/slots';
 import type { OwnAccessContextDeps } from '~/agents/keyRuns';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { ParsedServerConfig } from '~/mcp/types';
+import {
+  own,
+  getOwnField,
+  getSecretOwner,
+  usesAgentSecret,
+  getCredentialSlot,
+} from '~/agents/credentials/slots';
 import { RequirementLimitError, resolveRequirements } from '~/agents/authority/requirements';
 import { checkToolRolePermission, toolRolePermissions } from '~/tools/rolePermissions';
+import { bindAgentKey, createServerKeyReader } from '~/agents/credentials/server';
 import { hasSelectedSkills, resolveAgentScopedSkillIds } from '~/agents/skills';
 import { normalizeStatefulCodeEnvironment } from '~/agents/execution';
 import { isArtifactToolsConfigured } from '~/exhibit/tools/register';
+import { createAgentSecretReader } from '~/agents/credentials/store';
 import { isMissingValueError, loadWebSearchAuth } from '~/web/web';
 import { getToolAccess, isExternalTool } from '~/tools/access';
-import { isUserSourced, usesOwnAccess } from '~/mcp/utils';
+import { allowsSecrets } from '~/agents/secrets/refusal';
 import { toolkitParent } from '~/tools/toolkits/mapping';
 import { withOwnAccessCheck } from '~/agents/ownAccess';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { findSharedServers } from '~/agents/keyRuns';
+import { isUserVarSet } from '~/mcp/optional';
+import { isUserSourced } from '~/mcp/utils';
+import { reachesPerson } from '~/mcp/auth';
 
 export interface OwnAccessDependencies
   extends RequirementDeps,
@@ -45,6 +63,8 @@ export interface OwnAccessDependencies
   getServers: (user: IUser) => Promise<Record<string, ParsedServerConfig>>;
   getActions: (query: { agent_id: { $in: string[] } }) => Promise<IAction[]>;
   getRoleByName: CheckAccessParams['getRoleByName'];
+  /** The secrets of an agent, which stand in for keys of its person. */
+  findToolSecrets: AllMethods['findToolSecrets'];
   /** The values a tool of the catalog needs, alternatives joined by `||`. */
   getToolFields: (tool: string) => string[];
   /** Loads the keys of a tool as a run does, the operator's before the person's. */
@@ -113,12 +133,44 @@ export function usesOwnCode(
   );
 }
 
-/** Whether an MCP server acts with the person's own access, or is stored for them alone. */
+/**
+ * Whether the secret that a tool of an agent uses can be read and fills every field of the tool.
+ * One that cannot is not taken for a reason to answer everyone.
+ */
+async function readsSecret(
+  agent: SecretAgent | undefined,
+  tool: string,
+  fields: string[],
+  config: AppConfig,
+  read: AgentSecretReader,
+): Promise<boolean> {
+  if (!allowsSecrets(config)) return false;
+  try {
+    const question = { agentId: getSecretOwner(agent), tool: getCredentialSlot(tool) };
+    const values = await read(question);
+    return values != null && fields.every((field) => isUserVarSet(own(values, getOwnField(field))));
+  } catch (error) {
+    logger.warn('[ownAccess] A secret of an agent could not be read', getSafeErrorMetadata(error));
+    return false;
+  }
+}
+
+/** Whether an MCP server is reached with anything of the person, or is stored for them alone. */
 async function isOwn(
+  serverName: string,
   server: ParsedServerConfig,
+  readServerKey: ServerKeyReader,
   findShared: () => Promise<ReadonlySet<string>>,
 ): Promise<boolean> {
-  if (usesOwnAccess(server)) return true;
+  try {
+    if (await reachesPerson({ serverName, server, readServerKey })) return true;
+  } catch (error) {
+    logger.warn(
+      '[ownAccess] A server of an agent could not be checked',
+      getSafeErrorMetadata(error),
+    );
+    return true;
+  }
   if (!isUserSourced(server) || server.consumeOnly) return false;
   return !server.dbId || !(await findShared()).has(server.dbId);
 }
@@ -215,19 +267,28 @@ export function createOwnAccessCheck(
         checkToolRolePermission({ user, permissionType, getRoleByName, throwOnError: true })
       );
     };
+    const readSecret = createAgentSecretReader(deps);
+    /** The tools that some agent of the run loads with keys other than its own. */
     const keyed: string[] = [];
     for (const name of names.filter((name) => !isExternalTool({ name }))) {
       const access = getToolAccess(name);
       if ((access !== 'own' && access !== 'keys') || !(await isOffered(name))) continue;
       if (access === 'own') return true;
-      keyed.push(name);
+      const holders = candidates
+        .filter((candidate) => candidate.name === name)
+        .map(({ agentId }) => agents.get(agentId));
+      for (const agent of holders.filter((agent) => usesAgentSecret(agent, name))) {
+        const fields = deps.getToolFields(getCredentialSlot(name));
+        if (!(await readsSecret(agent, name, fields, config, readSecret))) return true;
+      }
+      if (holders.some((agent) => !usesAgentSecret(agent, name))) keyed.push(name);
     }
 
     const actors = new Set(
       candidates.filter(({ name }) => isActionTool(name)).map(({ agentId }) => agentId),
     );
-    const mcp = names.filter(
-      (name) => !isActionTool(name) && name.includes(Constants.mcp_delimiter),
+    const mcp = candidates.filter(
+      ({ name }) => !isActionTool(name) && name.includes(Constants.mcp_delimiter),
     );
     const none: Record<string, ParsedServerConfig> = {};
     const [actions, servers, saved] = await Promise.all([
@@ -241,11 +302,19 @@ export function createOwnAccessCheck(
     const aliases = buildServerNameAliases(known);
     let shared: Promise<ReadonlySet<string>> | undefined;
     const findShared = () => (shared ??= findSharedServers(user, deps));
-    for (const tool of mcp) {
+    const readServerKey = createServerKeyReader(deps);
+    /** A server is asked about once for each agent that has it, as each has its own secrets. */
+    const asked = new Set<string>();
+    for (const { name: tool, agentId } of mcp) {
       const [, name] = splitMCPToolKey(tool, [...known, ...aliases.keys(), ...serverHints]);
-      const server =
-        name && (servers[name] ?? servers[aliases.get(normalizeServerName(name)) ?? '']);
-      if (!server || (await isOwn(server, findShared))) return true;
+      const serverName = name && (servers[name] ? name : aliases.get(normalizeServerName(name)));
+      const found = serverName ? servers[serverName] : undefined;
+      if (!serverName || !found) return true;
+      const question = JSON.stringify([agentId, serverName]);
+      if (asked.has(question)) continue;
+      asked.add(question);
+      const server = bindAgentKey(found, { serverName, agent: agents.get(agentId), config });
+      if (await isOwn(serverName, server, readServerKey, findShared)) return true;
     }
     return false;
   };

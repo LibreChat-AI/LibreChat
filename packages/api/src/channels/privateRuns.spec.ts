@@ -7,6 +7,7 @@ import {
   createModels,
   createMethods,
   tenantStorage,
+  createResponseStorage,
   runAsSystem,
   createChannelRunStorage,
 } from '@librechat/data-schemas';
@@ -23,8 +24,11 @@ import type {
 import type { NextFunction, Request, Response } from 'express';
 import type { ChannelArtifactService } from './artifacts';
 import type { KeyRunRequest } from '~/agents/keyRuns';
+import { createBackgroundResponseService } from '~/agents/responses/background';
 import { OwnAccessRefusedError, requireOwnAccess } from '~/agents/ownAccess';
 import { createOwnAccessContext, keyRunContext } from '~/agents/keyRuns';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { createAgentRunEnvelope } from '~/agents/envelope';
 import { createChannelRunHandlers } from './runs';
 
 const tenantId = 'private-runs';
@@ -54,6 +58,8 @@ const usesOwnAccess = jest.fn<Promise<boolean>, [ChannelRunRecord]>();
 const warn = jest.fn();
 const advance = jest.fn();
 const missing = jest.fn();
+/** Set by a test whose run has to get as far as its request. */
+let credential: string | undefined;
 const actor = (externalUserId = 'U1') => ({ teamId: 'T1', appId: 'A1', externalUserId });
 const runs = () => mongoose.models.ChannelRun;
 const lanes = () => mongoose.models.ChannelLane;
@@ -83,6 +89,7 @@ beforeEach(async () => {
   linked = new Set(['U1', 'U2']);
   warn.mockReset();
   usesOwnAccess.mockReset().mockResolvedValue(true);
+  credential = undefined;
   missing.mockReset().mockResolvedValue([]);
   const handlers = createChannelRunHandlers({
     storage,
@@ -98,7 +105,8 @@ beforeEach(async () => {
         ? { userId: `user-${externalUserId}`, channelRevision: 'v1' }
         : null,
     responseCredential: async () => {
-      throw new Error('A run must not start here');
+      if (!credential) throw new Error('A run must not start here');
+      return credential;
     },
     advance,
     artifacts: { missing } as unknown as ChannelArtifactService,
@@ -115,6 +123,7 @@ beforeEach(async () => {
   app.post('/:runId/yield', handlers.yieldLease);
   app.post('/:runId/shown', handlers.shown);
   app.post('/:runId/prepare', handlers.prepareResponse);
+  app.post('/:runId/bind', handlers.bindResponse);
   app.post('/:runId/progress/plan', handlers.planProgress);
   app.post('/:runId/progress/begin', handlers.beginProgress);
   app.post('/:runId/progress/settle', handlers.settleProgress);
@@ -174,10 +183,14 @@ async function execute(fence: ChannelRunFence) {
     revision: 0,
   });
   await storage.bindResponse(tenantId, fence, `answer-${runId}`, clock);
+  await addAnswerMessage(run, `answer-${runId}`);
+  return `answer-${runId}`;
+}
+async function addAnswerMessage(run: ChannelRunRecord, messageId: string) {
   await mongoose.models.Message.create({
     tenantId,
-    conversationId,
-    messageId: `answer-${runId}`,
+    conversationId: run.execution!.conversationId,
+    messageId,
     user: run.principal.userId,
     isCreatedByUser: false,
   });
@@ -186,8 +199,9 @@ async function answer(
   fence: ChannelRunFence,
   status: ChannelRunSnapshot['status'] = 'completed',
   files: ChannelDeliveryPart[] = [],
+  run: (held: ChannelRunFence) => Promise<string> = execute,
 ) {
-  await execute(fence);
+  const responseId = await run(fence);
   const artifacts = files.map(({ artifactId = '', text }) => ({
     artifactId,
     filename: text,
@@ -198,7 +212,7 @@ async function answer(
   await storage.saveSnapshot(
     tenantId,
     fence,
-    { responseId: `answer-${fence.runId}`, status, text: 'the answer', elapsedMs: 1, artifacts },
+    { responseId, status, text: 'the answer', elapsedMs: 1, artifacts },
     clock,
   );
   await post(`/${fence.runId}/plan`, {
@@ -411,6 +425,73 @@ it(
     expect(await ask()).toMatchObject({ waiting: 1 });
   }),
 );
+
+/** The response as the gateway has it made: prepared by the server, then bound to the run. */
+async function respond(fence: ChannelRunFence) {
+  credential = 'sk-made-up';
+  const responses = createBackgroundResponseService({
+    storage: createResponseStorage(mongoose),
+    getFileCipher: () => createPrivateTextCipher('ab'.repeat(32)),
+    authorize: async () => true,
+    resolveContinuation: async () => ({ conversationId: 'conversation', parentMessageId: 'root' }),
+    enqueue: async () => {},
+    observe: async () => null,
+    recoverTerminal: async () => {
+      throw new Error('The response has not ended');
+    },
+    cancel: async () => {},
+  });
+  const { body } = await post(`/${fence.runId}/prepare`, { fence }).expect(200);
+  const run = (await stored(fence.runId))!;
+  const created = await responses.create(
+    createAgentRunEnvelope({
+      protocol: 'responses',
+      requestId: 'request',
+      receivedAt: clock,
+      principal: { id: run.principal.userId, tenantId },
+      payload: { ...body.request, stream: false },
+    }),
+    body.requestKey,
+  );
+  if (!created.ok) throw new Error(created.code);
+  const responseId = created.response.id;
+  await post(`/${fence.runId}/bind`, { fence, responseId }).expect(200);
+  await addAnswerMessage(run, responseId);
+  return responseId;
+}
+
+describe('a private answer to a message with a file', () => {
+  const file = { externalFileId: 'F1', filename: 'cat.png', mediaType: 'image/png', bytes: 3 };
+
+  it(
+    'is bound to its run, held for its person and posted once they press',
+    scoped(async () => {
+      await post('/runs', {
+        eventId: 'Ev1',
+        externalChannelId: 'C1',
+        externalThreadKey: 'C1:1',
+        externalMessageKey: 'C1:Ev1',
+        actor: actor(),
+        input: 'What is in this picture?',
+        files: [{ ...file, downloadUrl: 'https://files.slack.com/files-pri/T1-F1/cat.png' }],
+      }).expect(201);
+      const fence = (await claim().expect(200)).body.fence as ChannelRunFence;
+      await storage.recordInboundFile(
+        tenantId,
+        fence,
+        { kind: 'ingested', file: { ...file, kind: 'image', fileId: 'file-1' } },
+        clock,
+      );
+
+      await answer(fence, 'completed', [], respond);
+      const { runId } = fence;
+      await post(`/${runId}/delivery/begin`, { fence, operationId: 'part-1' }).expect(409);
+      await post(`/${runId}/shown`, { fence, delivered: true }).expect(200);
+      await press(runId).expect(202);
+      expect((await deliver()).body).toMatchObject({ runId, state: 'delivered' });
+    }),
+  );
+});
 
 describe('Post here', () => {
   it(

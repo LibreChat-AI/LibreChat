@@ -10,6 +10,7 @@ import type { HistoryLedger, TurnContextUpdates } from '../contextUpdates';
 import type { GetConvoContextAnchor, TurnContextMessage } from './anchor';
 import type { AnchorStoreDb, PendingContextAnchor } from './store';
 import type { AgentRunContext, AgentWithTools } from '../context';
+import type { SecretAgent } from '~/agents/credentials/slots';
 import type { ReusedUserMessage } from '~/messages/history';
 import type { PromptCacheConfig } from '../promptCache';
 import type { TurnContextPin } from './pin';
@@ -140,7 +141,9 @@ let warnedAboutSdk = false;
  * agents SDK's dispatcher; without it the tools stay as loaded, with one warning.
  */
 export async function sampleToolGroups(
-  agent: TurnContextAgent & Pick<MCPInstructionsOptions, 'requestScopedConnections'>,
+  agent: TurnContextAgent &
+    Pick<MCPInstructionsOptions, 'requestScopedConnections'> &
+    Pick<SecretAgent, 'secret_tools'>,
   resolveMCPConfig: ResolveMCPConfig | undefined,
   {
     mcpManager,
@@ -164,8 +167,11 @@ export async function sampleToolGroups(
   const resolvedManager = resolveOptional(mcpManager, getMCPManager);
   const resolvedRegistry = resolveOptional(mcpRegistry, getMCPRegistry);
   const { requestScopedConnections } = agent;
-  const options =
-    requestScopedConnections != null ? { requestScopedConnections, agentId: agent.id } : undefined;
+  const ownsSecrets = !!agent.secret_tools?.length;
+  const options: MCPInstructionsOptions | undefined =
+    requestScopedConnections != null || ownsSecrets
+      ? { requestScopedConnections, agentId: agent.id, ...(ownsSecrets && { agent }) }
+      : undefined;
   return collectToolGroups({
     agent,
     getHidden: () =>
