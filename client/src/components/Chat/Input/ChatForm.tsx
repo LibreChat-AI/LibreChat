@@ -468,6 +468,8 @@ const ChatForm = memo(function ChatForm({
     isSubmitting,
     conversationId,
     editToComposer,
+    canRestoreToComposer,
+    answerModeActive: composerReserved,
     settleText,
   });
   /* Surfaces outside the composer (a steer cancelled from the thread) re-home

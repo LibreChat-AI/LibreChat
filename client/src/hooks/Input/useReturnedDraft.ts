@@ -3,7 +3,9 @@ import { useAtom, useAtomValue, useStore } from 'jotai';
 import { mergeReturnedDraftText } from '@librechat/chat';
 import {
   filesFamily,
+  heldSendFamily,
   returnedDraftFamily,
+  parkInterruptedDraft,
   getReasoningStateKey,
   pendingQuotesByConvoId,
   pendingManualSkillsByConvoId,
@@ -12,11 +14,17 @@ import {
 import type { ComposerRestore } from './useComposerRestore';
 import type { useChatFormContext } from '~/Providers';
 import {
+  getDraft,
   forceResize,
+  getFilesDraft,
+  setFilesDraft,
   watchDraftDiscard,
+  setDraft as saveDraft,
+  mayClearComposerDrafts,
   getConversationDraftId,
   getComposerContextDraft,
   setComposerContextDraft,
+  isFilesDraftOwnedByThisTab,
 } from '~/utils';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 
@@ -34,6 +42,8 @@ export default function useReturnedDraft({
   isSubmitting,
   conversationId,
   editToComposer,
+  canRestoreToComposer,
+  answerModeActive = false,
   settleText,
 }: {
   index: number;
@@ -42,6 +52,8 @@ export default function useReturnedDraft({
   methods: ReturnType<typeof useChatFormContext>;
   textAreaRef: React.RefObject<HTMLTextAreaElement>;
   editToComposer: ComposerRestore['editToComposer'];
+  canRestoreToComposer: ComposerRestore['canRestoreToComposer'];
+  answerModeActive?: boolean;
   settleText?: (text: string, targetConversationId?: string | null) => void;
 }): void {
   const store = useStore();
@@ -70,6 +82,105 @@ export default function useReturnedDraft({
     [index, draftId],
   );
 
+  /** Runs before session-storage hydration so live staged context seen here was set by the user,
+   *  never self-hydrated from this same interrupted draft. */
+  useEffect(() => {
+    if (draft == null || isSubmitting || answerModeActive) {
+      return;
+    }
+    const { text, files, interrupted, messageId, ...context } = draft;
+    const typed = methods.getValues('text') ?? '';
+    if (interrupted && !canRestoreToComposer(conversationId, { text, files })) {
+      const held = store.get(heldSendFamily(stateKey));
+      const matchesHeld =
+        held != null &&
+        held.retry.kind === 'send' &&
+        (messageId == null || held.refusal != null || held.failedTurn?.messageId === messageId);
+      if (matchesHeld) {
+        store.set(heldSendFamily(stateKey), null);
+      }
+      parkInterruptedDraft(store, conversationId, draft, {
+        id: messageId,
+        refusal: matchesHeld ? held?.refusal : undefined,
+      });
+      if (saveDrafts && !temporary) {
+        const storedContext = getComposerContextDraft(draftId);
+        if (storedContext != null) {
+          const parkedQuotes = new Set(context.quotes ?? []);
+          const parkedSkills = new Set(context.manualSkills ?? []);
+          const sameReasoning =
+            context.reasoningOverride != null &&
+            storedContext.reasoningOverride != null &&
+            (storedContext.reasoningOverride === context.reasoningOverride ||
+              (typeof storedContext.reasoningOverride === 'object' &&
+                typeof context.reasoningOverride === 'object' &&
+                storedContext.reasoningOverride.key === context.reasoningOverride.key &&
+                storedContext.reasoningOverride.value === context.reasoningOverride.value));
+          setComposerContextDraft(draftId, {
+            quotes: storedContext.quotes?.filter((quote) => !parkedQuotes.has(quote)),
+            manualSkills: storedContext.manualSkills?.filter((skill) => !parkedSkills.has(skill)),
+            reasoningOverride: sameReasoning ? undefined : storedContext.reasoningOverride,
+          });
+        }
+        if (mayClearComposerDrafts(draftId)) {
+          if (text !== '' && getDraft(draftId) === text && typed !== text) {
+            saveDraft({ id: draftId, value: typed });
+          }
+          const returnedIds = new Set(
+            (files ?? []).map((file) => file.file_id).filter(Boolean) as string[],
+          );
+          if (returnedIds.size > 0) {
+            const storedFiles = getFilesDraft(draftId);
+            const liveIds = new Set<string>();
+            store.get(filesFamily(index)).forEach((file, key) => {
+              liveIds.add(key);
+              if (file.file_id) liveIds.add(file.file_id);
+              if (file.temp_file_id) liveIds.add(file.temp_file_id);
+            });
+            const nextFileIds = storedFiles.fileIds.filter(
+              (id) => !returnedIds.has(id) || liveIds.has(id),
+            );
+            if (
+              isFilesDraftOwnedByThisTab(storedFiles) &&
+              nextFileIds.length !== storedFiles.fileIds.length
+            ) {
+              const nextSet = new Set(nextFileIds);
+              setFilesDraft(draftId, {
+                ...storedFiles,
+                fileIds: nextFileIds,
+                pastedTextIds: storedFiles.pastedTextIds?.filter((id) => nextSet.has(id)),
+              });
+            }
+          }
+        }
+      }
+      setDraft(null);
+      return;
+    }
+    const merged = mergeReturnedDraftText(text, typed);
+    if (!editToComposer(merged, files, context)) {
+      return;
+    }
+    trackingRef.current = draftId;
+    setDraft(null);
+    setLanded(merged);
+  }, [
+    draft,
+    draftId,
+    stateKey,
+    conversationId,
+    isSubmitting,
+    answerModeActive,
+    saveDrafts,
+    temporary,
+    methods,
+    editToComposer,
+    canRestoreToComposer,
+    setDraft,
+    store,
+    index,
+  ]);
+
   useEffect(() => {
     if (isSubmitting || !saveDrafts || temporary || hydratedRef.current === draftId) {
       return;
@@ -97,31 +208,6 @@ export default function useReturnedDraft({
       );
     }
   }, [draftId, conversationId, stateKey, isSubmitting, saveDrafts, temporary, store]);
-
-  useEffect(() => {
-    if (draft == null || isSubmitting) {
-      return;
-    }
-    const { text, files, interrupted, ...context } = draft;
-    const typed = methods.getValues('text') ?? '';
-    if (
-      interrupted &&
-      ((typed !== '' && typed !== text) ||
-        Array.from(store.get(filesFamily(index)).keys()).some(
-          (id) => !files?.some((file) => file.file_id === id),
-        ))
-    ) {
-      setDraft(null);
-      return;
-    }
-    const merged = mergeReturnedDraftText(text, typed);
-    if (!editToComposer(merged, files, context)) {
-      return;
-    }
-    trackingRef.current = draftId;
-    setDraft(null);
-    setLanded(merged);
-  }, [draft, draftId, isSubmitting, methods, editToComposer, setDraft, store, index]);
 
   useEffect(() => {
     const startedRun = !prevSubmittingRef.current && isSubmitting;

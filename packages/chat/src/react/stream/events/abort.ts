@@ -4,10 +4,15 @@ import { Constants, QueryKeys } from 'librechat-data-provider';
 import type { TMessage, EventSubmission } from 'librechat-data-provider';
 import type { HeldReason, TResData } from '../../../core';
 import type { EventHandlerContext } from './context';
-import { resolveErrorTurn, mergeErrorMessages, resolveSettledErrorReadState } from '../../../core';
+import {
+  undoRefusedTurn,
+  resolveErrorTurn,
+  mergeErrorMessages,
+  resolveSettledErrorReadState,
+} from '../../../core';
+import { holdRefusedTurn, parkInterruptedDraft } from '../../held';
 import { detachedRunByConvoId } from '../../steer/queue';
 import { getReasoningStateKey } from '../../composer';
-import { holdRefusedTurn } from '../../held';
 
 export type RefusedEvent = HeldReason & {
   submission: EventSubmission;
@@ -102,9 +107,18 @@ export default function useAbortHandlers(ctx: EventHandlerContext): AbortHandler
             store.set(detached, null);
           }
         }
-        if (!skipDraft) {
-          holdRefusedTurn(store, key, { ...reason, submission, persist, interrupted });
+        if (skipDraft) {
+          const { draft } = undoRefusedTurn(submission);
+          if (draft != null) {
+            parkInterruptedDraft(store, conversationId, draft, {
+              id: userMessage.messageId,
+              refusal: reason.refusal,
+              requestId: submission.clientRequestId,
+            });
+          }
+          return;
         }
+        holdRefusedTurn(store, key, { ...reason, submission, persist, interrupted });
         return;
       }
       setCompleted((prev) => new Set(prev.add(submission.initialResponse.messageId)));

@@ -1,8 +1,9 @@
 import { useMemo, useState, useCallback } from 'react';
-import { useSetAtom } from 'jotai';
+import { useSetAtom, useStore } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
-import { ErrorTypes, QueryKeys, dataService } from 'librechat-data-provider';
+import { Constants, ErrorTypes, QueryKeys, dataService } from 'librechat-data-provider';
 import {
+  filesFamily,
   useUsageHandler,
   toResumableUsage,
   useEventHandlers,
@@ -29,6 +30,7 @@ import {
   getComposerContextDraft,
   mayClearComposerDrafts,
 } from '~/utils/drafts';
+import { hasStagedComposerContext } from '~/hooks/Input/useComposerRestore';
 import { markStreamStartFailedMetadata } from '~/utils';
 import { staleEventRuns } from '~/data-provider/Events';
 import { reopenTermsOnRefusal } from '~/utils/terms';
@@ -133,6 +135,7 @@ export default function useResumableEvents({
 }): { events: ResumableEvents; usage: ResumableUsage } {
   const localize = useLocalize();
   const queryClient = useQueryClient();
+  const store = useStore();
   const [_completed, setCompleted] = useState(new Set());
   const setShowStopButton = useSetAtom(showStopButtonByIndex(runIndex));
   const { setMessages, getMessages, setConversation, setIsSubmitting, newConversation } =
@@ -213,40 +216,49 @@ export default function useResumableEvents({
             refetchType: interrupted || newChat ? 'all' : 'none',
           });
         }
+        const refusal = readPluginRefusal(errorData);
+        const pluginRefusal = refusal != null && !startOptions?.hadNetworkRetry ? refusal : null;
+        let text: string | undefined;
+        let projectRefused = false;
+        let failureText: string | undefined;
+        if (pluginRefusal == null) {
+          if (reason === 'recovery_held') {
+            text = localize('com_ui_steer_recovery_held');
+          } else if (reopenTermsOnRefusal(queryClient, errorData)) {
+            text = localize('com_error_terms_not_accepted');
+          } else if (refetchRefusedProject(queryClient, failedSubmission, errorData)) {
+            text = localize('com_ui_project_not_found');
+            projectRefused = true;
+          }
+          failureText = getStreamStartFailureText(errorData);
+          refetchRefusedAgents(queryClient, failedSubmission, failureText);
+        }
         if (interrupted) {
-          if (!refused || !composer) return;
+          if (!refused || !composer || reason === 'recovery_held') return;
+          const target = conversationId || Constants.NEW_CONVO;
           const id = getConversationDraftId(runIndex, conversationId);
-          const active = getActiveComposerDraftId(runIndex, conversationId || id);
-          const skipDraft = occupied(id) || (active != null && active !== id && occupied(active));
-          refetchRefusedAgents(queryClient, failedSubmission, getStreamStartFailureText(errorData));
-          const plugin = readPluginRefusal(errorData);
+          const active = getActiveComposerDraftId(runIndex, target);
+          const skipDraft =
+            occupied(id) ||
+            (active != null && active !== id && occupied(active)) ||
+            hasStagedComposerContext(store, target, runIndex) ||
+            (active != null && store.get(filesFamily(runIndex)).size > 0);
           refusedHandler({
             submission,
             interrupted: true,
             skipDraft,
-            ...(plugin ? { refusal: plugin } : { error: getStreamStartFailureText(errorData) }),
+            ...(pluginRefusal != null
+              ? { refusal: pluginRefusal }
+              : { error: text ?? failureText!, plain: text != null }),
           });
           return;
         }
-        const refusal = readPluginRefusal(errorData);
-        if (refusal != null && !startOptions?.hadNetworkRetry) {
-          refusedHandler({ refusal, submission });
+        if (pluginRefusal != null) {
+          refusedHandler({ refusal: pluginRefusal, submission });
           return;
         }
-        let text: string | undefined;
-        let projectRefused = false;
-        if (reason === 'recovery_held') {
-          text = localize('com_ui_steer_recovery_held');
-        } else if (reopenTermsOnRefusal(queryClient, errorData)) {
-          text = localize('com_error_terms_not_accepted');
-        } else if (refetchRefusedProject(queryClient, failedSubmission, errorData)) {
-          text = localize('com_ui_project_not_found');
-          projectRefused = true;
-        }
-        const failureText = getStreamStartFailureText(errorData);
-        refetchRefusedAgents(queryClient, failedSubmission, failureText);
         if (reason !== 'recovery_held' && composer && refused) {
-          refusedHandler({ error: text ?? failureText, plain: text != null, submission });
+          refusedHandler({ error: text ?? failureText!, plain: text != null, submission });
           return;
         }
         errorHandler({
@@ -277,6 +289,7 @@ export default function useResumableEvents({
       },
     }),
     [
+      store,
       runIndex,
       localize,
       queryClient,

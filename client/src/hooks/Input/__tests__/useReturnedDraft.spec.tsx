@@ -1,13 +1,21 @@
 import { useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
+import { ReasoningEffort } from 'librechat-data-provider';
 import { act, render, screen } from '@testing-library/react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { getReasoningStateKey, returnedDraftFamily } from '@librechat/chat/react';
+import {
+  returnedDraftFamily,
+  getReasoningStateKey,
+  queuedMessagesByConvoId,
+  pendingQuotesByConvoId,
+  pendingManualSkillsByConvoId,
+  pendingReasoningOverrideFamily,
+} from '@librechat/chat/react';
 import type { ExtendedFile } from '~/common';
+import { getDraft, setComposerContextDraft, getComposerContextDraft } from '~/utils';
 import useComposerRestore from '../useComposerRestore';
 import useReturnedDraft from '../useReturnedDraft';
 import { useAutoSave } from '../useAutoSave';
-import { getDraft } from '~/utils';
 
 const CHAT = 'convo-1';
 let mockForm: ReturnType<typeof useForm<{ text: string }>>;
@@ -30,7 +38,7 @@ function Box({ isSubmitting }: { isSubmitting: boolean }) {
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const [files, setFiles] = useState<Map<string, ExtendedFile>>(new Map());
   useAutoSave({ conversationId: CHAT, isSubmitting, textAreaRef, files, setFiles });
-  const { editToComposer } = useComposerRestore({
+  const { editToComposer, canRestoreToComposer } = useComposerRestore({
     files,
     methods,
     setFiles,
@@ -44,6 +52,7 @@ function Box({ isSubmitting }: { isSubmitting: boolean }) {
     textAreaRef,
     isSubmitting,
     editToComposer,
+    canRestoreToComposer,
     conversationId: CHAT,
   });
   const { ref, ...field } = methods.register('text');
@@ -69,6 +78,12 @@ describe('useReturnedDraft', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
+    store.set(pendingQuotesByConvoId(CHAT), []);
+    store.set(pendingManualSkillsByConvoId(CHAT), []);
+    store.set(pendingReasoningOverrideFamily(getReasoningStateKey(CHAT, 0)), undefined);
+    store.set(queuedMessagesByConvoId(CHAT), []);
+    store.set(returnedDraftFamily(getReasoningStateKey(CHAT, 0)), null);
     jest.useFakeTimers();
   });
   afterEach(() => jest.useRealTimers());
@@ -88,4 +103,69 @@ describe('useReturnedDraft', () => {
     render(view(false));
     expect(screen.getByRole('textbox')).toHaveValue('Ship it');
   });
+
+  it.each([
+    [
+      'quote',
+      (s: ReturnType<typeof createStore>) => s.set(pendingQuotesByConvoId(CHAT), ['fresh quote']),
+      (s: ReturnType<typeof createStore>) =>
+        expect(s.get(pendingQuotesByConvoId(CHAT))).toEqual(['fresh quote']),
+    ],
+    [
+      'skill',
+      (s: ReturnType<typeof createStore>) =>
+        s.set(pendingManualSkillsByConvoId(CHAT), ['fresh-skill']),
+      (s: ReturnType<typeof createStore>) =>
+        expect(s.get(pendingManualSkillsByConvoId(CHAT))).toEqual(['fresh-skill']),
+    ],
+    [
+      'reasoning override',
+      (s: ReturnType<typeof createStore>) =>
+        s.set(pendingReasoningOverrideFamily(getReasoningStateKey(CHAT, 0)), {
+          key: 'reasoning_effort',
+          value: ReasoningEffort.low,
+        }),
+      (s: ReturnType<typeof createStore>) =>
+        expect(s.get(pendingReasoningOverrideFamily(getReasoningStateKey(CHAT, 0)))).toEqual({
+          key: 'reasoning_effort',
+          value: ReasoningEffort.low,
+        }),
+    ],
+  ])(
+    'keeps live staged %s untouched and parks the interrupted draft in the follow-up queue',
+    (_label, stage, assertKept) => {
+      render(view(false));
+      act(() => {
+        stage(store);
+        setComposerContextDraft(CHAT, {
+          quotes: ['old quote'],
+          manualSkills: ['old-skill'],
+          reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
+        });
+        store.set(returnedDraftFamily(getReasoningStateKey(CHAT, 0)), {
+          interrupted: true,
+          text: 'Interrupted message',
+          quotes: ['old quote'],
+          manualSkills: ['old-skill'],
+          reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
+        });
+      });
+
+      expect(screen.getByRole('textbox')).toHaveValue('');
+      assertKept(store);
+      expect(getComposerContextDraft(CHAT)).not.toEqual(
+        expect.objectContaining({ quotes: expect.arrayContaining(['old quote']) }),
+      );
+      expect(store.get(returnedDraftFamily(getReasoningStateKey(CHAT, 0)))).toBeNull();
+      expect(store.get(queuedMessagesByConvoId(CHAT))).toEqual([
+        expect.objectContaining({
+          text: 'Interrupted message',
+          needsExplicitSend: true,
+          quotes: ['old quote'],
+          manualSkills: ['old-skill'],
+          reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
+        }),
+      ]);
+    },
+  );
 });
