@@ -2,7 +2,7 @@ const { Strategy: GitHubStrategy } = require('passport-github2');
 const {
   createOAuthStateStore,
   getGitHubEmail,
-  parseGitHubId,
+  getGitHubProfileId,
   resolveOAuthCallbackUrl,
   wrapGitHubUserProfile,
 } = require('@librechat/api');
@@ -10,7 +10,7 @@ const socialLogin = require('./socialLogin');
 
 const getProfileDetails = ({ profile }) => ({
   ...getGitHubEmail(profile.emails),
-  id: parseGitHubId(profile._json ? profile._json.id : profile.id),
+  id: getGitHubProfileId(profile),
   avatarUrl: profile.photos?.[0]?.value,
   username: profile.username,
   name: profile.displayName,

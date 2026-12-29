@@ -20,3 +20,9 @@ export function resolveOAuthCallbackUrl(
   const origin = server?.trim();
   return origin ? getOAuthCallbackUrl(origin, path) : path;
 }
+
+/** Build the current callback request URL against `server` without duplicate slashes. */
+export function resolveOAuthRequestUrl(server: string | undefined, requestPath: string): URL {
+  const origin = server?.trim();
+  return new URL(origin ? getOAuthCallbackUrl(origin, requestPath) : requestPath);
+}

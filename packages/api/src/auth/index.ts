@@ -8,7 +8,13 @@ export * from './ldap';
 export * from './starttls';
 export * from './social';
 export * from './providers';
-export { getGitHubEmail, parseGitHubId, profileName, wrapGitHubUserProfile } from './profile';
+export {
+  getGitHubEmail,
+  getGitHubProfileId,
+  parseGitHubId,
+  profileName,
+  wrapGitHubUserProfile,
+} from './profile';
 export type { GitHubUserProfileStrategy } from './profile';
 export * from './provision';
 export * from './proxy';

@@ -54,6 +54,14 @@ export function parseGitHubId(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+/** Prefer the raw provider payload ID when present so `"undefined"` coercion cannot leak in. */
+export function getGitHubProfileId(profile?: {
+  id?: unknown;
+  _json?: { id?: unknown };
+}): string | undefined {
+  return parseGitHubId(profile?._json ? profile._json.id : profile?.id);
+}
+
 type OAuth2GetCallback = (err: unknown, body?: string | Buffer) => void;
 
 export type GitHubUserProfileStrategy = {

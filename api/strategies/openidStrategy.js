@@ -42,7 +42,7 @@ const {
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
   deleteReplacedAvatar,
   saveIdentityProviderAvatar,
-  getOAuthCallbackUrl,
+  resolveOAuthRequestUrl,
   resolveOAuthCallbackUrl,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -139,9 +139,7 @@ let openidConfig = null;
  */
 class CustomOpenIDStrategy extends OpenIDStrategy {
   currentUrl(req) {
-    const path = req.originalUrl ?? req.url;
-    const hostAndProtocol = process.env.DOMAIN_SERVER?.trim();
-    return new URL(hostAndProtocol ? getOAuthCallbackUrl(hostAndProtocol, path) : path);
+    return resolveOAuthRequestUrl(process.env.DOMAIN_SERVER, req.originalUrl ?? req.url);
   }
 
   authorizationRequestParams(req, options) {
