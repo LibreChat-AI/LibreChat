@@ -1,4 +1,5 @@
 import yaml from 'js-yaml';
+import { skillFrontmatterOpening } from 'librechat-data-provider';
 import { normalizeSkillFrontmatterKeys } from '@librechat/data-schemas';
 
 export type ParsedSkillMarkdown = {
@@ -15,17 +16,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function extractFrontmatterBlock(raw: string): string | null {
-  const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-  const firstContentIndex = normalized.search(/\S/);
-  if (firstContentIndex === -1) {
-    return null;
-  }
-  const content = normalized.slice(firstContentIndex);
-  const opening = /^---[ \t]*\n/.exec(content);
+  const content = raw.trimStart();
+  const opening = skillFrontmatterOpening(content);
   if (!opening) {
     return null;
   }
-  const body = content.slice(opening[0].length);
+  const body = content.slice(opening.length).replace(/\r\n/g, '\n');
   const closingFence = /(?:^|\n)---[ \t]*(?:\n|$)/.exec(body);
   if (!closingFence) {
     return null;
