@@ -176,7 +176,8 @@ export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise
       : await sharp(buffer)
           .toColourspace('srgb')
           .ensureAlpha()
-          .png({ palette: false })
+          // Preserve PNG filtering efficiency when adding an opaque channel.
+          .png({ palette: false, adaptiveFiltering: format === 'png' })
           .toBuffer()
           .catch(unreadable);
   if (png.length > MAX_AREA_SOURCE_BYTES) {
