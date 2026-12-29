@@ -46,7 +46,8 @@ async function migrateAgentPermissionsEnhanced({ dryRun = true, batchSize = 100 
 
   const migratedAgentIds = await AclEntry.distinct('resourceId', {
     resourceType: ResourceType.AGENT,
-    principalType: PrincipalType.USER,
+    // Any entry means it was migrated. Naming every type keeps the index in use.
+    principalType: { $in: Object.values(PrincipalType) },
   });
 
   const agentsToMigrate = await Agent.find({
