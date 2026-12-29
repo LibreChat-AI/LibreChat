@@ -1592,6 +1592,29 @@ describe('createProvisionFilesCallback', () => {
       ]);
     });
 
+    it('keeps a refused agent file out of both search inputs across overlapping calls', async () => {
+      const ids = ['bad', 'good'];
+      const context: ProvisionToolContext = {
+        provisionState: state([makeFile()], [bad(), good()], ids),
+        tool_resources: { file_search: { file_ids: ids, files: [bad()] } },
+      };
+      const { provisionFiles, provisionToCodeEnv } = buildHarness({
+        contexts: [['agent-a', context]],
+        vectorImpl: embedExcept({ bad: refusal }),
+      });
+      // A second search finishes while the first batch is still uploading its code file.
+      wrapUpload(provisionToCodeEnv, async (upload) => {
+        const files = await provisionFiles(['file_search'], 'agent-a');
+        expect(getProvisionedFileNotice(files, 'file_search')).toContain('"bad.txt"');
+        return upload();
+      });
+
+      const files = await provisionFiles([Constants.EXECUTE_CODE, 'file_search'], 'agent-a');
+      expect(getProvisionedFileNotice(files, 'file_search')).toContain('"bad.txt"');
+      expect(context.tool_resources?.file_search).toMatchObject({ file_ids: ['good'], files: [] });
+      expect(ids).toEqual(['bad', 'good']);
+    });
+
     it('searches files indexed earlier when the only new one is refused', async () => {
       const { provisionFiles } = buildHarness({
         contexts: [

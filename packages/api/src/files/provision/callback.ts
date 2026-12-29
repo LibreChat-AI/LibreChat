@@ -546,7 +546,6 @@ export function createProvisionFilesCallback({
      *  outage can retry next turn instead of being silently dropped. */
     const failedCodeFiles: FileFailure[] = [];
     const failedVectorFiles: FileFailure[] = [];
-    let refusedVectorFiles = needsSearch ? (provisionState.refusedVectorFiles ?? []) : [];
     const oversizedCodeFiles: TFile[] = needsCode ? [...(ctx.pendingOversizedCodeFiles ?? [])] : [];
     const recordOversized = (file: TFile): void => {
       if (!oversizedCodeFiles.some((existing) => existing.file_id === file.file_id)) {
@@ -739,6 +738,8 @@ export function createProvisionFilesCallback({
         oversizedCodeFiles.length > 0 ? oversizedCodeFiles : undefined;
     }
 
+    // A concurrent search may have finished while this batch uploaded its code files.
+    let refusedVectorFiles = needsSearch ? (provisionState.refusedVectorFiles ?? []) : [];
     if (needsSearch && provisionState.vectorDBFiles.length > 0) {
       const queuedVectorFiles = provisionState.vectorDBFiles;
       const results = await Promise.allSettled(
@@ -815,14 +816,19 @@ export function createProvisionFilesCallback({
 
     /* The sandbox or vector store does not have an attachment, so the tools that read from
      * there must not run. The refs and the note below go only to a call that will. */
-    const { files: ready = [], file_ids: readyIds = [] } =
-      ctx.tool_resources[EToolResources.file_search] ?? {};
-    const refusedIds = new Set(refusedVectorFiles.map(({ file }) => file.file_id));
-    /* A file the RAG API turned down does not hold back the others, as long as there are any and
-     * the result says what is missing. An agent's own file is listed before it is embedded. */
-    const hasOthers =
-      ready.some((file) => !refusedIds.has(file.file_id)) ||
-      readyIds.some((id) => !refusedIds.has(id));
+    const search = ctx.tool_resources[EToolResources.file_search];
+    if (search && refusedVectorFiles.length > 0) {
+      /* The primer reloads agent files by ID and appends chat files. Exclude both copies
+       * from this turn, even if an older embedding would still answer the query. */
+      const refused = new Set(refusedVectorFiles.map(({ file }) => file.file_id));
+      if (search.file_ids) {
+        search.file_ids = search.file_ids.filter((id) => !refused.has(id));
+      }
+      if (search.files) {
+        search.files = search.files.filter((file) => !refused.has(file.file_id));
+      }
+    }
+    const hasOthers = search?.files?.length || search?.file_ids?.length;
     const searchFailures =
       failedVectorFiles.length > 0 || !hasOthers
         ? [...failedVectorFiles, ...refusedVectorFiles]
