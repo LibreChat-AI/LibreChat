@@ -212,7 +212,11 @@ function isSharedProtocolKey(key: string): boolean {
   return key.startsWith(httpPrefix);
 }
 
-function toolBelongsToAction(tool: string, owner: ActionOwnership): boolean {
+function toolBelongsToAction(
+  tool: string,
+  owner: ActionOwnership,
+  removeLegacyFallback: boolean,
+): boolean {
   if (matchesActionIdTool(tool, owner.actionIds)) {
     return true;
   }
@@ -224,7 +228,7 @@ function toolBelongsToAction(tool: string, owner: ActionOwnership): boolean {
     if (tool.length <= suffix.length || !tool.endsWith(suffix)) {
       continue;
     }
-    if (!isSharedProtocolKey(key)) {
+    if (removeLegacyFallback || !isSharedProtocolKey(key)) {
       return true;
     }
     const op = tool.slice(0, tool.length - suffix.length);
@@ -258,12 +262,13 @@ function filterActionToolsByOwnership(
   existingTools: readonly string[],
   removedOwner: ActionOwnership,
   remainingOwners: ReadonlyArray<ActionOwnership>,
+  removeLegacyFallback = false,
 ): string[] {
   return existingTools.filter((tool) => {
     if (!tool) {
       return false;
     }
-    if (!toolBelongsToAction(tool, removedOwner)) {
+    if (!toolBelongsToAction(tool, removedOwner, removeLegacyFallback)) {
       return true;
     }
     return remainingOwners.some((owner) => canActionOwnTool(tool, owner));
@@ -568,7 +573,8 @@ export async function deleteActionForRequest(
       metadata: targetAction?.metadata,
     });
     const remainingOwners = compileRemainingOwners(remainingRefs, existingActions);
-    const updatedTools = filterActionToolsByOwnership(tools, targetOwner, remainingOwners);
+    // A tool under this Action's legacy key can otherwise reattach an unlisted Action.
+    const updatedTools = filterActionToolsByOwnership(tools, targetOwner, remainingOwners, true);
     await deps.updateAgent(
       { id: agentId },
       { tools: updatedTools, actions: updated },

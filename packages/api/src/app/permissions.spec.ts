@@ -5,6 +5,8 @@ import {
   roleDefaults,
   RetentionMode,
   PermissionTypes,
+  getConfigDefaults,
+  PERMISSION_TYPE_INTERFACE_FIELDS,
 } from 'librechat-data-provider';
 import type { TConfigDefaults, TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig, IRole } from '@librechat/data-schemas';
@@ -3539,6 +3541,115 @@ describe('updateInterfacePermissions - permissions', () => {
     for (const call of mockUpdateAccessPermissions.mock.calls) {
       expect(call[1][PermissionTypes.SCHEDULES]).toBeUndefined();
     }
+  });
+});
+
+describe('updateInterfacePermissions - flags the file does not name', () => {
+  /** Every flag of the type stored as the opposite of its default, so any reset shows. */
+  const invert = (role: SystemRoles, type: PermissionTypes) =>
+    Object.fromEntries(
+      Object.entries(roleDefaults[role].permissions[type] ?? {}).map(([flag, value]) => [
+        flag,
+        !value,
+      ]),
+    );
+
+  const sync = async (
+    type: PermissionTypes,
+    section: unknown,
+    stored = (role: SystemRoles): Record<string, boolean> => invert(role, type),
+  ) => {
+    jest.clearAllMocks();
+    mockGetRoleByName.mockImplementation(async (role: SystemRoles) => ({
+      migrations: ['mcpServers.create'],
+      permissions: { [type]: stored(role) },
+    }));
+    const config = { interface: { [PERMISSION_TYPE_INTERFACE_FIELDS[type]]: section } };
+    const interfaceConfig = await loadDefaultInterface({
+      config: config as Partial<TCustomConfig>,
+      configDefaults: getConfigDefaults(),
+    });
+    await updateInterfacePermissions({
+      appConfig: { config, interfaceConfig } as unknown as AppConfig,
+      getRoleByName: mockGetRoleByName,
+      updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
+    });
+    return (role: SystemRoles) =>
+      mockUpdateAccessPermissions.mock.calls.find((call) => call[0] === role)?.[1]?.[type];
+  };
+
+  it.each([
+    [PermissionTypes.SKILLS, { githubImport: false }],
+    [PermissionTypes.SKILLS, { githubImportTimeoutMs: 1000, githubImportConcurrency: 1 }],
+    [PermissionTypes.SKILLS, { defaultActiveOnShare: true }],
+    [PermissionTypes.MCP_SERVERS, { placeholder: 'Servers' }],
+    [PermissionTypes.MCP_SERVERS, { trustCheckbox: { label: 'I trust it' }, contacts: true }],
+    [PermissionTypes.MCP_SERVERS, { toolsRefreshInterval: 0, statusRefreshInterval: 0 }],
+    [PermissionTypes.MARKETPLACE, { retryDelaysMs: [] }],
+    [PermissionTypes.MARKETPLACE, { categories: { list: [] }, retryDelaysMs: [] }],
+    [PermissionTypes.SHARED_LINKS, { snapshotFiles: false, qrCode: false }],
+    [PermissionTypes.SCHEDULES, { maxPerUser: 5 }],
+    [PermissionTypes.AGENTS, {}],
+  ])('keeps every stored %s flag with only %j', async (type, section) => {
+    const update = await sync(type, section);
+    expect(update(SystemRoles.USER)).toBeUndefined();
+    expect(update(SystemRoles.ADMIN)).toBeUndefined();
+  });
+
+  it.each([
+    [PermissionTypes.SKILLS, { create: false, githubImport: false }, { CREATE: false }],
+    [PermissionTypes.AGENTS, { create: true }, { CREATE: true }],
+    [PermissionTypes.PROMPTS, { public: true }, { SHARE_PUBLIC: true }],
+    [PermissionTypes.PROJECTS, { shareChats: true }, { SHARE_CHATS: true }],
+    [PermissionTypes.REMOTE_AGENTS, { create: true }, { CREATE: true }],
+    [PermissionTypes.MCP_SERVERS, { configureObo: true }, { CONFIGURE_OBO: true }],
+    [PermissionTypes.MARKETPLACE, { publish: true }, { PUBLISH: true }],
+    [PermissionTypes.PEOPLE_PICKER, { roles: false }, { VIEW_ROLES: false }],
+    [PermissionTypes.AGENT_EVENTS, { create: true }, { CREATE: true }],
+    [PermissionTypes.SCHEDULES, { create: false }, { CREATE: false }],
+    [PermissionTypes.SHARED_LINKS, { create: false }, { CREATE: false }],
+    [PermissionTypes.SKILLS, { use: false, githubImport: false }, { USE: false }],
+    [PermissionTypes.SKILLS, false, { USE: false }],
+  ])('writes only the %s flag set by %j', async (type, section, flags) => {
+    const update = await sync(type, section);
+    expect(update(SystemRoles.USER)).toEqual(flags);
+    expect(update(SystemRoles.ADMIN)).toEqual(flags);
+  });
+
+  it('gives a flag the role does not store yet its default', async () => {
+    const update = await sync(PermissionTypes.SKILLS, { githubImport: false }, () => ({
+      [Permissions.CREATE]: false,
+    }));
+    for (const role of [SystemRoles.USER, SystemRoles.ADMIN]) {
+      const { USE, SHARE, SHARE_PUBLIC } = roleDefaults[role].permissions[PermissionTypes.SKILLS];
+      expect(update(role)).toEqual({ USE, SHARE, SHARE_PUBLIC });
+    }
+  });
+
+  it('checks sharing against the stored people picker lookups the file leaves out', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const picker = { VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true };
+    mockGetRoleByName.mockResolvedValue({
+      permissions: {
+        [PermissionTypes.PEOPLE_PICKER]: picker,
+        [PermissionTypes.AGENTS]: { USE: true, CREATE: true, SHARE: true, SHARE_PUBLIC: false },
+      },
+    });
+    const config = { interface: { peoplePicker: { users: true } } };
+    const interfaceConfig = await loadDefaultInterface({
+      config,
+      configDefaults: getConfigDefaults(),
+    });
+    await updateInterfacePermissions({
+      appConfig: { config, interfaceConfig } as unknown as AppConfig,
+      getRoleByName: mockGetRoleByName,
+      updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
+    });
+    const warnings = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
+    expect(warnings.filter((message) => message.includes('AGENTS'))).toEqual([]);
   });
 });
 
