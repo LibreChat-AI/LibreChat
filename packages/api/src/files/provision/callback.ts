@@ -284,7 +284,8 @@ function formatRefusedSearchNote(refused: FileFailure[], agentIds: ReadonlySet<s
     const label = agentIds.has(file_id) ? 'agent file ID' : 'file ID';
     return filename ? `"${filename}" (${label}: ${file_id})` : `"${file_id}"`;
   });
-  return `Note: These files could not be prepared for file search and were not searched: ${names.join(', ')}. File search covers the other files only.`;
+  // RetrievalCall reads everything up to the next section as part of the last passage.
+  return `---\nNote: These files could not be prepared for file search and were not searched: ${names.join(', ')}. Only the other files were eligible for file search.`;
 }
 
 /** The longest wait the Code API asked for, since a sooner retry would be turned away again. */

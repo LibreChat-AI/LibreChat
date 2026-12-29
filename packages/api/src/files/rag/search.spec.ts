@@ -114,7 +114,11 @@ describe('executeFileSearchQuery stored copies', () => {
 
     expect(output).toContain('turn0file0 (good.pdf)');
     expect(output).toContain('Found passage');
-    expect(output.match(/"missing.pdf"/g)).toEqual(['"missing.pdf"']);
+    const [passage, notice] = output.split('\n---\n');
+    expect(passage).not.toContain('missing.pdf');
+    expect(notice).toBe(
+      'Note: These files could not be searched: "missing.pdf". The result covers the other files only.',
+    );
     expect(output).not.toContain('internal detail');
     expect(artifact?.file_search.sources).toMatchObject([{ fileId: 'good', pages: [3] }]);
   });

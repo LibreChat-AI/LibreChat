@@ -1582,7 +1582,7 @@ describe('createProvisionFilesCallback', () => {
       for (let call = 0; call < 2; call++) {
         const files = await provisionFiles(['file_search'], 'agent-a');
         expect(getProvisionedFileNotice(files, 'file_search')).toBe(
-          'Note: These files could not be prepared for file search and were not searched: "bad.txt" (file ID: bad). File search covers the other files only.',
+          '---\nNote: These files could not be prepared for file search and were not searched: "bad.txt" (file ID: bad). Only the other files were eligible for file search.',
         );
         expect(getProvisionedFileNotice(files, Constants.EXECUTE_CODE)).toBeUndefined();
       }

@@ -215,7 +215,7 @@ export async function executeFileSearchQuery({
       }
     }
     if (missing.size > 0) {
-      notice = `\n\nNote: These files could not be searched: ${[...missing.values()].join(', ')}. The result covers the other files only.`;
+      notice = `\n---\nNote: These files could not be searched: ${[...missing.values()].join(', ')}. The result covers the other files only.`;
     }
   }
 
