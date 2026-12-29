@@ -354,11 +354,10 @@ test('cancels the remote task on Stop, and shows our error for its failure @scen
     await stopButton(page).click();
     await expect(stopButton(page)).toBeHidden();
     await expect.poll(() => server.calls()).toContain('CancelTask');
-    await expect(
-      messagesView(page)
-        .getByRole('alert')
-        .filter({ hasText: 'This response stopped before it finished.' }),
-    ).toHaveCount(1);
+    /* The answer ends with what was written, also once it is read back from the server. */
+    await page.reload();
+    await expect(answer(page, 'Working on it')).toBeVisible();
+    await expect(messagesView(page).getByRole('alert')).toHaveCount(0);
     await sendMessage(page, 'Please fail');
     await expect(answer(page, 'The remote agent could not complete the task.')).toBeVisible();
     await expect(
