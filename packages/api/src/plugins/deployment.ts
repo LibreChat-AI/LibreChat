@@ -71,10 +71,12 @@ function describePortableHooks({
     const inRoot = value.replaceAll(root, '${PLUGIN_ROOT}');
     return dataDirectory ? inRoot.replaceAll(dataDirectory, '${PLUGIN_DATA}') : inRoot;
   };
-  return Object.entries(portableHooks).map(([event, handlers]) => [
-    event,
-    handlers.map(({ command, args }) => [command, ...args].map(strip)),
-  ]);
+  return Object.entries(portableHooks)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([event, handlers]) => [
+      event,
+      handlers.map(({ command, args }) => [command, ...args].map(strip)),
+    ]);
 }
 
 /**
