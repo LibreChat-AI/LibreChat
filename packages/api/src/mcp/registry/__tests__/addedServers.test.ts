@@ -114,6 +114,29 @@ describe('servers a person has beside the stored ones', () => {
     expect(inspect).toHaveBeenCalledTimes(2);
   });
 
+  it('are tried again when the person asks for it, and by no run', async () => {
+    inspect.mockRejectedValueOnce(new Error('away'));
+    const [stub] = Object.values(await registry.getAllServerConfigs('ann'));
+    expect(stub.inspectionFailed).toBe(true);
+    expect(await registry.recoverServerConfig(NAME, stub, 'ann')).toBeUndefined();
+    expect(inspect).toHaveBeenCalledTimes(1);
+
+    inspect.mockRejectedValueOnce(new Error('still away'));
+    const asked = { isAsked: true };
+    expect(await registry.recoverServerConfig(NAME, stub, 'ann', asked)).toBeUndefined();
+    const both = await Promise.all([
+      registry.recoverServerConfig(NAME, stub, 'ann', asked),
+      registry.recoverServerConfig(NAME, stub, 'ann', asked),
+    ]);
+    const working = expect.objectContaining({ ...docs, requiresOAuth: true });
+    expect(both).toEqual([working, working]);
+    expect(inspect).toHaveBeenCalledTimes(3);
+    /** The list knows it at once, and so does a run that still holds the old state. */
+    expect(await registry.getAllServerConfigs('ann')).toEqual({ [NAME]: working });
+    expect(await registry.recoverServerConfig(NAME, stub, 'ann')).toEqual(working);
+    expect(await registry.recoverServerConfig(NAME, stub, 'bob', asked)).toBeUndefined();
+  });
+
   it('show a change at once after it was announced', async () => {
     await registry.getAllServerConfigs('ann');
     await registry.getServerConfig(NAME, 'ann');

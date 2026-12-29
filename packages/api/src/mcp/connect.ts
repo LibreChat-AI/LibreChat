@@ -167,7 +167,13 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
       );
 
       const resolution = await resolveMCPReinitializeConfig(
-        registry,
+        {
+          recoverServerConfig: (name, failed, userId) =>
+            registry.recoverServerConfig(name, failed, userId, {
+              isAsked: true,
+              role: req.user.role,
+            }),
+        },
         serverName,
         serverConfig,
         user.id,

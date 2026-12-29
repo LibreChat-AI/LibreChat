@@ -1172,12 +1172,14 @@ export class MCPServersRegistry {
    * recovered it or a concurrent request did, on this replica or another — so a caller that
    * read the stub connects with what inspection found rather than the stub. Resolves undefined
    * while the server is still unreachable. Config-tier stubs are left to `ensureConfigServers`,
-   * which retries them on its own schedule.
+   * which retries them on its own schedule. A server from a plugin is tried again only where the
+   * person asked for it: a chat has it without having chosen it, and does not wait for it.
    */
   public async recoverServerConfig(
     serverName: string,
     config: t.ParsedServerConfig,
     userId?: string,
+    { isAsked = false, role }: { isAsked?: boolean; role?: string } = {},
   ): Promise<t.ParsedServerConfig | undefined> {
     if (!config.inspectionFailed) {
       return config;
@@ -1187,6 +1189,9 @@ export class MCPServersRegistry {
         '[MCPServersRegistry] Config-source server inspection failed; retry handled by config cache',
       );
       return undefined;
+    }
+    if (config.pluginId) {
+      return this.recoverAddedServer(serverName, isAsked, userId, role);
     }
     const storage = isUserSourced(config) ? 'DB' : 'CACHE';
     try {
@@ -1207,6 +1212,30 @@ export class MCPServersRegistry {
       logger.info('[MCPServersRegistry] Server is still unreachable after reinspection');
       return undefined;
     }
+  }
+
+  /** The inspected config of a server that is no row of the database, once there is one. */
+  private async recoverAddedServer(
+    serverName: string,
+    isAsked: boolean,
+    userId?: string,
+    role?: string,
+  ): Promise<t.ParsedServerConfig | undefined> {
+    const added = userId ? await this.findAddedServers?.({ userId, role }) : undefined;
+    const config = added?.[serverName];
+    if (!config) {
+      return undefined;
+    }
+    const { allowedDomains, allowedAddresses } = await this.resolveAllowlists({ userId, role });
+    const allowlists = { allowedDomains, allowedAddresses };
+    const found = isAsked
+      ? await this.ensureSingleConfigServer(serverName, config, allowlists, undefined, 'user', 0)
+      : await this.configCacheRepo.get(this.configCacheKey(serverName, config, allowlists));
+    if (!found || found.inspectionFailed) {
+      return undefined;
+    }
+    await this.invalidateAddedServers();
+    return found;
   }
 
   /**
@@ -1613,13 +1642,14 @@ export class MCPServersRegistry {
     allowlists: ResolvedMCPAllowlists,
     limit: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
     tier: 'config' | 'user' = 'config',
+    retryAfterMs: number = CONFIG_STUB_RETRY_MS,
   ): Promise<t.ParsedServerConfig | undefined> {
     const cacheKey = this.configCacheKey(serverName, rawConfig, allowlists);
 
     const cached = await this.configCacheRepo.get(cacheKey);
     if (cached) {
       const isStaleStub =
-        cached.inspectionFailed && Date.now() - (cached.updatedAt ?? 0) > CONFIG_STUB_RETRY_MS;
+        cached.inspectionFailed && Date.now() - (cached.updatedAt ?? 0) >= retryAfterMs;
       if (!isStaleStub) {
         return cached;
       }
@@ -1632,7 +1662,14 @@ export class MCPServersRegistry {
         return await pending;
       } catch (error) {
         if (error instanceof MCPConfigInitializationCanceledError) {
-          return this.ensureSingleConfigServer(serverName, rawConfig, allowlists, limit, tier);
+          return this.ensureSingleConfigServer(
+            serverName,
+            rawConfig,
+            allowlists,
+            limit,
+            tier,
+            retryAfterMs,
+          );
         }
         throw error;
       }
