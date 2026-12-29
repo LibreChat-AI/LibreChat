@@ -4607,6 +4607,18 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(handle.mock.calls[0][0].headers['x-amz-security-token']).toBe('summary-session');
     });
 
+    it('ignores an unset OpenAI URL for a native Anthropic custom endpoint', async () => {
+      const { requests } = await send(
+        'Gateway',
+        {},
+        custom({ provider: EModelEndpoint.anthropic }),
+        {
+          baseURL: '${UNUSED}',
+        },
+      );
+      expect(requests.map(({ origin }) => origin)).toEqual([GATEWAY]);
+    });
+
     it('ignores an unset Azure client path when the model selects Responses', async () => {
       const { requests } = await summarize({
         ...none,

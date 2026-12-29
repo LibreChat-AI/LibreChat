@@ -1219,6 +1219,8 @@ function hasUnresolvedAzureURL(url: string): boolean {
 }
 
 const SUMMARY_OPTIONS = ['apiKey', 'baseURL'];
+const KEY_OPTIONS = ['apiKey'];
+const URL_OPTIONS = ['baseURL'];
 const AZURE_CLIENT_OPTIONS = [
   'azureOpenAIApiInstanceName',
   'azureOpenAIApiDeploymentName',
@@ -2525,13 +2527,11 @@ function shapeSummarizationConfig(
     agentEndpoint === EModelEndpoint.azureOpenAI &&
     (model === fallbackModel || model === agent?.model);
   const providerName = rawProvider?.toLowerCase();
-  let options = SUMMARY_OPTIONS;
+  let options = KEY_OPTIONS;
   if (targetsAzure) {
     options = AZURE_SUMMARY_OPTIONS;
   } else if (providerName === Providers.BEDROCK) {
     options = BEDROCK_SUMMARY_OPTIONS;
-  } else if (providerName === Providers.ANTHROPIC || providerName === Providers.GOOGLE) {
-    options = ['apiKey'];
   }
   const userParameters = expandSummarizationTransport(
     config?.enabled === false ? undefined : named,
@@ -2637,12 +2637,18 @@ function shapeSummarizationConfig(
           leavesAgentClient,
           isWithheld: needsOwnKey,
         }));
-  const invalidAzureOptions =
-    targetsAzure &&
+  /** A custom endpoint's name alone doesn't say whether its client reads baseURL. */
+  let clientOptions: string[] | undefined;
+  if (targetsAzure && selectedTarget.provider === Providers.AZURE) {
+    clientOptions = AZURE_CLIENT_OPTIONS;
+  } else if (!targetsAzure && isOpenAILikeProvider(selectedTarget.provider)) {
+    clientOptions = URL_OPTIONS;
+  }
+  const invalidClientOptions =
+    clientOptions != null &&
     !transportUnavailable &&
-    selectedTarget.provider === Providers.AZURE &&
     hasUnavailableSummaryOption(
-      AZURE_CLIENT_OPTIONS,
+      clientOptions,
       userParameters,
       named,
       false,
@@ -2665,7 +2671,7 @@ function shapeSummarizationConfig(
     config?.enabled !== false &&
     isNonEmptyString(model) &&
     !transportUnavailable &&
-    !invalidAzureOptions &&
+    !invalidClientOptions &&
     selectedTarget.unavailable !== true &&
     !setsSummarizationAddress(selectedTarget.provider, targetsAzure, userParameters)
       ? getWithheldCredential({
@@ -2728,7 +2734,7 @@ function shapeSummarizationConfig(
   }
   const targetUnavailable =
     transportUnavailable ||
-    invalidAzureOptions ||
+    invalidClientOptions ||
     isWithheld ||
     selectedTarget.unavailable === true;
   const trigger =
@@ -3090,7 +3096,7 @@ function shapeSummarizationConfig(
       provider,
       model: selectedTarget.model ?? model,
       parameters:
-        invalidAzureOptions ||
+        invalidClientOptions ||
         isWithheld ||
         selectedTarget.unavailable === true ||
         guardedParameters == null
