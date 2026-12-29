@@ -735,6 +735,11 @@ function QueueRow({
               {getUnsentText(localize, refusal)}
             </span>
           )}
+          {blocked && !revealed && !message.server?.waiting && (
+            <span className="text-text-secondary text-xs">
+              {localize('com_ui_queued_turn_blocked')}
+            </span>
+          )}
         </span>
         {quoteCount > 0 && (
           <span className="text-text-secondary flex shrink-0 items-center gap-0.5 text-xs">
@@ -775,11 +780,6 @@ function QueueRow({
         {heldByUser && !revealed && (
           <span className="text-text-secondary shrink-0 text-xs">
             {localize('com_ui_queue_held')}
-          </span>
-        )}
-        {blocked && !revealed && !message.server?.waiting && (
-          <span className="text-text-secondary shrink-0 text-xs">
-            {localize('com_ui_queued_turn_blocked')}
           </span>
         )}
         {(revealed || message.server?.waiting) && (
