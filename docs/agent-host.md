@@ -251,5 +251,6 @@ until it is updated too.
 web process builds and a view `run_users` that leaves out all that this release leaves out. It
 returns 503 during shutdown. While an index, the view or a right is missing, the log of the run
 process names it. If it stays that way, restart the web process: it builds them only when it starts
-with `host` in `librechat.yaml`. `/metrics` needs `METRICS_SECRET` in `.env.agent-host` and a scraper on the
-`agents` network that sends it as a bearer token.
+with `host` in `librechat.yaml`. With `server.readiness.checks.database: true` in `librechat.yaml`,
+`/readyz` also returns 503 while the database does not answer. `/metrics` needs `METRICS_SECRET` in
+`.env.agent-host` and a scraper on the `agents` network that sends it as a bearer token.

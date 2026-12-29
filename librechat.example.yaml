@@ -21,12 +21,15 @@ cache: true
 
 # Readiness checks used by /readyz in addition to mandatory server startup checks.
 # Redis is checked by default; set false to opt out. OIDC is opt-in and only gates
-# readiness after OpenID login is configured.
+# readiness after OpenID login is configured. The database is opt-in: servers that
+# share one database all leave traffic together while it does not answer.
+# Redis and the database count as down after 5 seconds without an answer.
 # server:
 #   readiness:
 #     checks:
 #       redis: true
 #       oidc: true
+#       database: false
 
 # Role entries expire and use generation fencing by default. Coming from
 # v0.8.9, stop every old server before the new version takes traffic, and add

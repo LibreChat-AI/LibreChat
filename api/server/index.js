@@ -95,6 +95,7 @@ const {
   markRoleMigration,
   getPartitionRole,
   getRoleByName,
+  pingDatabase,
   seedDatabase,
   initializeFavorites,
   closeFavorites,
@@ -431,6 +432,7 @@ const startServer = async () => {
         checks: readinessChecks,
         isOpenIdReady: openIdReadiness.isReady,
         isDraining: isShutdownInProgress,
+        pingDatabase,
       },
     ),
   );

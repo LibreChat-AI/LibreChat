@@ -2,11 +2,17 @@ import { logger } from '@librechat/data-schemas';
 import { serverReadinessChecksSchema } from 'librechat-data-provider';
 import type { TCustomConfig, TServerReadinessChecks } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
-import type { RedisClientType } from '@redis/client';
-import type { Redis, Cluster } from 'ioredis';
+import type { Probe } from './probe';
 import { isShutdownInProgress } from './shutdown';
+import { createProbe } from './probe';
 
-type NodeRedisReadiness = Pick<RedisClientType, 'isReady'>;
+/** One connection to one Redis server. */
+type Pingable = { ping(): Promise<unknown> };
+
+type NodeRedisReadiness = Pingable & { isReady: boolean };
+
+/** A cluster's own `ping` reaches any one node, so each master is asked through `nodes`. */
+type IoRedisReadiness = Pingable & { status: string; nodes?(role: 'master'): Pingable[] };
 
 /** The subset of a Node Redis cluster that reports per-master connectivity. */
 type NodeRedisClusterReadiness = {
@@ -16,7 +22,7 @@ type NodeRedisClusterReadiness = {
 
 export type RedisReadinessClients = {
   useRedis: boolean;
-  ioredis: Pick<Redis | Cluster, 'status'> | null;
+  ioredis: IoRedisReadiness | null;
   keyv: NodeRedisReadiness | NodeRedisClusterReadiness | null;
 };
 
@@ -24,6 +30,8 @@ export type ReadinessOptions = {
   checks?: Partial<TServerReadinessChecks>;
   isOpenIdReady?: () => boolean;
   isDraining?: () => boolean;
+  /** Resolves when the database answers. Called only with `checks.database`. */
+  pingDatabase?: () => Promise<unknown>;
 };
 
 export type OpenIdReadinessState = {
@@ -114,6 +122,45 @@ export function isRedisReady({ useRedis, ioredis, keyv }: RedisReadinessClients)
   return isKeyvReady(keyv);
 }
 
+/**
+ * Asks each server that the shared clients use now, so one that a cluster has replaced no longer
+ * counts. An error is an answer too: the server sent it, or the client noticed a lost connection,
+ * which `isRedisReady` reports.
+ */
+function createRedisProbe({ ioredis, keyv }: RedisReadinessClients): Probe {
+  const probes = new WeakMap<Pingable, Probe>();
+  const getProbe = (connection: Pingable): Probe => {
+    const known = probes.get(connection);
+    if (known) return known;
+    const probe = createProbe('Redis', () => connection.ping().catch(() => undefined));
+    probes.set(connection, probe);
+    return probe;
+  };
+  return async () => {
+    const connections = [
+      ...(ioredis?.nodes?.('master') ?? [ioredis]),
+      ...(keyv && 'masters' in keyv ? keyv.masters.map(({ client }) => client) : [keyv]),
+    ].filter((connection) => connection != null);
+    const answers = await Promise.all(connections.map((connection) => getProbe(connection)()));
+    return answers.every(Boolean);
+  };
+}
+
+/** The services whose connections can look fine while they answer nothing. */
+function createProbes(
+  redis: RedisReadinessClients,
+  { checks, pingDatabase }: ReadinessOptions,
+): Probe[] {
+  const probes: Probe[] = [];
+  if (checks?.redis !== false && redis.useRedis) {
+    probes.push(createRedisProbe(redis));
+  }
+  if (checks?.database === true && pingDatabase) {
+    probes.push(createProbe('The database', pingDatabase));
+  }
+  return probes;
+}
+
 function areReadinessChecksPassing(
   redis: RedisReadinessClients,
   { checks, isOpenIdReady }: ReadinessOptions,
@@ -129,19 +176,31 @@ function areReadinessChecksPassing(
 
 /**
  * `/readyz` handler: 503 until startup completes, and again whenever Redis is configured
- * but disconnected, so readiness-gated orchestration stops routing to a pod that cannot
- * serve authenticated traffic. `/livez` stays unconditional so a Redis blip does not
- * trigger a liveness restart loop.
+ * but disconnected or silent, or the database is silent and `checks.database` is on, so
+ * readiness-gated orchestration stops routing to a pod that cannot serve authenticated
+ * traffic. `/livez` stays unconditional so a Redis blip does not trigger a liveness
+ * restart loop.
  */
-export const createReadinessHandler =
-  (isServerReady: () => boolean, redis: RedisReadinessClients, options: ReadinessOptions = {}) =>
-  (_req: Request, res: Response): void => {
-    if (options.isDraining?.() || !isServerReady() || !areReadinessChecksPassing(redis, options)) {
-      res.status(503).send('NOT_READY');
+export const createReadinessHandler = (
+  isServerReady: () => boolean,
+  redis: RedisReadinessClients,
+  options: ReadinessOptions = {},
+): ((_req: Request, res: Response) => Promise<void>) => {
+  const probes = createProbes(redis, options);
+  const isReady = (): boolean =>
+    !options.isDraining?.() && isServerReady() && areReadinessChecksPassing(redis, options);
+  const areAnswering = async (): Promise<boolean> =>
+    (await Promise.all(probes.map((probe) => probe()))).every(Boolean);
+
+  return async (_req, res) => {
+    /* Checked again afterwards: a shutdown may have begun while the services were asked. */
+    if (isReady() && (await areAnswering()) && isReady()) {
+      res.status(200).send('OK');
       return;
     }
-    res.status(200).send('OK');
+    res.status(503).send('NOT_READY');
   };
+};
 
 /** Keep stop requests available and refuse new chat turns before they are accepted. */
 export const createChatReadinessGate =
@@ -169,6 +228,7 @@ export function createStartupReadiness(
 } {
   let initialized = false;
   const isDraining = (): boolean => options.isDraining?.() ?? isShutdownInProgress();
+  /* Reads known state only, because every API request passes here. */
   const gate: RequestHandler = (_req, res, next) => {
     if (!isDraining() && initialized && areReadinessChecksPassing(redis, options)) {
       next();

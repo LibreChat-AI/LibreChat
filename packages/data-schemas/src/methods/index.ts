@@ -67,7 +67,9 @@ import {
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
 import { createProcessPresenceMethods, type ProcessPresenceMethods } from './processPresence';
+import { createHealthMethods, type HealthMethods } from './health';
 export type { ProcessPresenceMethods };
+export type { HealthMethods };
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -424,6 +426,7 @@ export type AllMethods = {
   AgentKeyRunMethods &
   ResourceLockMethods &
   ProcessPresenceMethods &
+  HealthMethods &
   PasskeyMethods &
   UserTextKeyMethods &
   RoleMethods &
@@ -720,6 +723,7 @@ export function createMethods(
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
     ...createProcessPresenceMethods(mongoose),
+    ...createHealthMethods(mongoose),
     ...createRunBudgetMethods(mongoose),
     ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),

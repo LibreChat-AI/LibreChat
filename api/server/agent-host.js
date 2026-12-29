@@ -203,6 +203,7 @@ startRunHost({
   },
   loadConfig: () => getAppConfig({ baseOnly: true }),
   redis: { useRedis: cacheConfig.USE_REDIS, ioredis: ioredisClient, keyv: keyvRedisClient },
+  pingDatabase: db.pingDatabase,
 });
 
 /* One run's stray error must not end the others here. */

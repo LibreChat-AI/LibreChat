@@ -120,10 +120,11 @@ describe('local configuration cache limits', () => {
 });
 
 describe('server readiness checks', () => {
-  it('defaults Redis on and OIDC off', () => {
+  it('defaults Redis on, and OIDC and the database off', () => {
     expect(configSchema.parse({ version: '1.3.18' }).server.readiness.checks).toEqual({
       redis: true,
       oidc: false,
+      database: false,
     });
   });
 
@@ -131,20 +132,20 @@ describe('server readiness checks', () => {
     expect(
       configSchema.parse({
         version: '1.3.18',
-        server: { readiness: { checks: { redis: false, oidc: true } } },
+        server: { readiness: { checks: { redis: false, oidc: true, database: true } } },
       }).server.readiness.checks,
-    ).toEqual({ redis: false, oidc: true });
+    ).toEqual({ redis: false, oidc: true, database: true });
   });
 
   it('defaults omitted checks and rejects unknown checks', () => {
     expect(
       configSchema.parse({ version: '1.3.18', server: { readiness: { checks: { oidc: true } } } })
         .server.readiness.checks,
-    ).toEqual({ redis: true, oidc: true });
+    ).toEqual({ redis: true, oidc: true, database: false });
     expect(
       configSchema.safeParse({
         version: '1.3.18',
-        server: { readiness: { checks: { database: true } } },
+        server: { readiness: { checks: { mongo: true } } },
       }).success,
     ).toBe(false);
   });

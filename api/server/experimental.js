@@ -131,6 +131,7 @@ const {
   getPartitionRole,
   updateAccessPermissions,
   markRoleMigration,
+  pingDatabase,
   seedDatabase,
   initializeFavorites,
   startPlaygroundRecovery,
@@ -583,7 +584,7 @@ if (cluster.isMaster) {
         ioredis: ioredisClient,
         keyv: keyvRedisClient,
       },
-      { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
+      { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady, pingDatabase },
     );
     registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
     await mountArtifactOrigin(app, appConfig);
