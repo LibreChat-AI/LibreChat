@@ -111,9 +111,9 @@ it('has no question to store for a completion that is not stored', () => {
 });
 
 it.each([
-  ['stored', undefined, 1],
-  ['refused', new Error('no database'), 0],
-])('tells open pages of a question that was %s', async (_outcome, failure, told) => {
+  ['stored', undefined],
+  ['left to the end of the run', new Error('no database')],
+])('tells open pages of a run whose question was %s', async (_outcome, failure) => {
   const { output, storage } = session(true, true);
   const tracked: Promise<unknown>[] = [];
   const execution = {
@@ -136,5 +136,5 @@ it.each([
   await Promise.all(tracked);
   expect(tracked).toHaveLength(1);
   expect(storage.reserveChatPublication).toHaveBeenCalledTimes(1);
-  expect(execution.announceChat).toHaveBeenCalledTimes(told);
+  expect(execution.announceChat).toHaveBeenCalledTimes(1);
 });

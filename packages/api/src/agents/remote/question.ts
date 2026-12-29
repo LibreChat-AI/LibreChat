@@ -8,7 +8,8 @@ export type QuestionExecution = Pick<AgentExecutionEnrollment, 'signal' | 'track
 export interface EarlyQuestion {
   /** Stores it, once, so that it is kept even if this server dies, and then tells open pages that
    *  its answer is on the way. Call when the model is about to answer. Does not throw: what fails
-   *  here is left to the end of the run. */
+   *  here is left to the end of the run. Pages are told then too, as they read the chat again when
+   *  a run they know of ends. */
   store(execution: QuestionExecution, write: () => Promise<unknown>): void;
   /** Whether it is stored, once that is known. Nothing for a run that never got to `store`. */
   stored(): Promise<boolean> | undefined;
@@ -30,7 +31,7 @@ export function createEarlyQuestion(options: {
       question = write().then(() => true, logged('Error storing the question early'));
       execution.track(
         question
-          .then((stored) => (stored ? execution.announceChat() : undefined))
+          .then(() => execution.announceChat())
           .catch(logged('Error announcing the question')),
       );
     },

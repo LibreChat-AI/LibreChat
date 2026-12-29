@@ -103,8 +103,13 @@ async function begin(mode: Mode, extra: Json = {}, headers?: Record<string, stri
   return { ...open, agent: id, path, options };
 }
 
+/** Its row can be there before its chat lists it. */
 const stored = (words: string) =>
-  until('the question', async () => ((await question(words)).length ? true : undefined));
+  until('the question', async () => {
+    const { asked, chat } = await turnOf(words);
+    const tickets = await table('chatpublicationrepairs').countDocuments();
+    return asked && chat && tickets === 0 ? true : undefined;
+  });
 
 const answered = (words: string) =>
   until('the answer', async () =>
