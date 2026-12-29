@@ -14,13 +14,7 @@ export default function ConnectionSection() {
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <FieldLabel
-        htmlFor="url"
-        label={localize('com_ui_mcp_url')}
-        required={true}
-        error={errors.url?.message}
-        errorId="url-error"
-      />
+      <FieldLabel htmlFor="url" label={localize('com_ui_mcp_url')} required={true} />
       <Input
         id="url"
         type="url"
@@ -37,6 +31,11 @@ export default function ConnectionSection() {
           },
         })}
       />
+      {errors.url && (
+        <p id="url-error" role="alert" className="text-status-error text-xs wrap-anywhere">
+          {errors.url.message}
+        </p>
+      )}
     </div>
   );
 }

@@ -80,7 +80,7 @@ export function normalizeUrl(url: string): string {
   }
 
   // If no protocol, assume https
-  if (!trimmed.includes('://')) {
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
     return `https://${trimmed}`;
   }
 

@@ -92,14 +92,26 @@ describe('MCPServerPage', () => {
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
-  it('creates the server and returns to the list', async () => {
+  it('normalizes the host even when the query contains another URL', async () => {
     mockCreate.mockResolvedValue({ serverName: 'docs' });
-    const onLeave = renderPage();
-    await userEvent.type(screen.getByLabelText(/com_ui_mcp_url/), 'https://docs.example.com');
+    renderPage();
+    const url = 'docs.example.com/mcp?next=https://other.example';
+    await userEvent.type(screen.getByLabelText(/com_ui_mcp_url/), url);
     await userEvent.click(screen.getByRole('checkbox', { name: /com_ui_trust_app/ }));
     await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
-    await waitFor(() => expect(mockCreate).toHaveBeenCalled());
-    await waitFor(() => expect(onLeave).toHaveBeenCalled());
+    await waitFor(() => expect(mockCreate.mock.calls[0]?.[0].config.url).toBe('https://' + url));
+  });
+
+  it('keeps the original address byte for byte when editing only a description', async () => {
+    const url = 'https://docs.example.com/mcp ';
+    mockUpdate.mockResolvedValueOnce({ serverName: 'docs' });
+    renderPage({
+      serverName: 'docs',
+      servers: [{ ...server, config: { ...server.config, url } } as MCPServerDefinition],
+    });
+    await userEvent.type(screen.getByLabelText(/com_ui_description/), 'Reference');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockUpdate.mock.calls[0]?.[0].data.config.url).toBe(url));
   });
 
   it('loads a stored server into the form and offers delete', () => {
