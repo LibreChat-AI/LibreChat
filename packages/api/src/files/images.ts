@@ -232,7 +232,7 @@ export async function uploadImageBuffer<TFile = unknown>(
 
   ({ buffer, width, height, bytes, type } = await prepareUploadedImageBuffer(
     { buffer, width, height, bytes, type },
-    { context, setting: appConfig?.fileConfig?.imageGeneration, toolName },
+    { context, setting: appConfig?.fileConfig?.imageGeneration, toolName, resized: resize },
   ));
 
   const resolvedFileId = file_id ?? '';

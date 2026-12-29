@@ -11,7 +11,7 @@ import {
   useGetStartupConfig,
   useMCPConnectionStatusQuery,
 } from '~/data-provider';
-import { useCatalogReady, useLocalize, useMCPServerManager } from '~/hooks';
+import { useCanUseMCP, useCatalogReady, useLocalize, useMCPServerManager } from '~/hooks';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import { mcpClosedSignInsAtom } from '~/store/mcp';
 import { isEphemeralAgent } from '~/common';
@@ -53,9 +53,10 @@ function SignIn({
   const storageContextKey = usesDefaults ? `${Constants.spec_defaults_key}` : undefined;
 
   /** Fills the cache that the manager reads. The tools of the message box do so elsewhere. */
+  const canUseMcp = useCanUseMCP();
   const ready = useCatalogReady('mcpServers');
   const { refetch } = useMCPConnectionStatusQuery({
-    enabled: ready && !showTools && used.length > 0,
+    enabled: canUseMcp && ready && !showTools && used.length > 0,
   });
   const { connectServer, connectionViews, availableMCPServersMap } = useMCPServerManager({
     conversationId,
@@ -89,10 +90,10 @@ function SignIn({
   useEffect(() => {
     const finished = wasAnswering.current && !answering;
     wasAnswering.current = answering;
-    if (finished && ready && used.length > 0) {
+    if (finished && canUseMcp && ready && used.length > 0) {
       void refetch({ cancelRefetch: false });
     }
-  }, [answering, ready, used, refetch]);
+  }, [answering, canUseMcp, ready, used, refetch]);
 
   const signedIn = server != null && connectionViews[server]?.canUse === true;
   useEffect(() => {
