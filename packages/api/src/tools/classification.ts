@@ -36,7 +36,7 @@ import type { MCPToolAlias } from '~/agents/hitl/names';
 import { supportsProgrammaticCodeExecution } from '~/code/capabilities';
 import { createContextProgrammaticBashTool } from '~/code/command';
 import { sanitizeGeminiSchema } from '~/mcp/zod';
-import { bindSavedToolAliases, bindServerToolName, getSavedToolAliases } from '~/mcp/alias';
+import { bindServerToolName } from '~/mcp/alias';
 import { capturePersistedToolOptions } from '~/agents/options';
 
 export type { LCTool, LCToolRegistry, AllowedCaller, JsonSchemaType };
@@ -78,11 +78,6 @@ export function collectMCPToolAliases(mcpToolDefs: ToolDefinition[]): MCPToolAli
     }
     if (def.currentToolName) {
       const aliasName = `${def.currentToolName}${keySuffix}`;
-      if (aliasName !== def.name) {
-        aliases.push({ name: def.name, aliasName });
-      }
-    }
-    for (const aliasName of getSavedToolAliases(def) ?? []) {
       if (aliasName !== def.name) {
         aliases.push({ name: def.name, aliasName });
       }
@@ -255,7 +250,6 @@ export function extractMCPToolDefinition(tool: MCPToolInstance): ToolDefinition 
     );
   }
 
-  bindSavedToolAliases(def, getSavedToolAliases(tool));
   return def;
 }
 

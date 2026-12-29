@@ -140,13 +140,23 @@ describe('the values that are taken out of a result', () => {
     expect((cleaned.data as Record<string, unknown>).text).toBe(`loop ${REDACTED}`);
     expect(cleaned.computed).toEqual({ leaked: `from getter ${REDACTED}` });
 
+    const frozenCause = Object.freeze(new Error(`inner ${secret}`));
     const frozen = Object.freeze(
-      new McpError(ErrorCode.InvalidParams, `frozen ${secret}`, Object.freeze({ text: secret })),
+      Object.assign(
+        new McpError(ErrorCode.InvalidParams, `frozen ${secret}`, Object.freeze({ text: secret })),
+        { cause: frozenCause },
+      ),
     );
     const cleanedFrozen = redact(frozen) as McpError;
+    const isError = (Error as { isError?: (value: unknown) => boolean }).isError;
     expect(cleanedFrozen).toBeInstanceOf(McpError);
+    if (isError) {
+      expect(isError(cleanedFrozen)).toBe(true);
+      expect(isError(cleanedFrozen.cause)).toBe(true);
+    }
     expect(cleanedFrozen.message).toContain(REDACTED);
     expect(cleanedFrozen.message).not.toContain(secret);
+    expect((cleanedFrozen.cause as Error).message).toBe(`inner ${REDACTED}`);
     expect(cleanedFrozen.stack).toContain(REDACTED);
     expect(cleanedFrozen.stack).not.toContain(secret);
     expect(cleanedFrozen.data).toEqual({ text: REDACTED });

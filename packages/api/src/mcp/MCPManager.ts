@@ -796,11 +796,7 @@ export class MCPManager extends UserConnectionManager {
         `No connection found for server ${connectionArgs.serverName}`,
       );
     }
-    if (
-      toolName != null &&
-      !connectionTarget.serverConfig.agentKey &&
-      !isToolAllowed(toolName, connectionTarget.serverConfig.toolFilter)
-    ) {
+    if (toolName != null && !isToolAllowed(toolName, connectionTarget.serverConfig.toolFilter)) {
       const logPrefix = connectionArgs.user?.id
         ? `[MCP][User: ${connectionArgs.user.id}][${connectionArgs.serverName}]`
         : `[MCP][${connectionArgs.serverName}]`;
@@ -1217,11 +1213,7 @@ export class MCPManager extends UserConnectionManager {
           keyedKey != null
             ? (requestScopedConnections.connections.get(keyedKey) as MCPConnection | undefined)
             : undefined;
-        const requestKey = getMCPAgentConnectionKey(
-          getMCPUserConnectionPoolKey(userId, serverName, profile),
-          config,
-          agentBody,
-        );
+        const requestKey = getMCPAgentConnectionKey(poolKey, config, agentBody);
         const requestConnection =
           keyedConnection ??
           (requestScopedConnections.connections.get(requestKey) as MCPConnection | undefined);
@@ -2191,14 +2183,9 @@ export class MCPManager extends UserConnectionManager {
             `${logPrefix} Configuration for server "${serverName}" not found.`,
           );
         }
-        const connectionFilter = connection.toolFilter;
-        if (declaredConfig.agentKey && (declaredConfig.toolFilter || connectionFilter)) {
-          await connection.ensureToolsListed?.(options?.signal);
-        }
-        const upstreamToolName = connection.resolveToolName?.(toolName) ?? toolName;
         if (
-          !isToolAllowed(upstreamToolName, declaredConfig.toolFilter) ||
-          !isToolAllowed(upstreamToolName, connectionFilter)
+          !isToolAllowed(toolName, declaredConfig.toolFilter) ||
+          !isToolAllowed(toolName, connection.toolFilter)
         ) {
           throw new McpError(
             ErrorCode.InvalidRequest,

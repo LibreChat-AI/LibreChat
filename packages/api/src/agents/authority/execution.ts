@@ -42,7 +42,6 @@ import { getRunGrantConfigurationRevision } from './configuration';
 import { grantWorkspaceDigest, RunGrantError } from './service';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { findMCPRequestContext } from '~/mcp/request';
-import { getFilterToolName } from '~/mcp/clean';
 import { waitUntilDeadline } from '~/mcp/utils';
 import { owns } from './principal';
 
@@ -152,7 +151,6 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   readonly bind: (
     agentId: string | undefined,
     selectionName: string,
-    aliases?: readonly string[],
   ) => RunGrantInvocation<Identity>;
 }
 
@@ -190,9 +188,8 @@ export function bindRunGrantInvocation(
   context: RequestScopedMCPConnectionStore | undefined,
   agentId: string | undefined,
   selectionName: string,
-  aliases?: readonly string[],
 ): RunGrantInvocation<RunGrantIdentity> | undefined {
-  return context && executions.get(context)?.bind(agentId, selectionName, aliases);
+  return context && executions.get(context)?.bind(agentId, selectionName);
 }
 
 /**
@@ -811,22 +808,8 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
         toolKeys.some(
           (key) => askingAny.has(key) || [...asking.values()].some((keys) => keys.has(key)),
         ),
-      bind(
-        agentId: string | undefined,
-        selectionName: string,
-        aliases?: readonly string[],
-      ): RunGrantInvocation<Identity> {
+      bind(agentId: string | undefined, selectionName: string): RunGrantInvocation<Identity> {
         const { rejected } = deps;
-        const resolveSelection = (serverName: string): string => {
-          if (!agentId || !aliases?.length) return selectionName;
-          const tools = granted.get(serverName)?.get(agentId);
-          const hasSelection = (name: string) =>
-            tools?.has(name) === true ||
-            tools?.has(Constants.mcp_all) === true ||
-            names(agentId, serverName, name);
-          if (hasSelection(selectionName)) return selectionName;
-          return aliases.find(hasSelection) ?? selectionName;
-        };
         return Object.freeze({
           identity: capturedIdentity,
           agentId,
@@ -879,8 +862,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
             // is for the whole agent or lists this tool for the agent, the call goes ahead as
             // the owner's own would, after the same live checks a consented server gets.
             // Whether it is still in force is for those checks to say, with the reason.
-            const effectiveSelection = resolveSelection(serverName);
-            if (!resource && (whole || names(agentId!, serverName, effectiveSelection))) {
+            if (!resource && (whole || names(agentId!, serverName, selectionName))) {
               try {
                 const { authority } = await deps.loadAuthorization(capturedIdentity);
                 const standing = await authority.standing(
@@ -891,10 +873,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
                     stage,
                     ...(manual && { manual: true }),
                     ...(!whole && {
-                      listed: {
-                        agentId: agentId!,
-                        keys: listedMCPKeys(serverName, effectiveSelection),
-                      },
+                      listed: { agentId: agentId!, keys: listedMCPKeys(serverName, selectionName) },
                     }),
                   },
                   { signal },
@@ -921,11 +900,12 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
               throw error;
             }
             if (readiness === true && connecting === true) return;
-            const normalized = normalizeServerName(serverName);
-            const directMatch =
-              selectionName === toolName ||
-              selectionName === stripServerNamePrefix(toolName, normalized);
-            if (!aliases?.length && !directMatch) deny('tool_policy_denied');
+            // Resolve the actual upstream operation, including legacy and prefix-stripped keys.
+            if (
+              selectionName !== toolName &&
+              selectionName !== stripServerNamePrefix(toolName, normalizeServerName(serverName))
+            )
+              deny('tool_policy_denied');
             try {
               const [evaluation, catalog] = await Promise.all([
                 deps.loadAuthorization(capturedIdentity),
@@ -938,24 +918,15 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
               }
               const definitions = catalog.tools.filter((tool: Tool) => tool.name === toolName);
               if (!catalog.complete || definitions.length !== 1) deny('tool_policy_denied');
-              // Resolve the actual upstream operation, including legacy, prefix-stripped, and cleaned keys.
-              const rawName = getFilterToolName(definitions[0]);
-              const allowedSelections = new Set([
-                toolName,
-                stripServerNamePrefix(toolName, normalized),
-                rawName,
-                stripServerNamePrefix(rawName, normalized),
-              ]);
-              if (!allowedSelections.has(effectiveSelection)) deny('tool_policy_denied');
               const authorization = await evaluation.authority.authorize(
                 {
                   identity: capturedIdentity,
                   resource: resource!,
                   stage,
                   ...(manual && { manual: true }),
-                  selection: { agentId: agentId!, tools: [effectiveSelection] },
+                  selection: { agentId: agentId!, tools: [selectionName] },
                   definitions: {
-                    [effectiveSelection]: getRunGrantToolDefinitionDigest(definitions[0]),
+                    [selectionName]: getRunGrantToolDefinitionDigest(definitions[0]),
                   },
                 },
                 { signal },

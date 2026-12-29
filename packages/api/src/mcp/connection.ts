@@ -3,14 +3,13 @@ import { EventEmitter } from 'events';
 import { isDeepStrictEqual } from 'node:util';
 import { logger } from '@librechat/data-schemas';
 import { MCP_UI_EXTENSION_ID } from 'librechat-data-provider';
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici';
 import {
   Client,
   withInputRequired,
-  SSEClientTransport,
   isInputRequiredResult,
+  SSEClientTransport,
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
 import type {
@@ -84,16 +83,11 @@ import {
   getMCPAppOperationLimits,
   guardMCPAppSSEEvents,
 } from './apps/budget';
-import {
-  cleanMCPTools,
-  cleanQuestion,
-  copyToolListRefusals,
-  findBrokenQuestionReason,
-} from './clean';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
 import { hasApps, canAnswer, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
-import { withQuestions, toLinkRequest, MCPQuestionRefusedError } from './questions';
+import { MCPQuestionRefusedError, toLinkRequest, withQuestions } from './questions';
 import { readHeaderParameters, toParameterHeaders } from './parameters';
+import { cleanMCPToolTexts, findBrokenQuestionReason } from './clean';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
@@ -1180,9 +1174,6 @@ const SSE_REQUEST_HEADERS = {
   'Cache-Control': 'no-cache',
 };
 
-/** Internal marker so `readToolsSnapshot` cleans all pages together after `toolFilter`. */
-const RAW_TOOLS_LIST = Symbol('rawToolsList');
-
 interface MCPConnectionParams {
   resolveRequestHeaders?: t.MCPRequestHeaderResolver;
   serverName: string;
@@ -1200,7 +1191,7 @@ interface MCPConnectionParams {
   cycles?: t.CycleCounter;
   /** Where the program of this server runs. Unset: in this process. */
   startProgram?: (server: StdioServerParameters) => Transport;
-  /** Cleans every text, tool list, result, and error returned by a keyed server. */
+  /** Cleans every text, result, question, and error returned by a keyed server. */
   redact?: Redactor;
 }
 
@@ -1287,22 +1278,6 @@ export class MCPConnection extends EventEmitter {
   private readonly proxyConfig?: MCPProxyConfig;
   private readonly cycles?: t.CycleCounter;
   private readonly redact?: Redactor;
-  /** Cleaned tool name -> original server tool name (populated only for keyed connections). */
-  private serverToolNames = new Map<string, string>();
-  /** Cleaned tool name -> refusal reason for tools dropped when schema cleaning breaks them. */
-  private refusedTools = new Map<string, string>();
-  /** Monotonic sequence assigned when each `tools/list` read starts; blocks out-of-order commits. */
-  private nextToolListReadSeq = 0;
-  /** Read sequence of the last committed complete tool map in the current epoch. */
-  private committedToolMapSeq = 0;
-  /** `toolListRefreshEpoch` of the committed complete tool map (`-1` when none committed). */
-  private committedToolMapEpoch = -1;
-  /** Pending tool-name/refusal maps carried on snapshots until accepted as current. */
-  private readonly pendingToolMaps = new WeakMap<
-    MCPToolsSnapshot,
-    { epoch: number; seq: number; serverNames: Map<string, string>; refused: Map<string, string> }
-  >();
-
   private toolListChangeGeneration = 0;
   private handledToolListChangeGeneration = 0;
   private toolListRefreshFailures = 0;
@@ -1536,75 +1511,8 @@ export class MCPConnection extends EventEmitter {
     return this.options.toolFilter;
   }
 
-  private get hasCommittedToolMap(): boolean {
-    return this.committedToolMapEpoch === this.toolListRefreshEpoch;
-  }
-
-  private resetToolMap(): void {
-    if (!this.redact) return;
-    this.serverToolNames.clear();
-    this.refusedTools.clear();
-    this.committedToolMapEpoch = -1;
-    this.committedToolMapSeq = 0;
-  }
-
-  public resolveToolName(name: string): string {
-    return this.serverToolNames.get(name) ?? name;
-  }
-
-  public async ensureToolsListed(signal?: AbortSignal): Promise<void> {
-    const listed = this.redact ? this.hasCommittedToolMap : this.hasListedTools;
-    if (listed && this.handledToolListChangeGeneration >= this.toolListChangeGeneration) {
-      return;
-    }
-    const snapshot = await this.fetchOrderedToolsSnapshot(undefined, signal);
-    signal?.throwIfAborted();
-    if (!this.redact) return;
-    if (!snapshot.complete || !this.hasCommittedToolMap) {
-      throw this.cleanError(
-        new McpError(
-          ErrorCode.InternalError,
-          `Could not load the complete tool list for "${this.serverName}".`,
-        ),
-      );
-    }
-  }
-
   private cleanError<T>(error: T): T {
     return this.redact ? (this.redact(error) as T) : error;
-  }
-
-  private cleanToolsPure(tools: MCPTool[]): {
-    tools: MCPTool[];
-    serverNames: Map<string, string>;
-    refused: Map<string, string>;
-  } {
-    if (!this.redact) {
-      return { tools, serverNames: new Map(), refused: new Map() };
-    }
-    const cleaned = cleanMCPTools(tools, this.redact, this.getLogPrefix(), {
-      serverName: this.serverName,
-      ...(this.hasCommittedToolMap && { existingNames: this.serverToolNames }),
-    });
-    const filtered = this.sendsParameterHeaders
-      ? cleaned.tools.filter((tool) => this.noteHeaderParameters(tool))
-      : cleaned.tools;
-    if (filtered !== cleaned.tools) copyToolListRefusals(cleaned.tools, filtered);
-    return { tools: filtered, serverNames: cleaned.serverNames, refused: cleaned.refused };
-  }
-
-  private acceptToolsSnapshot(snapshot: MCPToolsSnapshot, fallbackEpoch?: number): void {
-    if (!snapshot.complete) return;
-    this.hasListedTools = true;
-    if (!this.redact) return;
-    const pending = this.pendingToolMaps.get(snapshot);
-    const epoch = pending?.epoch ?? fallbackEpoch ?? this.toolListRefreshEpoch;
-    const seq = pending?.seq ?? ++this.nextToolListReadSeq;
-    if (epoch !== this.toolListRefreshEpoch || seq <= this.committedToolMapSeq) return;
-    this.serverToolNames = new Map(pending?.serverNames ?? []);
-    this.refusedTools = new Map(pending?.refused ?? []);
-    this.committedToolMapEpoch = epoch;
-    this.committedToolMapSeq = seq;
   }
 
   /** Helper to generate consistent log prefixes */
@@ -2347,7 +2255,6 @@ export class MCPConnection extends EventEmitter {
         /** Invalidate work started on the previous transport. A reconnect can complete before an
          * old `tools/list` request settles, so checking connectionState alone is not sufficient. */
         this.toolListRefreshEpoch++;
-        this.resetToolMap();
         this.toolListRefreshSuspended = true;
         this.clearToolListRefreshRetry();
         this.stopListening();
@@ -2620,7 +2527,6 @@ export class MCPConnection extends EventEmitter {
 
       this.toolListRefreshFailures = 0;
       this.handledToolListChangeGeneration = targetGeneration;
-      this.acceptToolsSnapshot(snapshot, refreshEpoch);
       this.publishedToolListSnapshot = {
         epoch: refreshEpoch,
         generation: targetGeneration,
@@ -2904,10 +2810,6 @@ export class MCPConnection extends EventEmitter {
   private async openClient(transport: Transport, asks: boolean): Promise<void> {
     this.revision = asks ? 'asking' : 'old';
     this.headerParameters.clear();
-    if (this.redact) {
-      this.toolListRefreshEpoch++;
-      this.resetToolMap();
-    }
     try {
       await this.client.connect(transport, asks ? undefined : { prior: { kind: 'legacy' } });
     } catch (error) {
@@ -3247,7 +3149,6 @@ export class MCPConnection extends EventEmitter {
       failure = error;
     }
     this.toolListRefreshEpoch++;
-    this.resetToolMap();
     this.suspendedToolListSnapshot = undefined;
     this.toolListRefreshSuspended = true;
     this.clearToolListRefreshRetry();
@@ -3325,9 +3226,7 @@ export class MCPConnection extends EventEmitter {
     deadlineMs?: number,
     signal?: AbortSignal,
   ): Promise<MCPToolsSnapshot> {
-    const snapshot = requireToolsSnapshot(await this.readToolsSnapshot(deadlineMs, signal));
-    this.acceptToolsSnapshot(snapshot);
-    return snapshot;
+    return requireToolsSnapshot(await this.readToolsSnapshot(deadlineMs, signal));
   }
 
   /** Refresh workers retain failure evidence without publishing or retrying a fatal denial. */
@@ -3344,8 +3243,6 @@ export class MCPConnection extends EventEmitter {
       this.warnToolsListBudgetExceeded('time', 0);
       return { tools: [], complete: false };
     }
-    const readEpoch = this.toolListRefreshEpoch;
-    const readSeq = ++this.nextToolListReadSeq;
     /** Reserved before the first page so the resulting catalog can never outrank one published
      * from a `tools/list` that started later. Every app-level publisher reads its ordering off
      * the snapshot it received, which is the only way to know when the data was actually read. */
@@ -3357,28 +3254,14 @@ export class MCPConnection extends EventEmitter {
     let cursor: string | undefined;
     let totalBytes = 0;
     let hinted = false;
-    const snapshot = (
-      complete: boolean,
-      authenticationError?: unknown,
-      silent?: boolean,
-    ): MCPToolsSnapshot => {
-      const cleaned = this.cleanToolsPure(allTools);
-      const result: MCPToolsSnapshot = {
-        tools: cleaned.tools,
+    const snapshot = (complete: boolean, authenticationError?: unknown): MCPToolsSnapshot => {
+      this.hasListedTools ||= complete;
+      return {
+        tools: allTools,
         complete,
         ...(authenticationError != null && { authenticationError }),
-        ...(silent && { silent: true }),
         ...ordering,
       };
-      if (this.redact && complete) {
-        this.pendingToolMaps.set(result, {
-          epoch: readEpoch,
-          seq: readSeq,
-          serverNames: cleaned.serverNames,
-          refused: cleaned.refused,
-        });
-      }
-      return result;
     };
 
     for (let page = 1; page <= maxPages; page++) {
@@ -3451,7 +3334,7 @@ export class MCPConnection extends EventEmitter {
 
       const { nextCursor } = result;
       if (nextCursor == null) {
-        return snapshot(true, undefined, !hinted);
+        return { ...snapshot(true), ...(!hinted && { silent: true }) };
       }
 
       const nextPageBudget = getToolsListBudgetExceededReason(
@@ -3528,13 +3411,12 @@ export class MCPConnection extends EventEmitter {
   ): Promise<MCPToolsSnapshot> {
     const startEpoch = this.toolListRefreshEpoch;
     const startGeneration = this.toolListChangeGeneration;
-    const snapshot = requireToolsSnapshot(await this.readToolsSnapshot(deadlineMs, signal));
+    const snapshot = await this.fetchToolsSnapshot(deadlineMs, signal);
 
     if (
       startEpoch === this.toolListRefreshEpoch &&
       startGeneration === this.toolListChangeGeneration
     ) {
-      this.acceptToolsSnapshot(snapshot);
       return snapshot;
     }
 
@@ -3642,12 +3524,10 @@ export class MCPConnection extends EventEmitter {
   ): Promise<MCPListToolsResult> {
     try {
       return await this.withRequestSignal(signal, (requestSignal) =>
-        this.request({ method: 'tools/list', params: cursor != null ? { cursor } : undefined }, {
-          timeout: timeoutMs,
-          maxTotalTimeout: timeoutMs,
-          signal: requestSignal,
-          ...(this.redact && { [RAW_TOOLS_LIST]: true }),
-        } as RequestOptions),
+        this.request(
+          { method: 'tools/list', params: cursor != null ? { cursor } : undefined },
+          { timeout: timeoutMs, maxTotalTimeout: timeoutMs, signal: requestSignal },
+        ),
       );
     } catch (error) {
       this.emitError(error, 'Failed to fetch tools');
@@ -3704,27 +3584,14 @@ export class MCPConnection extends EventEmitter {
   ): Promise<MCPResult<M> | InputRequiredResult> {
     options?.signal?.throwIfAborted();
     const { redact } = this;
-    const rawTools = Boolean((options as Record<symbol, unknown> | undefined)?.[RAW_TOOLS_LIST]);
-    if (redact && isToolCall(request)) {
-      await this.ensureToolsListed(options?.signal);
-    }
     const send = async (
       headers?: Record<string, string>,
     ): Promise<MCPResult<M> | InputRequiredResult> => {
-      let outgoing: MCPRequest<M> = request;
-      if (isToolCall(request)) {
-        const refusal = this.refusedTools.get(request.params.name);
-        if (refusal) throw new McpError(ErrorCode.InvalidRequest, refusal);
-        const realName = this.serverToolNames.get(request.params.name);
-        if (realName != null) {
-          outgoing = { ...request, params: { ...request.params, name: realName } } as MCPRequest<M>;
-        }
-      }
       const results = this.revision === 'new' ? NEW_RESULTS : RESULTS;
       const schema: StandardSchemaV1<unknown, MCPResult<M>> = results[request.method];
       try {
         const answer = await this.client.request(
-          outgoing,
+          request,
           options?.allowInputRequired ? withInputRequired(schema) : schema,
           headers ? { ...options, headers: { ...options?.headers, ...headers } } : options,
         );
@@ -3735,17 +3602,14 @@ export class MCPConnection extends EventEmitter {
             const name = isToolCall(request) ? request.params.name : request.method;
             throw new MCPQuestionRefusedError(this.serverName, name, reason);
           }
-          return cleanQuestion(answer, redact);
+          return redact(answer) as InputRequiredResult;
         }
         if (request.method === 'tools/list') {
-          if (rawTools) return answer;
-          const { tools, ...rest } = answer as MCPListToolsResult;
-          const allowed = this.options.toolFilter
-            ? tools.filter((tool) => isToolAllowed(tool.name, this.options.toolFilter))
-            : tools;
+          const { tools, nextCursor, ...rest } = answer as MCPListToolsResult;
           return {
-            ...(redact(rest) as Omit<MCPListToolsResult, 'tools'>),
-            tools: this.cleanToolsPure(allowed).tools,
+            ...(redact(rest) as Omit<MCPListToolsResult, 'tools' | 'nextCursor'>),
+            ...(nextCursor !== undefined && { nextCursor }),
+            tools: cleanMCPToolTexts(tools, redact),
           } as MCPResult<M>;
         }
         return redact(answer) as MCPResult<M>;
@@ -3762,7 +3626,6 @@ export class MCPConnection extends EventEmitter {
         throw this.cleanError(mcpError);
       }
     };
-
     if (!this.sendsParameterHeaders || !isToolCall(request)) return send();
 
     const { name, arguments: args } = request.params;

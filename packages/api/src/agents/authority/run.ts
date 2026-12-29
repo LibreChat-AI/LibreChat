@@ -18,7 +18,6 @@ import { SUBSCRIBE_TOOL_NAMES } from '~/agents/events/names';
 import { SCHEDULE_TOOL_NAMES } from '~/schedules/names';
 import { WATCH_TOOLS } from '~/agents/events/controls';
 import { getMCPSignInRunner } from '~/mcp/signin';
-import { getSavedToolAliases } from '~/mcp/alias';
 import { RunGrantPolicyError } from './policy';
 
 const MEMORY_TOOL_NAMES = new Set<string>([SET_MEMORY_TOOL_NAME, DELETE_MEMORY_TOOL_NAME]);
@@ -43,7 +42,6 @@ export interface PolicyAgent {
   id: string;
   toolDefinitions?: readonly PolicyTool[];
   toolRegistry?: ReadonlyMap<string, PolicyTool>;
-  mcpToolAliases?: readonly { name: string; aliasName: string }[];
   backgroundToolNames?: readonly string[];
   subagentAgentConfigs?: readonly PolicyAgent[];
   subagentGraphConfigs?: readonly {
@@ -84,21 +82,6 @@ export function createRunPolicy(
    * can be read off its key is listed: anything else is left to the check at the call.
    */
   const leftOut = new Map<string, Set<string>>();
-  const aliasesByAgent = new Map<string, Map<string, Set<string>>>();
-  const addAlias = (agentId: string, name: string, aliasName: string): void => {
-    if (!aliasName || aliasName === name) return;
-    let byTool = aliasesByAgent.get(agentId);
-    if (!byTool) {
-      byTool = new Map<string, Set<string>>();
-      aliasesByAgent.set(agentId, byTool);
-    }
-    let set = byTool.get(name);
-    if (!set) {
-      set = new Set<string>();
-      byTool.set(name, set);
-    }
-    set.add(aliasName);
-  };
   const isLeftOut = (agentId: string, name: string, tool: PolicyTool): boolean => {
     if (!execution.enrolled) return false;
     /** Stands for tools the owner did allow, and does nothing but report the missing sign-in. */
@@ -106,15 +89,11 @@ export function createRunPolicy(
     const servers = [tool.mcpRawServerName, tool.serverName].filter((server): server is string =>
       Boolean(server),
     );
-    const candidateKeys = [name, ...(aliasesByAgent.get(agentId)?.get(name) ?? [])];
     const selections = servers.flatMap((server) =>
       [server, normalizeServerName(server)]
         .map((spelling) => `${ProviderConstants.mcp_delimiter}${spelling}`)
-        .flatMap((suffix) =>
-          candidateKeys
-            .filter((key) => key.endsWith(suffix) && key.length > suffix.length)
-            .map((key) => key.slice(0, -suffix.length)),
-        ),
+        .filter((suffix) => name.endsWith(suffix) && name.length > suffix.length)
+        .map((suffix) => name.slice(0, -suffix.length)),
     );
     return (
       selections.length > 0 &&
@@ -167,15 +146,9 @@ export function createRunPolicy(
         queue.push(...graph.memberConfigs);
         registerGraph(graph.memberConfigs, graph.definition?.edges ?? []);
       }
-      for (const alias of agent.mcpToolAliases ?? []) {
-        addAlias(agent.id, alias.name, alias.aliasName);
-      }
       const names = mcpTools.get(agent.id) ?? new Set<string>();
       const left = leftOut.get(agent.id) ?? new Set<string>();
       const register = (name: string, tool: PolicyTool): void => {
-        for (const saved of getSavedToolAliases(tool) ?? []) {
-          addAlias(agent.id, name, saved);
-        }
         names.add(name);
         if (isLeftOut(agent.id, name, tool)) left.add(name);
       };
@@ -311,11 +284,7 @@ export function createRunPolicy(
       if (leftOut.get(input.executingAgentId)?.has(input.toolName) === true)
         return { decision: 'deny', reason: wording.leftOut };
       // Pauses the run where it can pause. The call itself is checked again when it is made.
-      const askKeys = [
-        input.toolName,
-        ...(aliasesByAgent.get(input.executingAgentId)?.get(input.toolName) ?? []),
-      ];
-      return askKeys.some((key) => execution.asksAbout(input.executingAgentId!, key))
+      return execution.asksAbout(input.executingAgentId, input.toolName)
         ? { decision: 'ask', reason: wording.ask }
         : {};
     },

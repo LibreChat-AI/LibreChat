@@ -4,21 +4,6 @@ import type { AgentInputs, LCTool } from '@librechat/agents';
 /** Spreads keep a symbol property; provider payloads and the prompt cache key never see it. */
 const serverToolKey: unique symbol = Symbol.for('librechat.mcpServerToolName');
 
-const savedToolAliases = new WeakMap<object, readonly string[]>();
-
-/** Attaches saved pre-cleaning tool keys server-side only (never serialized or sent to models). */
-export function bindSavedToolAliases<T extends object>(
-  target: T,
-  aliases: readonly string[] | undefined,
-): T {
-  if (aliases && aliases.length > 0) savedToolAliases.set(target, aliases);
-  return target;
-}
-
-/** Returns any server-side saved pre-cleaning tool keys attached to `target`. */
-export const getSavedToolAliases = (target: object): readonly string[] | undefined =>
-  savedToolAliases.get(target);
-
 type ServerNamedTool = { [serverToolKey]?: string };
 
 /** Records the server's own name for a tool whose key dropped a redundant server prefix. */

@@ -12,7 +12,6 @@ import type { Request, Response } from 'express';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { MCPServerTools } from '~/tools/definitions';
 import type { ParsedServerConfig } from '~/mcp/types';
-import { bindSavedToolAliases, getMCPCatalogSavedParts, resolveMCPCatalogTool } from '~/mcp/tools';
 import { collectMCPToolAliases, aliasMCPToolOptions } from '~/tools/classification';
 import { retainToolOptionsLimits } from '../options';
 
@@ -93,7 +92,7 @@ export function createResetToolApprovalController({
         const names = Object.keys(configs);
         const serverAliases = buildServerNameAliases(names);
         const boundaries = [...names, ...serverAliases.keys()];
-        const [, parsedServer] = splitMCPToolKey(toolName, boundaries);
+        const [toolPart, parsedServer] = splitMCPToolKey(toolName, boundaries);
         const serverName =
           parsedServer == null ? undefined : (serverAliases.get(parsedServer) ?? parsedServer);
         if (serverName && serverAliases.get(normalizeServerName(serverName)) === serverName) {
@@ -103,19 +102,16 @@ export function createResetToolApprovalController({
             const aliases = collectMCPToolAliases(
               Object.entries(catalog)
                 .filter(([, entry]) => entry.function != null)
-                .map(([name, entry]) =>
-                  bindSavedToolAliases(
-                    {
-                      name,
-                      serverName,
-                      serverToolName: entry.serverToolName,
-                    },
-                    getMCPCatalogSavedParts(catalog, name)?.map((part) => `${part}${suffix}`),
-                  ),
-                ),
+                .map(([name, entry]) => ({
+                  name,
+                  serverName,
+                  serverToolName: entry.serverToolName,
+                })),
             );
-            const matched = resolveMCPCatalogTool(catalog, toolName, serverName, boundaries);
-            resetToolName = matched?.key ?? toolName;
+            const requested = `${toolPart}${suffix}`;
+            resetToolName = catalog[requested]?.function
+              ? requested
+              : (aliases.find(({ aliasName }) => aliasName === requested)?.name ?? toolName);
             // Match the editor's unsaved migration. Explicit current options win.
             options = { ...options };
             retainToolOptionsLimits(options, agent.tool_options);

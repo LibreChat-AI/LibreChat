@@ -1,16 +1,42 @@
-import { Constants, normalizeServerName, splitMCPToolKey } from 'librechat-data-provider';
+import {
+  Constants,
+  normalizeServerName,
+  splitMCPToolKey,
+  stripServerNamePrefix,
+} from 'librechat-data-provider';
 import type { AgentToolOptions } from 'librechat-data-provider';
 import type { LCAvailableTools, ParsedServerConfig } from '~/mcp/types';
-import { formatMCPServerTools, resolveMCPCatalogTool } from '~/mcp/tools';
 import { canDeferOAuthSignIn, isMCPAllPlaceholder } from '~/mcp/utils';
 import { resolveToolOption } from '~/agents/selection';
+import { formatMCPServerTools } from '~/mcp/tools';
 
 const serverPinPrefix = `${Constants.mcp_server}${Constants.mcp_delimiter}`;
 
 /**
+ * The catalog key a selected tool resolves to, matching the definitions loader: the key itself,
+ * or the server-prefix-stripped key whose entry keeps the stored spelling as `serverToolName`.
+ */
+function catalogKeyFor(
+  catalog: LCAvailableTools,
+  tool: string,
+  toolPart: string,
+  keyServerName: string,
+): string | undefined {
+  if (catalog[tool] != null) {
+    return tool;
+  }
+  const strippedPart = stripServerNamePrefix(toolPart, keyServerName);
+  if (strippedPart === toolPart) {
+    return undefined;
+  }
+  const strippedKey = `${strippedPart}${Constants.mcp_delimiter}${keyServerName}`;
+  return catalog[strippedKey]?.serverToolName === toolPart ? strippedKey : undefined;
+}
+
+/**
  * The tool's other spelling, from which the definitions loader's `aliasMCPToolOptions` heals
- * `tool_options`: the current catalog key for a stored pre-strip or pre-clean key, or the
- * pre-strip name for a current key whose entry keeps one.
+ * `tool_options`: the current catalog key for a stored pre-strip key, or the pre-strip name for
+ * a current key whose entry keeps one.
  */
 function optionsAliasFor(
   catalog: LCAvailableTools,
@@ -92,7 +118,7 @@ export function shouldDeferMCPOAuthSignIn({
     if (tool.startsWith(serverPinPrefix)) {
       continue;
     }
-    const [, toolServerName] = splitMCPToolKey(tool, knownServerNames);
+    const [toolPart, toolServerName] = splitMCPToolKey(tool, knownServerNames);
     if (toolServerName !== serverName && toolServerName !== keyServerName) {
       continue;
     }
@@ -105,11 +131,7 @@ export function shouldDeferMCPOAuthSignIn({
       selected++;
       continue;
     }
-    const catalogKey =
-      catalog &&
-      resolveMCPCatalogTool(catalog, tool, serverName, knownServerNames, {
-        requireFunction: false,
-      })?.key;
+    const catalogKey = catalog && catalogKeyFor(catalog, tool, toolPart, keyServerName);
     if ((catalog && !catalogKey) || !waitsForSearch(tool, catalogKey)) {
       return false;
     }

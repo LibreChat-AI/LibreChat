@@ -43,13 +43,13 @@ import { MCPConfigInitializationCanceledError } from '~/mcp/registry/MCPServersR
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
 import { createConcurrencyLimiter, mapWithConcurrency } from '~/utils/promise';
 import { RunGrantPolicyError, listedMCPKeys, listedSingles } from './policy';
-import { formatMCPServerTools, resolveMCPCatalogTool } from '~/mcp/tools';
 import { AgentCredentialError } from '~/agents/credentials/errors';
 import { combinesOwnValues } from '~/agents/credentials/server';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { mcpFailure, PreflightError } from './readiness';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { resolveRequirements } from './requirements';
+import { formatMCPServerTools } from '~/mcp/tools';
 import { checkAccess } from '~/middleware/access';
 import { detachOnAbort } from '~/utils/promises';
 import { getPluginAuthMap } from '~/agents/auth';
@@ -453,22 +453,16 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
     ): Promise<ScheduleMCPOutcome[]> => {
       if (snapshot.authenticationError) throw snapshot.authenticationError;
       const normalized = normalizeServerName(server);
-      const catalog = formatMCPServerTools(server, snapshot.tools);
-      const snapshotKeys = new Set(
-        snapshot.tools.map((tool) => `${tool.name}${Constants.mcp_delimiter}${normalized}`),
-      );
-      const hasTool = (toolKey: string): boolean =>
-        resolveMCPCatalogTool(catalog, toolKey, server, authoritativeCandidates) != null ||
-        snapshotKeys.has(toolKey);
+      const available = new Set(Object.keys(formatMCPServerTools(server, snapshot.tools)));
+      for (const tool of snapshot.tools) {
+        available.add(`${tool.name}${Constants.mcp_delimiter}${normalized}`);
+      }
       let status: ScheduleMCPStatus = 'ready';
       if (reauth) {
         status = 'mcp_reauth_required';
       } else if (!snapshot.complete) {
         status = 'mcp_unavailable';
-      } else if (
-        (Object.keys(catalog).length === 0 && snapshotKeys.size === 0) ||
-        !required.every(hasTool)
-      ) {
+      } else if (available.size === 0 || !required.every((tool) => available.has(tool))) {
         status = 'mcp_configuration_missing';
       }
       const grant = execution;
@@ -482,8 +476,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
         const checks: Array<{ ownerId: string; selectionName: string; toolName: string }> = [];
         for (const [toolKey, users] of unitTools) {
           const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
-          const match = resolveMCPCatalogTool(catalog, toolKey, server, authoritativeCandidates);
-          const toolName = match?.serverToolName ?? names.get(selectionName);
+          const toolName = names.get(selectionName);
           if (toolName == null)
             return outcomesForOwners(server, 'mcp_configuration_missing', users);
           for (const ownerId of users) checks.push({ ownerId, selectionName, toolName });
@@ -509,7 +502,9 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
         );
       }
       const missingTools =
-        status === 'mcp_configuration_missing' ? required.filter((tool) => !hasTool(tool)) : [];
+        status === 'mcp_configuration_missing'
+          ? required.filter((tool) => !available.has(tool))
+          : [];
       const missingOwners = new Set<string>();
       for (const missingTool of missingTools) {
         for (const ownerId of unitTools.get(missingTool) ?? []) {

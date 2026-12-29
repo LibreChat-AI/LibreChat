@@ -7,8 +7,6 @@ import {
   Constants,
   buildServerNameAliases,
   normalizeServerName,
-  splitMCPToolKey,
-  stripServerNamePrefix,
   stripServerNamePrefixes,
 } from 'librechat-data-provider';
 import type { JsonSchemaType, SubagentExecutionContext } from '@librechat/agents';
@@ -18,15 +16,11 @@ import type { LCAvailableTools, LCFunctionTool, ParsedServerConfig } from './typ
 import type { MCPClientCapabilityProfile } from './capabilities';
 import { canUseAppConnection, isToolAllowed, requiresEphemeralUserConnection } from './utils';
 import { assertToolApprovalExecution, withToolApprovalTransport } from '~/tools/approval';
-import { cleanMCPToolName, getFilterToolName, getToolListRefusals } from './clean';
-import { bindSavedToolAliases, getSavedToolAliases } from './alias';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from './zod';
 import { STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
-export { cleanMCPToolName };
 import { getMCPToolCatalogGeneration } from './toolsChanged';
 import { isMCPToolResultError } from './status';
 import { isToolHiddenFromModel } from './apps';
-import { isMCPAllPlaceholder } from './utils';
 
 type DynamicStructuredToolFields = ConstructorParameters<typeof DynamicStructuredTool>[0];
 type DynamicStructuredToolFunction = DynamicStructuredToolFields['func'];
@@ -154,313 +148,6 @@ export interface MCPToolCacheService {
   ) => Promise<LCAvailableTools | null>;
 }
 
-interface CatalogLookupMeta {
-  /** Saved original or prefix-stripped tool part -> current clean catalog key (null = ambiguous). */
-  bySavedPart: Map<string, string | null>;
-  /** Current clean catalog key -> saved original/stripped tool parts (server-side only). */
-  savedPartsByKey: Map<string, string[]>;
-  /** Refused tool part (clean, raw, or stripped) -> human-readable refusal message (no secret). */
-  refusals: Map<string, string>;
-}
-
-const catalogMeta = new WeakMap<object, CatalogLookupMeta>();
-export { bindSavedToolAliases, getSavedToolAliases };
-
-export interface MCPCatalogEntryLike {
-  function?: {
-    name?: string;
-    description?: string;
-    parameters?: JsonSchemaType;
-  };
-  serverToolName?: string;
-}
-
-export interface ResolvedMCPCatalogTool<T extends MCPCatalogEntryLike = MCPCatalogEntryLike> {
-  /** Current clean key in `catalog`. */
-  key: string;
-  /** Tool part of `key` without `_mcp_<normalizedServer>`. */
-  toolName: string;
-  /** Clean upstream tool name (`entry.serverToolName ?? toolName`; connection maps to wire name). */
-  serverToolName: string;
-  /** Matched catalog entry. */
-  entry: T;
-  /** True when matched via a legacy prefix-stripped key (not secret-cleaned). */
-  stripped: boolean;
-  /** True when matched via a saved original/stripped name of a secret-renamed tool. */
-  cleaned: boolean;
-  /** Saved original/stripped tool parts for this cleaned tool (server-side only). */
-  savedToolParts?: readonly string[];
-}
-
-/**
- * Shared server-side lookup from a saved MCP tool key (current, raw-server, prefix-stripped, or
- * original name before cleaning) to its one current catalog entry. Raw names never leave the server.
- */
-export function resolveMCPCatalogTool<T extends MCPCatalogEntryLike>(
-  catalog: Record<string, T> | null | undefined,
-  toolKey: string,
-  serverName: string,
-  serverCandidates?: readonly string[],
-  options?: { requireFunction?: boolean },
-): ResolvedMCPCatalogTool<T> | undefined {
-  if (!catalog) return undefined;
-  const requireFn = options?.requireFunction !== false;
-  const isValid = (entry: T | undefined): entry is T =>
-    entry != null && (!requireFn || entry.function != null);
-  const keyServerName = normalizeServerName(serverName);
-  const suffix = `${Constants.mcp_delimiter}${keyServerName}`;
-  const candidates = serverCandidates?.length
-    ? [...new Set([...serverCandidates, serverName, keyServerName])]
-    : [serverName, keyServerName];
-  const [toolPart] = splitMCPToolKey(toolKey, candidates);
-  const canonicalKey = `${toolPart}${suffix}`;
-  const meta = catalogMeta.get(catalog);
-
-  let directKey: string | undefined;
-  if (isValid(catalog[toolKey])) directKey = toolKey;
-  else if (isValid(catalog[canonicalKey])) directKey = canonicalKey;
-  if (directKey != null) {
-    const entry = catalog[directKey];
-    const keyPart = directKey.endsWith(suffix) ? directKey.slice(0, -suffix.length) : toolPart;
-    return {
-      key: directKey,
-      toolName: keyPart,
-      serverToolName: entry.serverToolName ?? keyPart,
-      entry,
-      stripped: false,
-      cleaned: false,
-      savedToolParts: meta?.savedPartsByKey.get(directKey),
-    };
-  }
-
-  const strippedPart = stripServerNamePrefix(toolPart, keyServerName);
-  if (strippedPart !== toolPart) {
-    const strippedKey = `${strippedPart}${suffix}`;
-    const entry = catalog[strippedKey];
-    if (isValid(entry) && entry.serverToolName === toolPart) {
-      return {
-        key: strippedKey,
-        toolName: strippedPart,
-        serverToolName: toolPart,
-        entry,
-        stripped: true,
-        cleaned: false,
-        savedToolParts: meta?.savedPartsByKey.get(strippedKey),
-      };
-    }
-  }
-
-  const cleanKey = meta?.bySavedPart.get(toolPart);
-  if (cleanKey != null && isValid(catalog[cleanKey])) {
-    const entry = catalog[cleanKey];
-    const cleanPart = cleanKey.endsWith(suffix) ? cleanKey.slice(0, -suffix.length) : cleanKey;
-    return {
-      key: cleanKey,
-      toolName: cleanPart,
-      serverToolName: entry.serverToolName ?? cleanPart,
-      entry,
-      stripped: false,
-      cleaned: true,
-      savedToolParts: meta?.savedPartsByKey.get(cleanKey),
-    };
-  }
-
-  return undefined;
-}
-
-/** Returns any saved original/stripped tool parts associated with a clean catalog key. */
-export function getMCPCatalogSavedParts(
-  catalog: object | null | undefined,
-  key: string,
-): readonly string[] | undefined {
-  return catalog ? catalogMeta.get(catalog)?.savedPartsByKey.get(key) : undefined;
-}
-
-/** Resolves the model-facing name/key and server-side saved/grant aliases for a matched MCP tool. */
-export function getMCPCatalogToolBinding(
-  match: Pick<ResolvedMCPCatalogTool, 'key' | 'toolName' | 'cleaned' | 'savedToolParts'>,
-  requestedKey: string,
-  requestedToolName: string,
-  serverName: string,
-): {
-  toolName: string;
-  key: string;
-  savedAliases?: string[];
-  grantAliases?: string[];
-} {
-  const keySuffix = `${Constants.mcp_delimiter}${normalizeServerName(serverName)}`;
-  const emitToolName = match.cleaned ? match.toolName : requestedToolName;
-  const emitKey = match.cleaned ? match.key : requestedKey;
-  const normalizedEmitKey = `${emitToolName}${keySuffix}`;
-  const aliases =
-    match.cleaned || match.savedToolParts?.length
-      ? [
-          ...new Set([
-            ...(match.cleaned ? [requestedKey] : []),
-            ...(match.savedToolParts ?? []).map((part) => `${part}${keySuffix}`),
-          ]),
-        ].filter((k) => k !== emitKey && k !== normalizedEmitKey)
-      : [];
-  const grantAliases = match.savedToolParts?.length
-    ? [...new Set([requestedToolName, ...match.savedToolParts])]
-    : undefined;
-  return {
-    toolName: emitToolName,
-    key: emitKey,
-    ...(aliases.length > 0 && { savedAliases: aliases }),
-    ...(grantAliases && { grantAliases }),
-  };
-}
-
-/** Resolves the safe stub tool name and optional refusal reason for an unavailable MCP tool. */
-export function resolveMCPUnavailableTool(
-  catalog: Record<string, unknown> | null | undefined,
-  toolKey: string,
-  toolName: string,
-  serverName: string,
-  serverConfig: ParsedServerConfig | undefined,
-  customUserVars: Record<string, string> | undefined,
-): { stubToolName: string; refusal?: string } {
-  const refusal = getMCPCatalogRefusal(catalog, toolKey, serverName);
-  const stubToolName = cleanMCPToolName(toolName, serverConfig, customUserVars, serverName);
-  return refusal ? { stubToolName, refusal } : { stubToolName };
-}
-
-/** Formats the user-facing error when none of an agent's selected MCP tools are available. */
-export function formatExpectedMCPToolsUnavailableMessage(
-  agentName?: string | null,
-  reasons?: readonly string[],
-): string {
-  const subject = agentName ? `Agent "${agentName}"` : 'The agent';
-  const detail =
-    Array.isArray(reasons) && reasons.length > 0
-      ? reasons.join(' ')
-      : 'Verify that the MCP server is connected and this agent can access its selected tools, then try again.';
-  return `${subject} is configured to use MCP tools, but none are available. ${detail}`;
-}
-
-/** Resolves an MCP tool for execution, handling refusal, negative cache, and reconnect in TS. */
-export async function resolveMCPToolForExecution(params: {
-  availableTools: LCAvailableTools | null | undefined;
-  toolKey: string;
-  toolName: string;
-  serverName: string;
-  serverConfig: ParsedServerConfig | undefined;
-  customUserVars: Record<string, string> | undefined;
-  isNegativelyCached: () => boolean;
-  markNegativelyCached: () => void;
-  reconnect: () => Promise<LCAvailableTools | null | undefined>;
-  onAvailableTools?: (tools: LCAvailableTools) => void;
-}): Promise<
-  | {
-      status: 'resolved';
-      match: ResolvedMCPCatalogTool<LCFunctionTool>;
-      binding: ReturnType<typeof getMCPCatalogToolBinding>;
-    }
-  | {
-      status: 'unavailable';
-      stubToolName: string;
-      refusal?: string;
-      logLevel: 'debug' | 'warn';
-      logMessage: string;
-    }
-> {
-  const {
-    toolKey,
-    toolName,
-    serverName,
-    serverConfig,
-    customUserVars,
-    isNegativelyCached,
-    markNegativelyCached,
-    reconnect,
-    onAvailableTools,
-  } = params;
-  let catalogTools = params.availableTools;
-  let match = resolveMCPCatalogTool(catalogTools, toolKey, serverName);
-  if (!match) {
-    const unavailable = resolveMCPUnavailableTool(
-      catalogTools,
-      toolKey,
-      toolName,
-      serverName,
-      serverConfig,
-      customUserVars,
-    );
-    if (unavailable.refusal) {
-      return {
-        status: 'unavailable',
-        stubToolName: unavailable.stubToolName,
-        refusal: unavailable.refusal,
-        logLevel: 'warn',
-        logMessage: `[MCP][${serverName}] ${unavailable.refusal}`,
-      };
-    }
-    if (isNegativelyCached()) {
-      return {
-        status: 'unavailable',
-        stubToolName: unavailable.stubToolName,
-        logLevel: 'debug',
-        logMessage: '[MCP] Tool is in negative cache; returning unavailable stub',
-      };
-    }
-    logger.warn('[MCP] Requested tool not found in available tools; reinitializing server');
-    const reconnected = await reconnect();
-    if (reconnected) {
-      onAvailableTools?.(reconnected);
-      catalogTools = reconnected;
-    }
-    match = resolveMCPCatalogTool(catalogTools, toolKey, serverName);
-    if (!match) markNegativelyCached();
-  }
-  if (!match) {
-    const { stubToolName, refusal } = resolveMCPUnavailableTool(
-      catalogTools,
-      toolKey,
-      toolName,
-      serverName,
-      serverConfig,
-      customUserVars,
-    );
-    return {
-      status: 'unavailable',
-      stubToolName,
-      ...(refusal && { refusal }),
-      logLevel: 'warn',
-      logMessage: refusal
-        ? `[MCP][${serverName}] ${refusal}`
-        : `[MCP][${serverName}][${stubToolName}] Tool definition not found, returning unavailable stub.`,
-    };
-  }
-  return {
-    status: 'resolved',
-    match,
-    binding: getMCPCatalogToolBinding(match, toolKey, toolName, serverName),
-  };
-}
-
-/** Returns the refusal reason for a selected tool left out during cleaning, without secret values. */
-export function getMCPCatalogRefusal(
-  catalog: Record<string, unknown> | null | undefined,
-  toolKey: string,
-  serverName: string,
-  serverCandidates?: readonly string[],
-): string | undefined {
-  if (!catalog) return undefined;
-  const refusals = catalogMeta.get(catalog)?.refusals;
-  if (!refusals || refusals.size === 0) return undefined;
-  if (isMCPAllPlaceholder(toolKey)) {
-    if (Object.keys(catalog).length > 0) return undefined;
-    return [...new Set(refusals.values())].join(' ');
-  }
-  const keyServerName = normalizeServerName(serverName);
-  const candidates = serverCandidates?.length
-    ? [...new Set([...serverCandidates, serverName, keyServerName])]
-    : [serverName, keyServerName];
-  const [toolPart] = splitMCPToolKey(toolKey, candidates);
-  return refusals.get(toolPart) ?? refusals.get(stripServerNamePrefix(toolPart, keyServerName));
-}
-
 /** Converts an MCP tools/list response into LibreChat's server-qualified catalog format. */
 export function formatMCPServerTools(
   serverName: string,
@@ -469,22 +156,13 @@ export function formatMCPServerTools(
 ): LCAvailableTools {
   const serverTools: LCAvailableTools = {};
   const allowedTools = toolFilter
-    ? tools.filter((tool) => isToolAllowed(getFilterToolName(tool), toolFilter))
+    ? tools.filter((tool) => isToolAllowed(tool.name, toolFilter))
     : tools;
   const keyServerName = normalizeServerName(serverName);
   const keyToolNames = stripServerNamePrefixes(
     allowedTools.map((tool) => tool.name),
     keyServerName,
   );
-  const bySavedPart = new Map<string, string | null>();
-  const savedPartsByKey = new Map<string, string[]>();
-  const recordSavedPart = (savedPart: string, currentKey: string) => {
-    const existing = bySavedPart.get(savedPart);
-    if (existing === undefined) bySavedPart.set(savedPart, currentKey);
-    else if (existing !== currentKey) bySavedPart.set(savedPart, null);
-  };
-  const exactToolNames = new Set<string>();
-  const cleanedEntries: Array<{ currentKey: string; rawName: string; strippedRaw: string }> = [];
   for (const tool of allowedTools) {
     if (isToolHiddenFromModel(tool)) {
       continue;
@@ -505,45 +183,6 @@ export function formatMCPServerTools(
       entry.serverToolName = tool.name;
     }
     serverTools[name] = entry;
-    const rawName = getFilterToolName(tool);
-    exactToolNames.add(tool.name);
-    exactToolNames.add(rawName);
-    if (rawName !== tool.name) {
-      cleanedEntries.push({
-        currentKey: name,
-        rawName,
-        strippedRaw: stripServerNamePrefix(rawName, keyServerName),
-      });
-    }
-  }
-  /** Reserve exact original names before adding stripped aliases so a sibling keeps its own key. */
-  for (const { currentKey, rawName } of cleanedEntries) {
-    recordSavedPart(rawName, currentKey);
-    savedPartsByKey.set(currentKey, [rawName]);
-  }
-  for (const { currentKey, rawName, strippedRaw } of cleanedEntries) {
-    if (strippedRaw === rawName || exactToolNames.has(strippedRaw)) continue;
-    recordSavedPart(strippedRaw, currentKey);
-    savedPartsByKey.get(currentKey)?.push(strippedRaw);
-  }
-  const sourceRefusals = getToolListRefusals(tools);
-  const refusals = new Map<string, string>();
-  if (sourceRefusals) {
-    const strippedOwners = new Map<string, string | null>();
-    for (const [refusedName, reason] of sourceRefusals) {
-      refusals.set(refusedName, reason);
-      const stripped = stripServerNamePrefix(refusedName, keyServerName);
-      if (stripped !== refusedName) {
-        const prev = strippedOwners.get(stripped);
-        strippedOwners.set(stripped, prev === undefined || prev === reason ? reason : null);
-      }
-    }
-    for (const [stripped, reason] of strippedOwners) {
-      if (reason != null && !refusals.has(stripped)) refusals.set(stripped, reason);
-    }
-  }
-  if (bySavedPart.size > 0 || refusals.size > 0) {
-    catalogMeta.set(serverTools, { bySavedPart, savedPartsByKey, refusals });
   }
   return serverTools;
 }
@@ -973,12 +612,7 @@ export function createMCPToolCacheService(deps: MCPToolCacheDeps): MCPToolCacheS
       };
       changed = true;
     }
-    if (changed) {
-      const meta = catalogMeta.get(tools);
-      if (meta) catalogMeta.set(next, meta);
-      return next;
-    }
-    return tools;
+    return changed ? next : tools;
   }
 
   async function getMCPServerTools(

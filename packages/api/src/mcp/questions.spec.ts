@@ -8,8 +8,8 @@ import {
   MCPQuestionError,
   MCPQuestionRefusedError,
 } from './questions';
-import { cleanQuestion, findBrokenQuestionReason } from './clean';
 import { createRedactor } from '~/agents/credentials/redact';
+import { findBrokenQuestionReason } from './clean';
 
 const read = (result: unknown) => toQuestionError(result as InputRequiredResult, 'forms', 'book');
 
@@ -159,7 +159,7 @@ describe('findBrokenQuestionReason', () => {
   const secret = 'made-up-question-secret';
   const redact = createRedactor([secret]);
 
-  it('refuses questions whose round-trip identifiers or structural fields hold a secret', () => {
+  it('refuses questions whose round-trip identifiers hold a secret', () => {
     expect(
       findBrokenQuestionReason(
         {
@@ -181,20 +181,6 @@ describe('findBrokenQuestionReason', () => {
             },
           },
         } as InputRequiredResult,
-        redact,
-      ),
-    ).toBe('a secret in a question');
-
-    expect(
-      findBrokenQuestionReason(
-        form({ [`field_${secret}`]: { type: 'string' } }) as InputRequiredResult,
-        redact,
-      ),
-    ).toBe('a secret in a question');
-
-    expect(
-      findBrokenQuestionReason(
-        form({ choice: { type: 'string', enum: ['ok', secret] } }) as InputRequiredResult,
         redact,
       ),
     ).toBe('a secret in a question');
@@ -243,8 +229,8 @@ describe('findBrokenQuestionReason', () => {
     const wordRedact = createRedactor(['calendar']);
     const hostLink = link('https://calendar.example.org/auth') as InputRequiredResult;
     expect(findBrokenQuestionReason(hostLink, wordRedact)).toBeNull();
-    cleanQuestion(hostLink, wordRedact);
-    const error = toQuestionError(hostLink, 'cal', 'search');
+    const cleaned = wordRedact(hostLink) as InputRequiredResult;
+    const error = toQuestionError(cleaned, 'cal', 'search');
     expect(error).toBeInstanceOf(MCPQuestionRefusedError);
     expect(error.message).toContain('not safe to open');
   });

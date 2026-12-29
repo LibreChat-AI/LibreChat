@@ -60,13 +60,24 @@ const isLiveHandle = (value: object): boolean =>
   value instanceof Promise ||
   (typeof AbortSignal !== 'undefined' && value instanceof AbortSignal);
 
-/** Clones a frozen or non-configurable object while keeping its prototype and own symbols. */
+const isErrorObject = (value: unknown): value is Error =>
+  value instanceof Error ||
+  (typeof (Error as { isError?: (v: unknown) => boolean }).isError === 'function' &&
+    (Error as { isError: (v: unknown) => boolean }).isError(value));
+
+/** Clones a frozen or non-configurable object while keeping its prototype, Error slot, and own symbols. */
 function cloneObject(value: object): object {
-  const clone = Object.create(Object.getPrototypeOf(value) as object | null) as object;
+  const proto = Object.getPrototypeOf(value) as object | null;
+  const isError = isErrorObject(value);
+  const clone: object = isError ? Object.setPrototypeOf(new Error(), proto) : Object.create(proto);
+  if (isError) {
+    Reflect.deleteProperty(clone, 'stack');
+    Reflect.deleteProperty(clone, 'message');
+  }
   for (const key of Reflect.ownKeys(value)) {
     const d = Object.getOwnPropertyDescriptor(value, key);
     if (!d) continue;
-    if (key === 'stack' && value instanceof Error && !('value' in d)) {
+    if (key === 'stack' && isError && !('value' in d)) {
       try {
         Object.defineProperty(clone, key, {
           value: value.stack,
@@ -278,7 +289,7 @@ export function createRedactor(values: readonly string[]): Redactor {
       }
       if (isLiveHandle(value)) return;
 
-      const isError = value instanceof Error;
+      const isError = isErrorObject(value);
       const childInError = inError || isError;
       const visited = childInError ? seenInError : seen;
       if (visited.has(value)) {

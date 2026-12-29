@@ -10,6 +10,7 @@ const {
   isMCPDomainAllowed,
   splitMCPToolKey,
   normalizeServerName,
+  stripServerNamePrefix,
   stripServerNamePrefixes,
   buildServerNameAliases,
   resolveMCPServerContext,
@@ -57,8 +58,6 @@ const {
   RunGrantPolicyError,
   withMCPConversationId,
   withStanding,
-  resolveMCPToolForExecution,
-  bindSavedToolAliases,
 } = require('@librechat/api');
 const {
   Time,
@@ -364,11 +363,10 @@ async function isEarlyDomainAllowed({
 /**
  * @param {string} toolName
  * @param {string} serverName
- * @param {string} [reason]
  */
-function createUnavailableToolStub(toolName, serverName, message = unavailableMsg) {
+function createUnavailableToolStub(toolName, serverName) {
   const normalizedToolKey = `${toolName}${Constants.mcp_delimiter}${normalizeServerName(serverName)}`;
-  const _call = async () => [message, null];
+  const _call = async () => [unavailableMsg, null];
   const toolInstance = tool(_call, {
     schema: {
       type: 'object',
@@ -378,7 +376,7 @@ function createUnavailableToolStub(toolName, serverName, message = unavailableMs
       required: [],
     },
     name: normalizedToolKey,
-    description: message,
+    description: unavailableMsg,
     responseFormat: AgentConstants.CONTENT_AND_ARTIFACT,
   });
   toolInstance.mcp = true;
@@ -928,56 +926,95 @@ async function createMCPToolImpl({
     }
   }
 
-  const customUserVars = userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`];
-  const resolution = await resolveMCPToolForExecution({
-    availableTools,
-    toolKey,
-    toolName,
-    serverName,
-    serverConfig,
-    customUserVars,
-    isNegativelyCached: () => {
-      const cachedAt = useMissingToolCache ? missingToolCache.get(missingToolCacheKey) : undefined;
-      return Boolean(cachedAt && Date.now() - cachedAt < MISSING_TOOL_TTL_MS);
-    },
-    markNegativelyCached: () => {
-      if (!useMissingToolCache) return;
+  /** Legacy keys persisted pre-normalization (direct tool
+   *  calls) carry the RAW server name, while `availableTools` is keyed by
+   *  the canonical normalized key — look up both spellings. Keys are also
+   *  built after redundant server-name-prefix stripping now, so a persisted
+   *  pre-strip key (`acme_foo_mcp_acme`) must additionally try
+   *  its stripped spelling or the tool degrades to an unavailable stub. */
+  const keyServerName = serverName != null ? normalizeServerName(serverName) : undefined;
+  const canonicalToolKey =
+    keyServerName != null ? `${toolName}${Constants.mcp_delimiter}${keyServerName}` : toolKey;
+  const strippedToolName =
+    keyServerName != null ? stripServerNamePrefix(toolName, keyServerName) : toolName;
+  const strippedToolKey =
+    strippedToolName !== toolName
+      ? `${strippedToolName}${Constants.mcp_delimiter}${keyServerName}`
+      : null;
+  const candidateToolKeys = [toolKey];
+  if (canonicalToolKey !== toolKey) {
+    candidateToolKeys.push(canonicalToolKey);
+  }
+  if (strippedToolKey != null && !candidateToolKeys.includes(strippedToolKey)) {
+    candidateToolKeys.push(strippedToolKey);
+  }
+  let matchedToolKey = toolKey;
+  const findToolEntry = (tools) => {
+    for (const key of candidateToolKeys) {
+      const entry = tools?.[key];
+      if (!entry?.function) {
+        continue;
+      }
+      /** The stripped-spelling candidate is only a legacy match when the
+       *  entry PROVES the same upstream identity — without this, a stale
+       *  reference to a removed tool could strip onto a DIFFERENT sibling
+       *  that kept its raw name and silently call the wrong tool. */
+      if (key === strippedToolKey && entry.serverToolName !== toolName) {
+        continue;
+      }
+      matchedToolKey = key;
+      return entry;
+    }
+    return undefined;
+  };
+
+  /** @type {LCFunctionTool | undefined} */
+  let toolEntry = findToolEntry(availableTools);
+  if (!toolEntry) {
+    const cachedAt = useMissingToolCache ? missingToolCache.get(missingToolCacheKey) : undefined;
+    if (cachedAt && Date.now() - cachedAt < MISSING_TOOL_TTL_MS) {
+      logger.debug('[MCP] Tool is in negative cache; returning unavailable stub');
+      return createUnavailableToolStub(toolName, serverName);
+    }
+
+    logger.warn('[MCP] Requested tool not found in available tools; reinitializing server');
+    const result = await reconnectServer({
+      res,
+      user,
+      index,
+      signal,
+      serverName,
+      serverConfig,
+      configServers,
+      userMCPAuthMap,
+      requestBody,
+      requestScopedConnections,
+      upstreamTokenProvider,
+      upstreamTokenProviderResolver,
+      oboIdentityContext,
+      streamId,
+      jobCreatedAt,
+      unattended,
+      ...(recoveryPolicy && { recoveryPolicy }),
+      mcpApps,
+    });
+    if (result?.availableTools) {
+      onAvailableTools?.(result.availableTools);
+    }
+    toolEntry = findToolEntry(result?.availableTools);
+
+    if (!toolEntry && useMissingToolCache) {
       missingToolCache.set(missingToolCacheKey, Date.now());
       evictStale(missingToolCache, MISSING_TOOL_TTL_MS);
-    },
-    reconnect: async () => {
-      const result = await reconnectServer({
-        res,
-        user,
-        index,
-        signal,
-        serverName,
-        serverConfig,
-        configServers,
-        userMCPAuthMap,
-        requestBody,
-        requestScopedConnections,
-        upstreamTokenProvider,
-        upstreamTokenProviderResolver,
-        oboIdentityContext,
-        streamId,
-        jobCreatedAt,
-        unattended,
-        ...(recoveryPolicy && { recoveryPolicy }),
-        mcpApps,
-      });
-      return result?.availableTools;
-    },
-    onAvailableTools,
-  });
-
-  if (resolution.status === 'unavailable') {
-    logger[resolution.logLevel](resolution.logMessage);
-    return createUnavailableToolStub(resolution.stubToolName, serverName, resolution.refusal);
+    }
   }
 
-  const { match: toolMatch, binding } = resolution;
-  const { toolName: resolvedToolName, savedAliases, grantAliases } = binding;
+  if (!toolEntry) {
+    logger.warn(
+      `[MCP][${serverName}][${toolName}] Tool definition not found, returning unavailable stub.`,
+    );
+    return createUnavailableToolStub(toolName, serverName);
+  }
 
   return createToolInstance({
     invokeTool,
@@ -986,28 +1023,28 @@ async function createMCPToolImpl({
       agentId,
       toolName,
     ),
-    scheduledMCPInvocation: bindRunGrantInvocation(
-      requestScopedConnections,
-      agentId,
-      toolName,
-      grantAliases,
-    ),
+    scheduledMCPInvocation: bindRunGrantInvocation(requestScopedConnections, agentId, toolName),
     res,
     mcpPermissionContext,
     user,
     requestBody,
     requestScopedConnections,
     provider,
-    /** Legacy pre-strip keys keep their persisted spelling; secret-cleaned tools always use their
-     *  clean catalog name so raw names never reach the model. */
-    toolName: resolvedToolName,
-    serverToolName: toolMatch.serverToolName,
-    currentToolName: toolMatch.stripped ? toolMatch.toolName : undefined,
-    savedAliases,
+    /** A legacy pre-strip key that resolves to the stripped entry KEEPS its
+     *  persisted spelling as the instance name: `agent.tools` entries and
+     *  `tool_options` keys reference that spelling, and renaming the instance
+     *  would silently detach those per-tool settings. The upstream call name
+     *  still comes from the MATCHED entry — its recorded raw name, or the
+     *  matched key's own tool half when the entry was never stripped. */
+    toolName,
+    serverToolName:
+      toolEntry.serverToolName ??
+      (matchedToolKey === strippedToolKey ? strippedToolName : toolName),
+    currentToolName: matchedToolKey === strippedToolKey ? strippedToolName : undefined,
     serverName,
     serverConfig,
     customUserVars: userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`],
-    toolDefinition: toolMatch.entry['function'],
+    toolDefinition: toolEntry['function'],
     upstreamTokenProvider,
     upstreamTokenProviderResolver,
     oboIdentityContext,
@@ -1031,7 +1068,6 @@ function createToolInstance({
   toolName,
   serverToolName = toolName,
   currentToolName,
-  savedAliases,
   serverName,
   serverConfig: capturedServerConfig,
   customUserVars: capturedCustomUserVars,
@@ -1305,7 +1341,6 @@ function createToolInstance({
     : true;
   // On Google/Vertex, propagate the union-flattened schema so definitions extracted
   // from this instance don't reach the Gemini converter with unsupported unions.
-  bindSavedToolAliases(toolInstance, savedAliases);
   toolInstance.mcpJsonSchema = isGoogle ? schema : parameters;
   return toolInstance;
 }
