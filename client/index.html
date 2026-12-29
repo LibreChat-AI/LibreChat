@@ -153,7 +153,6 @@
             return window.matchMedia(query).matches;
           });
         }
-        let backgroundColor = dark ? (contrast ? '#000000' : '#0d0d0d') : '#ffffff';
         const root = document.documentElement;
         root.classList.add(dark ? 'dark' : 'light');
 
@@ -177,6 +176,24 @@
           /^(?:share|oauth|login|register|forgot-password|reset-password|verify)(?:\/|$)/i.test(
             path,
           );
+        /* Standalone pages outside the signed-in shell paint `--surface-primary`; every
+         * signed-in route under `Root` paints `--surface-canvas` / `--surface-primary-alt`
+         * (which share the same value in the stock palette) over `--page-canvas`.
+         * `loadingCanvas.spec.ts` holds these literals equal to the theme tokens. */
+        const primaryRoute =
+          publicRoute ||
+          /^(?:channels|events\/connect|background-sign-in|code\/setup)(?:\/|$)/i.test(path);
+        let backgroundColor = contrast
+          ? dark
+            ? '#000000'
+            : '#ffffff'
+          : primaryRoute
+            ? dark
+              ? '#0d0d0d'
+              : '#ffffff'
+            : dark
+              ? '#171717'
+              : '#f7f7f8';
         const mode = dark ? 'dark' : 'light';
         let boot = null;
         if (!contrast && !publicRoute) {

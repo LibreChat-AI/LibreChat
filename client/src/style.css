@@ -171,8 +171,8 @@ html.high-contrast * {
 html.high-contrast [class*='ring-text-primary/'] {
   --tw-ring-color: rgb(var(--text-primary));
 }
-/* `.dark body`/`.dark html` pin the page to #212121, which would leave a
- * near-black canvas behind the pure black surfaces. */
+/* `body`/`html` paint `--page-canvas`, so high contrast pins the page to its
+ * own pure black or pure white surface instead. */
 html.high-contrast,
 html.high-contrast body,
 html.high-contrast.dark,
@@ -534,9 +534,6 @@ html[data-drawer-nav] body {
 body,
 html {
   height: 100%;
-}
-.dark body,
-.dark html {
   background-color: rgb(var(--page-canvas));
 }
 #__next,
