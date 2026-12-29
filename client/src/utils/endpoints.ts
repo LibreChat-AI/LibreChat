@@ -690,6 +690,16 @@ export function mergeQuerySettingsWithSpec(
   specPreset: t.TPreset | undefined,
   querySettings: t.TPreset,
 ): t.TPreset {
+  // An implicit agents preset belongs to its target, including its instructions and workspace.
+  if (
+    querySettings.spec == null &&
+    isAgentsEndpoint(specPreset?.endpoint) &&
+    querySettings.agent_id &&
+    querySettings.agent_id !== specPreset?.agent_id
+  ) {
+    return { ...querySettings, ...specDisplayFieldReset };
+  }
+
   const changesEndpoint =
     querySettings.endpoint != null && querySettings.endpoint !== specPreset?.endpoint;
   return {
