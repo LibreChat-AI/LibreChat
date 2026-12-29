@@ -49,7 +49,7 @@ type RetentionDaysResolver = (file: {
 type LoadAppConfig = (options?: {
   userId?: string;
   role?: string;
-  idOnTheSource?: string;
+  idOnTheSource?: string | null;
   tenantId?: string;
   failClosed?: boolean;
 }) => Promise<AppConfig | undefined>;
@@ -446,7 +446,7 @@ export function startTrashPurge(
                     (await options.loadAppConfig!({
                       userId: file.user,
                       role: user?.role ?? undefined,
-                      idOnTheSource: user?.idOnTheSource ?? undefined,
+                      idOnTheSource: user ? (user.idOnTheSource ?? null) : undefined,
                       tenantId: file.tenantId,
                       failClosed: true,
                     })) ?? options.appConfig

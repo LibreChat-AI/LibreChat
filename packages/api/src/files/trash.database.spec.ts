@@ -593,7 +593,12 @@ it('propagates storage verification outages as 500 on restore and honors per-own
   await overrideSweep.stop();
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(loadAppConfig).toHaveBeenCalledWith(
-    expect.objectContaining({ userId, role: 'USER', failClosed: true }),
+    expect.objectContaining({
+      userId,
+      role: 'USER',
+      idOnTheSource: null,
+      failClosed: true,
+    }),
   );
   const row = await File.findOne({ file_id: 'notes' }).lean();
   expect(row?.purgeAfter?.toISOString()).toBe(new Date(turnAt.getTime() + 30 * day).toISOString());
