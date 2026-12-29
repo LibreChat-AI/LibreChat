@@ -1142,6 +1142,84 @@ describe('a turn whose shape the server states', () => {
 
       expect(read().map((message) => message.messageId)).toContain('user-1');
     });
+
+    it('adopts a protected user message on created while streaming and leaves regenerations intact', () => {
+      const { applyEvent } = createEventApplier({ turn: () => turn() });
+      const { context, read } = createList([asked, placeholder]);
+
+      const protectedUser: TMessage = {
+        ...user,
+        text: 'Contact [EMAIL_1_turn]',
+        privacyRevision: 'rev-1',
+      };
+      applyEvent(
+        {
+          type: 'created',
+          data: {
+            created: true,
+            message: protectedUser,
+            turn: { responseMessageId: 'resp-1' },
+          },
+        } as ChatEvent,
+        context,
+      );
+      applyEvent(opened('s0', 0), context);
+      applyEvent(token('s0', 'Working'), context);
+
+      expect(read().map((message) => message.messageId)).toEqual(['user-1', 'resp-1']);
+      expect(read()[0]).toMatchObject({
+        messageId: 'user-1',
+        text: 'Contact [EMAIL_1_turn]',
+        privacyRevision: 'rev-1',
+      });
+      expect(read()[1]).toMatchObject({ parentMessageId: 'user-1', sender: 'The agent' });
+      expect(texts(read(), 'resp-1')).toEqual(['Working']);
+
+      /** Same-id adoption also updates the optimistic user row with the filtered text and revision. */
+      const sameIdPlaceholder: TMessage = {
+        ...reply('user-1_', []),
+        parentMessageId: 'user-1',
+        sender: 'The agent',
+      };
+      const sameIdApplier = createEventApplier();
+      const sameIdList = createList([user, sameIdPlaceholder]);
+      sameIdApplier.applyEvent(
+        {
+          type: 'created',
+          data: {
+            created: true,
+            message: protectedUser,
+            turn: { responseMessageId: 'resp-1' },
+          },
+        } as ChatEvent,
+        sameIdList.context,
+      );
+      expect(sameIdList.read()[0]).toMatchObject({
+        messageId: 'user-1',
+        text: 'Contact [EMAIL_1_turn]',
+        privacyRevision: 'rev-1',
+      });
+
+      /** A regeneration on that saved protected user row keeps the saved row unchanged. */
+      const saved = read()[0];
+      const again: TMessage = { ...placeholder, messageId: 'resp-1_', parentMessageId: 'user-1' };
+      const regen = createEventApplier({
+        turn: () => turn({ userMessage: saved, initialResponse: again, isRegenerate: true }),
+      });
+      const regenList = createList([saved, read()[1], again]);
+      regen.applyEvent(
+        {
+          type: 'created',
+          data: {
+            created: true,
+            message: { ...saved, text: 'other-text' },
+            turn: { responseMessageId: 'resp-2', isRegenerate: true },
+          },
+        } as ChatEvent,
+        regenList.context,
+      );
+      expect(regenList.read()[0]).toBe(saved);
+    });
   });
 
   it('leaves a reply the final frame does not replace where it is', () => {
