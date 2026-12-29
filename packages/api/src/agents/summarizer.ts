@@ -193,16 +193,16 @@ function canUseServerCredentials(env: Environment, parameters: SummaryParameters
 export function usesBedrockProfile(
   env: Environment,
   parameters: SummaryParameters,
-  inherited?: Record<string, unknown>,
+  client?: Record<string, unknown>,
 ): boolean {
   const id = firstSet(parameters?.bedrockApiKey, env.BEDROCK_AWS_ACCESS_KEY_ID);
   const secret = firstSet(parameters?.bedrockApiSecret, env.BEDROCK_AWS_SECRET_ACCESS_KEY);
   const token = firstSet(
     parameters?.bedrockBearerToken,
-    env.BEDROCK_AWS_BEARER_TOKEN,
+    client?.bedrockBearerToken,
     env.AWS_BEARER_TOKEN_BEDROCK,
   );
-  return !inherited?.client && !inherited?.credentials && !token && !(id && secret);
+  return !client?.client && !client?.credentials && !token && !(id && secret);
 }
 
 /** A complete summary sign-in replaces the agent's credentials and the SDK's defaults. */

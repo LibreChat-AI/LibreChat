@@ -1239,7 +1239,8 @@ const BEDROCK_OPTIONS = [
   'endpointHost',
   'region',
 ];
-const BEDROCK_SUMMARY_OPTIONS = [...BEDROCK_OPTIONS, 'profile'];
+const PROFILE_OPTIONS = ['profile'];
+const BEDROCK_SUMMARY_OPTIONS = [...BEDROCK_OPTIONS, ...PROFILE_OPTIONS];
 
 /**
  * Admin-authored transport values may reference environment variables, as endpoint credentials
@@ -2559,17 +2560,7 @@ function shapeSummarizationConfig(
   let required = options;
   if (targetsAzure) {
     required = isNonEmptyString(userParameters?.apiKey) ? SUMMARY_OPTIONS : AZURE_KEY_OPTIONS;
-  } else if (
-    providerName === Providers.BEDROCK &&
-    userParameters?.profile != null &&
-    !usesBedrockProfile(
-      process.env,
-      userParameters,
-      fallbackProvider === Providers.BEDROCK && !leavesAgentClient
-        ? agent?.model_parameters
-        : undefined,
-    )
-  ) {
+  } else if (providerName === Providers.BEDROCK) {
     required = BEDROCK_OPTIONS;
   }
   if (
@@ -2682,6 +2673,17 @@ function shapeSummarizationConfig(
     );
   } else if (!targetsAzure && isOpenAILikeProvider(selectedTarget.provider)) {
     clientOptions = URL_OPTIONS;
+  } else if (
+    selectedTarget.provider === Providers.BEDROCK &&
+    userParameters?.profile != null &&
+    usesBedrockProfile(
+      process.env,
+      userParameters,
+      selectedTarget.clientOverrides ??
+        (fallbackProvider === Providers.BEDROCK ? agent?.model_parameters : undefined),
+    )
+  ) {
+    clientOptions = PROFILE_OPTIONS;
   }
   const invalidClientOptions =
     clientOptions != null &&

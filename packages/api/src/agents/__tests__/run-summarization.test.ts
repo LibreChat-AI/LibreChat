@@ -4619,7 +4619,12 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       };
       await send('bedrock', env, endpoints, parameters);
       expect(handle.mock.calls[0][0].headers.authorization).toMatch(/Credential=server-id\//);
-      const { input } = await send('bedrock', awsDefaults, endpoints, parameters);
+      const { input } = await send(
+        'bedrock',
+        { ...awsDefaults, BEDROCK_AWS_BEARER_TOKEN: 'user_provided' },
+        endpoints,
+        parameters,
+      );
       expect(input.summarizationEnabled).toBe(false);
     });
 
