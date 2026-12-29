@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 export interface Shard {
@@ -211,6 +211,7 @@ function main(): void {
     [
       '--test',
       '--test-isolation=process',
+      `--import=${pathToFileURL(path.join(import.meta.dirname, 'ending.mts'))}`,
       `--test-concurrency=${concurrency}`,
       ...targets,
       ...args,
