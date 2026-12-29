@@ -3,6 +3,7 @@ import { cn, useLocalize } from '@librechat/client';
 import { isReportableRunStepDuration } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
 import type { PtcTraceEntry } from '../../core/ptc';
+import { approvalDescriptionKey } from '../../core/parts/approval';
 import { getRunStepDurationLabels } from '../messages/duration';
 import useFollowScroll from '../../react/parts/useFollowScroll';
 import { parseToolName } from '../../core/parts/toolLabels';
@@ -43,8 +44,11 @@ function PtcTraceLine({ entry }: { entry: PtcTraceEntry }): React.JSX.Element {
   const failed = entry.status === 'error' && !refused;
   let detail = entry.error ?? localize('com_ui_ptc_trace_failed');
   if (refused) {
-    detail = entry.error
-      ? localize('com_ui_not_run_subject', { 0: entry.error })
+    /** The host sends some reasons as a code. */
+    const reasonKey = approvalDescriptionKey(entry.error);
+    const reason = reasonKey ? localize(reasonKey) : entry.error;
+    detail = reason
+      ? localize('com_ui_not_run_subject', { 0: reason })
       : localize('com_ui_ptc_trace_refused');
   }
   const duration = isReportableRunStepDuration(entry.durationMs)
