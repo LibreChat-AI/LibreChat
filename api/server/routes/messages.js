@@ -20,6 +20,7 @@ const {
   requireFeedbackEnabled,
   createConversationWriteGuard,
   createContentFilter,
+  createLegacyPiiSelector,
   messageFilterBlockResponse,
   extractFeedbackContent,
   extractMessageWrite,
@@ -64,7 +65,7 @@ const db = require('~/models');
 const retentionStore = { stampForcedRetention: db.stampForcedRetention };
 
 const router = express.Router();
-const getLegacyPii = (req) => req.config?.messageFilter?.pii;
+const getLegacyPii = createLegacyPiiSelector((req) => req.config);
 const storedMessageFilter = {
   getLegacyPii,
   blockResponse: messageFilterBlockResponse,
