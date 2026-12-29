@@ -181,7 +181,7 @@ export interface ResponseStorage {
     responseId: string,
     guard: ResponseExecutionGuard,
     receipt: ResponseTerminalReceipt,
-    promotion?: { receipt: ResponseTerminalReceipt; cancellationRequestedAt?: number; lost?: true },
+    promotion?: { receipt: ResponseTerminalReceipt; cancellationRequestedAt?: number },
   ): Promise<ResponseMutationResult>;
   finishTerminal(
     owner: ResponseOwner,
@@ -506,10 +506,7 @@ export function createResponseStorage(
         (prepared.generationCreatedAt !== receipt.generationCreatedAt ||
           prepared.providerExecutionId !== receipt.providerExecutionId ||
           prepared.ownerId !== receipt.ownerId ||
-          (promotion?.lost
-            ? (receipt.status !== 'failed' && receipt.status !== 'cancelled') ||
-              receipt.turnJSON !== guard.execution.review?.stoppedTurnJSON
-            : prepared.turnJSON !== receipt.turnJSON) ||
+          prepared.turnJSON !== receipt.turnJSON ||
           prepared.checkpointNamespace !== receipt.checkpointNamespace ||
           prepared.checkpointConfigJSON !== receipt.checkpointConfigJSON)
       )
@@ -527,7 +524,7 @@ export function createResponseStorage(
             responseId,
             ...execution,
             generationCreatedAt: receipt.generationCreatedAt,
-            status: prepared?.turnJSON != null ? 'materializing' : { $in: active },
+            status: promotion && receipt.turnJSON != null ? 'materializing' : { $in: active },
             pendingTerminal: { $exists: false },
             ...(promotion
               ? {
@@ -542,11 +539,7 @@ export function createResponseStorage(
           {
             $set: {
               pendingTerminal,
-              // Only a public paused prefix survives a lost proposal. No turn means the
-              // staged receipt follows the same active-state path as a pre-output failure.
-              ...(prepared?.turnJSON != null &&
-                receipt.turnJSON == null && { status: 'in_progress' }),
-              ...(receipt.turnJSON != null && { status: 'materializing' }),
+              ...(receipt.turnJSON != null ? { status: 'materializing' } : {}),
             },
             $unset: { preparedTerminal: 1 },
             $inc: { revision: 1 },

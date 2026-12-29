@@ -50,9 +50,9 @@ import {
 import { createBackgroundResponseTransport, createResponseResumeTransport } from './transport';
 import { resolveImportRetentionFields, isTemporaryRecord } from '~/conversations/retention';
 import { createBackgroundResponseQueue, createResponseResumeQueue } from './queue';
-import { createResponseRetirement, discardPrepared, RUN_LOST } from './retirement';
 import { createBackgroundResponseHttpHandlers, publicResponse } from './http';
 import { createBackgroundResponseAuthorityResolver } from './authority';
+import { createResponseRetirement, RUN_LOST } from './retirement';
 import { storedToolContinuationReference } from './continuation';
 import { createBackgroundResponseService } from './background';
 import { createResponseDecisionSubmission } from './decision';
@@ -190,41 +190,31 @@ export function createBackgroundResponsesHost(
     storage: deps.storage,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     releaseExecution: createResponseExecutionRelease(deps.jobs),
-    confirmExecution,
+    async confirmExecution(record, receipt) {
+      const outcome = await confirmExecution(record, receipt);
+      if (outcome || (await deps.jobs.getCleanupJob(record.responseId))) return outcome;
+      // A gone worker cannot change its proposal. Keep its recorded outcome, including
+      // any Stop, without replaying usage writes that may already have succeeded.
+      if (record.processId) {
+        if (await deps.presence?.canRecover(record.processId, record.updatedAt)) return 'complete';
+        return !deps.jobs.isPublishing(record.responseId) &&
+          record.processId === (await deps.presence?.id())
+          ? 'complete'
+          : null;
+      }
+      if (deps.jobs.isPublishing(record.responseId)) return null;
+      return (await deps.presence?.canRecover(undefined, record.updatedAt)) ||
+        (await isRestartOrphan(record))
+        ? 'complete'
+        : null;
+    },
   });
-
-  /** Preparation precedes the final usage writes and drain. A dead worker alone proves neither. */
-  async function recover(record: StoredResponseRecord) {
-    const result = await completion.finish(record);
-    if (!result.preparedTerminal || result.retirement) return result;
-    // A live or paused job is not a lost one. A store error must leave the proposal for retry.
-    if (
-      deps.jobs.isPublishing(record.responseId) ||
-      (await deps.jobs.getCleanupJob(record.responseId))
-    )
-      return result;
-    if (
-      record.processId &&
-      record.processId !== (await deps.presence?.id()) &&
-      !(await deps.presence?.canRecover(record.processId, record.updatedAt))
-    )
-      return result;
-    // For an unnamed worker a missing job, even in shared Redis, cannot prove its death.
-    if (
-      !record.processId &&
-      !(await deps.presence?.canRecover(undefined, record.updatedAt)) &&
-      !(await isRestartOrphan(record))
-    )
-      return result;
-    const saved = await discardPrepared(deps, record);
-    return saved.ok ? completion.finish(saved.record) : result;
-  }
   const retire = createResponseRetirement({
     storage: deps.storage,
     jobs: deps.jobs,
     now: deps.now,
     cleanupCheckpoint: cleanupResponseCheckpoint,
-    recoverTerminal: recover,
+    recoverTerminal: completion.finish,
     isProcessGone,
     claimKeyRun: deps.claimKeyRun,
     releaseDecision: (record) =>
@@ -319,7 +309,7 @@ export function createBackgroundResponsesHost(
       ) {
         if (!(await deps.presence?.canRecover(record.processId, record.updatedAt))) return false;
       } else if (deps.jobs.isPublishing(record.responseId)) return false;
-      const result = await recover(record);
+      const result = await completion.finish(record);
       return !result.preparedTerminal && !result.pendingTerminal;
     },
     expire: (record) =>
@@ -351,7 +341,7 @@ export function createBackgroundResponsesHost(
               return;
             }
             if (deps.jobs.isRedis) {
-              const result = await recover(record);
+              const result = await completion.finish(record);
               if (result.preparedTerminal || result.pendingTerminal) left = true;
               else await deps.runs?.release(record.userId, record.responseId);
               return;

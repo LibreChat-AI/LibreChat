@@ -684,23 +684,31 @@ describe('a refused delivery', () => {
     }
     const died = new Error('This server died');
 
-    it('does not publish an unconfirmed proposal when the lost-run sweep aborts the job', () =>
-      scoped(async () => {
-        const f = await lostRun();
-        const running = (await storage.read(owner, f.responseId))!;
-        await f.completion.prepare(running, {
-          ...f.execution.getPersistenceIdentity(),
-          status: 'completed',
-          responseJSON: JSON.stringify({
-            ...buildPendingBackgroundResponse(running),
+    it.each(['completed', 'cancelled'])(
+      'keeps the prepared answer as %s when the lost-run sweep aborts its running job',
+      (status) =>
+        scoped(async () => {
+          const f = await lostRun();
+          const running = (await storage.read(owner, f.responseId))!;
+          await f.completion.prepare(running, {
+            ...f.execution.getPersistenceIdentity(),
             status: 'completed',
-            output: [{ text: 'unconfirmed' }],
-          }),
-        });
-        expect(await f.end()).toBe('stopped');
-        const result = await storage.read(owner, f.responseId);
-        expect(JSON.parse(result!.responseJSON!)).toMatchObject({ status: 'failed', output: [] });
-      }));
+            responseJSON: JSON.stringify({
+              ...buildPendingBackgroundResponse(running),
+              status: 'completed',
+              output: [{ text: 'finished' }],
+            }),
+          });
+          if (status === 'cancelled')
+            await storage.requestCancellation(owner, f.responseId, Date.now());
+          expect(await f.end()).toBe('stopped');
+          const result = await storage.read(owner, f.responseId);
+          expect(JSON.parse(result!.responseJSON!)).toMatchObject({
+            status,
+            output: [{ text: 'finished' }],
+          });
+        }),
+    );
 
     it('has saved the end before the job ends, so that the next server finishes both', () =>
       scoped(async () => {

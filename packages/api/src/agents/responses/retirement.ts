@@ -76,37 +76,6 @@ export interface RefusedDelivery {
 const terminal = (record: StoredResponseRecord) =>
   ['completed', 'failed', 'incomplete', 'cancelled'].includes(record.status);
 
-/** No drain proof remains. Only output already made public at a pause may survive. */
-export async function discardPrepared(
-  deps: Pick<ResponseRetirementDependencies, 'storage' | 'now'>,
-  record: StoredResponseRecord,
-  error: ResponseError = RUN_LOST,
-): ReturnType<ResponseStorage['stageTerminal']> {
-  const receipt = record.preparedTerminal;
-  if (!receipt) throw new Error('Response proposal unavailable');
-  const cancelled = record.cancellationRequestedAt != null || receipt.status === 'cancelled';
-  const status = cancelled ? 'cancelled' : 'failed';
-  const response = {
-    ...buildPendingBackgroundResponse(record),
-    status,
-    completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
-    error: cancelled ? null : error,
-    output: pausedOutput(record.review?.partialResponseJSON),
-  };
-  return deps.storage.stageTerminal(
-    record,
-    record.responseId,
-    { execution: record },
-    {
-      ...receipt,
-      status,
-      responseJSON: JSON.stringify(response),
-      turnJSON: record.review?.stoppedTurnJSON,
-    },
-    { receipt, cancellationRequestedAt: record.cancellationRequestedAt, lost: true },
-  );
-}
-
 /** Internal cleanup authority: may stop one owned response, never execute or disclose its output. */
 export function createResponseRetirement(deps: ResponseRetirementDependencies): (
   owner: ResponseOwner,
@@ -513,16 +482,28 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         throw new Error('Response retirement journal changed');
       if (terminal(current) || current.pendingTerminal) return;
       if (current.preparedTerminal) {
-        // A lost-provider claim drains a running job to allow cleanup. The abort below
-        // is not a user Stop and must not turn its unconfirmed proposal into a reply.
+        // A lost-provider claim has fenced the worker. Stage its answer before the
+        // cleanup abort can be mistaken for a user Stop.
         const prepared = current.preparedTerminal;
-        if (!refusal?.lost || stopped.status !== 'running') return;
+        // A recorded Stop instead follows the ordinary cancellation path after drain.
+        if (
+          !refusal?.lost ||
+          stopped.status !== 'running' ||
+          current.cancellationRequestedAt != null
+        )
+          return;
         if (
           prepared.providerExecutionId !== providerExecutionId ||
           prepared.ownerId !== providerExecutionOwnerId
         )
           throw new Error('Response retirement attempt changed');
-        const saved = await discardPrepared(deps, current, refusal.error);
+        const saved = await deps.storage.stageTerminal(
+          owner,
+          responseId,
+          { execution: current },
+          prepared,
+          { receipt: prepared },
+        );
         if (!saved.ok) throw new Error('Response retirement receipt conflicted');
         return;
       }

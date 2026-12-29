@@ -2290,50 +2290,6 @@ describe('a stopped run keeps its output', () => {
     expect(saved[1].content).toHaveLength(1);
   });
 
-  it('finishes only the paused turn when the resumed proposal loses its proof', async () => {
-    const { presence } = servers();
-    const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
-    const { id, owner } = await ownerPause(f.credential.id, undefined, beforePause, true);
-    const paused = (await scoped(() => storage.read(owner, id)))!;
-    const providerExecutionId = 'approved';
-    await mongoose.models.StoredResponse.collection.updateOne(
-      { responseId: id },
-      {
-        $set: {
-          processId: await presence.id(),
-          status: 'materializing',
-          updatedAt: new Date(Date.now() - 90_000),
-          resume: { state: 'admitted', providerExecutionId },
-          preparedTerminal: {
-            generationCreatedAt: paused.generationCreatedAt,
-            providerExecutionId,
-            status: 'completed',
-            responseJSON: JSON.stringify({
-              ...buildPendingBackgroundResponse(paused),
-              status: 'completed',
-              output: [{ type: 'message', content: [{ text: 'Private' }] }],
-            }),
-            turnJSON: 'Private',
-          },
-        },
-      },
-    );
-    await jobStore.deleteJob(id);
-    const recover = f.host.sourceDispatchers.get('responses')!.recoverPending!;
-    await runAsSystem(() => recover(25, { found: false }));
-
-    const saved = await scoped(() => storage.read(owner, id));
-    expect(saved?.status).toBe('failed');
-    expect(JSON.parse(saved!.responseJSON!).output).toMatchObject([
-      { content: [{ text: 'Before I go on' }] },
-    ]);
-    expect((await rows())[1]).toMatchObject({
-      messageId: id,
-      content: [{ type: 'text', text: 'Before I go on' }, { type: 'error' }],
-      finish_reason: 'failed',
-    });
-  });
-
   it('keeps what a run had written before it paused, if its process dies after it went on', async () => {
     const f = await fixture();
     const { id, owner } = await ownerPause(f.credential.id, undefined, beforePause, true);
@@ -2728,54 +2684,76 @@ it('ends a background response once its server is gone, and never while it lives
   finish('Nobody is left to hear this');
 }, 30_000);
 
-it('finishes a drained answer without polling only after the worker stops', async () => {
-  let alive = true;
-  const presence = {
-    id: async () => (alive ? 'worker' : 'survivor'),
-    canRecover: async () => !alive,
-    isGone: async () => !alive,
-    start: () => {},
-    onGone: () => {},
-  };
-  const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
-  const reached = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  f.holdAfterSettle(() => {
-    reached.resolve();
-    return release.promise;
-  });
-  const result = await f.client
-    .post('/api/agents/v1/responses')
-    .auth(f.credential.key, { type: 'bearer' })
-    .send({ model: 'agent', input: 'Short work', background: true, store: true })
-    .expect(202);
-  const responseId = result.body.id as string;
-  try {
-    await reached.promise;
-    await mongoose.models.StoredResponse.collection.updateOne(
-      { responseId },
-      { $set: { updatedAt: new Date(Date.now() - 90_000) } },
-    );
-    const recover = f.host.sourceDispatchers.get('responses')!.recoverPending!;
-    await runAsSystem(() => recover(25, { found: false }));
-    const read = () =>
-      scoped(() => storage.read({ userId: String(user._id), tenantId }, responseId));
-    expect((await read())?.status).toBe('materializing');
-    alive = false;
-    await Promise.all([1, 2].map(() => runAsSystem(() => recover(25, { found: false }))));
-    const saved = await read();
-    expect(saved?.status).toBe('completed');
-    const messages = await scoped(() =>
-      db.getMessages({ user: String(user._id), conversationId: saved!.conversationId }),
-    );
-    expect(messages.map(({ text }) => text)).toEqual(['Short work', '# Real Responses lifecycle']);
-    expect(messages[1].parentMessageId).toBe(messages[0].messageId);
-  } finally {
-    release.resolve();
-  }
-}, 30_000);
+it.each([
+  { proof: 'retained', stopped: false, status: 'completed' },
+  { proof: 'expired', stopped: false, status: 'completed' },
+  { proof: 'expired', stopped: true, status: 'cancelled' },
+])(
+  'recovers after the worker stops with Redis proof $proof and Stop $stopped',
+  async ({ proof, stopped, status }) => {
+    let alive = true;
+    const presence = {
+      id: async () => (alive ? 'worker' : 'survivor'),
+      canRecover: async () => !alive,
+      isGone: async () => !alive,
+      start: () => {},
+      onGone: () => {},
+    };
+    const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    f.holdAfterSettle(() => {
+      reached.resolve();
+      return release.promise;
+    });
+    const result = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({ model: 'agent', input: 'Short work', background: true, store: true })
+      .expect(202);
+    const responseId = result.body.id as string;
+    try {
+      await reached.promise;
+      const redis = jest.spyOn(GenerationJobManager, 'isRedis', 'get').mockReturnValue(true);
+      cleanup.push(async () => redis.mockRestore());
+      if (proof === 'expired') await jobStore.deleteJob(responseId);
+      if (stopped)
+        await scoped(() =>
+          storage.requestCancellation(
+            { userId: String(user._id), tenantId },
+            responseId,
+            Date.now(),
+          ),
+        );
+      await mongoose.models.StoredResponse.collection.updateOne(
+        { responseId },
+        { $set: { updatedAt: new Date(Date.now() - 90_000) } },
+      );
+      const recover = f.host.sourceDispatchers.get('responses')!.recoverPending!;
+      await runAsSystem(() => recover(25, { found: false }));
+      const read = () =>
+        scoped(() => storage.read({ userId: String(user._id), tenantId }, responseId));
+      expect((await read())?.status).toBe('materializing');
+      alive = false;
+      await Promise.all([1, 2].map(() => runAsSystem(() => recover(25, { found: false }))));
+      const saved = await read();
+      expect(saved?.status).toBe(status);
+      const messages = await scoped(() =>
+        db.getMessages({ user: String(user._id), conversationId: saved!.conversationId }),
+      );
+      expect(messages.map(({ text }) => text)).toEqual([
+        'Short work',
+        '# Real Responses lifecycle',
+      ]);
+      expect(messages[1].parentMessageId).toBe(messages[0].messageId);
+    } finally {
+      release.resolve();
+    }
+  },
+  30_000,
+);
 
-it('ends a lost proposal without revealing an answer whose drain cannot be verified', async () => {
+it('publishes the whole answer that a server had prepared before it died', async () => {
   const { ran, presence } = servers();
   const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
   let prepared!: () => void;
@@ -2793,20 +2771,16 @@ it('ends a lost proposal without revealing an answer whose drain cannot be verif
   const id = created.body.id as string;
   await reached;
   await kill(ran, id);
-  await GenerationJobManager.destroy({ settlementBudgetMs: 0 });
   let response = created;
-  for (let attempt = 0; attempt < 100 && response.body.status !== 'failed'; attempt++) {
+  for (let attempt = 0; attempt < 100 && response.body.status !== 'completed'; attempt++) {
     await settle(100);
     response = await f.client
       .get(`/api/agents/v1/responses/${id}`)
       .auth(f.credential.key, { type: 'bearer' });
   }
+  expect(response.body).toMatchObject({ status: 'completed' });
+  expect(response.body.output[0].content[0].text).toBe('# Real Responses lifecycle');
   release();
-  expect(response.body).toMatchObject({
-    status: 'failed',
-    output: [],
-    error: { code: 'execution_failed' },
-  });
 }, 30_000);
 
 async function reserveUnstarted(credentialId: string, conversationId = 'delayed-conversation') {
