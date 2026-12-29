@@ -8,6 +8,7 @@ import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici'
 import {
   Client,
   withInputRequired,
+  isInputRequiredResult,
   SSEClientTransport,
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
@@ -3595,7 +3596,7 @@ export class MCPConnection extends EventEmitter {
           options?.allowInputRequired ? withInputRequired(schema) : schema,
           headers ? { ...options, headers: { ...options?.headers, ...headers } } : options,
         );
-        if (redact) cleanList(request.method, answer, redact);
+        if (redact && !isInputRequiredResult(answer)) cleanList(request.method, answer, redact);
         return answer;
       } catch (error) {
         throw this.cleanError(toMCPError(error));
