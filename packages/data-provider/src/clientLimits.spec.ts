@@ -1,7 +1,9 @@
 /**
  * @jest-environment jsdom
  */
+import axios from 'axios';
 import { DEFAULT_CLIENT_LIMITS, getClientLimit, setClientLimits } from './clientLimits';
+import { getCodeEnvironmentStatus } from './data-service';
 import { configSchema } from './config';
 
 describe('client timeouts', () => {
@@ -27,6 +29,20 @@ describe('client timeouts', () => {
     expect(getClientLimit('logoutRetryMs')).toBe(3_000);
     setClientLimits({ logoutRetryMs: 8_000 });
     expect(getClientLimit('logoutRetryMs')).toBe(8_000);
+  });
+
+  it('ends a code workspace status request after fifteen seconds unless configured otherwise', async () => {
+    const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: {} });
+    await getCodeEnvironmentStatus('vm');
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/vm/status'), {
+      timeout: 15_000,
+    });
+    setClientLimits({ codeStatusMs: 20_000 });
+    await getCodeEnvironmentStatus('vm');
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/vm/status'), {
+      timeout: 20_000,
+    });
+    get.mockRestore();
   });
 
   it('falls back to defaults for invalid values', () => {

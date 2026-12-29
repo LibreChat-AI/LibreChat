@@ -62,6 +62,8 @@ interface Memory {
   asked: Map<string, number>;
   /** Until when the provider asked not to be asked. */
   resume: number;
+  /** When the last pass that read the listing started; unset until one has. */
+  examined?: number;
 }
 
 /** One provider a pass asks, with what the job remembers of it. */
@@ -239,12 +241,35 @@ export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
     return { asked: count, end: code };
   }
 
-  async function work({ title, redelivery, kept }: Asked, rule: RedeliverSettings): Promise<Pass> {
+  /**
+   * Says what a listing that ended at its page bound left unread. A busy app's lookback holds more
+   * than one pass reads, on every pass, and nothing is missed while each reaches back to the one
+   * before: that is said once, with how far a pass reaches. Only deliveries that came since the
+   * last pass and went unread are a warning.
+   */
+  function bounded({ title, kept }: Asked, start: number, reached: number, since: number): void {
+    if (kept.examined == null) {
+      const hours = (from: number) => Math.round((start - from) / 360_000) / 10;
+      logger.info(`[events] redelivery reads the newest ${title} deliveries only`, {
+        pages: PAGES,
+        reachedHours: hours(reached),
+        lookbackHours: hours(since),
+      });
+      return;
+    }
+    if (reached > kept.examined) {
+      logger.warn(`[events] redelivery left new ${title} deliveries unread`, { pages: PAGES });
+    }
+  }
+
+  async function work(source: Asked, rule: RedeliverSettings): Promise<Pass> {
+    const { title, redelivery, kept } = source;
     const start = now();
     const since = start - rule.lookbackMs;
     const seen = new Map<string, Attempt>();
     let cursor: string | undefined;
     let whole = false;
+    let reached = start;
     for (let page = 0; page < PAGES && !stopped && !whole; page++) {
       const reply = await redelivery.deliveries(cursor);
       if (!reply.ok) {
@@ -255,11 +280,15 @@ export function createRedeliverer(deps: RedeliverDeps): Redeliverer {
         seen.set(item.id, item);
         oldest = Math.min(oldest, item.at);
       }
+      reached = Math.min(reached, oldest);
       cursor = reply.value.next ?? undefined;
       whole = cursor == null || oldest < since;
     }
-    if (!whole && !stopped) {
-      logger.warn('[events] redelivery listing stopped at its page bound', { pages: PAGES });
+    if (!stopped) {
+      if (!whole) {
+        bounded(source, start, reached, since);
+      }
+      kept.examined = start;
     }
     forget(kept, since);
     const due = pick(seen.values(), { ...rule, now: start }).filter((id) => !kept.asked.has(id));

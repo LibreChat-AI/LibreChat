@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A decision, an answer or a tool's input sent while the server cannot run agents waits up to two minutes and is sent again. When that is over, the card says that nothing was sent instead of a general error, and the reader can try again.
+
 ## 0.1.0-next.24
 
 - A command stopped at its time limit or for lack of memory counts as failed again, and its card says why. Commands whose run time or memory was measured read as successful.
@@ -14,6 +18,7 @@
 - `@ariakit/react` is pinned to 0.4.45, the version the package is tested with.
 - `ChatPanel` and `ChatPanelRoot` take `notificationPosition`, the edge or corner of the panel its notifications appear at. At the bottom they sit above the message box. Without it they stay at the top center.
 - `ChatPanel` shows a sent message and an empty reply at once. Until the server answered, a new chat kept its landing and a saved chat its old messages, with the message box already empty. A message the server refuses leaves the chat again and is back in the box.
+- `ToolInputCard` and `AnsweredInputs` are exported from `@librechat/chat/components`: what a tool asks its reader while the call waits, and what the reader answered. A host that submits decisions itself through `ResumeSubmitContext` passes `toolInputs` with the open questions and where the answers go. Without it the card only shows the question.
 - Stopping a message in `ChatPanel` before the server has answered shows no error. It said that the message could not be sent and that the connection was lost. The host still hears `unconfirmed`, since the server may have started the turn.
 - `ChatPanel` says when a reply stopped before it finished, also when the reader stopped it, and when a content filter stopped it. A reply made of parts, such as text and tool calls, looked complete.
 - When a tool of an MCP server asks the reader for something while it runs, `ChatPanel` shows the question in the chat and sends the answer back to the tool.

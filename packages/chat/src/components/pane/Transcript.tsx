@@ -27,7 +27,9 @@ import {
   replyAgent,
   replySender,
 } from './rerun';
+import { isStartRefusal, parseSSEErrorData, getSSEErrorText } from '../../core/resumable/errors';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
+import { toStartGenerationError } from '../../core/resumable/start';
 import { createProgressWriter } from '../../react/stream/progress';
 import { withdrawnTurnMessages } from '../../core/turns/prepare';
 import { bringsText, failureCode, followReply } from './turns';
@@ -284,20 +286,26 @@ function answerOf(error: unknown): unknown {
 const causeBehind = (error: unknown): ChatFailureCause | undefined =>
   causeOf({ status: statusOf(error), code: failureCode(answerOf(error)) });
 
-/** What a start that failed says about its turn. Only a client error is the server's own no: one
- *  that failed, or a proxy in front of it, may have started the turn all the same. Without the
- *  host's headers nothing was sent. */
-function refusal(error: unknown, target: ChatTarget | undefined): ChatSubmitResult {
+/** A timeout or a replaced run can follow acceptance. Only give back a definite refusal. */
+function refusal(
+  error: unknown,
+  target: ChatTarget | undefined,
+  isNewConversation: boolean,
+  cause: ChatFailureCause | undefined,
+): ChatSubmitResult {
+  if (toStartGenerationError(error)?.hadNetworkRetry) return UNCONFIRMED;
   const status = statusOf(error);
   if (status === undefined) {
     const unsent = error instanceof Error && 'code' in error && error.code === HEADERS_ERROR;
     return unsent ? REFUSED : UNCONFIRMED;
   }
-  if (status < 400 || status >= 500) {
+  const data = answerOf(error);
+  if (!isStartRefusal({ response: { status, data } }, data, { isNewConversation })) {
     return UNCONFIRMED;
   }
-  const cause = causeBehind(error);
-  return status === 404 && target?.agentId ? GONE : { ...REFUSED, ...(cause && { cause }) };
+  return status === 404 && target?.agentId
+    ? GONE
+    : { accepted: false, code: 'refused', ...(cause && { cause }) };
 }
 
 /** Whether a turn the server had started ended on its agent being gone. */
@@ -639,9 +647,16 @@ function Recovery({
           const started = backend.sendMessages({ ...request, payload });
           const result = await started.catch((error: unknown) => {
             if (!disposed) {
-              outcome.current = refusal(error, turn);
-              code = failureCode(answerOf(error));
-              why = causeBehind(error);
+              const answer = answerOf(error);
+              const sse = typeof answer === 'string' ? parseSSEErrorData(answer) : null;
+              code = failureCode(sse == null ? answer : (getSSEErrorText(sse) ?? sse));
+              why = causeOf({ status: statusOf(error), code });
+              outcome.current = refusal(
+                error,
+                turn,
+                follow.conversationId === Constants.NEW_CONVO,
+                why,
+              );
             }
             throw error;
           });

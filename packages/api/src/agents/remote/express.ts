@@ -147,6 +147,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   cancelPausedA2A?: ResponseRuntimeOptions['cancelPausedA2A'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
   getSkillToolDeps(): ReturnType<RemoteAgentDeps['getSkillToolDeps']> & SkillPrimeDeps;
+  getKeptCalls: RemoteAgentDeps['getKeptCalls'];
   getEndpointModels(
     req: ServerRequest,
     ...args: Parameters<RemoteAgentServices['getEndpointModels']>
@@ -531,6 +532,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     },
     getSkillMethods: wiring.getSkillMethods,
     getSkillToolDeps: wiring.getSkillToolDeps,
+    getKeptCalls: wiring.getKeptCalls,
     getAppConfig: wiring.getAppConfig,
     buildAgentToolContext: wiring.buildAgentToolContext,
     resolveMemoryAvailability: wiring.resolveMemoryAvailability,

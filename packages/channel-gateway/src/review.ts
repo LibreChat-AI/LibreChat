@@ -721,12 +721,19 @@ export class ReviewFlow {
       }
       if (!safePrivateURL(review.url) || !review.actionId)
         throw new Error('Invalid private review link');
+      const asks = !review.pendingDecision && review.pendingAction?.payload.type === 'tool_input';
       await this.identity.keep(
         interaction.channelId,
         interaction.actorId,
-        `Review this request in ${this.appTitle}. Approval or sign-in happens there; no action was approved in Slack.`,
+        asks
+          ? `A tool needs your answer to go on. Answer it in ${this.appTitle}.`
+          : `Review this request in ${this.appTitle}. Approval or sign-in happens there; no action was approved in Slack.`,
         bundle,
-        { label: `Review in ${this.appTitle}`, action: 'channel_run_open', url: review.url },
+        {
+          label: `${asks ? 'Answer' : 'Review'} in ${this.appTitle}`,
+          action: 'channel_run_open',
+          url: review.url,
+        },
         signal,
         interaction.threadTs,
       );

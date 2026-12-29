@@ -76,7 +76,7 @@ const {
 const db = require('~/models');
 const { findToken, createToken, updateToken, deleteTokens } = db;
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
-const { checkPermission } = require('./PermissionService');
+const { checkPermission, getEffectivePermissions } = require('./PermissionService');
 const { getGraphApiToken } = require('./GraphTokenService');
 const { exchangeOboToken } = require('./OboTokenService');
 const { createOboTrustChecker } = require('./OboPolicyService');
@@ -1210,6 +1210,7 @@ function createToolInstance({
             hasCapability,
             canUseServers: userCanUseMCPServers,
             checkPermission,
+            getEffectivePermissions,
           }),
           keptCalls: flowManager,
           user: effectiveUser,

@@ -15,6 +15,7 @@ const {
   getAvatarSaveParams,
   resolveAppConfigForUser,
   resolvePreAuthAppConfig,
+  resolveOAuthCallbackUrl,
   resolveSamlSubject,
   createSamlRequestStore,
   createSamlRelayBinding,
@@ -274,7 +275,11 @@ async function setupSaml(maxLocalRequests) {
     const samlConfig = {
       cacheProvider: store.cacheProvider,
       ...baseConfig,
-      callbackUrl: process.env.SAML_CALLBACK_URL,
+      callbackUrl: resolveOAuthCallbackUrl(
+        process.env.DOMAIN_SERVER,
+        process.env.SAML_CALLBACK_URL,
+        '/oauth/saml/callback',
+      ),
     };
 
     passport.use(
@@ -302,7 +307,11 @@ function setupSamlAdmin(baseConfig, maxLocalRequests) {
     const samlAdminConfig = {
       cacheProvider: store.cacheProvider,
       ...(baseConfig ?? getBaseSamlConfig()),
-      callbackUrl: `${process.env.DOMAIN_SERVER}/api/admin/oauth/saml/callback`,
+      callbackUrl: resolveOAuthCallbackUrl(
+        process.env.DOMAIN_SERVER,
+        undefined,
+        '/api/admin/oauth/saml/callback',
+      ),
     };
 
     passport.use(

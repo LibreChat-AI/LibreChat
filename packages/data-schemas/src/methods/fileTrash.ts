@@ -1,5 +1,7 @@
 import type {
+  AgentFileEntry,
   FileListSortOrder,
+  TFile,
   FilePageOptions,
   TrashPage,
   TrashedFile,
@@ -72,6 +74,7 @@ export type ListTrashedFilesOptions = Scope &
   };
 
 interface FileTrashMethods {
+  listAgentFiles(ids: string[], scope: Scope): Promise<AgentFileEntry[]>;
   isTrashedFilePath(userId: string, paths: string[]): Promise<boolean>;
   /** Takes local paths, and full URLs for images kept in remote storage. */
   isTrashedImagePath(userId: string, paths: string[]): Promise<boolean>;
@@ -96,6 +99,33 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
   const readTime = createDatabaseClock(mongoose);
   const files = () => mongoose.models.File as Model<IMongoFile>;
   const owner = ({ userId, tenantId }: Scope) => ({ user: userId, tenantId: tenantId ?? null });
+
+  function visibleTrash(scope: Scope, now: Date) {
+    // A deadline alone would hide a failure: claiming ends it, and it can pass after one.
+    return {
+      ...owner(scope),
+      trashedAt: { $exists: true, $ne: null },
+      $or: [
+        { purgeAfter: { $gt: now } },
+        { purgeStartedAt: { $ne: null } },
+        { 'storageOperations.deletionPending': true },
+      ],
+    };
+  }
+
+  /** After the agent edit check, include a label only for entries in the caller's own Trash. */
+  async function listAgentFiles(ids: string[], scope: Scope): Promise<AgentFileEntry[]> {
+    const rows = await files()
+      .find({ file_id: { $in: ids }, $or: [{ trashedAt: null }, visibleTrash(scope, new Date())] })
+      .select({ text: 0 })
+      .sort({ updatedAt: -1 })
+      .lean<(TFile & { trashedAt?: Date | null })[]>();
+    return rows.map((file) =>
+      file.trashedAt == null
+        ? file
+        : { file_id: file.file_id, filename: file.filename, trashed: true },
+    );
+  }
 
   async function isTrashedFilePath(userId: string, paths: string[]) {
     return (
@@ -289,16 +319,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       };
     }
 
-    // A deadline alone would hide a failure: claiming ends it, and it can pass after one.
-    const baseScope: Record<string, unknown> = {
-      ...owner(scope),
-      trashedAt: { $exists: true, $ne: null },
-      $or: [
-        { purgeAfter: { $gt: now } },
-        { purgeStartedAt: { $ne: null } },
-        { 'storageOperations.deletionPending': true },
-      ],
-    };
+    const baseScope = visibleTrash(scope, now);
     const filterClauses: Record<string, unknown>[] = [];
     if (search) {
       const pattern = new RegExp(escapeRegExp(search), 'i');
@@ -582,6 +603,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
   }
 
   return {
+    listAgentFiles,
     failTrashedFiles,
     isTrashedFilePath,
     isTrashedImagePath,

@@ -61,6 +61,7 @@ import { isValidInstructionsPromptLink } from '../instructions/linked';
 import { LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '../checkpointer';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
+import { getToolInputFragments, isToolInputResume } from './input';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { applyCheckpointDelivery } from '../files/delivery';
@@ -396,6 +397,19 @@ async function getResumeCheckpointMessages(
   });
   const messages = tuple?.checkpoint?.channel_values?.messages;
   return Array.isArray(messages) ? messages : [];
+}
+
+/** Reads what the person answered to tools the way the web chat's own submission is read. */
+function assertToolInputsAllowed(
+  appConfig: ResumeProtectionConfig | undefined,
+  resumeValue: ResumeValue | null | undefined,
+): void {
+  if (!isToolInputResume(resumeValue)) return;
+  const finding = inspectContent(getToolInputFragments(resumeValue.answers), {
+    filters: appConfig?.filters,
+    legacyPii: appConfig?.messageFilter?.pii,
+  });
+  if (finding != null) throw new ContentFilterError(finding);
 }
 
 function assertResumeToolContentAllowed(
@@ -933,6 +947,7 @@ async function assertResumeModelBoundContentAllowed(
     files,
     resolvedFiles: contentInspection.hydratedFiles,
   });
+  assertToolInputsAllowed(appConfig, resumeValue);
   assertResumeToolContentAllowed(appConfig?.filters, checkpointMessages, seedContent, resumeValue);
   return {
     resolvedFiles: contentInspection.hydratedFiles,

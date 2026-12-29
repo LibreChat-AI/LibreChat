@@ -237,7 +237,9 @@ export function connectFrame(
     page = answerPage(port, events);
     port.onmessage = receive;
     send(current);
-    target.postMessage({ method: 'exhibit/connect' }, origin, [channel.port2]);
+    /** The frame in that page is named after this one, for screen readers. */
+    const message = { method: 'exhibit/connect', title: frame.title };
+    target.postMessage(message, origin, [channel.port2]);
   };
 
   const onLoad = () => {

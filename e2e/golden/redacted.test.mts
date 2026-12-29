@@ -270,6 +270,12 @@ async function occur(way: 'by hand' | 'when it is due', body: Json): Promise<voi
   }
   await harness.store.settled(() => chat.idle());
   await harness.client.expect(path, { method: 'DELETE', token });
+  /* While its run still holds it, it stays until the schedules are listed again. */
+  await until('the end of the schedule', async () => {
+    await harness.client.expect('/api/schedules', { token });
+    const [left] = await rows('schedules', { id, prompt: { $exists: true } });
+    return left === undefined || undefined;
+  });
 }
 
 /** The newest message of the owner has the marker, the model got it too, and they see their text. */

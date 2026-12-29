@@ -69,6 +69,14 @@ function redactTool(instance: unknown, redact: Redactor): unknown {
   if (typeof instance !== 'object' || instance == null) return instance;
   const call: unknown = Reflect.get(instance, '_call');
   if (typeof call !== 'function') throw new Error('Expected a tool');
+  const prior: unknown = Reflect.get(instance, 'redact');
+  const combined: Redactor =
+    typeof prior === 'function' ? (value) => (prior as Redactor)(redact(value)) : redact;
+  Object.defineProperty(instance, 'redact', {
+    configurable: true,
+    writable: true,
+    value: combined,
+  });
   Object.defineProperty(instance, '_call', {
     configurable: true,
     writable: true,

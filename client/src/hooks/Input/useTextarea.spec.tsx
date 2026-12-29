@@ -1209,6 +1209,7 @@ describe('useTextarea placeholder updates', () => {
 
   describe('in a chat with an agent', () => {
     const SELECT = 'com_endpoint_agent_placeholder';
+    const SELECT_ANOTHER = 'com_endpoint_agent_gone_placeholder';
     const loading = { target: { ...mockReady, pending: true } };
     type State = { map?: Record<string, { name: string }>; target: typeof mockReady };
 
@@ -1269,7 +1270,7 @@ describe('useTextarea placeholder updates', () => {
 
     it.each(['missing', 'denied'] as const)('asks for another agent when it is %s', (reason) => {
       const gone = { map: {}, target: { ...mockReady, [reason]: true } };
-      expect(show([loading, gone], 'agent_1')).toEqual(['', SELECT]);
+      expect(show([loading, gone], 'agent_1')).toEqual(['', SELECT_ANOTHER]);
     });
 
     it.each(['missing', 'denied'] as const)(
@@ -1280,7 +1281,7 @@ describe('useTextarea placeholder updates', () => {
         const gone = { map, target: { ...mockReady, [reason]: true } };
         expect(show([ready, gone, ready], 'agent_1')).toEqual([
           'com_endpoint_message_new:Accounts',
-          SELECT,
+          SELECT_ANOTHER,
           'com_endpoint_message_new:Accounts',
         ]);
       },

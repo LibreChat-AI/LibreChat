@@ -28,6 +28,8 @@ export interface AskAnswerView {
   errored: boolean;
   /** Whether it failed because the user's balance is empty. */
   exhausted?: boolean;
+  /** Whether it failed because nothing could run the agent. */
+  unavailable?: boolean;
   canSubmit: boolean;
   toggleChecked: (index: number) => void;
   /** Submits the checked options, folding in any free-form text. */
@@ -105,6 +107,7 @@ function QuestionPanel({
     locked,
     errored,
     exhausted,
+    unavailable,
     toggleChecked,
     canSubmit,
     submit,
@@ -139,6 +142,8 @@ function QuestionPanel({
   }
 
   const composerHasText = composerText.trim().length > 0;
+  const refused = unavailable ? 'com_ui_approval_not_sent' : 'com_ui_ask_answer_error';
+  const failure = exhausted ? 'com_error_token_balance_hidden' : refused;
 
   return (
     <div className="absolute bottom-full z-10 mb-2 w-full">
@@ -184,7 +189,7 @@ function QuestionPanel({
             className="text-text-warning flex shrink-0 items-center gap-1.5 px-2 pt-1 text-xs"
           >
             <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {localize(exhausted ? 'com_error_token_balance_hidden' : 'com_ui_ask_answer_error')}
+            {localize(failure)}
           </div>
         )}
         <div className="flex shrink-0 items-center justify-between gap-2 p-2">

@@ -2,7 +2,7 @@ import { setPiiRegexProgramSizer } from 'librechat-data-provider';
 import type { AbortResult, SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { StopGenerationDeps, StopGenerationInput } from './stop';
 import type { GenerationJob } from '~/types/stream';
-import { canStopGeneration, stopGeneration, toStopResponse } from './stop';
+import { canStopGeneration, findNewChatRun, stopGeneration, toStopResponse } from './stop';
 import { getPiiRegexProgramSize } from '~/protection/programSize';
 
 describe('toStopResponse', () => {
@@ -198,6 +198,55 @@ describe('canStopGeneration', () => {
     expect(canStopGeneration(makeJob(), { id: 'user-2' })).toBe(false);
     const tenanted = makeJob({ metadata: { userId: 'user-1', tenantId: 't1' } });
     expect(canStopGeneration(tenanted, { id: 'user-1', tenantId: 't2' })).toBe(false);
+  });
+});
+
+describe('findNewChatRun', () => {
+  const user = { id: 'user-1' };
+  const chat = (id: string, overrides: Partial<GenerationJob> = {}) =>
+    makeJob({ streamId: id, metadata: { userId: 'user-1', conversationId: id }, ...overrides });
+  const api = makeJob({
+    streamId: 'resp_1',
+    metadata: { userId: 'user-1', conversationId: 'convo-9' },
+  });
+  const find = (list: GenerationJob[], generationCreatedAt?: number) =>
+    findNewChatRun(
+      { user, generationCreatedAt },
+      {
+        getActiveJobIdsForUser: async () => list.map(({ streamId }) => streamId),
+        getJob: async (id) => list.find(({ streamId }) => streamId === id),
+      },
+    );
+
+  it('finds the one chat that is running or waits for its person', async () => {
+    for (const status of ['running', 'requires_action'] as const) {
+      const job = chat('a', { status });
+      expect(await find([job])).toEqual({ ok: true, value: { streamId: 'a', job } });
+    }
+    const early = makeJob({ streamId: 'a', metadata: { userId: 'user-1' } });
+    expect(await find([early])).toMatchObject({ value: { streamId: 'a' } });
+  });
+
+  it('never means a run with a stream of its own, whether or not a chat runs too', async () => {
+    expect(await find([api])).toEqual({ ok: true, value: null });
+    expect(await find([api], CREATED)).toEqual({ ok: true, value: null });
+    expect(await find([api, chat('a')])).toMatchObject({ value: { streamId: 'a' } });
+  });
+
+  it('tells several chats apart by their start, and refuses to guess', async () => {
+    const chats = [chat('a'), chat('b', { createdAt: CREATED + 1 })];
+    expect(await find(chats)).toEqual({ ok: false, error: { code: 'ambiguous' } });
+    expect(await find(chats, CREATED + 1)).toMatchObject({ value: { streamId: 'b' } });
+    expect(await find(chats, CREATED + 2)).toEqual({ ok: true, value: null });
+  });
+
+  it('leaves out what has ended and what belongs to somebody else', async () => {
+    const others = [
+      chat('a', { status: 'complete' }),
+      chat('b', { metadata: { userId: 'user-2' } }),
+      chat('c', { metadata: { userId: 'user-1', tenantId: 't2' } }),
+    ];
+    expect(await find(others)).toEqual({ ok: true, value: null });
   });
 });
 

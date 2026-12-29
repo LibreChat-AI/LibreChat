@@ -27,6 +27,8 @@ export interface SignJob {
   /** The picture an area edit was made from. Its bytes are absent when they are too large to read. */
   parent?: { data?: Uint8Array; type?: string };
   source: ImageSource;
+  /** `image` is what the service returned: nothing has changed it, recorded or not. */
+  unchanged?: boolean;
   actions: { action: string; description?: string; digitalSourceType?: string }[];
   version: string;
   alg: SigningAlgorithm;
@@ -207,10 +209,13 @@ async function signOnce(job: SignJob, lineage: Lineage, signer: CoseSigner): Pro
   /* A part of the image has to come with the action that put it there. */
   const placed = { action: 'c2pa.placed', parameters: { ingredientIds: [PART] } };
   const actions = job.parent ? [placed, ...job.actions] : job.actions;
+  /* True only for an image that was opened and saved as it is, which the specification requires.
+     Otherwise more may have happened than is listed: sharp re-encodes without an action, a service
+     does not say how it made an image, and a record that is not carried along is lost. */
+  const complete = job.unchanged === true && lineage === 'original' && actions.length === 0;
   /* The edits are LibreChat's own, so they go in a created actions assertion. Passing them in the
      builder definition (instead of addAction) keeps them out of gathered_assertions, which the
-     specification reserves for assertions supplied by other components. allActionsIncluded stays
-     false: sharp can re-encode an image without an action being recorded. */
+     specification reserves for assertions supplied by other components. */
   const builder = WasmBuilder.fromJson(
     JSON.stringify({
       claim_generator_info: [{ name: 'LibreChat', version: job.version }],
@@ -218,7 +223,7 @@ async function signOnce(job: SignJob, lineage: Lineage, signer: CoseSigner): Pro
         {
           label: 'c2pa.actions.v2',
           created: true,
-          data: { allActionsIncluded: false, actions },
+          data: { allActionsIncluded: complete, actions },
         },
       ],
     }),

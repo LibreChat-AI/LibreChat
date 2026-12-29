@@ -455,7 +455,7 @@ export function createNativeFork(deps: Deps): NativeFork {
       const conversation = await deps.getConvo(user, conversationId);
       if (conversation == null) throw new Error('Forked conversation not found.');
       const stored = await deps.getMessages({ user, conversationId }, '-privateTextTokens');
-      return { conversation, messages: stored };
+      return { conversation, messages: stored, targetMessageId: messageId };
     } catch (error) {
       deps.logger.error(diagnostic, getSafeErrorMetadata(error));
       throw error;

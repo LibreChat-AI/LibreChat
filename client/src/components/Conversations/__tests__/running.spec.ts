@@ -2,6 +2,7 @@ import { UNSEEN_REPLY_WATERMARK } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { ConversationGroupOptions } from '~/utils/convos';
 import {
+  splitRunningIds,
   unlistedRunningIds,
   RUNNING_CHATS_GROUP,
   FINISHED_CHATS_GROUP,
@@ -110,6 +111,15 @@ describe('running chats the loaded rows do not hold', () => {
     const none = unlistedRunningIds(dated, new Set());
     expect(none).toEqual([]);
     expect(unlistedRunningIds(dated, new Set(['listed']))).toBe(none);
+  });
+
+  it('tells the chats whose stream can be followed from those of API runs', () => {
+    const jobs = {
+      activeJobIds: ['web', 'both'],
+      answering: { api: ['resp_1'], both: ['resp_2'] },
+    };
+    expect(splitRunningIds(['web', 'api', 'both'], jobs)).toEqual([['web', 'both'], ['api']]);
+    expect(splitRunningIds([], undefined)).toEqual([[], []]);
   });
 
   it('lists a running project chat above the date groups without touching them', () => {

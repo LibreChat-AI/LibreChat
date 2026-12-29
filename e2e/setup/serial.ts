@@ -79,8 +79,13 @@ export function serialSpecs(testDir: string): string[] {
   });
 }
 
+/**
+ * On Windows, Playwright tests a pattern against the path with backslashes and again with slashes,
+ * and either match counts. A pattern for "not one of these files" has to know both spellings.
+ */
 function alternation(files: string[]): string {
-  return files.map((file) => file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const escape = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return files.map((file) => file.split(path.sep).map(escape).join('[\\\\/]')).join('|');
 }
 
 /**

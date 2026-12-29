@@ -76,6 +76,7 @@ jest.mock('@librechat/api', () => ({
   }),
   resolveAppConfigForUser: jest.fn(async (_getAppConfig, _user) => ({})),
   resolvePreAuthAppConfig: jest.requireActual('@librechat/api').resolvePreAuthAppConfig,
+  resolveOAuthCallbackUrl: jest.requireActual('@librechat/api').resolveOAuthCallbackUrl,
   resolveSamlSubject: jest.fn(jest.requireActual('@librechat/api').resolveSamlSubject),
   TRANSIENT_SAML_NAME_ID_FORMAT: 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient',
 }));
@@ -904,6 +905,36 @@ u7wlOSk+oFzDIO/UILIA
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  async function signInRequest(options) {
+    const { SAML } = jest.requireActual('@node-saml/passport-saml');
+    const saml = new SAML({ ...options, cacheProvider: { saveAsync: async () => null } });
+    const url = new URL(await saml.getAuthorizeUrlAsync('', undefined, {}));
+    return inflateRawSync(Buffer.from(url.searchParams.get('SAMLRequest'), 'base64')).toString();
+  }
+
+  it.each([
+    ['/oauth/saml/callback', 'https://chat.example.com/team/oauth/saml/callback'],
+    ['', 'https://chat.example.com/team/oauth/saml/callback'],
+    ['https://SSO.example.com/Return?q=%2F', 'https://SSO.example.com/Return?q=%2F'],
+  ])('sends the full callback in the sign-in request for %s', async (callback, expected) => {
+    const env = process.env;
+    process.env = {
+      ...env,
+      DOMAIN_SERVER: 'https://chat.example.com/team/',
+      SAML_CALLBACK_URL: callback,
+    };
+    try {
+      await setupSaml();
+      const [[options], [adminOptions]] = SamlStrategy.mock.calls.slice(-2);
+      expect(await signInRequest(options)).toContain(`AssertionConsumerServiceURL="${expected}"`);
+      expect(adminOptions.callbackUrl).toBe(
+        'https://chat.example.com/team/api/admin/oauth/saml/callback',
+      );
+    } finally {
+      process.env = env;
+    }
+  });
+
   it('should pass the configured NameID format to both SAML strategies', async () => {
     process.env.SAML_NAME_ID_FORMAT = 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent';
     process.env.SAML_IDP_ISSUER = 'https://idp.example.com';
@@ -932,15 +963,10 @@ u7wlOSk+oFzDIO/UILIA
       }
       await setupSaml();
 
-      const { SAML } = jest.requireActual('@node-saml/passport-saml');
       const strategies = SamlStrategy.mock.calls.slice(-2);
       expect(strategies).toHaveLength(2);
       for (const [options] of strategies) {
-        const saml = new SAML({ ...options, cacheProvider: { saveAsync: async () => null } });
-        const url = new URL(await saml.getAuthorizeUrlAsync('', undefined, {}));
-        const request = inflateRawSync(
-          Buffer.from(url.searchParams.get('SAMLRequest'), 'base64'),
-        ).toString();
+        const request = await signInRequest(options);
         expect(request).toContain('AuthnRequest');
         expect(request.includes('RequestedAuthnContext')).toBe(requested);
       }

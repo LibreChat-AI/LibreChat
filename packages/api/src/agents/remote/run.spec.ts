@@ -8,6 +8,7 @@ import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
 import type { CodeExecutionContext } from '../execution';
+import type { KeptCallFlows } from '~/mcp/kept';
 import type { RemoteRunSetup } from './setup';
 import type { createRun } from '../run';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
@@ -57,6 +58,7 @@ function createStep(
     principal: { userId: 'user-1', tenantId: 'tenant-1' } as RemoteRunStep['principal'],
     execution: {
       signal,
+      isOver: async () => false,
       track: (write) => {
         tracked.push(write);
         return write;
@@ -83,8 +85,9 @@ async function startRun(
   processRun: () => Promise<undefined>,
   settleUsage: SettleUsage,
   options?: RemoteRunParams['options'],
+  getInterrupt: () => object | undefined = () => undefined,
 ) {
-  const graph = { processStream: processRun } as unknown as RemoteRun['run'];
+  const graph = { processStream: processRun, getInterrupt } as unknown as RemoteRun['run'];
   const createRun = jest.fn(async () => graph);
   const services = createServices();
   const run = await createRemoteRun(
@@ -128,6 +131,38 @@ describe('createRemoteRun', () => {
     expect(settleUsage.mock.calls).toEqual([[outcome, usage, undefined]]);
     expect(step.tracked).toEqual([settled]);
   });
+
+  it.each([
+    ['ends', undefined, undefined, 1, 0],
+    ['fails', undefined, new Error('provider down'), 1, 0],
+    ['pauses', { reason: 'approval' }, undefined, 0, 1],
+  ])(
+    'hands the run its background tasks, and settles them once it %s',
+    async (_, interrupt, error, cancelled, kept) => {
+      const tasks = {
+        hook: jest.fn(),
+        hookMs: 1_000,
+        isOpen: jest.fn(),
+        finish: jest.fn(),
+        cancel: jest.fn(),
+        keepUntil: jest.fn(),
+      };
+      const { run, createRun } = await startRun(
+        { ...createStep(), tasks },
+        async () => {
+          if (error) throw error;
+          return undefined;
+        },
+        async () => undefined,
+        undefined,
+        () => interrupt,
+      );
+      expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ runEnd: tasks }));
+      await run.execute().catch(() => undefined);
+      expect(tasks.cancel).toHaveBeenCalledTimes(cancelled);
+      expect(tasks.keepUntil).toHaveBeenCalledTimes(kept);
+    },
+  );
 
   it('reports whether the run thinks, uses tools or writes, and still passes reasoning on', async () => {
     const reasoned = jest.fn();
@@ -901,6 +936,9 @@ describe('createRemoteUsageSettlement', () => {
 });
 
 describe('createRemoteToolOptions', () => {
+  const keptCalls = {} as KeptCallFlows;
+  const toolDeps = { getSkillToolDeps: () => ({}), getKeptCalls: () => keptCalls };
+
   /**
    * A channel message runs through this path with a key, and whether it may carry its user's
    * stored sign-in is checked from that key. Work that came back as a turn of its own would have
@@ -917,9 +955,7 @@ describe('createRemoteToolOptions', () => {
       ...createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } }),
       executionContext,
     };
-    const options = createRemoteToolOptions(step, jest.fn(), createServices(), {
-      getSkillToolDeps: () => ({}),
-    });
+    const options = createRemoteToolOptions(step, jest.fn(), createServices(), toolDeps);
     const wakeUps: Array<keyof typeof options> = [
       'backgroundToolCompletion',
       'eventActorDetachedAction',
@@ -945,15 +981,15 @@ describe('createRemoteToolOptions', () => {
     const step = createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } });
     const getToolContext = jest.spyOn(step.setup, 'getToolContext').mockReturnValue(child);
     const signal = new AbortController().signal;
-    const options = createRemoteToolOptions(step, jest.fn(), services, {
-      getSkillToolDeps: () => ({}),
-    });
+    const options = createRemoteToolOptions(step, jest.fn(), services, toolDeps);
 
     expect(options).toMatchObject({
       foregroundRunId: 'run-1',
       ordinaryToolCancellation: true,
       backgroundCompletionResultMaxChars: 9,
+      agentResourceType: 'remoteAgent',
     });
+    expect(options.keptCalls).toBe(keptCalls);
     await options.loadTools(['search'], 'agent-2', undefined, undefined, signal);
 
     expect(getToolContext).toHaveBeenCalledWith('agent-2', undefined);
@@ -999,7 +1035,7 @@ describe('createRemoteToolOptions', () => {
         { ...step, runFiles: runFiles as unknown as RemoteRunStep['runFiles'] },
         report,
         services,
-        { getSkillToolDeps: () => ({}) },
+        toolDeps,
       );
       const load = () =>
         options.loadTools(['search'], 'agent-2', undefined, undefined, undefined, child);

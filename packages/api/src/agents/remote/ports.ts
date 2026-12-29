@@ -81,6 +81,7 @@ import type { WebHistoryHost } from './webHistory';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
 import type { KeyInput } from '~/apiKeys/grants';
+import type { KeptCallFlows } from '~/mcp/kept';
 import type { checkMCPLoad } from './mcp';
 import type { createRun } from '../run';
 
@@ -244,6 +245,8 @@ export interface RemoteAgentDeps
   getSkillMethods(): SkillMethods;
   /** What the skill tools use when the model calls one. */
   getSkillToolDeps(): SkillHost & Partial<ToolExecuteOptions>;
+  /** Where the processes meet about an MCP call that one of them keeps open for an answer. */
+  getKeptCalls(): KeptCallFlows;
   buildAgentToolContext(params: { agent: Agent; config: InitializedAgent }): RemoteToolContext;
   /** Whether the deployment, the caller's role and the caller's own setting allow memories. */
   resolveMemoryAvailability(params: {
