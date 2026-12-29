@@ -1993,6 +1993,7 @@ describe('an agent that has the marker', () => {
       const [session, declared] = review.mock.calls[0];
       expect(session.person).toBe(user);
       expect(declared.agent).toMatchObject({ serverNames: ['warehouse'] });
+      expect(declared.origin).toMatchObject({ agentId: 'agent_1', conversationId: 'chat' });
       expect(declared.agent?.keys).toContain(REPORT.name);
       /** Saved on the agent, and not allowed in this run. */
       expect(declared.agent?.keys).not.toContain('drop_mcp_warehouse');
