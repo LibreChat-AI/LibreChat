@@ -6,7 +6,7 @@ import type {
   CodeApprovalMode,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
-import type { AnnounceOptions, ConvoTitleState, ReturnedDraft } from '../../core';
+import type { AnnounceOptions, ConvoTitleState, QueuedMessage, ReturnedDraft } from '../../core';
 import type { ChatContract } from '../chat/contract';
 import type { TurnLogger } from '../chat/host';
 
@@ -81,6 +81,13 @@ export type DraftServices = {
     conversationId: string,
     runIndex: number,
     draft: ReturnedDraft,
+    options?: { isTemporary?: boolean },
+  ) => void;
+  /** Persists a parked interrupted draft separately from the composer so both survive reload. */
+  parkDraft?: (
+    conversationId: string,
+    runIndex: number,
+    row: QueuedMessage,
     options?: { isTemporary?: boolean },
   ) => void;
   /** The draft id a pane uses for a conversation, the pane's new-chat id when it has none. */

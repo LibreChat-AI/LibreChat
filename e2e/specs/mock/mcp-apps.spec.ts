@@ -8,6 +8,7 @@ import {
   NEW_CHAT_PATH,
   getAccessToken,
   messagesView,
+  readRunStatus,
   requestJson,
   selectMockEndpoint,
   sendMessage,
@@ -147,7 +148,8 @@ function fingerprintUI(messages: StoredMessage[]) {
 }
 
 /** The history once its last answer is saved as finished and holds `text`. The text is on screen
- *  while it streams, before that final save, so a single read can catch an earlier version. */
+ *  while it streams, before that final save, so a single read can catch an earlier version. The
+ *  server saves a finished answer once more before it ends the run, so the run has to be over too. */
 async function getFinishedMessages(
   page: Page,
   token: string,
@@ -158,6 +160,10 @@ async function getFinishedMessages(
   await expect
     .poll(
       async () => {
+        const run = await readRunStatus(page, conversationId, token);
+        if (run?.active !== false) {
+          return false;
+        }
         messages = await getMessages(page, token, conversationId);
         const last = messages.at(-1);
         return (

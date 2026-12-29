@@ -5,8 +5,9 @@ import {
   MAX_FILE_TEXT_PREVIEW_LENGTH,
 } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import type { QueuedMessage } from '@librechat/chat';
+import { COMPOSER_CONTEXT_PREFIX, PARKED_DRAFTS_PREFIX, unstoredDrafts } from './localStorage';
 import { STORAGE_OWNER_KEY, canWriteAccountStorage } from './storageOwner';
-import { COMPOSER_CONTEXT_PREFIX, unstoredDrafts } from './localStorage';
 import { isPasteSubmitted } from './files';
 
 export type PendingTextAttachmentDraft = {
@@ -1426,6 +1427,22 @@ export const collectDraftedAttachmentIds = (excludeIds: string[] = []): Set<stri
   } catch {
     // An unreadable store just means no drafted ids to protect beyond the caller's own.
   }
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key == null || !key.startsWith(PARKED_DRAFTS_PREFIX)) {
+        continue;
+      }
+      const draftId = key.slice(PARKED_DRAFTS_PREFIX.length);
+      for (const row of getParkedDrafts(draftId)) {
+        for (const file of row.files ?? []) {
+          if (file.file_id) ids.add(file.file_id);
+        }
+      }
+    }
+  } catch {
+    // Ignore blocked sessionStorage.
+  }
   return ids;
 };
 
@@ -1832,8 +1849,10 @@ export const clearAllComposerContextDrafts = (keep?: ReadonlySet<string>): void 
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i);
       if (
-        key?.startsWith(COMPOSER_CONTEXT_PREFIX) &&
-        !keep?.has(key.slice(COMPOSER_CONTEXT_PREFIX.length))
+        (key?.startsWith(COMPOSER_CONTEXT_PREFIX) &&
+          !keep?.has(key.slice(COMPOSER_CONTEXT_PREFIX.length))) ||
+        (key?.startsWith(PARKED_DRAFTS_PREFIX) &&
+          !keep?.has(key.slice(PARKED_DRAFTS_PREFIX.length)))
       ) {
         sessionStorage.removeItem(key);
       }
@@ -1841,4 +1860,47 @@ export const clearAllComposerContextDrafts = (keep?: ReadonlySet<string>): void 
   } catch {
     // Ignore blocked sessionStorage
   }
+};
+
+const PARKED_DRAFT_ID_PREFIX = 'returned-';
+
+export const getParkedDrafts = (id: string): QueuedMessage[] => {
+  try {
+    const key = `${PARKED_DRAFTS_PREFIX}${id}`;
+    const parsed = JSON.parse(sessionStorage.getItem(key) ?? 'null') as {
+      owner?: string | null;
+      rows?: QueuedMessage[];
+    } | null;
+    if (!parsed || !Array.isArray(parsed.rows)) return [];
+    if ((parsed.owner ?? null) !== getLocalStorageItem(STORAGE_OWNER_KEY)) {
+      sessionStorage.removeItem(key);
+      return [];
+    }
+    return parsed.rows;
+  } catch {
+    return [];
+  }
+};
+
+export const setParkedDrafts = (id: string, rows: QueuedMessage[]): void => {
+  try {
+    const key = `${PARKED_DRAFTS_PREFIX}${id}`;
+    const parked = rows.filter((row) => row.id.startsWith(PARKED_DRAFT_ID_PREFIX));
+    if (parked.length === 0) {
+      sessionStorage.removeItem(key);
+    } else if (canWriteAccountStorage()) {
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({ owner: getLocalStorageItem(STORAGE_OWNER_KEY), rows: parked }),
+      );
+    }
+  } catch {
+    // Ignore blocked or full sessionStorage
+  }
+};
+
+export const persistParkedDraft = (id: string, row: QueuedMessage): void => {
+  const existing = getParkedDrafts(id);
+  if (existing.some((item) => item.id === row.id)) return;
+  setParkedDrafts(id, [...existing, row]);
 };

@@ -71,6 +71,9 @@ export const AGENT_COMPLETION_SETTLE_MS_MAX = 30_000;
 export const AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT = 5_000;
 /** Longest `check_background_task` `wait_s` hold; the model-facing schema advertises the same bound. */
 export const AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT = 300_000;
+/** Longest an agents API run waits for its background tasks once its model has answered. */
+export const AGENT_BACKGROUND_RUN_END_WAIT_MS_DEFAULT = 600_000;
+export const AGENT_BACKGROUND_RUN_END_WAIT_MS_MAX = 1_800_000;
 export const DEFAULT_SKILL_DELETION_BATCH_SIZE = 100;
 import {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -4016,6 +4019,17 @@ export const agentsEndpointSchema = baseEndpointSchema
             .max(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT)
             .optional()
             .default(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT),
+          /** How long a run of the agents API waits in all for the tools it started in the
+           * background once its model has answered. The model then reads their results and
+           * finishes the same answer. What still runs at the limit is cancelled. An approval
+           * starts the time again. Defaults to 10 minutes, capped at 30. Zero cancels at once. */
+          runEndWaitMs: z
+            .number()
+            .int()
+            .min(0)
+            .max(AGENT_BACKGROUND_RUN_END_WAIT_MS_MAX)
+            .optional()
+            .default(AGENT_BACKGROUND_RUN_END_WAIT_MS_DEFAULT),
         })
         .optional(),
       skills: z

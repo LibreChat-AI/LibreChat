@@ -966,6 +966,30 @@ test('a draft runs no lane and no gate until it is marked ready', () => {
   assert.deepEqual(ready.matrix, prMatrix);
 });
 
+test('a run that skips everything never cancels a real one, whichever starts last', () => {
+  const start = (action, draft) => {
+    const github = pullRequest(action);
+    github.event.pull_request.draft = draft;
+    return resolve(github);
+  };
+  /** The runs still going after these started in this order, as `cancel-in-progress` decides. */
+  const surviving = (runs) =>
+    runs.filter(
+      ({ group }, index) =>
+        !runs.slice(index + 1).some((later) => later.group === group && later.cancels),
+    );
+  const ready = start('ready_for_review', false);
+  /** A push delivered after the "ready for review" that followed it still says draft. */
+  const late = start('synchronize', true);
+  assert.equal(late.jobs.shards, false);
+  assert.ok(surviving([ready, late]).includes(ready));
+  assert.ok(surviving([late, ready]).includes(ready));
+  /** A real run keeps replacing the older one of its pull request, and a draft's the draft's. */
+  const pushed = start('synchronize', false);
+  assert.deepEqual(surviving([ready, pushed]), [pushed]);
+  assert.deepEqual(surviving([late, start('synchronize', true)]).length, 1);
+});
+
 test('pull request, nightly and manual runs resolve as they did without the push trigger', () => {
   /** Opening a pull request and pushing to it run the same lanes on the same matrix. */
   for (const action of ['opened', 'synchronize']) {

@@ -81,6 +81,7 @@ import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
 import { buildRunToolSet } from '../tools';
+import { createRunTasks } from './tasks';
 import { executeAgentRun } from './host';
 
 const LOG_PREFIX = '[OpenAI API]';
@@ -604,6 +605,14 @@ export async function runRemoteChat(
         conversationId,
         requestBody,
         logPrefix: LOG_PREFIX,
+        tasks: createRunTasks({
+          runId: responseId,
+          userId: principal.userId,
+          conversationId,
+          signal: execution.signal,
+          agents: runAgents,
+          appConfig,
+        }),
       };
       const toolExecuteOptions = helpers.createRemoteToolOptions(
         step,

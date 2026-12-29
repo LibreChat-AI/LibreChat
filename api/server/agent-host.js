@@ -28,6 +28,7 @@ const {
   getAgentCheckpointer,
   performStartupChecks,
   registerShutdownTask,
+  deferScheduleErasure,
   createRunAsker,
   createRunCharges,
   createExitSignal,
@@ -66,6 +67,9 @@ const { attachAuditPolicy, getAppConfig } = require('./services/Config');
 const initializeMCPs = require('./services/initializeMCPs');
 const { getAccessibleMCPServers } = require('./services/MCP');
 const { readHostSettings, runSignIn } = require('./services/Agents/host');
+
+/** The database login of this process may not remove `scheduleruns`; the web process does. */
+deferScheduleErasure();
 
 configureFileConfigRegexEngine();
 configureMessageFilterRegexValidator();

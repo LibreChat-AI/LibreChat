@@ -2,9 +2,16 @@ import { useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { ResumableRun } from '@librechat/chat';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Constants, LocalStorageKeys, QueryKeys } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  Constants,
+  ErrorTypes,
+  QueryKeys,
+  dataService,
+  LocalStorageKeys,
+  TERMS_NOT_ACCEPTED_CODE,
+} from 'librechat-data-provider';
 import {
   StreamHostProvider,
   heldSendFamily,
@@ -17,7 +24,13 @@ import {
 import type { EventServices, StreamHost } from '@librechat/chat/react';
 import type { TMessage, TSubmission } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
-import { clearComposerDrafts, encodeBase64, getDraft, getFilesDraft } from '~/utils';
+import {
+  getDraft,
+  encodeBase64,
+  getFilesDraft,
+  persistParkedDraft,
+  clearComposerDrafts,
+} from '~/utils';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import useReturnedDraft from '~/hooks/Input/useReturnedDraft';
 import { STORAGE_OWNER_KEY } from '~/utils/storageOwner';
@@ -88,6 +101,12 @@ const services = (): EventServices =>
           return;
         }
         persistReturnedDraft(conversationId, index, draft);
+      },
+      parkDraft: (conversationId, index, row, options) => {
+        if (options?.isTemporary === true || index !== 0 || mockIsTemporary) {
+          return;
+        }
+        persistParkedDraft(conversationId || NEW_CHAT, row);
       },
     },
     navigation: {
@@ -198,7 +217,7 @@ describe('pre-start refusal recovery in main chat', () => {
         files,
         setFiles,
       });
-      const { editToComposer } = useComposerRestore({
+      const { editToComposer, canRestoreToComposer } = useComposerRestore({
         files,
         methods,
         setFiles,
@@ -212,6 +231,7 @@ describe('pre-start refusal recovery in main chat', () => {
         textAreaRef,
         isSubmitting,
         editToComposer,
+        canRestoreToComposer,
         settleText,
         conversationId,
       });
@@ -383,7 +403,7 @@ describe('pre-start refusal recovery in main chat', () => {
         files,
         setFiles,
       });
-      const { editToComposer } = useComposerRestore({
+      const { editToComposer, canRestoreToComposer } = useComposerRestore({
         files,
         methods,
         setFiles,
@@ -397,6 +417,7 @@ describe('pre-start refusal recovery in main chat', () => {
         textAreaRef,
         isSubmitting,
         editToComposer,
+        canRestoreToComposer,
         settleText,
         conversationId,
       });
@@ -543,6 +564,11 @@ describe('pre-start refusal recovery in main chat', () => {
         { code: 'SERVER_NOT_READY' },
         { response: { status: 503, data: { code: 'SERVER_NOT_READY' } } },
       ],
+      [
+        { code: ErrorTypes.PLUGIN_REFUSED, plugin: 'check' },
+        { response: { status: 403 } },
+        { hadNetworkRetry: true },
+      ],
       [{ error: 'Bad gateway' }, { response: { status: 502, data: { error: 'Bad gateway' } } }],
       [
         { error: 'Service unavailable' },
@@ -580,5 +606,149 @@ describe('pre-start refusal recovery in main chat', () => {
       expect(store.get(returnedDraftFamily(getReasoningStateKey(savedId, 0)))).toBeNull();
       expect(getDraft(savedId)).toBe('');
     }
+  });
+
+  it('refreshes terms and project caches on interrupted refusals without disturbing the open chat', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData([QueryKeys.startupConfig], { interface: {} });
+    queryClient.setQueryData([QueryKeys.userTerms], { termsAccepted: true });
+    queryClient.setQueryData([QueryKeys.projects], [{ _id: 'proj-gone' }]);
+    queryClient.setQueryData([QueryKeys.agent, 'agent-gone'], { id: 'agent-gone' });
+    const store = createStore();
+    const run = new ResumableRun();
+    let triggerFailure!: (
+      submission: TSubmission,
+      errorData: unknown,
+      startError?: { response?: { status?: number; data?: unknown } },
+      options?: { interrupted?: boolean },
+    ) => void;
+    let currentMessages: TMessage[] = [];
+
+    function Harness() {
+      const methods = useForm<{ text: string }>({ defaultValues: { text: '' } });
+      mockForm = methods;
+      const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
+      const [files, setFiles] = useState<Map<string, ExtendedFile>>(new Map());
+      const { events } = useResumableEvents({
+        run,
+        runIndex: 0,
+        isAddedRequest: false,
+        chatHelpers: {
+          setMessages: (next) => {
+            currentMessages = next;
+          },
+          getMessages: () => currentMessages,
+          setConversation: jest.fn(),
+          setIsSubmitting: jest.fn(),
+          newConversation: jest.fn(),
+        },
+      });
+      triggerFailure = (submission, errorData, startError, options) =>
+        events.showStartFailure(submission, errorData, undefined, startError, options);
+      const { settleText } = useAutoSave({
+        conversationId: 'other-convo',
+        isSubmitting: false,
+        textAreaRef,
+        files,
+        setFiles,
+      });
+      const { editToComposer, canRestoreToComposer } = useComposerRestore({
+        files,
+        methods,
+        setFiles,
+        textAreaRef,
+        conversationId: 'other-convo',
+        answerModeActive: false,
+      });
+      useReturnedDraft({
+        index: 0,
+        methods,
+        textAreaRef,
+        isSubmitting: false,
+        editToComposer,
+        canRestoreToComposer,
+        settleText,
+        conversationId: 'other-convo',
+      });
+      const { ref, ...field } = methods.register('text');
+      return (
+        <textarea
+          {...field}
+          aria-label="Message"
+          ref={(el) => {
+            ref(el);
+            textAreaRef.current = el;
+          }}
+        />
+      );
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <JotaiProvider store={store}>
+          <StreamHostProvider host={host}>
+            <Harness />
+          </StreamHostProvider>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+
+    const termsBody = { code: TERMS_NOT_ACCEPTED_CODE };
+    act(() => {
+      triggerFailure(
+        buildSubmission('origin-terms'),
+        termsBody,
+        { response: { status: 403, data: termsBody } },
+        { interrupted: true },
+      );
+    });
+
+    expect(queryClient.getQueryState([QueryKeys.startupConfig])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState([QueryKeys.userTerms])?.isInvalidated).toBe(true);
+    expect(store.get(heldSendFamily(getReasoningStateKey('origin-terms', 0)))).toEqual(
+      expect.objectContaining({ plain: true, retry: { kind: 'send' } }),
+    );
+
+    const projectBody = { error: 'Conversation context unavailable' };
+    (dataService.getProjectById as jest.Mock).mockRejectedValueOnce({ status: 404 });
+    await act(async () => {
+      triggerFailure(
+        buildSubmission('origin-project'),
+        projectBody,
+        { response: { status: 404, data: projectBody } },
+        { interrupted: true },
+      );
+      await Promise.resolve();
+    });
+
+    expect(queryClient.getQueryState([QueryKeys.projects])?.isInvalidated).toBe(true);
+    await waitFor(() =>
+      expect(queryClient.getQueryState([QueryKeys.project, 'proj-gone'])?.status).toBe('error'),
+    );
+    expect(store.get(heldSendFamily(getReasoningStateKey('origin-project', 0)))).toEqual(
+      expect.objectContaining({ error: 'Project not found', plain: true, retry: { kind: 'send' } }),
+    );
+
+    const agentBody = { type: ErrorTypes.AGENT_NOT_FOUND };
+    act(() => {
+      triggerFailure(
+        buildSubmission('origin-agent', {
+          conversation: { conversationId: 'origin-agent', agent_id: 'agent-gone' },
+        }),
+        agentBody,
+        { response: { status: 404, data: agentBody } },
+        { interrupted: true },
+      );
+    });
+    expect(queryClient.getQueryState([QueryKeys.agent, 'agent-gone'])?.isInvalidated).toBe(true);
+
+    // The currently open chat receives neither an error card nor the interrupted text.
+    expect(currentMessages).toEqual([]);
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(getDraft('other-convo')).toBe('');
+    expect(store.get(heldSendFamily(getReasoningStateKey('other-convo', 0)))).toBeNull();
+    expect(getDraft('origin-terms')).toBe('First project message');
+    expect(getDraft('origin-project')).toBe('First project message');
+    expect(getDraft('origin-agent')).toBe('First project message');
   });
 });

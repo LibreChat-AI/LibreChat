@@ -421,6 +421,9 @@ interface ToolOptions {
   runFiles?: Pick<RunFileSession, 'isActive' | 'prepareTools' | 'withCodeExecution'>;
   /** Trusted deployment gate for cooperative ordinary-tool cancellation. */
   ordinaryToolCancellation?: boolean;
+  /** The run waits for the calls it starts in the background and cancels the rest, so code calls
+   *  need no `persistBackgroundCodeResult`: the poll of the same run delivers their files. */
+  backgroundEndsWithRun?: boolean;
   /** Deployment-configured cap for terminal output copied into durable receipts. */
   backgroundCompletionResultMaxChars?: number;
   /** Callback to process tool artifacts (code output files, file citations, etc.) */
@@ -6080,6 +6083,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     subagentTasks,
     runFiles,
     ordinaryToolCancellation = false,
+    backgroundEndsWithRun = false,
     backgroundCompletionResultMaxChars = AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_DEFAULT,
     provisionFiles,
   } = handlerOptions;
@@ -7625,6 +7629,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 content: buildBackgroundHandleContent(task, {
                   completionWakeup: completionPreregistered,
                   liveArtifactPollRequired,
+                  endsWithRun: backgroundEndsWithRun,
                 }),
               };
             };
@@ -7690,6 +7695,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         recoverDeadBackgroundToolClaim: backgroundToolCompletion?.recoverDeadClaim,
                         pendingCompletions: backgroundToolCompletion?.pending,
                         ordinaryToolCancellation,
+                        endsWithRun: backgroundEndsWithRun,
                         maxWaitMs: req?.config?.endpoints?.agents?.backgroundTasks?.maxWaitMs,
                         signal: runSignal,
                         shutdownSignal: getShutdownSignal(),
@@ -7988,12 +7994,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   isBackgroundRequested(tc.args) &&
                   !toolRequiresEphemeralConnection(toolMap.get(tc.name)) &&
                   /** Code tools depend on the completion-time harvest to anchor
-                   *  results; hosts that don't wire the persister (OpenAI-compat
-                   *  and Responses controllers) downgrade code calls to
-                   *  foreground rather than losing generated files. */
+                   *  results. A host that neither wires the persister nor waits for
+                   *  its background calls downgrades code calls to foreground
+                   *  rather than losing generated files. */
                   !(
                     isCodeSessionAwareToolCall(tc.name, mergedConfigurable) &&
-                    persistBackgroundCodeResult == null
+                    persistBackgroundCodeResult == null &&
+                    !backgroundEndsWithRun
                   )
                 ) {
                   if (runSignal?.reason instanceof SteerToolInterrupt) {

@@ -1,4 +1,10 @@
-import { Constants, ContentTypes, ToolCallTypes, getNonEmptyValue } from 'librechat-data-provider';
+import {
+  Constants,
+  ContentTypes,
+  ToolCallTypes,
+  getNonEmptyValue,
+  resolveDisplayToolCall,
+} from 'librechat-data-provider';
 import type {
   Agents,
   TMessage,
@@ -8,7 +14,8 @@ import type {
   SummaryContentPart,
   StoredContentPart,
 } from 'librechat-data-provider';
-import { isAskUserQuestionPart, isAnsweredAskUserQuestionPart } from '../ask';
+import { ASK_USER_QUESTION, isAskUserQuestionPart, isAnsweredAskUserQuestionPart } from '../ask';
+import { getSubmittedAskAnswer } from '../parts/questions';
 
 /**
  * Pure content-part primitives behind `useStepHandler`.
@@ -443,6 +450,22 @@ function writeContent(
       const dispatched = (contentPart.tool_call as Agents.ToolCall).dispatched;
       if (dispatched != null) {
         newToolCall.dispatched = dispatched;
+      }
+    } else if (
+      existingToolCall?.id === id &&
+      existingToolCall.name === name &&
+      (!existingToolCall.stepId || existingToolCall.stepId === newToolCall.stepId)
+    ) {
+      /** Replaying an older pause can give its call a step for the first time.
+       * Carry the answer from this exact slot before replacing its part. */
+      const answer =
+        existingToolCall.output ||
+        (!existingToolCall.stepId ? getSubmittedAskAnswer(message.content?.[index]) : undefined);
+      if (answer && resolveDisplayToolCall(existingToolCall).name === ASK_USER_QUESTION) {
+        newToolCall.output = answer;
+        if (existingToolCall.dispatched) {
+          newToolCall.dispatched = existingToolCall.dispatched;
+        }
       }
     }
 

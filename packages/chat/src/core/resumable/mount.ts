@@ -5,9 +5,9 @@ import type { StartGenerationResult } from './start';
 import type { ResumeSubmission } from './resume';
 import type { ResumableRun } from './run';
 import { resolvePredecessorMismatch, handoffStartToReplacement } from './outcomes';
+import { startGeneration, isDraftSubmission } from './launch';
 import { isInitialNewConversation } from './messages';
 import { attachResumableStream } from './attach';
-import { startGeneration } from './launch';
 import { settleStart } from './settled';
 
 /**
@@ -342,8 +342,14 @@ export function mountSubmission(
       isInitialNewConversation(submission) &&
       host.queue.detachFirstQueue?.(submission, firstTurn);
     startController.abort();
-    // An outstanding first POST can still name the owner of these rows. Only observe its reply.
-    if (!detachedQueue || firstTurn != null) transport.abort();
+    // A pending POST can still name the queue owner or refuse the departed chat's turn.
+    const observe =
+      !run.runEndPublished &&
+      !resumeStreamId &&
+      run.stream == null &&
+      host.trackDraft != null &&
+      isDraftSubmission(submission);
+    if ((!detachedQueue && !observe) || firstTurn != null) transport.abort();
     // Cleanup on unmount/navigation - close connection but DO NOT abort backend
     // Reset UI state so it doesn't leak to other conversations
     // If user returns to this conversation, useResumeOnLoad will restore the state

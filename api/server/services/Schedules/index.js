@@ -13,6 +13,7 @@ function getService() {
   const {
     cancelPausedA2ATasks,
     createSchedulesService,
+    isScheduleErasureDeferred,
     isShutdownInProgress,
   } = require('@librechat/api');
   const { getAppConfig } = require('~/server/services/Config/app');
@@ -48,6 +49,7 @@ function getService() {
     isSignInRequired: (userId) =>
       require('~/server/services/BackgroundSignIn').isBlocked('automations', userId),
     isShuttingDown: isShutdownInProgress,
+    isErasureDeferred: isScheduleErasureDeferred,
     cancelPausedA2A: cancelPausedA2ATasks,
   });
   return service;
