@@ -80,7 +80,7 @@ export const isStartRefusal = (
         data != null && typeof data === 'object' ? (data as { code?: unknown }).code : undefined;
       return typeof code !== 'string' || !replacedConflictCodes.has(code);
     }
-    if ((status >= 400 && status < 500) || status === 502 || status === 503) return true;
+    if (status >= 400 && status < 500) return true;
     if (status !== 200) return false;
   }
   if (error != null && error.response == null) {

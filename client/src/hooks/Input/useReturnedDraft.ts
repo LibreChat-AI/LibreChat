@@ -115,7 +115,7 @@ export default function useReturnedDraft({
     if ((isSubmitting && !startedRun) || (draft != null && !startedRun)) {
       return;
     }
-    if (!startedRun && getComposerContextDraft(draftId) == null) {
+    if (getComposerContextDraft(draftId) == null) {
       return;
     }
     setComposerContextDraft(draftId, {

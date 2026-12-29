@@ -708,7 +708,9 @@ export const clearAllDrafts = (conversationId?: string | null) =>
 
 function clearDraftStorage(conversationId: string | null | undefined, notify: boolean) {
   const key = conversationId || Constants.NEW_CONVO;
-  setComposerContextDraft(key, {});
+  if (notify) {
+    setComposerContextDraft(key, {});
+  }
   if (!mayClearComposerDrafts(key)) {
     dropHeldDraft(key);
     return;

@@ -595,6 +595,8 @@ export const useAutoSave = ({
       const fromPending = currentConversationId === pendingDraftId;
       const pendingDestination = pendingDestinationRef.current;
       const pendingOwner = pendingOwnerRef.current ?? currentDraft?.conversationId;
+      const sameTemporaryConversation =
+        currentDraft?.conversationId === ownerId || pendingOwnerRef.current === ownerId;
       const pendingOwnerMatches =
         pendingOwner === ownerId ||
         (leavesAnswer &&
@@ -714,8 +716,14 @@ export const useAutoSave = ({
         }
         saveText(textDraftId);
       } else if (temporary && endsRun) {
-        /** A temporary chat's words are not persisted, so keep what was typed during the send
-         * in the field rather than replacing it with an empty or normal-chat draft. */
+        /** A temporary chat's words are not persisted: keep what was typed during the send when
+         * staying on the same conversation, and clear the field when switching to another one. */
+        if (!sameTemporaryConversation) {
+          if (isFilesDraftOwnedByThisTab(getFilesDraft(filesDraftId))) {
+            restoreFiles(filesDraftId);
+          }
+          setValue('text', '');
+        }
       } else if (isFilesDraftOwnedByThisTab(getFilesDraft(filesDraftId))) {
         const pendingPastes = restoreFiles(filesDraftId);
         /**

@@ -18,7 +18,7 @@ import type { EventServices, StreamHost } from '@librechat/chat/react';
 import type { TMessage, TSubmission } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
-import { encodeBase64, getDraft, getFilesDraft } from '~/utils';
+import { clearComposerDrafts, encodeBase64, getDraft, getFilesDraft } from '~/utils';
 import useReturnedDraft from '~/hooks/Input/useReturnedDraft';
 import { STORAGE_OWNER_KEY } from '~/utils/storageOwner';
 import { useAutoSave } from '~/hooks/Input/useAutoSave';
@@ -288,6 +288,10 @@ describe('pre-start refusal recovery in main chat', () => {
       reloadedStore.get(pendingReasoningOverrideFamily(getReasoningStateKey(NEW_CHAT, 0))),
     ).toBe('high');
 
+    // Terminal cleanup of another turn (e.g. regeneration) must not erase unsent returned context
+    act(() => clearComposerDrafts(0, NEW_CHAT, { includeNewChatDraft: true }));
+    expect(sessionStorage.getItem(`librechat-composer-context:${NEW_CHAT}`)).not.toBeNull();
+
     // Sending (which drains quotes/skills/reasoning as submitting starts) clears persisted context
     // so an ambiguous 500 or reload during the run never brings the sent context back
     act(() => {
@@ -331,7 +335,7 @@ describe('pre-start refusal recovery in main chat', () => {
     ) => void;
     let setSubmitting!: (next: boolean) => void;
 
-    function Harness() {
+    function Harness({ conversationId = NEW_CHAT }: { conversationId?: string }) {
       const [isSubmitting, _setSubmitting] = useState(false);
       setSubmitting = _setSubmitting;
       const methods = useForm<{ text: string }>({ defaultValues: { text: '' } });
@@ -353,7 +357,7 @@ describe('pre-start refusal recovery in main chat', () => {
       triggerFailure = (submission, errorData, startError) =>
         events.showStartFailure(submission, errorData, undefined, startError);
       const { settleText } = useAutoSave({
-        conversationId: NEW_CHAT,
+        conversationId,
         isSubmitting,
         textAreaRef,
         files,
@@ -364,7 +368,7 @@ describe('pre-start refusal recovery in main chat', () => {
         methods,
         setFiles,
         textAreaRef,
-        conversationId: NEW_CHAT,
+        conversationId,
         answerModeActive: false,
       });
       useReturnedDraft({
@@ -374,7 +378,7 @@ describe('pre-start refusal recovery in main chat', () => {
         isSubmitting,
         editToComposer,
         settleText,
-        conversationId: NEW_CHAT,
+        conversationId,
       });
       const { ref, ...field } = methods.register('text');
       return (
@@ -389,11 +393,11 @@ describe('pre-start refusal recovery in main chat', () => {
       );
     }
 
-    const view = () => (
+    const view = (conversationId = NEW_CHAT) => (
       <QueryClientProvider client={queryClient}>
         <JotaiProvider store={store}>
           <StreamHostProvider host={host}>
-            <Harness />
+            <Harness conversationId={conversationId} />
           </StreamHostProvider>
         </JotaiProvider>
       </QueryClientProvider>
@@ -401,22 +405,32 @@ describe('pre-start refusal recovery in main chat', () => {
 
     // 1. Temporary chat keeps both refused and typed-meanwhile words in memory, never in storage
     mockIsTemporary = true;
-    const { unmount } = render(view());
+    const { rerender, unmount } = render(view('temp-a'));
     const tempBox = screen.getByRole('textbox');
     act(() => setSubmitting(true));
     fireEvent.change(tempBox, { target: { value: 'secret note' } });
     fireEvent.input(tempBox, { target: { value: 'secret note' } });
     act(() => {
       const data = { error: 'Conversation context unavailable' };
-      triggerFailure(buildSubmission(NEW_CHAT, { isTemporary: true }), data, {
+      triggerFailure(buildSubmission('temp-a', { isTemporary: true }), data, {
         response: { status: 404, data },
       });
     });
     expect(tempBox).toHaveValue('First project message\n\nsecret note');
-    expect(getDraft(NEW_CHAT)).toBe('');
+    expect(getDraft('temp-a')).toBe('');
     expect(getDraft(Constants.PENDING_CONVO)).toBe('');
     expect(getFilesDraft(Constants.PENDING_CONVO).fileIds).toEqual([]);
-    expect(sessionStorage.getItem(`librechat-composer-context:${NEW_CHAT}`)).toBeNull();
+    expect(sessionStorage.getItem('librechat-composer-context:temp-a')).toBeNull();
+
+    // Switching directly from a running temporary chat A to an idle temporary chat B must clear A's words
+    act(() => setSubmitting(true));
+    fireEvent.change(tempBox, { target: { value: 'temp A draft' } });
+    fireEvent.input(tempBox, { target: { value: 'temp A draft' } });
+    act(() => {
+      setSubmitting(false);
+      rerender(view('temp-b'));
+    });
+    expect(tempBox).toHaveValue('');
     unmount();
 
     // 2. Another live tab's text-only /c/new draft is neither overwritten nor glued onto ours
@@ -508,17 +522,11 @@ describe('pre-start refusal recovery in main chat', () => {
       [
         { code: 'SERVER_NOT_READY' },
         { response: { status: 503, data: { code: 'SERVER_NOT_READY' } } },
-        { hadNetworkRetry: true },
       ],
-      [
-        { error: 'Bad gateway' },
-        { response: { status: 502, data: { error: 'Bad gateway' } } },
-        { hadNetworkRetry: true },
-      ],
+      [{ error: 'Bad gateway' }, { response: { status: 502, data: { error: 'Bad gateway' } } }],
       [
         { error: 'Service unavailable' },
         { response: { status: 503, data: { error: 'Service unavailable' } } },
-        { hadNetworkRetry: true },
       ],
       [
         { error: 'Conversation context unavailable' },
