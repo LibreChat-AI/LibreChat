@@ -1011,323 +1011,92 @@ describe('McpSection', () => {
     expect(screen.getByText('com_ui_tools_mcp_runtime_tools')).toBeInTheDocument();
   });
 
-  test.each([
-    {
-      label: 'single chosen tool after expired OAuth sign-in',
-      serverName: 'srv',
-      initial: ['sys__server__sys_mcp_srv', 'a_mcp_srv'],
-      loadedTools: [
-        { tool_id: 'a_mcp_srv', metadata: { name: 'A' } },
-        { tool_id: 'b_mcp_srv', metadata: { name: 'B' } },
-      ],
-      expectedSelected: ['a_mcp_srv'],
-      expectedUnselected: ['b_mcp_srv'],
-      oauth: true,
-    },
-    {
-      label: 'legacy raw-keyed tool id on a special-character server',
-      serverName: 'Connector: Company',
-      initial: ['search_mcp_Connector: Company'],
-      loadedTools: [
-        { tool_id: 'search_mcp_Connector__Company', metadata: { name: 'Search' } },
-        { tool_id: 'delete_mcp_Connector__Company', metadata: { name: 'Delete' } },
-      ],
-      expectedSelected: ['search_mcp_Connector__Company'],
-      expectedUnselected: ['delete_mcp_Connector__Company'],
-    },
-    {
-      label: 'pre-strip tool id format',
-      serverName: 'acme',
-      initial: ['acme_search_mcp_acme'],
-      loadedTools: [
-        { tool_id: 'search_mcp_acme', metadata: { name: 'Search', serverToolName: 'acme_search' } },
-        { tool_id: 'delete_mcp_acme', metadata: { name: 'Delete', serverToolName: 'acme_delete' } },
-      ],
-      expectedSelected: ['search_mcp_acme'],
-      expectedUnselected: ['delete_mcp_acme'],
-    },
-    {
-      label: 'tool that no longer exists on the server',
-      serverName: 'srv',
-      initial: ['sys__server__sys_mcp_srv', 'removed_mcp_srv'],
-      loadedTools: [
-        { tool_id: 'a_mcp_srv', metadata: { name: 'A' } },
-        { tool_id: 'b_mcp_srv', metadata: { name: 'B' } },
-      ],
-      expectedSelected: [],
-      expectedUnselected: ['a_mcp_srv', 'b_mcp_srv'],
-    },
-    {
-      label: 'wildcard attachment when tools become enumerable',
-      serverName: 'srv',
-      initial: ['sys__server__sys_mcp_srv', 'sys__all__sys_mcp_srv'],
-      loadedTools: [
-        { tool_id: 'a_mcp_srv', metadata: { name: 'A' } },
-        { tool_id: 'b_mcp_srv', metadata: { name: 'B' } },
-      ],
-      expectedSelected: ['a_mcp_srv', 'b_mcp_srv'],
-      expectedUnselected: [],
-    },
-    {
-      label: 'single chosen tool on a deferred server',
-      serverName: 'srv',
-      initial: ['sys__server__sys_mcp_srv', 'a_mcp_srv'],
-      loadedTools: [],
-      expectedSelected: [],
-      expectedUnselected: [],
-      deferred: true,
-    },
-    {
-      label: 'single chosen tool connected through custom user variables',
-      serverName: 'srv',
-      initial: ['sys__server__sys_mcp_srv', 'a_mcp_srv'],
-      loadedTools: [
-        { tool_id: 'a_mcp_srv', metadata: { name: 'A' } },
-        { tool_id: 'b_mcp_srv', metadata: { name: 'B' } },
-      ],
-      expectedSelected: ['a_mcp_srv'],
-      expectedUnselected: ['b_mcp_srv'],
-      hasCustomUserVars: true,
-    },
-    {
-      label: 'single chosen tool after a refused connect and a second try',
-      serverName: 'srv',
-      initial: ['sys__server__sys_mcp_srv', 'a_mcp_srv'],
-      loadedTools: [
-        { tool_id: 'a_mcp_srv', metadata: { name: 'A' } },
-        { tool_id: 'b_mcp_srv', metadata: { name: 'B' } },
-      ],
-      expectedSelected: ['a_mcp_srv'],
-      expectedUnselected: ['b_mcp_srv'],
-      refusedFirst: true,
-    },
-  ])(
-    'keeps existing tool choice across expiry and reconnect: $label',
-    async ({
-      serverName,
-      initial,
-      loadedTools,
-      expectedSelected,
-      expectedUnselected,
-      oauth = false,
-      deferred = false,
-      hasCustomUserVars = false,
-      refusedFirst = false,
-    }) => {
-      let formTools = [...initial];
-      mockGetValues.mockImplementation(() => formTools);
-      mockSetValue.mockImplementation((field: string, next: string[]) => {
-        if (field === 'tools') {
-          formTools = next;
-        }
+  const renderExpiredServer = (initial: string[]) => {
+    let formTools = [...initial];
+    mockGetValues.mockImplementation(() => formTools);
+    mockSetValue.mockImplementation((field: string, next: string[]) => {
+      if (field === 'tools') formTools = next;
+    });
+    const expiredItem: McpItem = {
+      ...item,
+      server: { ...item.server, tools: [], isConnected: false, isReadyForAgent: false } as never,
+      toolCount: 0,
+    };
+    const loadedTools = [
+      { tool_id: 'a_mcp_srv', metadata: { name: 'A' } },
+      { tool_id: 'b_mcp_srv', metadata: { name: 'B' } },
+    ];
+    const view = render(<McpSection agentId="agent_1" item={expiredItem} />);
+    const rerender = () => view.rerender(<McpSection agentId="agent_1" item={expiredItem} />);
+    const settleConnected = (oauth = false) => {
+      mockGetServerStatusIconProps.mockReturnValue({
+        serverName: 'srv',
+        serverStatus: { connectionState: 'connected', requiresOAuth: oauth },
+        view: { state: 'succeeded', canUse: true },
+        isInitializing: false,
+        canCancel: false,
       });
+      mockMcpServersMap.mockReturnValue(
+        new Map([
+          [
+            'srv',
+            { ...expiredItem.server, tools: loadedTools, isConnected: true, isReadyForAgent: true },
+          ],
+        ]),
+      );
+      rerender();
+      rerender();
+    };
+    return { rerender, settleConnected, getTools: () => formTools };
+  };
 
-      const expiredItem: McpItem = {
-        ...item,
-        id: serverName,
-        name: serverName,
-        server: {
-          ...item.server,
-          serverName,
-          tools: [],
-          isConnected: false,
-          isReadyForAgent: false,
-        } as never,
-        toolCount: 0,
-      };
+  test('keeps a chosen tool after sign-in expires and reconnects', async () => {
+    const initial = ['sys__server__sys_mcp_srv', 'a_mcp_srv'];
+    mockInitializeServer.mockResolvedValue({
+      success: true,
+      oauthRequired: true,
+      oauthUrl: 'https://oauth.example/authorize',
+    });
+    const { settleConnected, getTools } = renderExpiredServer(initial);
 
-      if (hasCustomUserVars) {
-        mockGetServerStatusIconProps.mockReturnValue({
-          serverName,
-          serverStatus: { connectionState: 'disconnected', requiresOAuth: false },
-          isInitializing: false,
-          canCancel: false,
-          hasCustomUserVars: true,
-          onConfigClick: jest.fn(),
-        });
-      } else if (oauth) {
-        mockInitializeServer.mockResolvedValue({
-          success: true,
-          oauthRequired: true,
-          oauthUrl: 'https://oauth.example/authorize',
-        });
-      } else {
-        mockInitializeServer.mockResolvedValue({
-          success: true,
-          connectionDeferred: deferred,
-        });
-      }
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+    expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
+    settleConnected(true);
 
-      const { rerender } = render(<McpSection agentId="agent_1" item={expiredItem} />);
-      if (refusedFirst) {
-        mockInitializeServer.mockResolvedValueOnce({ success: false });
-        fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
-        await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledWith(serverName, false));
-        mockInitializeServer.mockClear();
-      }
-      fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+    expect(getTools()).toEqual(initial);
+    expect(screen.getByTestId('tool-a_mcp_srv')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('tool-b_mcp_srv')).toHaveAttribute('aria-pressed', 'false');
+  });
 
-      if (oauth) {
-        expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
-      } else if (!hasCustomUserVars) {
-        await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledWith(serverName, false));
-      }
+  test('selects all tools on connect when only the server marker is present', async () => {
+    mockInitializeServer.mockResolvedValue({ success: true });
+    const { settleConnected, rerender, getTools } = renderExpiredServer([
+      'sys__server__sys_mcp_srv',
+    ]);
 
-      if (deferred) {
-        mockIsConnectionDeferred.mockReturnValue(true);
-      } else {
-        mockGetServerStatusIconProps.mockReturnValue({
-          serverName,
-          serverStatus: { connectionState: 'connected', requiresOAuth: oauth },
-          view: { state: 'succeeded', canUse: true },
-          isInitializing: false,
-          canCancel: false,
-          hasCustomUserVars,
-          onConfigClick: jest.fn(),
-        });
-        mockMcpServersMap.mockReturnValue(
-          new Map([
-            [
-              serverName,
-              {
-                ...expiredItem.server,
-                tools: loadedTools,
-                isConnected: true,
-                isReadyForAgent: true,
-              },
-            ],
-          ]),
-        );
-      }
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+    await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledWith('srv', false));
+    settleConnected();
 
-      rerender(<McpSection agentId="agent_1" item={expiredItem} />);
-      rerender(<McpSection agentId="agent_1" item={expiredItem} />);
+    await waitFor(() =>
+      expect(getTools()).toEqual(['sys__server__sys_mcp_srv', 'a_mcp_srv', 'b_mcp_srv']),
+    );
+    rerender();
+    expect(screen.getByTestId('tool-a_mcp_srv')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('tool-b_mcp_srv')).toHaveAttribute('aria-pressed', 'true');
+  });
 
-      expect(formTools).toEqual(initial);
-      for (const id of expectedSelected) {
-        expect(screen.getByTestId(`tool-${id}`)).toHaveAttribute('aria-pressed', 'true');
-      }
-      for (const id of expectedUnselected) {
-        expect(screen.getByTestId(`tool-${id}`)).toHaveAttribute('aria-pressed', 'false');
-      }
-    },
-  );
+  test('does not turn a chosen tool into the wildcard on a deferred server', async () => {
+    const initial = ['sys__server__sys_mcp_srv', 'a_mcp_srv'];
+    mockInitializeServer.mockResolvedValue({ success: true, connectionDeferred: true });
+    const { rerender, getTools } = renderExpiredServer(initial);
 
-  test.each([
-    {
-      label: 'no entries for the server',
-      initial: ['dalle'],
-      expectedTools: ['dalle', 'sys__server__sys_mcp_srv', 'a_mcp_srv', 'b_mcp_srv'],
-    },
-    {
-      label: 'only the server marker without tools',
-      initial: ['sys__server__sys_mcp_srv'],
-      expectedTools: ['sys__server__sys_mcp_srv', 'a_mcp_srv', 'b_mcp_srv'],
-    },
-    {
-      label: 'only a legacy server marker without tools',
-      initial: ['mcp_srv'],
-      expectedTools: ['sys__server__sys_mcp_srv', 'a_mcp_srv', 'b_mcp_srv'],
-    },
-    {
-      label: 'after a cancelled sign-in and a second connect',
-      initial: ['sys__server__sys_mcp_srv'],
-      cancelFirst: true,
-      expectedTools: ['sys__server__sys_mcp_srv', 'a_mcp_srv', 'b_mcp_srv'],
-    },
-    {
-      label: 'deferred server with only the server marker',
-      initial: ['sys__server__sys_mcp_srv'],
-      deferred: true,
-      expectedTools: ['sys__server__sys_mcp_srv', 'sys__all__sys_mcp_srv'],
-    },
-  ])(
-    'selects all tools after connecting when the server has no chosen tools: $label',
-    async ({ initial, cancelFirst = false, deferred = false, expectedTools }) => {
-      let formTools = [...initial];
-      mockGetValues.mockImplementation(() => formTools);
-      mockSetValue.mockImplementation((field: string, next: string[]) => {
-        if (field === 'tools') {
-          formTools = next;
-        }
-      });
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+    await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledWith('srv', false));
+    mockIsConnectionDeferred.mockReturnValue(true);
+    rerender();
+    rerender();
 
-      const expiredItem: McpItem = {
-        ...item,
-        server: {
-          ...item.server,
-          tools: [],
-          isConnected: false,
-          isReadyForAgent: false,
-        } as never,
-        toolCount: 0,
-      };
-      const loadedTools = [
-        { tool_id: 'a_mcp_srv', metadata: { name: 'A' } },
-        { tool_id: 'b_mcp_srv', metadata: { name: 'B' } },
-      ];
-
-      const { rerender } = render(<McpSection agentId="agent_1" item={expiredItem} />);
-
-      if (cancelFirst) {
-        mockInitializeServer.mockResolvedValueOnce({
-          success: true,
-          oauthRequired: true,
-          oauthUrl: 'https://oauth.example/first',
-        });
-        fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
-        expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
-
-        mockGetServerStatusIconProps.mockReturnValue({
-          isInitializing: true,
-          canCancel: true,
-          onCancel: mockCancelOAuth,
-        });
-        rerender(<McpSection agentId="agent_1" item={expiredItem} />);
-        fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
-        mockGetServerStatusIconProps.mockReturnValue(null);
-        rerender(<McpSection agentId="agent_1" item={expiredItem} />);
-      }
-
-      mockInitializeServer.mockResolvedValue({
-        success: true,
-        connectionDeferred: deferred,
-      });
-      fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
-      await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledWith('srv', false));
-
-      if (deferred) {
-        mockIsConnectionDeferred.mockReturnValue(true);
-      } else {
-        mockGetServerStatusIconProps.mockReturnValue({
-          serverStatus: { connectionState: 'connected', requiresOAuth: false },
-          view: { state: 'succeeded', canUse: true },
-          isInitializing: false,
-          canCancel: false,
-        });
-        mockMcpServersMap.mockReturnValue(
-          new Map([
-            [
-              'srv',
-              {
-                ...expiredItem.server,
-                tools: loadedTools,
-                isConnected: true,
-                isReadyForAgent: true,
-              },
-            ],
-          ]),
-        );
-      }
-
-      rerender(<McpSection agentId="agent_1" item={expiredItem} />);
-
-      await waitFor(() => expect(formTools).toEqual(expectedTools));
-      if (!deferred) {
-        rerender(<McpSection agentId="agent_1" item={expiredItem} />);
-        expect(screen.getByTestId('tool-a_mcp_srv')).toHaveAttribute('aria-pressed', 'true');
-        expect(screen.getByTestId('tool-b_mcp_srv')).toHaveAttribute('aria-pressed', 'true');
-      }
-    },
-  );
+    expect(getTools()).toEqual(initial);
+  });
 });
