@@ -31,6 +31,7 @@ import type {
 } from '@librechat/agents';
 import type {
   CodeEnvRef,
+  ResourceType,
   PtcToolCallEvent,
   SkillLearningMode,
   TSkillLearningStamp,
@@ -412,6 +413,8 @@ interface ToolOptions {
   loadTools: ToolBatchLoader;
   /** Where the processes meet about an MCP call that one of them keeps open for an answer. */
   keptCalls?: KeptCallFlows;
+  /** What the person must still have access to for a kept call to go on. An agent, if not given. */
+  agentResourceType?: ResourceType.REMOTE_AGENT;
   /** Trusted detached-subagent task scope for polling and parent controls. */
   subagentTasks?: SubagentTaskConfig;
   /** Shared-file grants and tool contexts scoped to the executing run instance. */
@@ -8488,6 +8491,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           agentId,
                           callId: tc.id,
                           signal: hostRunSignal,
+                          resourceType: options.agentResourceType,
                           round: tc.inputResponse?.round,
                           pauseMs: getApprovalTtlMs(config?.endpoints?.agents?.checkpointer),
                         }),
