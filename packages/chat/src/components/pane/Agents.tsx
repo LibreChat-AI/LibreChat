@@ -248,14 +248,26 @@ export function AgentPicker({
     });
   }
   if (agents.isFetching) {
-    items.push({ label: localize('com_ui_loading'), disabled: true });
+    items.push({
+      label: localize('com_ui_loading'),
+      disabled: true,
+      className: 'aria-disabled:opacity-100',
+    });
   } else if (agents.isError) {
     items.push(
-      { label: localize('com_agents_error_title'), disabled: true },
+      {
+        label: localize('com_agents_error_title'),
+        disabled: true,
+        className: 'aria-disabled:opacity-100',
+      },
       { label: localize('com_ui_retry'), hideOnClick: false, onClick: () => void agents.refetch() },
     );
   } else if (options.length === 0) {
-    items.push({ label: localize('com_agents_empty_state_heading'), disabled: true });
+    items.push({
+      label: localize('com_agents_empty_state_heading'),
+      disabled: true,
+      className: 'aria-disabled:opacity-100',
+    });
   }
   if (agents.hasNextPage && !agents.isFetching) {
     /* `DropdownPopup` draws an item marked `separate` as the divider alone. */
