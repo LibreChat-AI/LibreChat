@@ -1527,6 +1527,8 @@ export type AgentCreateParams = {
 >;
 
 export type AgentUpdateParams = {
+  /** Null removes the override and restores the system step limit. */
+  recursion_limit?: number | null;
   sdk_runtime?: SdkRuntimeBinding | null;
   name?: string | null;
   description?: string | null;
@@ -1555,7 +1557,6 @@ export type AgentUpdateParams = {
   | 'code_additional_workspace_ids'
   | 'repositoryInstructions'
   | 'artifacts'
-  | 'recursion_limit'
   | 'category'
   | 'support_contact'
   | 'conversation_starters'

@@ -338,7 +338,10 @@ export function composeAgentUpdatePayload(
       code_workspace_id,
       code_additional_workspace_ids,
       git_identity: normalizedGitIdentity,
-      recursion_limit,
+      recursion_limit:
+        typeof recursion_limit === 'number' || recursion_limit === undefined
+          ? recursion_limit
+          : null,
       category,
       support_contact,
       conversation_starters: resolveConversationStarters(
@@ -1201,6 +1204,7 @@ function AgentPanelBody({
       submittedStartersRef.current = { agentId: '', starters: data.conversation_starters };
       create.mutate({
         ...basePayload,
+        recursion_limit: basePayload.recursion_limit ?? undefined,
         git_identity: basePayload.git_identity ?? undefined,
         repositoryInstructions: basePayload.repositoryInstructions,
       });
