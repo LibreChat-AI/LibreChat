@@ -446,7 +446,7 @@ export default function Search() {
           <SearchBar
             isSmallScreen
             testId="search-page-input"
-            className="border-border-control border"
+            className="border-border-control h-theme-button border"
           />
         )}
       </div>

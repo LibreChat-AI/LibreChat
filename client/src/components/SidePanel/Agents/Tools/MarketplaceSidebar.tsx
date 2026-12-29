@@ -262,7 +262,7 @@ export function MarketplaceFilterBar(props: MarketplaceSidebarProps) {
        than this row, so the bar is the only way to reach the trailing views. */
     <div
       role="group"
-      className="border-border-light touch:[scrollbar-width:none] touch:[&::-webkit-scrollbar]:hidden flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-4 pb-2.5"
+      className="border-border-light touch:[scrollbar-width:none] touch:[&::-webkit-scrollbar]:hidden -mt-1.5 flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-4 pt-1.5 pb-2.5"
       aria-label={localize('com_ui_tools_marketplace')}
     >
       {createItems.length > 0 && (
