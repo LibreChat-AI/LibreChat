@@ -435,6 +435,8 @@ export type TrashPage = FilePage<TrashedFile> & {
   total?: number;
 };
 
+export type AgentFileEntry = TFile | (Pick<TFile, 'file_id' | 'filename'> & { trashed: true });
+
 export type TrashedFile = Pick<
   TFile,
   'file_id' | 'filename' | 'originalName' | 'bytes' | 'type' | 'context'

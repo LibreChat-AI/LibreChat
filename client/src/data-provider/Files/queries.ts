@@ -89,18 +89,18 @@ export const useGetRecentFiles = <TData = t.TFile[]>(
   );
 };
 
-export const useGetAgentFiles = <TData = t.TFile[]>(
+export const useGetAgentFiles = <TData = t.AgentFileEntry[]>(
   agentId: string | undefined,
-  config?: UseQueryOptions<t.TFile[], unknown, TData>,
+  config?: UseQueryOptions<t.AgentFileEntry[], unknown, TData>,
 ): QueryObserverResult<TData, unknown> => {
   const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
-  return useQuery<t.TFile[], unknown, TData>(
+  return useQuery<t.AgentFileEntry[], unknown, TData>(
     DynamicQueryKeys.agentFiles(agentId ?? ''),
     () => (agentId ? dataService.getAgentFiles(agentId) : Promise.resolve([])),
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
-      refetchOnMount: false,
+      refetchOnMount: true,
       ...config,
       enabled: (config?.enabled ?? true) === true && queriesEnabled && !isEphemeralAgent(agentId),
     },

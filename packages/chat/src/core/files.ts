@@ -5,6 +5,8 @@ import type { FileSources, TFile, TMessage, TAttachment } from 'librechat-data-p
 export interface ExtendedFile {
   file?: File;
   file_id: string;
+  /** An agent attachment whose bytes are unavailable to the builder. */
+  availability?: 'trashed' | 'unavailable' | 'loading' | 'failed';
   temp_file_id?: string;
   type?: string;
   filepath?: string;
