@@ -1,8 +1,9 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { expect, test } from '@playwright/test';
 import { getE2EUser, storageStatePath } from '../../setup/user';
-import { serialSpecs } from '../../setup/serial';
+import { serialProjects, serialSpecs } from '../../setup/serial';
 import { withMongo } from './db';
 
 /**
@@ -68,5 +69,29 @@ test.describe('serial specs', () => {
 
     expect(users.length).toBeGreaterThan(1);
     expect(users.filter((file) => !serial.has(file))).toEqual([]);
+  });
+
+  /** Playwright's file matcher checks both backslash and forward-slash paths on Windows. */
+  test('serial project keeps Windows path forms of serial specs', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lc-serial-'));
+    try {
+      const serial = path.join(dir, 'serial.spec.ts');
+      const parallel = path.join(dir, 'parallel.spec.ts');
+      fs.writeFileSync(serial, "import { getRagEmbedded } from './helpers';\n");
+      fs.writeFileSync(parallel, "test('plain', () => {});\n");
+      const [normal, serialProject] = serialProjects({ name: 'chromium' }, dir);
+      const forms = (file: string) => [file, file.replace(/\\/g, '/')];
+
+      for (const file of forms(serial.replace(/\//g, '\\'))) {
+        expect(serialProject.testIgnore.test(file)).toBe(false);
+        expect(normal.testIgnore.test(file)).toBe(true);
+      }
+      for (const file of forms(parallel.replace(/\//g, '\\'))) {
+        expect(serialProject.testIgnore.test(file)).toBe(true);
+        expect(normal.testIgnore.test(file)).toBe(false);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

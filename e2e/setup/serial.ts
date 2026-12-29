@@ -80,7 +80,14 @@ export function serialSpecs(testDir: string): string[] {
 }
 
 function alternation(files: string[]): string {
-  return files.map((file) => file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return files
+    .map((file) =>
+      file
+        .replace(/\\/g, '/')
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/\//g, '[/\\\\]'),
+    )
+    .join('|');
 }
 
 /**
