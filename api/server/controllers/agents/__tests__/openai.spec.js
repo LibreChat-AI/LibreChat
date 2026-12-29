@@ -464,6 +464,7 @@ jest.mock('~/server/services/MCP', () => ({
 
 jest.mock('~/config', () => ({
   getMCPManager: jest.fn().mockReturnValue({}),
+  getFlowStateManager: jest.fn().mockReturnValue({}),
 }));
 
 jest.mock('~/server/services/Files/permissions', () => ({

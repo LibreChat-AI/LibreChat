@@ -92,6 +92,13 @@ describe('Responses assistant history projection', () => {
           arguments: '{}',
           status: 'completed' as const,
         },
+        {
+          type: 'function_call_output' as const,
+          id: 'fco',
+          call_id: 'call',
+          output: 'booked',
+          status: 'completed' as const,
+        },
       ],
       [responseInputs]: new Map([['call', inputs]]),
     };

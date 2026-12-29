@@ -913,7 +913,13 @@ export function createResponseExecutionRuntime(
           ...(ofPerson && { approvalCard: true }),
           ...(codeApprovalMode && { codeApprovalMode }),
         };
-        return { hitlCapable, toolsAsk, skillLearning: learning(), ...choices, ...policy() };
+        return {
+          hitlCapable,
+          ...(toolsAsk && { toolsAsk }),
+          skillLearning: learning(),
+          ...choices,
+          ...policy(),
+        };
       }
       const action: Agents.PendingAction = JSON.parse(
         admission.record.review?.pendingActionJSON ?? 'null',
@@ -1017,7 +1023,7 @@ export function createResponseExecutionRuntime(
       }
       return {
         hitlCapable,
-        toolsAsk,
+        ...(toolsAsk && { toolsAsk }),
         /** A call the user just approved is written as reviewed, as on the chat resume path. */
         skillLearning: learning({ decisions: decision.decisions ?? [] }),
         ...choices,

@@ -1,6 +1,9 @@
 import { readToolInputAnswer } from 'librechat-data-provider';
 import type { Agents, ToolInputAnswer, TMessageContentParts } from 'librechat-data-provider';
 import type { EventHandler, ToolExecuteBatchRequest } from '@librechat/agents';
+import type { TextContentFragment } from '~/protection/types';
+import { extractMessageContent } from '~/protection/adapters/messages';
+import { extractChatContent } from '~/protection/adapters/chat';
 
 /** `inputs`, a call, `replies`, a question, `content`, a field, its choices. */
 const MAX_ANSWER_DEPTH = 7;
@@ -163,4 +166,13 @@ export function getToolInputTexts(inputs: unknown): string[] {
   };
   visit(inputs, 0);
   return texts.length > 1 ? [...texts, texts.join('\n')] : texts;
+}
+
+/** The same texts for the content rules, which read them as a message and as an answer. */
+export function getToolInputFragments(inputs: unknown): TextContentFragment[] {
+  const texts = getToolInputTexts(inputs);
+  return [
+    ...extractMessageContent(texts.map((content) => ({ role: 'user', content }))),
+    ...texts.flatMap((answer) => extractChatContent({ answer })),
+  ];
 }

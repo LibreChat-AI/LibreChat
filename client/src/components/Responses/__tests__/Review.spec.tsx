@@ -206,7 +206,7 @@ it('keeps the form open and says why when a filter refuses an answer', async () 
   await userEvent.click(
     within(room).getByRole('button', { name: translation.com_ui_tool_input_decline }),
   );
-  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(await screen.findAllByText(/Blocked by Projects/)).toHaveLength(2);
   expect(screen.getAllByTestId('tool-input')).toHaveLength(2);
   expect(screen.getByDisplayValue('Secret')).toBeInTheDocument();
 });
