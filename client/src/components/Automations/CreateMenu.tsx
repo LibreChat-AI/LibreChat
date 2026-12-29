@@ -1,11 +1,12 @@
-import { cloneElement, useMemo, useState } from 'react';
+import { cloneElement, useContext, useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Clock, Plus } from 'lucide-react';
+import { Clock, Plus, Workflow } from 'lucide-react';
 import { Button, DropdownPopup } from '@librechat/client';
 import type { ConnectionChoice, ConnectionProvider } from 'librechat-data-provider';
 import type { MenuItemProps } from '@librechat/client';
 import type { RefObject } from 'react';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
+import { CardContext } from '~/components/Workspace/Page/Section';
 import CreateButton from '~/components/Workspace/CreateButton';
 import { useLocalize } from '~/hooks';
 
@@ -44,6 +45,8 @@ interface CreateMenuProps {
   testId?: string;
   /** Hide unconnected providers when the caller only offers direct creation (e.g. Agent Builder). */
   hideUnconnected?: boolean;
+  /** Why no event can start a run, said where an event trigger would otherwise be offered. */
+  eventsNotice?: string;
   triggerRef?: RefObject<HTMLButtonElement>;
   onPick: (trigger: CreateTrigger) => void;
   onConnect: (provider: ConnectionProvider) => void;
@@ -64,12 +67,15 @@ export default function CreateMenu({
   menuId = 'automations-create-menu',
   testId = 'automations-create-menu',
   hideUnconnected = false,
+  eventsNotice,
   triggerRef,
   onPick,
   onConnect,
 }: CreateMenuProps) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
+  /** In a card the button's text ends where the card's fields do. */
+  const card = useContext(CardContext);
 
   const connectedProviders = useMemo(
     () => new Set(connections.map((choice) => choice.provider)),
@@ -114,6 +120,15 @@ export default function CreateMenu({
         },
       });
     }
+    if (eventsNotice != null) {
+      entries.push({
+        id: `${menuId}-events-notice`,
+        label: eventsNotice,
+        icon: <Workflow aria-hidden="true" />,
+        disabled: true,
+        className: 'text-text-secondary max-w-72 text-xs whitespace-normal hover:bg-transparent',
+      });
+    }
     return entries;
   }, [
     menuId,
@@ -123,6 +138,7 @@ export default function CreateMenu({
     canSetup,
     connections,
     hideUnconnected,
+    eventsNotice,
     connectedProviders,
     localize,
     onPick,
@@ -135,7 +151,13 @@ export default function CreateMenu({
 
   const label = localize('com_ui_automations_new');
   const trigger = compact ? (
-    <Button type="button" variant="section-add" size="xs" aria-label={label}>
+    <Button
+      type="button"
+      variant="section-add"
+      size="xs"
+      className={card ? '-me-2.5' : undefined}
+      aria-label={label}
+    >
       <Plus className="size-3.5" aria-hidden="true" />
       <span>{localize('com_ui_add')}</span>
     </Button>

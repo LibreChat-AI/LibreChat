@@ -5,6 +5,7 @@ import { render, screen } from '@testing-library/react';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { automationsAgentFilterAtom, automationsTargetAtom } from '~/components/Automations/state';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
@@ -12,7 +13,11 @@ import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Automations from '../Automations';
 
 let mockSchedulesFail = false;
+let mockConnectionsFail = false;
+let mockGrants = new Map<string, { state: string }>();
 let mockCanCreateSchedules = true;
+let mockConnections: { id: string; provider: string; account: string; status: string }[];
+let mockSubscriptions: Record<string, unknown>[];
 const mockNavigate = jest.fn();
 const mockRetry = jest.fn();
 const mockEventSubscriptions = jest.fn();
@@ -33,6 +38,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useClockFormat: () => true,
+  useWeekStart: () => 0,
   useHasAccess: () => mockCanCreateSchedules,
 }));
 
@@ -50,6 +56,8 @@ jest.mock('~/data-provider', () => ({
                   id: 'sch_1',
                   name: 'Morning digest',
                   agent_id: 'agent-1',
+                  cadence: { frequency: 'daily', hour: 8, minute: 0 },
+                  timezone: 'UTC',
                   ...(mockLastRun != null && { lastRun: mockLastRun }),
                 },
                 { id: 'sch_2', name: 'Other agent', agent_id: 'agent-2' },
@@ -61,6 +69,9 @@ jest.mock('~/data-provider', () => ({
       refetch: mockRetry,
     };
   },
+  useUpdateScheduleMutation: () => ({ isLoading: false }),
+  useRunScheduleNowMutation: () => ({ isLoading: false }),
+  useDeleteScheduleMutation: () => ({ isLoading: false }),
 }));
 
 jest.mock('~/data-provider/Schedules/admission', () => ({
@@ -73,14 +84,21 @@ jest.mock('~/utils', () => ({
   invalidateConversationLists: (...args: unknown[]) => mockInvalidate(...args),
 }));
 
+jest.mock('~/components/SidePanel/Schedules/useMissingServers', () => ({
+  __esModule: true,
+  default: () => new Map(),
+}));
+
 jest.mock('~/data-provider/Events', () => ({
+  useEventActors: () => undefined,
+  useEventGrantStates: () => mockGrants,
   useEventConnections: (enabled: boolean) => {
     mockEventConnections(enabled);
     return {
-      isSuccess: enabled,
-      data: enabled
-        ? [{ id: 'conn-1', provider: 'github', account: 'acme', status: 'active' }]
-        : undefined,
+      isSuccess: enabled && !mockConnectionsFail,
+      isError: enabled && mockConnectionsFail,
+      data: enabled && !mockConnectionsFail ? mockConnections : undefined,
+      refetch: jest.fn(),
     };
   },
   useEventSetupAccess: (enabled: boolean) => {
@@ -90,11 +108,29 @@ jest.mock('~/data-provider/Events', () => ({
   useEventsRecorded: () => true,
   useEventSubscriptions: (agent?: string) => {
     mockEventSubscriptions(agent);
-    return { isSuccess: !!agent, data: agent ? [{ id: 'sub-1' }] : undefined };
+    return {
+      isSuccess: !!agent,
+      data: agent ? mockSubscriptions : undefined,
+      refetch: jest.fn(),
+    };
   },
+  useEventSubscriptionMutations: () => ({
+    update: { isLoading: false },
+    remove: { isLoading: false },
+  }),
 }));
 
 const queryClient = new QueryClient();
+
+beforeEach(() => {
+  mockSchedulesFail = false;
+  mockConnectionsFail = false;
+  mockGrants = new Map();
+  mockConnections = [{ id: 'conn-1', provider: 'github', account: 'acme', status: 'active' }];
+  mockSubscriptions = [
+    { id: 'sub-1', agentId: 'agent-1', connection: 'conn-1', events: [], enabled: true },
+  ];
+});
 
 function renderSection(
   props: Partial<Parameters<typeof Automations>[0]> = {},
@@ -108,13 +144,15 @@ function renderSection(
     <JotaiProvider store={store}>
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <Automations
-            agentId="agent-1"
-            canSchedules={true}
-            canEvents={true}
-            canCreateEvents={true}
-            {...nextProps}
-          />
+          <WorkspaceContext.Provider value={workspace}>
+            <Automations
+              agentId="agent-1"
+              canSchedules={true}
+              canEvents={true}
+              canCreateEvents={true}
+              {...nextProps}
+            />
+          </WorkspaceContext.Provider>
         </MemoryRouter>
       </QueryClientProvider>
     </JotaiProvider>
@@ -244,5 +282,52 @@ describe('the agent builder Automations section', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(mockRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists the automations on the agent page and opens the one that is picked', async () => {
+    renderSection({}, { workspace: true });
+    expect(screen.queryByTestId('agent-automations-summary')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('automation-row')).toHaveLength(2);
+    expect(screen.queryByText('Other agent')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /Morning digest/ }));
+    expect(mockNavigate).toHaveBeenLastCalledWith(expect.stringContaining('schedule=sch_1'));
+  });
+
+  it('keeps the automations it has on the agent page when the schedules fail to load', async () => {
+    mockSchedulesFail = true;
+    renderSection({}, { workspace: true });
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_automations_load_error');
+    expect(screen.getAllByTestId('automation-row')).toHaveLength(1);
+    expect(screen.queryByText('com_ui_automations_empty_title')).not.toBeInTheDocument();
+  });
+
+  it('does not call a connection removed on the agent page when they fail to load', async () => {
+    mockConnectionsFail = true;
+    renderSection({}, { workspace: true });
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_automations_load_error');
+    expect(screen.queryByText(/com_ui_events_connection_gone/)).not.toBeInTheDocument();
+  });
+
+  it('says on the agent page that an event trigger has lost its tool access', async () => {
+    mockGrants = new Map([['sub-1', { state: 'expired' }]]);
+    renderSection({}, { workspace: true });
+    expect(screen.getAllByTestId('automation-row')[0]).toHaveTextContent(
+      'com_ui_events_grant_expired',
+    );
+  });
+
+  it('says that no event account is connected only where a trigger is added', async () => {
+    mockConnections = [];
+    mockSubscriptions = [];
+    renderSection({ canSchedules: false }, { workspace: true });
+    expect(screen.getByText('com_ui_automations_empty_title')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_events_no_connection')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('automations-new'));
+    expect(screen.getByRole('menuitem', { name: 'com_ui_events_no_connection' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
   });
 });

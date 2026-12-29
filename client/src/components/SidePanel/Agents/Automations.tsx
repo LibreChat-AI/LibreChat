@@ -1,27 +1,39 @@
-import { useId, useRef } from 'react';
+import { useId, useMemo, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { Workflow, Plug } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { EmptyState, Alert, Button, InfoHoverCard, TooltipAnchor } from '@librechat/client';
 import type { ConnectionProvider } from 'librechat-data-provider';
 import type { CreateTrigger } from '~/components/Automations/CreateMenu';
+import type { AutomationItem } from '~/components/Automations/items';
 import {
+  useEventActors,
   useEventConnections,
+  useEventGrantStates,
   useEventSetupAccess,
   useEventSubscriptions,
   useEventsRecorded,
 } from '~/data-provider/Events';
 import { automationsAgentFilterAtom, automationsTargetAtom } from '~/components/Automations/state';
+import { eventItem, groupItems, scheduleItem } from '~/components/Automations/items';
+import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
+import { useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
 import useWorkspacePresentation from '~/hooks/Nav/useWorkspacePresentation';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useOpenEventConnections } from '~/components/Events/state';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
+import { useConnectionText } from '~/components/Events/Provider';
+import { RowHead } from '~/components/Workspace/Page/Section';
 import CreateMenu from '~/components/Automations/CreateMenu';
 import { activityHref } from '~/components/Workspace/paths';
-import { useHasAccess, useLocalize } from '~/hooks';
 import { useSchedulesQuery } from '~/data-provider';
+import { CompactEmpty } from './Tools/List';
+import { ErrorCard } from '~/components/ui';
+import Rows from './Page/Rows';
 
 function EventNotices({
   subscriptions,
@@ -117,6 +129,8 @@ export default function Automations({
   const connectionsRef = useRef<HTMLButtonElement | null>(null);
   const navigate = useNavigate();
   const workspace = useWorkspacePresentation();
+  /** The agent's own page lists the automations; a panel counts them. */
+  const page = useWorkspace();
   const askBeforeLeaving = useAskBeforeLeaving();
   const openEventConnections = useOpenEventConnections();
   const setAgentFilter = useSetAtom(automationsAgentFilterAtom);
@@ -137,15 +151,22 @@ export default function Automations({
   const access = useEventSetupAccess(canEvents).data;
   const disconnected = eventAgent != null && connections.isSuccess && connections.data.length === 0;
   const canManage = access?.manage === true;
+  /** The page says nothing of a missing event account until an event trigger is to be added:
+   *  there, whoever may connect one is offered to, and anybody else is told whom to ask. */
+  const offersSetup = page && disconnected && canManage;
   const showSettings = canEvents && access != null && (disconnected ? canManage : access.read);
 
   const schedules = useSchedulesQuery({ enabled: canSchedules });
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
-  const mine =
-    canSchedules && agentId != null
-      ? (schedules.data?.schedules ?? []).filter((schedule) => schedule.agent_id === agentId)
-      : [];
+  const listed = schedules.data?.schedules;
+  const mine = useMemo(
+    () =>
+      canSchedules && agentId != null
+        ? (listed ?? []).filter((schedule) => schedule.agent_id === agentId)
+        : [],
+    [canSchedules, agentId, listed],
+  );
   const eventCount = eventAgent != null ? (subscriptions.data?.length ?? 0) : 0;
   const scheduleCount = mine.length;
   const totalCount = scheduleCount + eventCount;
@@ -263,13 +284,89 @@ export default function Automations({
   );
   const summaryText = parts.length > 1 ? `${countLabel} (${parts.join(', ')})` : parts[0];
 
+  const summary = !unavailable && agentId != null && summaryText != null && (
+    <p data-testid="agent-automations-summary" className="text-text-secondary text-xs">
+      {summaryText}
+    </p>
+  );
+
+  const hour12 = useClockFormat();
+  const weekStartsOn = useWeekStart();
+  const connectionText = useConnectionText();
+  const { i18n } = useTranslation();
+  const missing = useMissingServers(page && canSchedules ? mine : undefined);
+  const decided = useEventActors(page ? eventAgent : undefined);
+  const grants = useEventGrantStates(page && eventCount > 0);
+  const items = useMemo(() => {
+    if (!page || agentId == null) {
+      return [];
+    }
+    const next: AutomationItem[] = [];
+    if (canSchedules) {
+      for (const schedule of mine) {
+        next.push(
+          scheduleItem(
+            schedule,
+            localize,
+            i18n.language,
+            hour12,
+            weekStartsOn,
+            missing.get(schedule.id),
+          ),
+        );
+      }
+    }
+    /* A trigger names its connection, and until those are read it would call it removed. */
+    if (canEvents && connections.data != null) {
+      for (const subscription of subscriptions.data ?? []) {
+        next.push(
+          eventItem(
+            subscription,
+            connections.data,
+            decided,
+            connectionText,
+            localize,
+            grants.get(subscription.id),
+          ),
+        );
+      }
+    }
+    const { attention, schedules: timed, events } = groupItems(next);
+    return [...attention, ...timed, ...events];
+  }, [
+    page,
+    agentId,
+    canSchedules,
+    canEvents,
+    mine,
+    missing,
+    subscriptions.data,
+    connections.data,
+    decided,
+    grants,
+    connectionText,
+    localize,
+    i18n.language,
+    hour12,
+    weekStartsOn,
+  ]);
+
+  const openItem = (item: AutomationItem) =>
+    askBeforeLeaving(() =>
+      navigate(
+        activityHref(
+          `${item.kind === 'schedule' ? 'schedule' : 'subscription'}=${encodeURIComponent(item.id)}`,
+        ),
+      ),
+    );
+
   const connectionsLabel = localize('com_ui_events_connections_manage');
   const connectionsButton = showSettings ? (
     <Button
       ref={connectionsRef}
       type="button"
       variant="section-add"
-      size={disconnected ? 'xs' : 'icon-xs'}
+      size={disconnected && !page ? 'xs' : 'icon-xs'}
       aria-haspopup="dialog"
       aria-label={connectionsLabel}
       onClick={() =>
@@ -280,9 +377,111 @@ export default function Automations({
       }
     >
       <Plug className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-      {disconnected && connectionsLabel}
+      {disconnected && !page && connectionsLabel}
     </Button>
   ) : null;
+  const controls = (
+    <div className="ms-auto flex items-center gap-1">
+      {connectionsButton != null &&
+        (disconnected && !page ? (
+          connectionsButton
+        ) : (
+          <TooltipAnchor description={connectionsLabel} render={connectionsButton} />
+        ))}
+      {!unavailable && agentId != null && (
+        <>
+          <Button
+            type="button"
+            variant="section-add"
+            size="xs"
+            onClick={openManage}
+            data-testid="agent-automations-manage"
+          >
+            {localize('com_ui_automations_manage')}
+          </Button>
+          <CreateMenu
+            key={`create:${agentId}`}
+            menuId={`agent-automations-create-${agentId}`}
+            testId="automations-new"
+            compact={true}
+            hideUnconnected={!offersSetup}
+            eventsNotice={
+              page && disconnected && canCreateEvents && !offersSetup
+                ? localize('com_ui_events_no_connection')
+                : undefined
+            }
+            canSchedule={canCreateSchedules}
+            atScheduleLimit={atScheduleLimit}
+            canEvents={
+              canEvents && canCreateEvents && subscriptions.isSuccess && connections.isSuccess
+            }
+            canSetup={offersSetup}
+            connections={choices}
+            onPick={handlePickCreate}
+            onConnect={handleConnect}
+          />
+        </>
+      )}
+    </div>
+  );
+
+  if (page) {
+    const eventsFailed = eventAgent != null && (subscriptions.isError || connections.isError);
+    const failed = agentId != null && ((canSchedules && schedules.isError) || eventsFailed);
+    const loading =
+      agentId != null &&
+      ((canSchedules && schedules.isLoading) ||
+        (eventAgent != null && (subscriptions.isLoading || connections.isLoading)));
+    return (
+      <section
+        aria-labelledby={`${id}-heading`}
+        data-testid="agent-automations"
+        className="flex flex-1 flex-col gap-2"
+      >
+        <RowHead
+          id={`${id}-heading`}
+          label={localize('com_ui_automations')}
+          info={localize('com_ui_automations_agent_description')}
+        >
+          {controls}
+        </RowHead>
+        {unavailable && (
+          <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
+        )}
+        {failed && (
+          <ErrorCard
+            message={localize('com_ui_automations_load_error')}
+            action={{
+              label: localize('com_ui_retry'),
+              onClick: () => {
+                if (schedules.isError) {
+                  void schedules.refetch();
+                }
+                if (eventsFailed) {
+                  void subscriptions.refetch();
+                  void connections.refetch();
+                }
+              },
+            }}
+          />
+        )}
+        {eventAgent != null && !recorded && (
+          <Alert variant="warning">{localize('com_ui_events_not_recorded')}</Alert>
+        )}
+        {items.length > 0 && <Rows items={items} agentId={agentId} onOpen={openItem} />}
+        {loading && items.length === 0 && (
+          <p role="status" className="text-text-secondary text-xs">
+            {localize('com_ui_loading')}
+          </p>
+        )}
+        {!unavailable && !failed && !loading && items.length === 0 && (
+          <div className="flex flex-1 items-center">
+            <CompactEmpty icon={Workflow} title={localize('com_ui_automations_empty_title')} />
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
     <section
@@ -300,43 +499,7 @@ export default function Automations({
           </h3>
           <InfoHoverCard text={localize('com_ui_automations_agent_description')} />
         </div>
-        <div className="ms-auto flex items-center gap-1">
-          {connectionsButton != null &&
-            (disconnected ? (
-              connectionsButton
-            ) : (
-              <TooltipAnchor description={connectionsLabel} render={connectionsButton} />
-            ))}
-          {!unavailable && agentId != null && (
-            <>
-              <Button
-                type="button"
-                variant="section-add"
-                size="xs"
-                onClick={openManage}
-                data-testid="agent-automations-manage"
-              >
-                {localize('com_ui_automations_manage')}
-              </Button>
-              <CreateMenu
-                key={`create:${agentId}`}
-                menuId={`agent-automations-create-${agentId}`}
-                testId="automations-new"
-                compact={true}
-                hideUnconnected={true}
-                canSchedule={canCreateSchedules}
-                atScheduleLimit={atScheduleLimit}
-                canEvents={
-                  canEvents && canCreateEvents && subscriptions.isSuccess && connections.isSuccess
-                }
-                canSetup={false}
-                connections={choices}
-                onPick={handlePickCreate}
-                onConnect={handleConnect}
-              />
-            </>
-          )}
-        </div>
+        {controls}
       </div>
       {unavailable && (
         <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
@@ -352,11 +515,7 @@ export default function Automations({
         />
       )}
       {scheduleNotice}
-      {!unavailable && agentId != null && summaryText != null && (
-        <p data-testid="agent-automations-summary" className="text-text-secondary text-xs">
-          {summaryText}
-        </p>
-      )}
+      {summary}
     </section>
   );
 }

@@ -22,6 +22,8 @@ import { cn } from '~/utils';
 import Fix from './Fix';
 
 interface RowProps {
+  /** `div` inside a list that draws the list items itself. */
+  as?: 'li' | 'div';
   item: AutomationItem;
   agentName: string;
   canWrite: boolean;
@@ -35,6 +37,7 @@ interface RowProps {
 
 /** Reserve the menu button's space so the status stays put on hover and focus. */
 export default function Row({
+  as: Root = 'li',
   item,
   agentName,
   canWrite,
@@ -248,7 +251,7 @@ export default function Row({
   const hasMenu = menuItems.length > 0;
 
   return (
-    <li
+    <Root
       data-testid="automation-row"
       data-automation-id={item.id}
       data-automation-kind={item.kind}
@@ -373,6 +376,6 @@ export default function Row({
           triggerRef={grantItemRef}
         />
       )}
-    </li>
+    </Root>
   );
 }
