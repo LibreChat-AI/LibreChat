@@ -96,6 +96,17 @@ describe('PtcToolTrace', () => {
     expect(screen.getAllByText('failed').length).toBeGreaterThan(0);
   });
 
+  it('says that a refused call did not run, with the reason where it may be shown', () => {
+    renderTrace([
+      { callId: 'a', name: 'write_file', status: 'error', refused: true, error: 'Not allowed' },
+      { callId: 'b', name: 'read_file', status: 'error', refused: true },
+    ]);
+
+    expect(screen.getByText('Not run: Not allowed')).toBeInTheDocument();
+    expect(screen.getAllByText('not run').length).toBeGreaterThan(1);
+    expect(screen.queryByText('failed')).not.toBeInTheDocument();
+  });
+
   it('speaks a completion status even when the call was too fast to time', () => {
     renderTrace([{ callId: 'a', name: 'read_file', status: 'success' }]);
 

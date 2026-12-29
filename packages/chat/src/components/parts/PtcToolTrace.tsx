@@ -39,7 +39,14 @@ function PtcTraceLine({ entry }: { entry: PtcTraceEntry }): React.JSX.Element {
   const { names: mcpServerNames } = useServerIcons();
   const parsed = parseToolName(entry.name, mcpServerNames);
   const running = entry.status === 'running';
-  const failed = entry.status === 'error';
+  const refused = entry.refused === true;
+  const failed = entry.status === 'error' && !refused;
+  let detail = entry.error ?? localize('com_ui_ptc_trace_failed');
+  if (refused) {
+    detail = entry.error
+      ? localize('com_ui_not_run_subject', { 0: entry.error })
+      : localize('com_ui_ptc_trace_refused');
+  }
   const duration = isReportableRunStepDuration(entry.durationMs)
     ? getRunStepDurationLabels(entry.durationMs as number, i18n.language)
     : undefined;
@@ -57,7 +64,9 @@ function PtcTraceLine({ entry }: { entry: PtcTraceEntry }): React.JSX.Element {
         >
           {STATUS_GLYPH[entry.status]}
         </span>
-        <span className="sr-only">{localize(STATUS_LABEL_KEYS[entry.status])}</span>
+        <span className="sr-only">
+          {localize(refused ? 'com_ui_ptc_trace_refused' : STATUS_LABEL_KEYS[entry.status])}
+        </span>
         <span className="text-text-primary shrink-0">
           {parsed.mcpServer && (
             <>
@@ -84,11 +93,16 @@ function PtcTraceLine({ entry }: { entry: PtcTraceEntry }): React.JSX.Element {
           </span>
         )}
       </div>
-      {failed && (
+      {(failed || refused) && (
         <div className="flex items-baseline gap-1.5">
           <span className="w-2 shrink-0" aria-hidden="true" />
-          <span className="text-status-error min-w-0 flex-1 truncate">
-            {entry.error ?? localize('com_ui_ptc_trace_failed')}
+          <span
+            className={cn(
+              'min-w-0 flex-1 truncate',
+              refused ? 'text-text-secondary' : 'text-status-error',
+            )}
+          >
+            {detail}
           </span>
         </div>
       )}
