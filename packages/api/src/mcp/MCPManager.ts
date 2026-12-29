@@ -7,6 +7,7 @@ import {
   Constants,
   Permissions,
   PermissionTypes,
+  stripAgentIdSuffix,
   DEFAULT_MCP_APPS_POLICY,
   resolveMCPFileTransferPolicy,
 } from 'librechat-data-provider';
@@ -1178,13 +1179,27 @@ export class MCPManager extends UserConnectionManager {
       !options.requestScopedConnections.quiesceStarted
         ? options.requestScopedConnections
         : undefined;
-    const isRequestScoped =
-      requiresScheduledMCPBearerConnection(options?.requestScopedConnections, config) ||
-      requiresEphemeralUserConnection(config);
     const profiles: readonly MCPClientCapabilityProfile[] = options?.capabilityProfile
       ? [options.capabilityProfile]
       : [STANDARD_MCP_CAPABILITY_PROFILE, MCP_APPS_CAPABILITY_PROFILE];
     const agentBody = withMCPAgentContext(undefined, options?.agentId);
+    // The registry has the shared definition. Check every eligible profile for this agent first.
+    const pool = requestScopedConnections?.connections;
+    if (pool?.size && !config.agentKey && config.customUserVars && options?.agentId) {
+      const agentKey = { agentId: stripAgentIdSuffix(options.agentId), allowed: true };
+      const keyed = { ...config, agentKey };
+      if (
+        profiles.some((profile) => {
+          const base = getMCPUserConnectionPoolKey(userId, serverName, profile);
+          return pool.has(getMCPAgentConnectionKey(base, keyed, agentBody));
+        })
+      ) {
+        config = keyed;
+      }
+    }
+    const isRequestScoped =
+      requiresScheduledMCPBearerConnection(options?.requestScopedConnections, config) ||
+      requiresEphemeralUserConnection(config);
     const userConnections = isRequestScoped ? undefined : this.userConnections.get(userId);
     let effectiveConfigGeneration: string | null | undefined;
     let publicationGenerationCheck:
@@ -2087,6 +2102,8 @@ export class MCPManager extends UserConnectionManager {
             if (config.agentKey) redact = createRedactor(getServerSecrets(config, customUserVars));
             options?.signal?.throwIfAborted();
           }
+        } else if (providedConfig?.agentKey && customUserVars) {
+          redact = createRedactor(getServerSecrets(providedConfig, customUserVars));
         }
         let awaitedCheckoutRecovery: Promise<void> | undefined;
         while (true) {

@@ -28,6 +28,14 @@ describe('the values that are taken out of a result', () => {
     expect(decodeURIComponent(result.replace(/\+/g, ' '))).not.toContain(secret);
   });
 
+  it.each([
+    ['ab&cd<ef>gh12', 'ab\\u0026cd\\u003cef\\u003egh12'],
+    ['Ab1/cd ef+gh', 'Ab1/cd%20ef+gh'],
+    ['  spaced value  ', 'spaced value'],
+  ])('cleans the written form %s', (value, written) => {
+    expect(createRedactor([value])(written)).toBe(REDACTED);
+  });
+
   it('are found in content, artifacts, errors and what appears twice', () => {
     const shared = { note: `key ${secret}` };
     const cyclic: Record<string, unknown> = { shared };
