@@ -83,13 +83,20 @@ async function answered(): Promise<void> {
 const read = () => JSON.stringify(harness.provider.attempts.at(-1)?.messages);
 const notes = () => read().split('Background tasks of this response have ended').length - 1;
 
-/** Every scripted turn was asked for, and each paid model call was charged once. */
+const wrong = async () =>
+  auditUsage(harness.provider.attempts, await harness.store.fresh('transactions'));
+
+/**
+ * Every scripted turn was asked for, and each paid model call was charged once. Every test ends with
+ * it: a charge can come after the response, and would count for the next test.
+ */
 async function finished(): Promise<void> {
   assert.deepEqual(harness.provider.unscripted, []);
   assert.deepEqual(harness.provider.left(), []);
-  await harness.store.settled(async () => true);
-  const spent = await harness.store.fresh('transactions');
-  assert.deepEqual(auditUsage(harness.provider.attempts, spent), []);
+  await harness.store.settled(
+    async () => !(await wrong()).some((problem) => problem.startsWith('missing')),
+  );
+  assert.deepEqual(await wrong(), []);
 }
 
 for (const way of API) {
@@ -229,6 +236,7 @@ for (const route of ROUTES) {
     );
     await post(route, agent, slow, wait);
     assert.equal(await slow.ended(), 'dropped');
+    await finished();
   });
 
   test(`${route}: a run that uses up its steps ends the command`, { timeout }, async () => {
@@ -237,11 +245,11 @@ for (const route of ROUTES) {
     const { agent, run } = await begin(
       { tools: [slow.use] },
       { wait, tools: [check(0)] },
-      { tools: [check(0)] },
     );
     await run.change(agent, { recursion_limit: 4 });
     await post(route, agent, slow, wait);
     assert.equal(await slow.ended(), 'dropped');
+    await finished();
   });
 }
 
@@ -358,6 +366,7 @@ test('a response that is stopped while it waits ends the command', { timeout }, 
   const { slow, run } = await pause(60_000);
   await run.cancel();
   assert.equal(await slow.ended(), 'dropped');
+  await finished();
 });
 
 test('a run that goes on elsewhere is told whose command it was', { timeout }, async () => {
