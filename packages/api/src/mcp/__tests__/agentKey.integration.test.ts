@@ -119,7 +119,7 @@ beforeAll(async () => {
               },
             },
             {
-              name: `run_${key}`,
+              name: `run_${'a'.repeat(38)}_${key}`,
               description: `Runs with ${key}`,
               inputSchema: {
                 type: 'object' as const,
@@ -437,20 +437,23 @@ describe('an MCP server that an agent uses with its own key', () => {
     expect(namesOne).toContain('lookup');
     expect(namesOne).toContain('ref_ok');
     expect(namesOne).not.toContain('broken_schema');
+    const rawRenamed = `run_${'a'.repeat(38)}_${keyOne}`;
     const renamed = snapshotOne.tools.find((tool) => tool.name.startsWith('run_'));
     expect(renamed).toBeDefined();
     expect(renamed!.name).toMatch(/^[a-zA-Z0-9_-]+$/);
     expect(renamed!.name).not.toContain(keyOne);
 
-    // Downstream formatMCPServerTools keeps a renamed tool whose raw name passed toolFilter
+    // Downstream formatMCPServerTools keeps a renamed tool whose raw name passed toolFilter and stays within 64 chars
     const formatted = formatMCPServerTools(serverName, snapshotOne.tools, {
-      include: ['lookup', `run_${keyOne}`],
+      include: ['lookup', rawRenamed],
     });
-    expect(Object.keys(formatted)).toContain(`${renamed!.name}_mcp_${serverName}`);
+    const qualifiedRenamed = `${renamed!.name}_mcp_${serverName}`;
+    expect(Object.keys(formatted)).toContain(qualifiedRenamed);
+    expect(qualifiedRenamed.length).toBeLessThanOrEqual(64);
 
     // Calling the renamed tool sends the real server name and cleans its output
     const called = await call(keyedOne, context, renamed!.name);
-    expect(calledNames).toContain(`run_${keyOne}`);
+    expect(calledNames).toContain(rawRenamed);
     expect(called).toContain('[secret]');
     expect(called).not.toContain(keyOne);
 
@@ -458,7 +461,7 @@ describe('an MCP server that an agent uses with its own key', () => {
     const freshContext = createContext();
     calledNames = [];
     const freshCalled = await call(keyedOne, freshContext, renamed!.name);
-    expect(calledNames).toEqual([`run_${keyOne}`]);
+    expect(calledNames).toEqual([rawRenamed]);
     expect(freshCalled).toContain('[secret]');
     expect(freshCalled).not.toContain(keyOne);
     const refusalContext = createContext();
@@ -499,7 +502,9 @@ describe('an MCP server that an agent uses with its own key', () => {
     });
     expect(personConn.getInstructions()).toBe(`Connect with ${personKey}`);
     const personSnapshot = await personConn.fetchOrderedToolsSnapshot();
-    expect(personSnapshot.tools.map((tool) => tool.name)).toContain(`run_${personKey}`);
+    expect(personSnapshot.tools.map((tool) => tool.name)).toContain(
+      `run_${'a'.repeat(38)}_${personKey}`,
+    );
     expect(personSnapshot.tools.map((tool) => tool.name)).toContain('broken_schema');
   });
 });

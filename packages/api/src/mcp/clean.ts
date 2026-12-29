@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { Constants, actionDelimiter } from 'librechat-data-provider';
+import { Constants, actionDelimiter, normalizeServerName } from 'librechat-data-provider';
 import type { Redactor } from '~/agents/credentials/redact';
 import type { MCPResult } from './requests';
 import { REDACTED } from '~/agents/credentials/redact';
@@ -11,6 +11,7 @@ type MCPTool = MCPResult<'tools/list'>['tools'][number];
 const TEXT_SCHEMA_KEYS = new Set(['description', 'title', '$comment', 'examples', 'default']);
 const MAP_KEYS = new Set(['properties', 'patternProperties', 'dependentSchemas', 'dependencies']);
 const LITERAL_KEYS = new Set(['const', 'enum']);
+const DEFAULT_TOOL_NAME_LIMIT = 64;
 const rawToolNames = new WeakMap<object, string>();
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -80,7 +81,12 @@ function sanitizeName(text: string): string {
   return result;
 }
 
-function toSafeToolName(redacted: string, redact: Redactor, usedNames: Set<string>): string {
+function toSafeToolName(
+  redacted: string,
+  redact: Redactor,
+  usedNames: Set<string>,
+  maxLen: number,
+): string {
   const reserved = (n: string) =>
     [Constants.mcp_all, Constants.mcp_server, 'oauth'].some(
       (m) => n === m || n.startsWith(`${m}${Constants.mcp_delimiter}`),
@@ -93,12 +99,17 @@ function toSafeToolName(redacted: string, redact: Redactor, usedNames: Set<strin
     base =
       ['tool_redacted', 'mcp_tool', 't'].find((fallback) => redact(fallback) === fallback) ?? 't';
   }
+  const build = (prefix: string, suffix: string): string => {
+    const budget = Math.max(1, maxLen - suffix.length - 1);
+    const trimmed = prefix.slice(0, budget).replace(/_+$/, '') || 't';
+    return sanitizeName(`${trimmed}_${suffix}`);
+  };
   /** Derived from the already-cleaned name so order changes do not reorder distinct tools. */
   const tag = createHash('sha256').update(redacted).digest('hex').slice(0, 6);
-  let name = sanitizeName(`${base}_${tag}`);
+  let name = build(base, tag);
   if (!name || reserved(name) || redact(name) !== name) name = `t_${tag}`;
   for (let n = 2; usedNames.has(name) || redact(name) !== name; n++) {
-    const candidate = sanitizeName(`${base}_${n}`);
+    const candidate = build(base, String(n));
     name =
       candidate && !reserved(candidate) && redact(candidate) === candidate ? candidate : `t_${n}`;
   }
@@ -111,8 +122,12 @@ export function cleanMCPTools(
   tools: readonly MCPTool[],
   redact: Redactor,
   logPrefix: string,
-  options?: { existingNames?: ReadonlyMap<string, string> },
+  options?: { serverName?: string; existingNames?: ReadonlyMap<string, string> },
 ) {
+  const suffixLen = options?.serverName
+    ? `${Constants.mcp_delimiter}${normalizeServerName(options.serverName)}`.length
+    : 0;
+  const maxLen = Math.max(16, DEFAULT_TOOL_NAME_LIMIT - suffixLen);
   const existingByRaw = new Map<string, string>();
   const usedNames = new Set<string>();
   options?.existingNames?.forEach((raw, cleaned) => {
@@ -144,7 +159,7 @@ export function cleanMCPTools(
     const name =
       redactedName === rawName
         ? rawName
-        : (existingByRaw.get(rawName) ?? toSafeToolName(redactedName, redact, usedNames));
+        : (existingByRaw.get(rawName) ?? toSafeToolName(redactedName, redact, usedNames, maxLen));
     if (redactedName !== rawName) existingByRaw.set(rawName, name);
     const resolved = isRecord(tool.inputSchema) ? resolveJsonSchemaRefs(tool.inputSchema) : null;
     const broken = resolved == null ? null : findBrokenSchemaField(resolved, redact);

@@ -1537,6 +1537,7 @@ export class MCPConnection extends EventEmitter {
   private cleanTools(tools: MCPTool[], replace = true): MCPTool[] {
     if (!this.redact) return tools;
     const cleaned = cleanMCPTools(tools, this.redact, this.getLogPrefix(), {
+      serverName: this.serverName,
       existingNames: replace ? undefined : this.serverToolNames,
     });
     if (replace) {
