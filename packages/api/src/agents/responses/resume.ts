@@ -203,9 +203,14 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       conversationId: record.conversationId,
       user: record.userId,
     });
-    const originalMessage = messages?.find(
-      (message) => message.messageId === job.metadata.userMessage?.messageId,
-    );
+    /** The job of a run over the API names no user message. The pause does, and the stored one is
+     * what the content rules read. */
+    const originalId =
+      job.metadata.userMessage?.messageId ?? action.resumeContext?.responseParentMessageId;
+    const originalMessage = messages?.find((message) => message.messageId === originalId);
+    const userMessage =
+      job.metadata.userMessage ??
+      (originalMessage?.messageId ? { messageId: originalMessage.messageId } : undefined);
     const prepared = await preflightResumeContent(
       {
         appConfig: {
@@ -215,7 +220,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
         endpointOption: { agent: Promise.resolve(agent) },
         conversationId: record.conversationId,
         user,
-        jobMetadata: job.metadata,
+        jobMetadata: { ...job.metadata, userMessage },
         pendingAction: action,
         body: { ...(answer == null ? {} : { answer }), decisions: decision.decisions },
         resumeValue: inspectionResolution,
