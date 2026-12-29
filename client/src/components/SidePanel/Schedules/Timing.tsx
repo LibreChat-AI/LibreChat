@@ -134,7 +134,7 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
                           render={
                             <Button
                               type="button"
-                              variant={selected ? 'secondary' : 'outline'}
+                              variant="outline-toggle"
                               size="sm"
                               aria-pressed={selected}
                               aria-label={label}
