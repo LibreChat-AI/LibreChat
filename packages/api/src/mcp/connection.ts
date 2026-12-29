@@ -2836,6 +2836,9 @@ export class MCPConnection extends EventEmitter {
       return;
     }
 
+    // Older revisions signal cancellation by notification only. Also release a pending
+    // JSON POST so a late header timeout cannot take down the shared connection.
+    const pending = new Map<JSONRPCRequestId, AbortController>();
     const originalSend = this.transport.send.bind(this.transport);
     this.transport.send = async (msg, options) => {
       const method = 'method' in msg ? msg.method : undefined;
@@ -2853,17 +2856,32 @@ export class MCPConnection extends EventEmitter {
       if ('method' in msg && msg.method === 'notifications/cancelled' && msg.params) {
         const cancelledId = msg.params.requestId;
         if (typeof cancelledId === 'string' || typeof cancelledId === 'number') {
+          pending.get(cancelledId)?.abort();
           const scope = this.sdkRequestScopes.get(cancelledId);
           if (scope) return scope(() => originalSend(msg, options));
         }
       }
       if (method === 'initialize') this.revision = 'old';
-      if (method === 'tools/call') {
-        await assertToolApprovalTransportEpoch(this.serverName, this.currentApprovalEpoch);
-      }
       logger.debug(
         `${this.getLogPrefix()} Transport sending: method=${method ?? 'response'} id=${id ?? 'none'}`,
       );
+      if (method === 'tools/call') {
+        const controller =
+          isStreamableHTTPOptions(this.options) && id != null && !options?.requestSignal
+            ? new AbortController()
+            : undefined;
+        if (controller && id != null) pending.set(id, controller);
+        try {
+          await assertToolApprovalTransportEpoch(this.serverName, this.currentApprovalEpoch);
+          controller?.signal.throwIfAborted();
+          return await originalSend(
+            msg,
+            controller ? { ...options, requestSignal: controller.signal } : options,
+          );
+        } finally {
+          if (controller && id != null) pending.delete(id);
+        }
+      }
       // Only initialization opens an autonomous stream; cancellation retains its caller cutoff.
       return method === 'notifications/initialized'
         ? outsideMCPRequestScope(() => originalSend(msg, options))

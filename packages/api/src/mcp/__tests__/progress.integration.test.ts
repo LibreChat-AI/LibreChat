@@ -69,11 +69,19 @@ async function openServer(json = false) {
     if (data) cancelled.push(String(data.params.reason));
     receive?.(message, extra);
   };
-  const listener = http.createServer((req, res) => void transport.handleRequest(req, res));
+  const pending = new Set<http.ServerResponse>();
+  const listener = http.createServer((req, res) => {
+    if (req.method === 'POST') {
+      pending.add(res);
+      res.on('close', () => pending.delete(res));
+    }
+    void transport.handleRequest(req, res);
+  });
   await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
   const { port } = listener.address() as AddressInfo;
   return {
     cancelled,
+    pending,
     stopped: () => stopped,
     url: `http://127.0.0.1:${port}/mcp`,
     close: async () => {
@@ -163,10 +171,15 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
     expect(reports.slice(0, 2)).toEqual([{ progress: 1 }, { progress: 2 }]);
   });
 
-  it('ends a tool that reports nothing at the timeout', async () => {
+  it.each([false, true])('ends a silent tool at the timeout (JSON: %s)', async (json) => {
+    if (json) {
+      await server.close();
+      server = await openServer(true);
+    }
     await expect(call({ ms: 5 * TIMEOUT })).rejects.toThrow('Request timed out');
     await pause(200);
     expect(server.stopped()).toBe(1);
+    if (json) expect(server.pending.size).toBe(0);
   });
 
   it('ends a tool that keeps reporting at `maxTimeout` and tells the server', async () => {

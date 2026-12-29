@@ -43,7 +43,11 @@ const toSchemaObject = (schema: unknown): unknown => {
 export function normalizeToolInputs(result: unknown): void {
   if (!isRecord(result) || !Array.isArray(result.tools)) return;
   for (const tool of result.tools) {
-    if (isRecord(tool) && isRecord(tool.inputSchema) && !('type' in tool.inputSchema)) {
+    if (
+      isRecord(tool) &&
+      isRecord(tool.inputSchema) &&
+      Object.keys(tool.inputSchema).length === 0
+    ) {
       tool.inputSchema.type = 'object';
     }
   }
