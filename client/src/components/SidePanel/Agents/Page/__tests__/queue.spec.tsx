@@ -18,6 +18,50 @@ const typeInto = (methods: ReturnType<typeof useForm<Values>>, value: string) =>
 };
 
 describe('useQueuedSave', () => {
+  it('releases the history blocker after failure so another back can ask', () => {
+    const { result } = setup();
+    let state = 'blocked';
+    const guard = result.current.queued;
+    guard.queue(
+      () => {
+        state = 'left';
+      },
+      () => {
+        state = 'editing';
+      },
+    );
+    guard.drop();
+    expect(state).toBe('editing');
+    guard.queue(() => {
+      state = 'left';
+    });
+    guard.run('agent_1');
+    expect(state).toBe('left');
+  });
+
+  it('drops a late action when switching agents or closing the editor', () => {
+    const { result, rerender, unmount } = renderHook(
+      (id) => {
+        const form = useForm<Values>();
+        return useQueuedSave(form.watch, id);
+      },
+      { initialProps: 'first' },
+    );
+    const moves: string[] = [];
+    result.current.queue((id) => moves.push(id));
+    const request = { agent_id: 'first' };
+    result.current.begin(request);
+    rerender('second');
+    expect(result.current.current(request)).toBe(false);
+    rerender('first');
+    expect(result.current.current(request)).toBe(false);
+    result.current.run('first');
+    result.current.queue((id) => moves.push(id));
+    unmount();
+    result.current.run('second');
+    expect(moves).toEqual([]);
+  });
+
   it('runs the queued action once the save lands', () => {
     const { result } = setup();
     const action = jest.fn();

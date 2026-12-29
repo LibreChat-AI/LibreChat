@@ -1,26 +1,15 @@
-import React, {
-  useMemo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useId,
-} from 'react';
+import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
 import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
 import { useNavigate } from 'react-router-dom';
 import { LockKeyhole, Plus } from 'lucide-react';
-import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
 import {
   Button,
   OGDialog,
-  MorphIcon,
   EmptyState,
   OGDialogTitle,
   OGDialogContent,
-  TooltipAnchor,
   useToastContext,
 } from '@librechat/client';
 import {
@@ -104,11 +93,13 @@ import {
 import { getSupportContactErrors } from './Advanced/SupportContact';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
+import { useScrollbar } from './Page/columns';
 import AgentConfig from './AgentConfig';
 import AgentSelect from './AgentSelect';
 import AgentFooter from './AgentFooter';
 import Automations from './Automations';
 import ModelPanel from './ModelPanel';
+import PageForm from './Page/Form';
 import Channels from './Channels';
 
 /* Helpers */
@@ -819,7 +810,9 @@ function AgentPanelBody({
   const [isAvatarUploadInFlight, setIsAvatarUploadInFlight] = useState(false);
 
   const uploadAvatarMutation = useUploadAgentAvatarMutation({
-    onSuccess: (updatedAgent) => {
+    onMutate: (variables) => afterSave.begin(variables),
+    onSuccess: (updatedAgent, variables) => {
+      if (!afterSave.current(variables)) return;
       showToast({ message: localize('com_ui_upload_agent_avatar') });
       /* The stored avatar, written back: not an edit made while a queued save waits. */
       afterSave.quietly();
@@ -872,7 +865,7 @@ function AgentPanelBody({
   /** What to do once the next save has landed, such as opening a chat with what was
    *  just stored. Cleared when that save fails or never starts, and skipped when a field
    *  was edited while it ran. */
-  const afterSave = useQueuedSave(methods.watch);
+  const afterSave = useQueuedSave(methods.watch, current_agent_id);
   const runAfterSave = afterSave.run;
   const previousVersionRef = useRef<number | undefined>();
   const submittedDirtyRef = useRef(false);
@@ -971,6 +964,7 @@ function AgentPanelBody({
   /* Mutations */
   const update = useUpdateAgentMutation({
     onMutate: (variables) => {
+      afterSave.begin(variables);
       /** The agent as it stands before the write, taken from the expanded query so every
        *  submitted field is comparable. The mutation replaces this cache entry on success,
        *  so it has to be captured here to stay comparable afterwards. */
@@ -978,7 +972,8 @@ function AgentPanelBody({
       submittedDirtyRef.current = hasPersistedDirtyFields(dirtyFields, getValues('avatar_action'));
       submittedRef.current = { payload: variables.data, previous: expandedAgentQuery.data };
     },
-    onSuccess: async (data) => {
+    onSuccess: async (data, variables) => {
+      if (!afterSave.current(variables)) return;
       afterSave.land();
       const avatarActionState = getValues('avatar_action');
       /** An update whose result matches the newest version is written without recording a
@@ -1024,6 +1019,7 @@ function AgentPanelBody({
         });
       }
 
+      if (!afterSave.current(variables)) return;
       if (avatarActionState === 'reset') {
         afterSave.quietly();
         setValue('avatar_action', null, { shouldDirty: false });
@@ -1041,7 +1037,8 @@ function AgentPanelBody({
       }
       runAfterSave(data.id ?? agent_id);
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      if (!afterSave.current(variables)) return;
       afterSave.drop();
       showToast({
         message: getSaveErrorToastMessage(err, 'com_agents_update_error', localize),
@@ -1051,11 +1048,17 @@ function AgentPanelBody({
   });
 
   const create = useCreateAgentMutation({
-    onSuccess: async (data) => {
-      afterSave.land();
+    onMutate: (variables) => afterSave.begin(variables),
+    onSuccess: async (data, variables) => {
+      if (!afterSave.current(variables)) return;
+      // Replacing "new" with the created ID would cancel a blocked Back while
+      // the avatar uploads. Adopt it only if the queued navigation falls through.
+      afterSave.land(data.id);
+      const leaving = workspace && afterSave.pending();
+      const adopt = () => setCurrentAgentId(data.id);
       syncSavedInstructions(data);
       syncSavedStarters(data);
-      setCurrentAgentId(data.id);
+      if (!leaving) adopt();
       showToast({
         message: `${localize('com_agents_create_success')} ${
           data.name ?? localize('com_ui_agent')
@@ -1073,13 +1076,16 @@ function AgentPanelBody({
           status: 'error',
         });
       }
+      if (!afterSave.current(variables)) return;
       if (avatarFailed) {
         afterSave.drop();
+        if (leaving) adopt();
         return;
       }
-      runAfterSave(data.id);
+      runAfterSave(data.id, leaving ? adopt : undefined);
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      if (!afterSave.current(variables)) return;
       afterSave.drop();
       showToast({
         message: getSaveErrorToastMessage(err, 'com_agents_create_error', localize),
@@ -1296,7 +1302,7 @@ function AgentPanelBody({
    */
   const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
   const eventsSection =
-    activePanel === Panel.builder &&
+    (activePanel === Panel.builder || workspace) &&
     !agentQuery.isInitialLoading &&
     Boolean(user?.id) &&
     canUseAgents &&
@@ -1342,52 +1348,7 @@ function AgentPanelBody({
   const hasHistory = canEditAgent && isPersistedAgent && !loading;
   const [historyOpen, setHistoryOpen] = useAtom(agentHistoryOpenAtom);
   const historyId = useId();
-  const historyLabel = localize(
-    historyOpen ? 'com_ui_agent_version_history_hide' : 'com_ui_agent_version_history_show',
-  );
-  /* Putting the pane away can widen the form into two columns, which swaps the Profile copy
-     of the toggle for the Capabilities one. Focus follows it to the copy that is showing. */
-  const pressed = useRef<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const from = pressed.current;
-    pressed.current = null;
-    if (from == null || from.getClientRects().length > 0) {
-      return;
-    }
-    const next = Array.from(
-      formRef.current?.querySelectorAll<HTMLElement>('[data-agent-preview-toggle] button') ?? [],
-    ).find((button) => button.getClientRects().length > 0);
-    next?.focus();
-  }, [historyOpen]);
-  /* Only where the history has a pane of its own; a narrow page keeps it in the form. The
-     toggle sits on the heading of the column nearest the pane: Capabilities when the form
-     has two columns, Profile when it has one. The page's CSS shows one of the two. */
-  const historyToggle = (placement: 'single' | 'split') =>
-    hasHistory ? (
-      <span data-agent-preview-toggle="" data-page-split={placement}>
-        <TooltipAnchor
-          description={historyLabel}
-          side="bottom"
-          render={
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={historyLabel}
-              aria-expanded={historyOpen}
-              aria-controls={historyId}
-              onClick={(event) => {
-                pressed.current = event.currentTarget;
-                setHistoryOpen(!historyOpen);
-              }}
-            >
-              <MorphIcon icon={historyOpen ? PanelRightClose : PanelRightOpen} className="size-4" />
-            </Button>
-          }
-        />
-      </span>
-    ) : undefined;
-
+  const panes = useScrollbar();
   /** Whether edits are pending is left to the parts that show it, which follow the form
    *  as it is typed; this panel would otherwise re-render on every keystroke. */
   let saveState: SaveState = 'saved';
@@ -1412,13 +1373,14 @@ function AgentPanelBody({
   /** Saves, then runs `action` with the stored agent's id once the save has landed. A chat
    *  only ever runs what is stored, so this is how unsaved edits reach one. */
   const saveThen = useCallback(
-    (action: (agentId: string) => void) => {
+    (action: (agentId: string) => void, cancel?: () => void) => {
       /* A save is already running: another request would store a second agent, and this
          action would replace the one queued with it. The running save settles first. */
-      if (create.isLoading || update.isLoading) {
+      if (isSaving) {
+        cancel?.();
         return;
       }
-      afterSave.queue(action);
+      afterSave.queue(action, cancel);
       void handleSubmit(
         async (data) => {
           const outcome = await onSubmit(data);
@@ -1435,7 +1397,7 @@ function AgentPanelBody({
         },
       )();
     },
-    [afterSave, agent_id, create.isLoading, handleSubmit, onSubmit, runAfterSave, update.isLoading],
+    [afterSave, agent_id, handleSubmit, isSaving, onSubmit, runAfterSave],
   );
   const startChat = useCallback(() => {
     const { dirtyFields: dirty, defaultValues } = methods.formState;
@@ -1513,6 +1475,7 @@ function AgentPanelBody({
       <FormProvider {...methods}>
         <Back
           name={agentName ?? ''}
+          isSaving={isSaving}
           onSaveAndLeave={saveThen}
           onBack={secretsOpen ? closeSecrets : undefined}
         />
@@ -1537,7 +1500,7 @@ function AgentPanelBody({
               {secretsPage}
             </div>
           )}
-          <div data-page-panes="" className={secretsOpen ? 'hidden!' : undefined}>
+          <div ref={panes} data-page-panes="" className={secretsOpen ? 'hidden!' : undefined}>
             <form
               ref={formRef}
               id={formId}
@@ -1554,8 +1517,8 @@ function AgentPanelBody({
               {showSkeleton && <PageLoading />}
               {selectionError}
               {showNotAvailable && (
-                <div data-agent-columns="">
-                  <div className="col-span-full flex flex-col items-center gap-4 py-8">
+                <div data-agent-locked="">
+                  <div className="flex flex-col items-center gap-4 py-8">
                     <EmptyState
                       icon={LockKeyhole}
                       title={localize('com_agents_editor_view_only')}
@@ -1572,15 +1535,22 @@ function AgentPanelBody({
                 </div>
               )}
               {editable && (
-                <AgentConfig
+                <PageForm
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
-                  events={eventsSection}
+                  automations={eventsSection}
                   providers={providers}
                   remote={remote}
-                  profileAction={historyToggle('single')}
-                  capabilitiesAction={historyToggle('split')}
+                  history={
+                    hasHistory
+                      ? {
+                          paneId: historyId,
+                          open: historyOpen,
+                          onToggle: () => setHistoryOpen(!historyOpen),
+                        }
+                      : undefined
+                  }
                 />
               )}
               {showNotAvailable && (
@@ -1610,10 +1580,14 @@ function AgentPanelBody({
                 /* Put away, it slides out of reach of the keyboard and screen readers too. */
                 inert={!historyOpen ? '' : undefined}
               >
-                {/* The same section heading as the form's, so the three columns line up. */}
-                <Section title={localize('com_ui_agent_version_history')}>
-                  <VersionPanel />
-                </Section>
+                <div>
+                  <Section
+                    title={localize('com_ui_agent_version_history')}
+                    className="border-border-light min-h-0 flex-1 overflow-y-auto rounded-xl border p-4"
+                  >
+                    <VersionPanel />
+                  </Section>
+                </div>
               </aside>
             )}
           </div>
@@ -1643,7 +1617,7 @@ function AgentPanelBody({
 
   return (
     <FormProvider {...methods}>
-      <Leaving onSaveAndLeave={saveThen} />
+      <Leaving isSaving={isSaving} onSaveAndLeave={saveThen} />
       {secretsPage && (
         <PanelTransition id={Panel.secrets}>
           <div className="px-3 pt-2 pb-3">
@@ -1738,7 +1712,6 @@ function AgentPanelBody({
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
                   events={eventsSection}
-                  providers={providers}
                   remote={remote}
                 />
               )}

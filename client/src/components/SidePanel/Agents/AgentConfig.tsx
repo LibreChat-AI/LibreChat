@@ -1,74 +1,54 @@
-import { SlidersHorizontal } from 'lucide-react';
 import { getEndpointField } from 'librechat-data-provider';
+import { Input, Label, TextareaAutosize } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
-import { Button, Input, Label, TextareaAutosize } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
-import type { AgentForm, StringOption } from '~/common';
 import type { RemoteChoice } from './remote';
+import type { AgentForm } from '~/common';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
-import { Disclosure, Rows, Section } from '~/components/Workspace/Page/Section';
-import { useWorkspace } from '~/components/Workspace/presentation';
-import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
 import { isRemoteChoice, showsLocalTools } from './remote';
-import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { useProviderIcon } from '~/hooks/Endpoint';
 import { OverflowTooltip } from '~/components/ui';
-import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
 import { getModelLabel, cn } from '~/utils';
 import Instructions from './Instructions';
 import RemoteSelect from './RemoteSelect';
 import FileContext from './FileContext';
 import AgentAvatar from './AgentAvatar';
-import ModelSelect from './ModelSelect';
 import Starters from './Starters';
 import { Panel } from '~/common';
 
 const fieldClass = 'h-9';
-const NO_PROVIDERS: StringOption[] = [];
 const NO_REMOTE: RemoteChoice = { options: [] };
 
 export default function AgentConfig({
   instructionsPromptStatus,
   onRetryInstructionsPrompt,
   channels,
-  providers = NO_PROVIDERS,
   remote = NO_REMOTE,
-  profileAction,
-  capabilitiesAction,
   events,
 }: {
   instructionsPromptStatus?: InstructionsPromptStatus;
   onRetryInstructionsPrompt?: () => void;
-  /** The endpoints an agent may run on, which is all the page's model selector lists. */
-  providers?: StringOption[];
   /** The remote agents that can stand in for a model, and whether one does. */
   remote?: RemoteChoice;
   /** The Channels section, placed with the other parts that shape how people reach the agent. */
   channels?: ReactNode;
-  /** Sits at the end of the Profile heading, the top right of the form beside the history
-   *  pane, such as the control that puts that pane away. */
-  profileAction?: ReactNode;
-  /** Sits at the end of the Capabilities heading, where the two-column form puts that
-   *  column beside the history pane. */
-  capabilitiesAction?: ReactNode;
   /** The viewer's event subscriptions on the agent: what outside events start a run of it. */
   events?: ReactNode;
 }) {
   const localize = useLocalize();
-  const workspace = useWorkspace();
   const methods = useFormContext<AgentForm>();
   const { setActivePanel, endpointsConfig, agentsConfig } = useAgentPanelContext();
   const { contextEnabled } = useAgentCapabilities(agentsConfig?.capabilities);
 
   const {
     control,
-    formState: { errors, isSubmitted },
+    formState: { errors },
   } = methods;
   const provider = useWatch({ control, name: 'provider' });
   const model = useWatch({ control, name: 'model' });
@@ -135,21 +115,12 @@ export default function AgentConfig({
       rules={{ required: localize('com_ui_agent_name_is_required') }}
       control={control}
       render={({ field }) => (
-        <div className={workspace ? 'flex min-w-0 flex-col gap-1' : 'flex flex-col'}>
-          {workspace && (
-            <FieldLabel
-              htmlFor="name"
-              label={localize('com_ui_name')}
-              required={true}
-              error={errors.name?.message}
-              errorId="agent-name-error"
-            />
-          )}
+        <div className="flex flex-col">
           <Input
             {...field}
             value={field.value ?? ''}
             maxLength={256}
-            className={cn(!workspace && fieldClass, 'font-medium')}
+            className={cn(fieldClass, 'font-medium')}
             id="name"
             type="text"
             placeholder={localize('com_agents_name_placeholder')}
@@ -158,7 +129,7 @@ export default function AgentConfig({
             aria-invalid={!!errors.name}
             aria-describedby={errors.name ? 'agent-name-error' : undefined}
           />
-          {!workspace && errors.name && (
+          {errors.name && (
             <div id="agent-name-error" className="text-text-destructive mt-1 text-xs" role="alert">
               {errors.name.message}
             </div>
@@ -179,8 +150,7 @@ export default function AgentConfig({
           minRows={1}
           maxRows={6}
           variant="field"
-          /* On the page, one row is as tall as the single-line field it sits under. */
-          className={cn('resize-none', workspace && 'min-h-10 max-md:min-h-11')}
+          className="resize-none"
           id="description"
           placeholder={localize('com_agents_description_placeholder')}
           aria-label={localize('com_ui_agent_description')}
@@ -281,7 +251,7 @@ export default function AgentConfig({
 
       {/* FILE CONTEXT: standalone section, separate from the tool library */}
       {contextEnabled && (
-        <div className={workspace ? undefined : 'mb-3'}>
+        <div className="mb-3">
           <FileContext agent_id={agent_id} files={contextFiles} />
         </div>
       )}
@@ -302,142 +272,6 @@ export default function AgentConfig({
       {events}
     </>
   );
-
-  if (workspace) {
-    const modelMissing = isSubmitted && !model;
-    /* Two columns of one build pane. The first holds what the author writes: who the agent
-       is, which model runs it, how a chat opens and what it is told. The second holds what the author
-       attaches, as one list. Every group opens with the same heading, so the columns and
-       the preview beside them share a first line. */
-    return (
-      <div data-page-columns="">
-        <div data-page-main="">
-          <Section title={localize('com_agents_section_profile')} action={profileAction}>
-            {/* The avatar spans both rows, so the description sits under the name instead of
-              starting a third row of its own. */}
-            <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 sm:grid-cols-[auto_minmax(0,1fr)_12.5rem]">
-              <div className="row-span-2 shrink-0 self-center sm:row-span-2">
-                <AgentAvatar avatar={agent?.['avatar'] ?? null} />
-              </div>
-              {nameField}
-              <div className="col-start-2 flex flex-col gap-1 sm:col-start-3 sm:row-start-1">
-                <FieldLabel
-                  id="agent-category-label"
-                  htmlFor="category-selector"
-                  label={localize('com_ui_category')}
-                  required={true}
-                />
-                <AgentCategorySelector
-                  className="w-full"
-                  variant="field"
-                  labelledBy="agent-category-label"
-                  required={true}
-                />
-              </div>
-              <div className="col-span-full sm:col-span-2 sm:col-start-2">{descriptionField}</div>
-            </div>
-          </Section>
-
-          <Section title={localize('com_agents_section_behavior')} data-page-fill="">
-            {showsRemote && (
-              <div className="mb-4 flex flex-col gap-1">
-                <RemoteSelect choice={remote} captionClassName="text-sm" />
-              </div>
-            )}
-            {!isRemote && (
-              <div className="mb-4 flex flex-col gap-1">
-                <FieldLabel
-                  id="agent-model-label"
-                  htmlFor="provider"
-                  label={localize('com_ui_model')}
-                  required={true}
-                  error={modelMissing ? localize('com_agents_editor_model_required') : undefined}
-                  errorId="agent-model-error"
-                />
-                <div className="flex items-center gap-2">
-                  <div className="min-w-0 flex-1">
-                    {/* On the page the menus open over a surface their own edge matches, so
-                    they take a stronger one here. */}
-                    <ModelSelect
-                      providers={providers}
-                      invalid={modelMissing}
-                      describedBy={modelMissing ? 'agent-model-error' : undefined}
-                      labelledBy="agent-model-label"
-                      popoverClassName="border-border-medium"
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="shrink-0"
-                    /* Parameters belong to a model, so there is nothing to tune until one is picked. */
-                    disabled={!model}
-                    onClick={() => setActivePanel(Panel.model)}
-                  >
-                    <SlidersHorizontal className="size-4" aria-hidden="true" />
-                    {localize('com_ui_parameters')}
-                  </Button>
-                </div>
-              </div>
-            )}
-            {/* What the agent offers to be asked comes before what it is told, and takes
-              only the rows it has; the instructions keep the rest of the column. */}
-            {starters}
-            {!isRemote && <div data-page-field="">{instructions}</div>}
-          </Section>
-        </div>
-
-        <div data-page-side="">
-          {showsTools && (
-            <Section
-              title={localize('com_agents_section_capabilities')}
-              action={capabilitiesAction}
-            >
-              <Rows>{tools}</Rows>
-            </Section>
-          )}
-
-          {(channels != null || events != null) && (
-            <Section
-              title={localize('com_agents_editor_access')}
-              action={showsTools ? undefined : capabilitiesAction}
-            >
-              <Rows>
-                {channels}
-                {events}
-              </Rows>
-            </Section>
-          )}
-
-          <Section
-            title={localize('com_ui_advanced')}
-            action={
-              !showsTools && channels == null && events == null ? capabilitiesAction : undefined
-            }
-          >
-            <AdvancedPanel remote={!showsTools} />
-          </Section>
-
-          {agent_id && (
-            /* Beside a wide form the page shows the history in its own pane instead. */
-            <div data-agent-version-inline="">
-              <Disclosure
-                title={localize('com_ui_agent_version_history')}
-                summary={
-                  typeof agent?.version === 'number' && agent.version > 0
-                    ? localize('com_agents_editor_version', { 0: agent.version })
-                    : undefined
-                }
-              >
-                <VersionPanel />
-              </Disclosure>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="h-auto pt-1">

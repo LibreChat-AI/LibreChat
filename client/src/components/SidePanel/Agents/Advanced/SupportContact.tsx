@@ -1,12 +1,11 @@
 import { Input } from '@librechat/client';
-import { Controller, useFormContext } from 'react-hook-form';
+import { Controller, useFormContext, useWatch } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { RowHead } from '~/components/Workspace/Page/Section';
+import { Disclosure } from '~/components/Workspace/Page/Section';
 import { validateEmail } from '~/utils';
 import { useLocalize } from '~/hooks';
 
-const fieldClass = 'h-9';
 export const SUPPORT_CONTACT_NAME_MIN_LENGTH = 3;
 
 export function getSupportContactErrors(
@@ -32,14 +31,13 @@ export function getSupportContactErrors(
 
 export default function SupportContact() {
   const localize = useLocalize();
-  const workspace = useWorkspace();
-  const {
-    control,
-    formState: { errors },
-  } = useFormContext<AgentForm>();
+  const page = useWorkspace();
+  const { control, formState } = useFormContext<AgentForm>();
+  const contact = useWatch({ control, name: 'support_contact' });
+  const invalid = formState.errors.support_contact != null;
 
   const fields = (
-    <div className={workspace ? 'grid gap-2 sm:grid-cols-2' : 'space-y-2'}>
+    <div className={page ? 'grid gap-2 @md:grid-cols-2' : 'space-y-2'}>
       <Controller
         name="support_contact.name"
         control={control}
@@ -56,7 +54,7 @@ export default function SupportContact() {
             <Input
               {...field}
               value={field.value ?? ''}
-              className={!workspace ? fieldClass : undefined}
+              className={page ? undefined : 'h-9'}
               id="support-contact-name"
               type="text"
               placeholder={localize('com_ui_support_contact_name_placeholder')}
@@ -64,7 +62,7 @@ export default function SupportContact() {
               aria-invalid={error ? 'true' : 'false'}
               aria-describedby={error ? 'support-contact-name-error' : undefined}
             />
-            {!workspace && error && (
+            {error && (
               <span
                 id="support-contact-name-error"
                 className="text-text-destructive mt-1 text-xs"
@@ -89,7 +87,7 @@ export default function SupportContact() {
             <Input
               {...field}
               value={field.value ?? ''}
-              className={!workspace ? fieldClass : undefined}
+              className={page ? undefined : 'h-9'}
               id="support-contact-email"
               type="email"
               placeholder={localize('com_ui_support_contact_email_placeholder')}
@@ -97,7 +95,7 @@ export default function SupportContact() {
               aria-invalid={error ? 'true' : 'false'}
               aria-describedby={error ? 'support-contact-email-error' : undefined}
             />
-            {!workspace && error && (
+            {error && (
               <span
                 id="support-contact-email-error"
                 className="text-text-destructive mt-1 text-xs"
@@ -113,23 +111,15 @@ export default function SupportContact() {
     </div>
   );
 
-  if (workspace) {
+  if (page) {
     return (
-      <div role="group" aria-labelledby="support-contact-heading" className="pb-2">
-        <RowHead id="support-contact-heading" label={localize('com_ui_support_contact')}>
-          {/* Both fields' messages share the heading line, so the inputs never move. */}
-          {(errors.support_contact?.name ?? errors.support_contact?.email) != null && (
-            <span role="alert" className="text-status-error truncate text-xs">
-              <span id="support-contact-name-error">{errors.support_contact?.name?.message}</span>
-              {errors.support_contact?.name != null && errors.support_contact?.email != null
-                ? ' · '
-                : null}
-              <span id="support-contact-email-error">{errors.support_contact?.email?.message}</span>
-            </span>
-          )}
-        </RowHead>
-        {fields}
-      </div>
+      <Disclosure
+        title={localize('com_ui_support_contact')}
+        summary={contact?.name?.trim() || contact?.email?.trim() || undefined}
+        invalid={invalid}
+      >
+        <div className="@container pb-2">{fields}</div>
+      </Disclosure>
     );
   }
 
