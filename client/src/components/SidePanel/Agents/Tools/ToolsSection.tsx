@@ -55,6 +55,8 @@ import { LoadError } from '~/components/ui';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
 import ToolRow from './ToolRow';
+import { cn } from '~/utils';
+import List from './List';
 
 interface Props {
   agentId: string;
@@ -65,6 +67,7 @@ const isMemoryItem = (item: AgentItem): item is BuiltinItem =>
 
 export default function ToolsSection({ agentId }: Props) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const { showToast } = useToastContext();
   const [open, setOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
@@ -346,28 +349,57 @@ export default function ToolsSection({ agentId }: Props) {
   }, [listed, unlistedMcpItems, tools]);
   const skillItems = useMemo(() => selected.filter((item) => item.kind === 'skill'), [selected]);
 
+  const toolsSection = (
+    <SelectedSection
+      title={localize('com_ui_tools_section_title')}
+      addLabel={localize('com_ui_add_tools')}
+      emptyLabel={localize('com_ui_tools_empty')}
+      emptyHint={localize('com_ui_tools_empty_hint')}
+      items={toolItems}
+      failure={tools.length > 0 ? catalogFailure : null}
+      onAdd={() => setOpen(true)}
+      onInfo={setDialogItem}
+      onRemove={handleQuickRemove}
+      secretsOf={secretsOf}
+      resetKey={agentId}
+    />
+  );
+
+  const secretsEntry = showsSecrets && (
+    <Secrets secrets={secretsData?.secrets} isOff={!mayUseSecrets} />
+  );
+
+  const skillsSection = showSkills && (
+    <SkillsSection
+      items={skillItems}
+      onAdd={() => setSkillsOpen(true)}
+      onInfo={setDialogItem}
+      onRemove={handleQuickRemove}
+      resetKey={agentId}
+    />
+  );
+
   return (
     <>
-      <SelectedSection
-        title={localize('com_ui_tools_section_title')}
-        addLabel={localize('com_ui_add_tools')}
-        emptyLabel={localize('com_ui_tools_empty')}
-        emptyHint={localize('com_ui_tools_empty_hint')}
-        items={toolItems}
-        failure={tools.length > 0 ? catalogFailure : null}
-        onAdd={() => setOpen(true)}
-        onInfo={setDialogItem}
-        onRemove={handleQuickRemove}
-        secretsOf={secretsOf}
-      />
-      {showsSecrets && <Secrets secrets={secretsData?.secrets} isOff={!mayUseSecrets} />}
-      {showSkills && (
-        <SkillsSection
-          items={skillItems}
-          onAdd={() => setSkillsOpen(true)}
-          onInfo={setDialogItem}
-          onRemove={handleQuickRemove}
-        />
+      {workspace ? (
+        <div className="@container flex w-full min-w-0 flex-col gap-2">
+          <div
+            className={cn(
+              'grid grid-cols-1 items-start gap-4',
+              showSkills && '@[34rem]:grid-cols-2 @[34rem]:gap-x-8',
+            )}
+          >
+            <div className="min-w-0">{toolsSection}</div>
+            {skillsSection && <div className="min-w-0">{skillsSection}</div>}
+          </div>
+          {secretsEntry}
+        </div>
+      ) : (
+        <>
+          {toolsSection}
+          {secretsEntry}
+          {skillsSection}
+        </>
       )}
       {open && <ToolsMarketplaceDialog open={open} onOpenChange={setOpen} agentId={agentId} />}
       {skillsOpen && (
@@ -441,6 +473,8 @@ interface SelectedSectionProps {
   onRemove: (item: AgentItem) => void;
   /** Which secrets of the agent an item uses, in a few words. */
   secretsOf: (item: AgentItem) => SecretLine | undefined;
+  /** Resets list expansion when switching agents. */
+  resetKey?: string;
 }
 
 function SelectedSection({
@@ -454,6 +488,7 @@ function SelectedSection({
   onInfo,
   onRemove,
   secretsOf,
+  resetKey,
 }: SelectedSectionProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
@@ -467,28 +502,27 @@ function SelectedSection({
     />
   );
   if (workspace) {
-    /* A page row: the label, a line about it while it is empty, and Add at the end. */
     return (
-      <div className="flex flex-col pb-2">
-        <RowHead label={title} info={emptyHint}>
+      <section aria-labelledby={headingId} className="flex min-w-0 flex-col">
+        <RowHead id={headingId} label={title} info={emptyHint}>
           <AddButton label={addLabel} onClick={onAdd} />
         </RowHead>
         {notice}
-        {items.length > 0 && (
-          <ul className="-mx-2 flex flex-col">
-            {items.map((item) => (
-              <li key={`${item.kind}:${item.id}`}>
-                <ToolRow
-                  item={item}
-                  onInfo={onInfo}
-                  onRemove={isMemoryItem(item) ? undefined : onRemove}
-                  secrets={secretsOf(item)}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+        <List
+          items={items}
+          resetKey={resetKey}
+          getKey={(item) => `${item.kind}:${item.id}`}
+          empty={notice ? undefined : { icon: Wrench, title: emptyLabel }}
+          renderItem={(item) => (
+            <ToolRow
+              item={item}
+              onInfo={onInfo}
+              onRemove={isMemoryItem(item) ? undefined : onRemove}
+              secrets={secretsOf(item)}
+            />
+          )}
+        />
+      </section>
     );
   }
   return (

@@ -103,7 +103,7 @@ function FileContext({
           ref={addButtonRef}
           disabled={disabledUploadButton}
           aria-label={addLabel}
-          render={<Button variant="section-add" />}
+          render={<Button variant="section-add" className={workspace ? '-me-2' : undefined} />}
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           {localize('com_ui_add')}
@@ -116,6 +116,7 @@ function FileContext({
   ) : (
     <Button
       variant="section-add"
+      className={workspace ? '-me-2' : undefined}
       disabled={disabledUploadButton}
       aria-label={addLabel}
       onClick={handleLocalFileClick}
@@ -130,7 +131,7 @@ function FileContext({
   return (
     <Wrapper
       aria-labelledby={!workspace && showHeader ? headingId : undefined}
-      className={workspace ? 'flex flex-col gap-2 pb-2' : 'flex flex-col gap-2'}
+      className="flex flex-col gap-2"
     >
       {workspace && (
         <RowHead
@@ -171,6 +172,7 @@ function FileContext({
           setFiles={setFiles}
           agent_id={agent_id}
           tool_resource={EToolResources.context}
+          chipClassName={workspace ? 'bg-transparent' : undefined}
           Wrapper={({ children }) => <div className="flex flex-wrap gap-2">{children}</div>}
         />
       )}

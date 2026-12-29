@@ -1,7 +1,7 @@
 import { useId, useRef, useState, useEffect, useCallback } from 'react';
-import { Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
+import { Plus, Power, User, Users, Pencil, Settings, MessagesSquare } from 'lucide-react';
 import {
   Alert,
   Button,
@@ -27,6 +27,7 @@ import ChannelStatus, { statusDot, needsAttention } from './ChannelStatus';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import WorkspaceChannel, { WorkspaceName } from './WorkspaceChannel';
 import { useOpenEventConnections } from '~/components/Events/state';
+import { RowHead } from '~/components/Workspace/Page/Section';
 import Binding from '~/components/Channels/discord/Binding';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import useNotify from '~/components/Channels/useNotify';
@@ -36,6 +37,7 @@ import useDrainPages from '~/hooks/Nav/useDrainPages';
 import { ChannelHeaderIcon } from './ChannelDetails';
 import Loading from '~/components/Channels/Loading';
 import ChannelsDialog from './ChannelsDialog';
+import { CompactEmpty } from './Tools/List';
 import { ErrorCard } from '~/components/ui';
 import ChannelUsage from './ChannelUsage';
 import { useLocalize } from '~/hooks';
@@ -601,6 +603,8 @@ function OwnedChannels({
   const canBindDiscord = Boolean(
     discord && agentId && userId && discordAccess.available && !discordAccess.query.isLoading,
   );
+  const hasDiscord = canBindDiscord && discordAccess.hasApplications;
+  const mayHaveDiscord = discordAccess.query.isInitialLoading || discordAccess.mayHaveApplications;
   const [botPickerOpen, setBotPickerOpen] = useState(false);
   useDrainPages({
     active: botPickerOpen,
@@ -705,46 +709,50 @@ function OwnedChannels({
   const closable =
     dialog !== 'add' &&
     !(selected?.workspaceId && connectionTitle === 'com_ui_channels_setup_title');
+  const addButton = (
+    <Button
+      type="button"
+      variant="section-add"
+      className={page ? 'shrink-0 last:-me-2' : 'shrink-0'}
+      disabled={!agentId || !userId || !connections}
+      aria-label={localize('com_ui_channels_add')}
+      onClick={(event) => {
+        triggerRef.current = event.currentTarget;
+        setLibraryOpen(true);
+      }}
+    >
+      <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+      {localize('com_ui_add')}
+    </Button>
+  );
   return (
     <section
       aria-labelledby={`${id}-heading`}
-      className={page ? 'flex flex-col gap-2 pb-2' : 'mb-3 flex flex-col gap-2'}
+      className={cn('flex flex-col gap-2', !page && 'mb-3')}
     >
-      <div className={cn('flex items-center justify-between gap-2', page && 'min-h-12 gap-3')}>
-        <div
-          className={
-            page
-              ? 'flex min-w-0 flex-1 items-center gap-1.5 py-2'
-              : 'flex min-w-0 items-center gap-1.5'
-          }
+      {page ? (
+        <RowHead
+          id={`${id}-heading`}
+          label={localize('com_ui_channels_title')}
+          info={localize('com_ui_channels_description')}
         >
-          <h3
-            id={`${id}-heading`}
-            className={
-              page
-                ? 'text-text-primary text-sm font-medium'
-                : 'text-text-secondary text-2xs truncate font-medium tracking-wide uppercase'
-            }
-          >
-            {localize('com_ui_channels_title')}
-          </h3>
-          <InfoHoverCard text={localize('com_ui_channels_description')} />
+          {addButton}
+        </RowHead>
+      ) : (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h3
+              id={`${id}-heading`}
+              className="text-text-secondary text-2xs truncate font-medium tracking-wide uppercase"
+            >
+              {localize('com_ui_channels_title')}
+            </h3>
+            <InfoHoverCard text={localize('com_ui_channels_description')} />
+          </div>
+          {addButton}
         </div>
-        <Button
-          type="button"
-          variant="section-add"
-          disabled={!agentId || !userId || !connections}
-          aria-label={localize('com_ui_channels_add')}
-          onClick={(event) => {
-            triggerRef.current = event.currentTarget;
-            setLibraryOpen(true);
-          }}
-        >
-          <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          {localize('com_ui_add')}
-        </Button>
-      </div>
-      {canBindDiscord && discordAccess.hasApplications && (
+      )}
+      {hasDiscord && (
         <Button
           size="sm"
           type="button"
@@ -768,6 +776,10 @@ function OwnedChannels({
           message={localize('com_ui_channels_list_error')}
           action={{ label: localize('com_ui_retry'), onClick: () => void channels.refetch() }}
         />
+      )}
+      {/* Discord servers are not in this list, so while there may be some it cannot say there are none. */}
+      {page && !mayHaveDiscord && (!agentId || connections?.length === 0) && (
+        <CompactEmpty icon={MessagesSquare} title={localize('com_ui_channels_empty')} />
       )}
       {connections != null && connections.length > 0 && (
         <ul className="flex flex-col gap-0.5">
