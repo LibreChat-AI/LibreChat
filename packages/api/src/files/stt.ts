@@ -1,10 +1,10 @@
+import { Readable } from 'node:stream';
 import { logger } from '@librechat/data-schemas';
 import {
   extractEnvVariable,
   STT_LANGUAGE_LOCALE_REGEX,
   STT_OPENAI_RESERVED_EXTRA_PARAMS,
 } from 'librechat-data-provider';
-import type { Readable } from 'node:stream';
 import type { Response } from 'express';
 import type { RequestUser } from '~/types';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from '~/utils/oidc';
@@ -125,12 +125,13 @@ export function prepareOpenAISTTRequest(
   audio: Readable | Buffer,
   language?: unknown,
   user?: Partial<RequestUser>,
+  filename?: string,
 ): [string, OpenAISTTRequestData, OpenAISTTHeaders] {
   const url = extractEnvVariable(schema?.url || '') || DEFAULT_OPENAI_STT_URL;
   const apiKey = schema?.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
 
   const data: OpenAISTTRequestData = {
-    file: audio,
+    file: filename ? Object.assign(Readable.from(audio), { path: filename }) : audio,
     model: schema.model,
   };
 

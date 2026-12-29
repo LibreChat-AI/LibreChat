@@ -1,6 +1,5 @@
 // Mock all external dependencies so we can test getFileExtensionFromMime in isolation
 jest.mock('axios');
-jest.mock('form-data');
 jest.mock('https-proxy-agent');
 jest.mock('@librechat/data-schemas', () => ({
   logger: { warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -153,6 +152,25 @@ describe('STTService.getProviderSchema provider detection', () => {
     });
     await expect(service.getProviderSchema(req)).rejects.toThrow('Multiple providers are set');
   });
+});
+
+it('accepts exactly 25 MB on Azure and rejects one more byte based on the audio buffer', async () => {
+  const service = new STTService();
+  const limit = 25 * 1024 * 1024;
+  const audioBuffer = Buffer.alloc(limit + 1);
+  const audioFile = { originalname: 'voice.wav', mimetype: 'audio/wav', size: limit };
+  axios.post.mockResolvedValueOnce({ status: 200, data: { text: 'hello' } });
+
+  await expect(
+    service.sttRequest(
+      'azureOpenAI',
+      {},
+      { audioBuffer: audioBuffer.subarray(0, limit), audioFile },
+    ),
+  ).resolves.toBe('hello');
+  await expect(service.sttRequest('azureOpenAI', {}, { audioBuffer, audioFile })).rejects.toThrow(
+    'The audio file size exceeds the limit of 25MB',
+  );
 });
 
 describe('STT audio format validation with MIME normalization', () => {
