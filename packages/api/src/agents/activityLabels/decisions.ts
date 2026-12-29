@@ -30,51 +30,58 @@ interface Review {
 /** Each header tracks its own view of the paused batch. Providers can reuse a call id
  * on the very next turn. Match the resumed step and consume each decision once, even
  * when an older checkpoint or the batch entry lacks a step id. */
-export function createEntryDescriber({ decisions, steps, parts }: Review) {
+export function createEntryDescriber({
+  decisions,
+  steps,
+  parts,
+}: Review): (entries: BatchEntry[]) => BatchEntry[] {
   if (decisions == null) {
     return (entries: BatchEntry[]) => entries;
   }
-  const stored = new Map<string, unknown>();
+  const pending = new Map<string, { decision: unknown; stored?: boolean; step?: string }>();
   for (const part of parts) {
     const call = part?.tool_call;
     if (part?.type === ContentTypes.TOOL_CALL && typeof call?.id === 'string' && call.id) {
       // A newer undecided part also supersedes an earlier review with the same id.
-      stored.set(call.id, call.approval?.decision);
+      if (call.approval?.decision != null) {
+        pending.set(call.id, { decision: call.approval.decision, stored: true });
+      } else {
+        pending.delete(call.id);
+      }
     }
   }
-  const pending = new Map<string, Agents.ToolApprovalResolution['decision']>();
   for (const { tool_call_id, decision } of decisions) {
     if (tool_call_id) {
-      pending.set(tool_call_id, decision);
+      pending.set(tool_call_id, { decision });
     }
   }
-  const stepIds = new Map<string, string>();
   for (const { id, stepDetails } of steps ?? []) {
     if (stepDetails.type === 'tool_calls' && id) {
       for (const call of stepDetails.tool_calls ?? []) {
-        if (call.id && (pending.has(call.id) || stored.has(call.id))) {
-          stepIds.set(call.id, id);
+        const review = call.id ? pending.get(call.id) : undefined;
+        if (review) {
+          review.step = id;
         }
       }
     }
   }
   let resumed = true;
   return (entries: BatchEntry[]): BatchEntry[] => {
-    if (!entries.length) {
+    if (!entries.length || !pending.size) {
       return entries;
     }
     // Only the interrupted batch can replay earlier decisions without a matching step.
     const replay = resumed;
     resumed = false;
     return entries.map((entry) => {
-      const step = stepIds.get(entry.toolUseId);
-      if (step && entry.stepId && step !== entry.stepId) {
+      const review = pending.get(entry.toolUseId);
+      if (!review) {
         return entry;
       }
-      const decision =
-        pending.get(entry.toolUseId) ??
-        (replay || (step && entry.stepId === step) ? stored.get(entry.toolUseId) : undefined);
-      stored.delete(entry.toolUseId);
+      const { step, decision } = review;
+      if (step && entry.stepId ? step !== entry.stepId : review.stored && !replay) {
+        return entry;
+      }
       pending.delete(entry.toolUseId);
       if (decision !== 'reject' && decision !== 'respond') {
         return entry;
@@ -91,6 +98,9 @@ export function createEntryDescriber({ decisions, steps, parts }: Review) {
 }
 
 /** Describe a single batch independently of any later batches in the run. */
-export function describeDecidedEntries({ entries, ...review }: Review & { entries: BatchEntry[] }) {
+export function describeDecidedEntries({
+  entries,
+  ...review
+}: Review & { entries: BatchEntry[] }): BatchEntry[] {
   return createEntryDescriber(review)(entries);
 }
