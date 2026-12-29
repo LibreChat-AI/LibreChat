@@ -132,8 +132,10 @@ test.describe('streamed code highlighting', () => {
     page,
   }) => {
     test.setTimeout(180000);
+    const finished = messagesView(page).getByText('E2E highlighted code complete: regenerate');
     await openHighlightChat(page);
     await sendMessage(page, 'E2E_HIGHLIGHT_CODE:regenerate');
+    await expect(finished).toBeVisible({ timeout: 120000 });
     await expect(stopButton(page)).toBeHidden({ timeout: 120000 });
     await expectHighlightedCode(page);
 
@@ -145,6 +147,7 @@ test.describe('streamed code highlighting', () => {
       page.waitForResponse(isAgentsStream, { timeout: 30000 }),
       regenerate.click(),
     ]);
+    await expect(finished).toBeVisible({ timeout: 120000 });
     await expect(stopButton(page)).toBeHidden({ timeout: 120000 });
     await expectHighlightedCode(page);
   });
@@ -155,6 +158,9 @@ test.describe('streamed code highlighting', () => {
     test.setTimeout(180000);
     await openHighlightChat(page);
     await sendMessage(page, 'E2E_HIGHLIGHT_CODE:history');
+    await expect(
+      messagesView(page).getByText('E2E highlighted code complete: history'),
+    ).toBeVisible({ timeout: 120000 });
     await expect(stopButton(page)).toBeHidden({ timeout: 120000 });
     await expectHighlightedCode(page);
     const conversationUrl = page.url();

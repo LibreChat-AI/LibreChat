@@ -34,6 +34,7 @@ const draftConvo = (overrides: Partial<TConversation> = {}): TConversation =>
  */
 function Driver() {
   const [conversation, setConversation] = useRecoilState(families.conversationByIndex(0));
+  const [addedConversation, setAddedConversation] = useRecoilState(families.conversationByIndex(1));
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const editCount = useRef(0);
@@ -44,6 +45,26 @@ function Driver() {
     }
     editCount.current += 1;
     setConversation({ ...conversation, model: `edited-${editCount.current}` });
+  };
+
+  const pickSpec = () => {
+    if (!conversation) {
+      return;
+    }
+    setConversation({ ...conversation, spec: 'e2e-mock-provider-b' });
+  };
+
+  const assignSavedId = () => {
+    if (!conversation) {
+      return;
+    }
+    setConversation({ ...conversation, conversationId: 'saved-123', spec: 'e2e-mock-provider-b' });
+  };
+
+  const editSecondPane = () => {
+    setAddedConversation((current) =>
+      current ? { ...current, model: 'second-pane-model' } : draftConvo(),
+    );
   };
 
   const chipSwitch = () => {
@@ -72,8 +93,12 @@ function Driver() {
     <div>
       <span data-testid="convo-id">{conversation?.conversationId ?? 'none'}</span>
       <span data-testid="convo-model">{conversation?.model ?? 'none'}</span>
+      <span data-testid="added-convo-model">{addedConversation?.model ?? 'none'}</span>
       <button onClick={() => setConversation(draftConvo())}>seed</button>
       <button onClick={editModel}>edit-model</button>
+      <button onClick={pickSpec}>pick-spec</button>
+      <button onClick={assignSavedId}>assign-saved-id</button>
+      <button onClick={editSecondPane}>edit-second-pane</button>
       <button onClick={chipSwitch}>chip-switch</button>
       <button onClick={sidebarSwitch}>sidebar-switch</button>
       <button onClick={clearProject}>clear-project</button>
@@ -221,6 +246,44 @@ describe('conversationByIndex URL mirroring', () => {
 
     await waitFor(() => expect(screen.getByTestId('convo-id')).toHaveTextContent('saved-123'));
     expect(ops).toHaveLength(0);
+  });
+
+  it('does not write new-chat params when a new chat receives its saved id before createdAt is set', async () => {
+    renderChat();
+    await seed();
+    window.history.replaceState({}, '', '/c/saved-123');
+    ops.length = 0;
+
+    fireEvent.click(screen.getByRole('button', { name: 'assign-saved-id' }));
+
+    await waitFor(() => expect(screen.getByTestId('convo-id')).toHaveTextContent('saved-123'));
+    expect(ops).toHaveLength(0);
+    expect(window.location.pathname).toBe('/c/saved-123');
+    expect(window.location.search).toBe('');
+  });
+
+  it('still mirrors spec changes inside a new chat with editor params and ignores pane index 1', async () => {
+    renderChat();
+    await seed();
+    window.history.replaceState({}, '', `/c/${Constants.NEW_CONVO}?skill=s1`);
+    ops.length = 0;
+
+    fireEvent.click(screen.getByRole('button', { name: 'pick-spec' }));
+
+    await waitFor(() => expect(window.location.search).toContain('spec=e2e-mock-provider-b'));
+    expect(window.location.search).toContain('skill=s1');
+    const writesAfterPrimary = ops.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'edit-second-pane' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('added-convo-model')).toHaveTextContent('gpt-4o'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'edit-second-pane' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('added-convo-model')).toHaveTextContent('second-pane-model'),
+    );
+    expect(ops).toHaveLength(writesAfterPrimary);
+    expect(window.location.search).not.toContain('second-pane-model');
   });
 
   it('stays out of the URL entirely when params are disabled', async () => {
