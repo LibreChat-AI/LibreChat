@@ -1,6 +1,7 @@
 import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
+import { cleanMongoUri } from '../../packages/data-schemas/src/utils/mongoUri';
 
 /** Off 3080, which a standard LibreChat deployment (`.env.example`, Docker) publishes, so the
  *  harness can start its own server while a normal instance keeps running. */
@@ -72,12 +73,12 @@ export function getMongoUri(): string {
   try {
     const env = JSON.parse(fs.readFileSync(getRuntimeEnvPath(), 'utf8')) as { MONGO_URI?: string };
     if (env.MONGO_URI) {
-      return env.MONGO_URI;
+      return cleanMongoUri(env.MONGO_URI);
     }
   } catch {
     /* fall through to env/default */
   }
-  return process.env.MONGO_URI ?? DEFAULT_MONGO_URI;
+  return cleanMongoUri(process.env.MONGO_URI ?? DEFAULT_MONGO_URI);
 }
 
 function getPassthroughEnv(): Record<string, string> {
@@ -149,7 +150,7 @@ export function getBaseE2EEnv(): Record<string, string> {
     NODE_ENV: 'CI',
     HOST: process.env.E2E_HOST ?? host,
     PORT: process.env.E2E_PORT ?? port,
-    MONGO_URI: process.env.MONGO_URI ?? DEFAULT_MONGO_URI,
+    MONGO_URI: cleanMongoUri(process.env.MONGO_URI ?? DEFAULT_MONGO_URI),
     DOMAIN_CLIENT: process.env.E2E_DOMAIN_CLIENT ?? baseURL,
     DOMAIN_SERVER: process.env.E2E_DOMAIN_SERVER ?? baseURL,
     E2E_RUNTIME_ENV_PATH: getRuntimeEnvPath(),
