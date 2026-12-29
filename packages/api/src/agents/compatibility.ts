@@ -62,6 +62,13 @@ export interface AgentTurnSemanticContext {
   graphSchemaVersion?: number;
 }
 
+type SkillPrime = {
+  _id: { toString(): string } | string;
+  name: string;
+  version?: number;
+  body?: string;
+};
+
 export interface InitializedAgentContextSource {
   id: string;
   version?: number | string;
@@ -76,18 +83,8 @@ export interface InitializedAgentContextSource {
   toolRegistryDefinitions?: readonly object[];
   tool_options?: object;
   execution?: object;
-  manualSkillPrimes?: readonly {
-    _id: { toString(): string } | string;
-    name: string;
-    version?: number;
-    body?: string;
-  }[];
-  alwaysApplySkillPrimes?: readonly {
-    _id: { toString(): string } | string;
-    name: string;
-    version?: number;
-    body?: string;
-  }[];
+  manualSkillPrimes?: readonly SkillPrime[];
+  alwaysApplySkillPrimes?: readonly SkillPrime[];
 }
 
 export const MAX_AGENT_CONTEXT_SKILLS = 64;

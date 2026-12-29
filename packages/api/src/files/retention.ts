@@ -58,14 +58,7 @@ export type RetentionDependencies = {
   logger?: RetentionLogger;
 };
 
-export type SharedLinkRetentionDependencies = {
-  getConvo: (
-    userId: string,
-    conversationId: string,
-  ) => Promise<RetentionConversation | null | undefined>;
-  createExpirationDate: (interfaceConfig?: InterfaceConfig, isTemporary?: boolean) => Date;
-  logger?: RetentionLogger;
-};
+export type SharedLinkRetentionDependencies = RetentionDependencies;
 
 export const isBooleanOrStringTrue = (value: unknown): boolean =>
   value === true || value === 'true';
