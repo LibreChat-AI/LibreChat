@@ -7099,6 +7099,11 @@ export const agentPluginsConfigSchema = z
     maxLinkedFiles: z.number().int().min(0).max(1_000_000).default(DEFAULT_PLUGIN_MAX_LINKED_FILES),
     /** `ask` refuses the call where nobody can be asked. A plugin may demand more, never less. */
     onGuardFailure: pluginGuardFailureSchema.default(DEFAULT_PLUGIN_GUARD_FAILURE),
+    /**
+     * Ends the start when a guard that a plugin declares will not run, and lets no run start in an
+     * agent host that has other plugins or hooks than the web process.
+     */
+    requireGuards: z.boolean().default(false),
   })
   .strict();
 

@@ -14,6 +14,8 @@ const {
   getRemainingShutdownMs,
   hasDeploymentPluginHooks,
   getDeploymentPluginSkills,
+  getDeploymentPluginFingerprint,
+  requiresDeploymentPluginGuards,
   initializeDeploymentSkills,
   configureAgentEventRuntime,
   startRoleCacheInvalidation,
@@ -128,6 +130,8 @@ const startRuntime = async (app, appConfig, { getBudgetMs } = {}) => {
     hasHooks: hasDeploymentPluginHooks,
     hasToolApprovalHooks: hasDeploymentPluginToolApprovalHooks,
     register: registerDeploymentPluginHooks,
+    fingerprint: getDeploymentPluginFingerprint,
+    requiresGuards: requiresDeploymentPluginGuards,
     submissionPlugins: getSubmissionPlugins,
     checkSubmission: checkPluginSubmission,
   });

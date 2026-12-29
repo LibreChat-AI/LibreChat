@@ -51,6 +51,9 @@ cache: true
 #                       # answer or takes too long: `ask` the person (refused where nobody can be
 #                       # asked), `deny` or `allow`. A plugin can demand more for its guard, never less.
 #                       # A guard whose shell cannot start is refused under every setting.
+#   requireGuards: false # `true`: LibreChat does not start when a guard that a plugin declares will
+#                        # not run, for example because DEPLOYMENT_PLUGIN_HOOKS is off or its matcher
+#                        # names a tool that LibreChat does not have. The log says which and why.
 
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;

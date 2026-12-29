@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import type { MCPOptions, PluginGuardFailure, TCustomConfig } from 'librechat-data-provider';
 import type { LoadedPlugin, PluginDiagnostic } from './types';
@@ -12,6 +13,7 @@ import {
   DEFAULT_DEPLOYMENT_PLUGIN_DATA_DIR,
 } from './constants';
 import { nameServers, nameSkills } from './names';
+import { findMissingGuards } from './required';
 import { loadPlugin } from './load';
 
 export interface DeploymentPluginOptions {
@@ -71,12 +73,15 @@ export class DeploymentPluginRegistry {
   /** Where a server comes from, by the name it has in LibreChat. */
   private readonly serverOrigins = new Map<string, { plugin: string; name: string }>();
   private readonly rejections: PluginDiagnostic[] = [];
+  private digest?: string;
 
   constructor(
     private readonly directory: string | null,
     loaded: LoadedPlugin[] = [],
     /** The operator's rule for a guard that fails. */
     readonly onGuardFailure: PluginGuardFailure | undefined = undefined,
+    /** Whether the operator wants no start and no run without every declared guard. */
+    readonly requireGuards: boolean = false,
   ) {
     for (const plugin of loaded) {
       this.add(plugin);
@@ -170,6 +175,37 @@ export class DeploymentPluginRegistry {
     return [`plugin_${plugin}_${name}`, ...(plugin === pluginName ? [name] : [])];
   }
 
+  /**
+   * Stands for the plugins, their hooks and the rule for failed guards, so that two processes can
+   * tell whether they have the same. Programs behind the hooks are not compared, and neither are
+   * folders, which can differ between two machines.
+   */
+  fingerprint(): string {
+    this.digest ??= createHash('sha256')
+      .update(
+        JSON.stringify([
+          this.plugins.map(({ manifest, hooks }) => [
+            manifest.name,
+            manifest.version,
+            hooks?.plan.entries.map((entry) => [
+              entry.status,
+              entry.sourceEvent,
+              entry.sourceMatcher,
+              entry.matcher,
+              entry.condition,
+              entry.timeoutMs,
+              entry.handler,
+            ]),
+          ]),
+          [...this.skillsByName.keys()],
+          [...this.serversByName.keys()],
+          this.onGuardFailure,
+        ]),
+      )
+      .digest('base64url');
+    return this.digest;
+  }
+
   diagnostics(): PluginDiagnostic[] {
     return [...this.rejections, ...this.plugins.flatMap((plugin) => plugin.diagnostics)];
   }
@@ -189,6 +225,31 @@ export function getDeploymentPluginMcpServers(): Record<string, MCPOptions> {
   return registry.mcpServers();
 }
 
+async function listPackages(directory: string): Promise<string[]> {
+  const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+    .map((entry) => path.join(directory, entry.name))
+    .sort();
+}
+
+/** Ends the start when a declared guard will not run. The reasons are in the log by then. */
+async function assertGuards(directory: string, plugins: readonly LoadedPlugin[]): Promise<void> {
+  const roots = await listPackages(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') {
+      return [];
+    }
+    throw error;
+  });
+  const missing = await findMissingGuards(roots, plugins);
+  if (missing.length > 0) {
+    const places = missing.map(({ location, count }) => `${location} (${count})`).join(', ');
+    throw new Error(
+      `agentPlugins.requireGuards is set, but these files declare guards that will not run: ${places}`,
+    );
+  }
+}
+
 /**
  * Scans a directory of Agent Plugins packages. Each immediate child directory
  * is one plugin; a rejected plugin is reported and skipped so the remaining
@@ -198,25 +259,21 @@ export async function loadPluginsFromDirectory(
   directory: string,
   options: DeploymentPluginOptions & { explicitlyConfigured?: boolean } = {},
 ): Promise<DeploymentPluginRegistry> {
-  let entries: fs.Dirent[];
+  const { onGuardFailure, requireGuards } = options.config ?? {};
+  let candidates: string[];
   try {
-    entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    candidates = await listPackages(directory);
   } catch (error) {
     if (
       (error as NodeJS.ErrnoException).code === 'ENOENT' &&
       options.explicitlyConfigured !== true
     ) {
-      return new DeploymentPluginRegistry(directory, []);
+      return new DeploymentPluginRegistry(directory, [], onGuardFailure, requireGuards);
     }
     throw new Error(`Deployment plugins directory could not be read: ${directory}`);
   }
 
   const dataRoot = resolveDeploymentPluginDataDirectory(options);
-
-  const candidates = entries
-    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
-    .map((entry) => path.join(directory, entry.name))
-    .sort();
 
   const results = await Promise.all(
     candidates.map((candidate) =>
@@ -253,7 +310,8 @@ export async function loadPluginsFromDirectory(
   const nextRegistry = new DeploymentPluginRegistry(
     directory,
     loaded,
-    options.config?.onGuardFailure,
+    onGuardFailure,
+    requireGuards,
   );
   nextRegistry.addRejection(rejections);
   return nextRegistry;
@@ -280,6 +338,9 @@ export async function initializeDeploymentPlugins(
     explicitlyConfigured: resolved.explicitlyConfigured,
   });
   reportDiagnostics(registry);
+  if (registry.requireGuards) {
+    await assertGuards(resolved.directory, registry.list());
+  }
 
   const count = registry.list().length;
   if (count === 0) {

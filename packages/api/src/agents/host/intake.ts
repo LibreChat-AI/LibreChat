@@ -11,6 +11,8 @@ import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isTurn, restoreTurn } from './turn';
+import { acceptPlugins } from './plugins';
+import { refuseNotTaken } from './client';
 import { withRunTicket } from './context';
 
 /** The shortest service token accepted, in characters. */
@@ -94,6 +96,7 @@ export function createRunIntake({
     }
     const handover = parsed.value;
     if (handover.protocol !== protocol) return refuse(res, 400, 'invalid_run_handover');
+    if (!acceptPlugins(req.headers)) return refuseNotTaken(res, protocol);
     const request = req as RunHandoverRequest;
     const { caller, worker, ticket, turn } = handover;
     restoreRunRequest(request, handover);
