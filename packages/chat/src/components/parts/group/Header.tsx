@@ -94,7 +94,7 @@ export default function ToolGroupHeader({
             </span>
           )}
           {note && (
-            <span className="text-text-secondary shrink-0 text-xs font-normal max-md:shrink">
+            <span className="text-text-secondary shrink-0 text-start text-xs font-normal max-md:shrink">
               · {note}
             </span>
           )}
