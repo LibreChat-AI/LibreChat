@@ -6,6 +6,7 @@
 export { ClickHouseToolCard } from './components/clickhouse/Card';
 export type { ClickHouseToolCardProps } from './components/clickhouse/Card';
 export { clickHouseToolInfo, isClickHouseServer } from './components/clickhouse/info';
+export { clickHouseToolLabel } from './components/clickhouse/names';
 export type {
   ChartType,
   ChartConfig,
