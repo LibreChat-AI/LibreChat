@@ -3,6 +3,35 @@ import { Bot } from 'lucide-react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { Tile } from './Tile';
 
+describe('Workspace Tile note', () => {
+  const note = 'Skipped, Release tracker was down';
+
+  it('is read as part of the tile, after its title, and leaves the description one line', () => {
+    render(
+      <Tile
+        icon={Bot}
+        title="Release notes"
+        note={note}
+        description="Runs daily"
+        actions={<button type="button" aria-label="More" />}
+        actionsGutter="pe-20"
+        onClick={jest.fn()}
+      />,
+    );
+    const tile = screen.getByRole('button', { name: `Release notes ${note} Runs daily` });
+    expect(tile).toContainElement(screen.getByText(note));
+    expect(screen.getByText('Runs daily')).toHaveClass('truncate', 'pe-20');
+  });
+
+  it.each([
+    [true, 'text-text-warning'],
+    [false, 'text-text-secondary'],
+  ])('is colored as something to act on only when it is: %s', (warning, color) => {
+    render(<Tile icon={Bot} title="Release notes" note={note} warning={warning} />);
+    expect(screen.getByText(note)).toHaveClass(color);
+  });
+});
+
 describe('Workspace Tile image fallback', () => {
   it('renders a decorative cover image and falls back to the icon on failure while preserving hit areas', () => {
     const onClick = jest.fn();
