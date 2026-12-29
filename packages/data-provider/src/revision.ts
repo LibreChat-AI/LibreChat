@@ -19,6 +19,12 @@ export interface AppRevisionReply extends AppRevision {
 type Listener = (reply: AppRevisionReply) => void;
 
 const listeners = new Set<Listener>();
+let appliedSettings: string | undefined;
+
+/** The settings code of the most recently applied startup config, if any. */
+export function getAppliedSettingsRevision(): string | undefined {
+  return appliedSettings;
+}
 
 export function parseAppRevision(value: unknown): AppRevision | null {
   if (typeof value !== 'string' || value === '') {
@@ -40,11 +46,11 @@ export function onAppRevision(listener: Listener): () => void {
 }
 
 export function reportAppRevision(value: unknown, applied?: boolean): void {
-  if (listeners.size === 0) {
-    return;
-  }
   const revision = parseAppRevision(value);
-  if (!revision) {
+  if (applied) {
+    appliedSettings = revision?.settings;
+  }
+  if (!revision || listeners.size === 0) {
     return;
   }
   const reply = applied ? { ...revision, applied } : revision;

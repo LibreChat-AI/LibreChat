@@ -1,8 +1,22 @@
 import { logger } from '@librechat/data-schemas';
-import type { TRumConfig, TTelemetryConfig } from 'librechat-data-provider';
+import { hasActivePiiFields } from 'librechat-data-provider';
+import type { FiltersConfig, TRumConfig, TTelemetryConfig } from 'librechat-data-provider';
 import { getRumProxyClientUrl, isRumProxyEnabled, isRumClientLogsEnabled } from './proxy';
 import { resolveRumPolicy } from './policy';
 import { isEnabled } from '~/utils';
+
+export type RumConfigOptions = {
+  /** Content filters read by the route; omitted when none are configured. */
+  filters?: FiltersConfig;
+  /** False when the app config could not be read, leaving the redaction rule unknown. */
+  filtersKnown?: boolean;
+};
+
+/** Whether `filters.messages.pii` actively replaces personal details in message text. */
+export function isMessageRedactionEnabled(filters?: FiltersConfig): boolean {
+  const pii = filters?.messages?.pii;
+  return pii?.action === 'redact' && hasActivePiiFields(pii, ['text']);
+}
 
 function parseNumber(value: string | undefined): number | undefined {
   if (!value?.trim()) return undefined;
@@ -31,7 +45,10 @@ function isSafeTraceTarget(target: string): boolean {
 }
 
 /** Publish only browser-safe settings; collector credentials stay server-side. */
-export function getRumConfig(telemetry?: TTelemetryConfig): TRumConfig | undefined {
+export function getRumConfig(
+  telemetry?: TTelemetryConfig,
+  options?: RumConfigOptions,
+): TRumConfig | undefined {
   const env = process.env;
   const policy = resolveRumPolicy(telemetry, env);
   if (!policy.enabled) return undefined;
@@ -80,6 +97,10 @@ export function getRumConfig(telemetry?: TTelemetryConfig): TRumConfig | undefin
       : undefined;
   const consoleCapture = isEnabled(env.RUM_CONSOLE_CAPTURE);
   const advancedNetworkCapture = isEnabled(env.RUM_ADVANCED_NETWORK_CAPTURE);
+  const withholdMessageBodies =
+    options == null || options.filtersKnown === false
+      ? true
+      : isMessageRedactionEnabled(options.filters);
   if (consoleCapture) {
     logger.warn('[config] RUM console capture is enabled and may collect sensitive browser logs');
   }
@@ -99,6 +120,7 @@ export function getRumConfig(telemetry?: TTelemetryConfig): TRumConfig | undefin
     sessionReplay: policy.sessionReplay,
     disableReplay: !policy.sessionReplay.enabled,
     advancedNetworkCapture,
+    withholdMessageBodies,
     ...(sampleRate != null ? { sampleRate } : {}),
     ...(env.RUM_ENVIRONMENT ? { environment: env.RUM_ENVIRONMENT } : {}),
     clientLogs: isRumClientLogsEnabled(telemetry),

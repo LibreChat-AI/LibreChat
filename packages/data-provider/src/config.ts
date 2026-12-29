@@ -5823,6 +5823,8 @@ export type TRumConfig = {
   /** Positive replay policy; disableReplay is retained for older browser bundles. */
   sessionReplay?: { enabled: boolean };
   advancedNetworkCapture?: boolean;
+  /** Omit request and response bodies for routes carrying chat text. */
+  withholdMessageBodies?: boolean;
   sampleRate?: number;
   environment?: string;
   /** Opt-in, proxy mode only: export client logger warnings/errors as OTLP logs via the RUM proxy. */
