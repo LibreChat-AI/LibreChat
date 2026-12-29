@@ -2,8 +2,8 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
-import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
+import { Spinner, useToastContext } from '@librechat/client';
 import { Constants, isRetiredEndpoint } from 'librechat-data-provider';
 import {
   Pen,
@@ -249,12 +249,17 @@ export default function useChatOptions({
     ...sharedItems,
     {
       id: 'conversation-playground',
-      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
+      icon: playground.pending ? (
+        <Spinner aria-hidden="true" />
+      ) : (
+        <FlaskConical className={iconClass} aria-hidden="true" />
+      ),
       label: localize('com_ui_playground'),
-      show: canOfferPlayground,
-      ariaChecked: playground.active,
-      // Keep the menu geometry fixed when eligibility resolves after opening.
-      className: playground.offered ? undefined : 'invisible',
+      show: playground.offered || playground.pending,
+      ariaChecked: playground.pending ? undefined : playground.active,
+      /** Reserve the row only while the first answer is pending. It cannot take focus
+       *  or announce an action that may not be available. */
+      render: playground.pending ? <div aria-hidden="true" /> : undefined,
       disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
       onClick: playground.toggle,
     },
