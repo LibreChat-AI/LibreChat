@@ -549,6 +549,8 @@ const ChatForm = memo(function ChatForm({
     allowSubmitWhileGenerating: steering.duringRunActive || answerMode.composerAnswers,
     onDuringRunModifier: steering.duringRunActive ? handleDuringRunModifier : undefined,
     answerModeActive: answerMode.composerAnswers,
+    targetPending: target.pending,
+    agentUnavailable: target.missing || target.denied || (target.failed && !conversation?.agent_id),
     enterToSend,
   });
 

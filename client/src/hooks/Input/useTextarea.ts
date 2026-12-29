@@ -54,6 +54,8 @@ export default function useTextarea({
   allowSubmitWhileGenerating = false,
   onDuringRunModifier,
   answerModeActive = false,
+  targetPending = false,
+  agentUnavailable = false,
   enterToSend,
 }: {
   textAreaRef: React.RefObject<HTMLTextAreaElement>;
@@ -69,6 +71,10 @@ export default function useTextarea({
   onDuringRunModifier?: (kind: 'other' | 'interrupt' | 'preempt') => void;
   /** Keeps pasted text inline while the composer is answering a paused question. */
   answerModeActive?: boolean;
+  /** Keeps the missing-agent prompt off while the selected target is still resolving. */
+  targetPending?: boolean;
+  /** Shows the select-agent prompt when target resolution confirmed the agent is gone or unset. */
+  agentUnavailable?: boolean;
   /** Host-owned: whether Enter sends. The hint advertises the same value. */
   enterToSend: boolean;
 }) {
@@ -186,7 +192,8 @@ export default function useTextarea({
         return localize('com_endpoint_config_placeholder');
       }
       const currentAgentId = conversation?.agent_id ?? '';
-      if (isAgent && (!currentAgentId || !agentsMap?.[currentAgentId])) {
+      const missingAgent = isAgent && (!currentAgentId || !agentsMap?.[currentAgentId]);
+      if (isAgent && !targetPending && (agentUnavailable || (missingAgent && agentsMap != null))) {
         return localize('com_endpoint_agent_placeholder');
       }
 
@@ -196,6 +203,10 @@ export default function useTextarea({
 
       if (placeholder) {
         return placeholder;
+      }
+
+      if (missingAgent) {
+        return '';
       }
 
       let sender: string | undefined;
@@ -240,6 +251,8 @@ export default function useTextarea({
     conversation,
     latestMessage,
     isNotAppendable,
+    targetPending,
+    agentUnavailable,
     placeholder,
   ]);
 

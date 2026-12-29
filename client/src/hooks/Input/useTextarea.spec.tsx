@@ -30,7 +30,7 @@ let mockIndex = 0;
 let mockIsSubmitting = false;
 let mockIsUploadConfigPending = false;
 let mockIsUnifiedMode = false;
-let mockConversation: { endpoint: string; conversationId?: string } = {
+let mockConversation: { endpoint: string; conversationId?: string; agent_id?: string } = {
   endpoint: 'openAI',
   conversationId: 'convo-1',
 };
@@ -1188,5 +1188,133 @@ describe('useTextarea placeholder updates', () => {
     // Once the user deletes the restored text, the empty field shows the chat hint.
     textArea.value = '';
     expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_message_new');
+  });
+
+  it('does not show the select-agent prompt while the agents map is still loading, and shows it once loaded if the agent is missing or unset', () => {
+    const { useAgentsMapContext } = jest.requireMock('~/Providers/AgentsMapContext') as {
+      useAgentsMapContext: jest.Mock;
+    };
+    const { getEntity, getEntityName } = jest.requireMock('~/utils') as {
+      getEntity: jest.Mock;
+      getEntityName: jest.Mock;
+    };
+    let agentsMap: Record<string, { id: string; name: string }> | undefined;
+    let targetPending = false;
+    let agentUnavailable = false;
+    let currentPlaceholder: string | undefined;
+    useAgentsMapContext.mockImplementation(() => agentsMap);
+    getEntity.mockImplementation(
+      ({
+        agent_id,
+        agentsMap: map,
+      }: {
+        agent_id?: string;
+        agentsMap?: Record<string, { id: string; name: string }>;
+      }) => ({
+        entity: agent_id ? map?.[agent_id] : undefined,
+        isAgent: true,
+        isAssistant: false,
+      }),
+    );
+    getEntityName.mockImplementation(({ name }: { name?: string }) => name || 'Agent');
+    mockLocalize.mockImplementation((key: string, values?: Record<string, string>) =>
+      key === 'com_endpoint_message_new' && values?.[0] ? `Message ${values[0]}` : key,
+    );
+
+    mockConversation = { endpoint: 'agents', conversationId: 'convo-1', agent_id: 'agent_1' };
+    const textArea = document.createElement('textarea');
+    const submitButton = document.createElement('button');
+
+    try {
+      const { rerender } = renderHook(() =>
+        useTextarea({
+          textAreaRef: { current: textArea },
+          submitButtonRef: { current: submitButton },
+          setIsScrollable: jest.fn(),
+          placeholder: currentPlaceholder,
+          targetPending,
+          agentUnavailable,
+          enterToSend: true,
+        }),
+      );
+
+      // Agents catalog has not loaded yet: composer stays empty instead of flashing "Please select an agent".
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(textArea.getAttribute('placeholder')).toBe('');
+
+      // Explicit placeholder (e.g. answer mode) still wins while the catalog is loading.
+      currentPlaceholder = 'Something else';
+      rerender();
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(textArea.getAttribute('placeholder')).toBe('Something else');
+      currentPlaceholder = undefined;
+
+      // Partial catalog loaded while this target is still resolving: still no flash.
+      agentsMap = { other_agent: { id: 'other_agent', name: 'Other' } };
+      targetPending = true;
+      rerender();
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(textArea.getAttribute('placeholder')).toBe('');
+
+      // Confirmed unavailable (e.g. 404/403 or failed unset-agent list) even before the catalog loads: shows select-agent prompt.
+      agentsMap = undefined;
+      targetPending = false;
+      agentUnavailable = true;
+      rerender();
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_agent_placeholder');
+      agentUnavailable = false;
+
+      // Selected agent arrives: composer shows the agent's placeholder.
+      agentsMap = { agent_1: { id: 'agent_1', name: 'Accounts' } };
+      rerender();
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(textArea.getAttribute('placeholder')).toBe('Message Accounts');
+
+      // Confirmed unavailable takes precedence even when the catalog still retains the agent.
+      agentUnavailable = true;
+      rerender();
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_agent_placeholder');
+      agentUnavailable = false;
+
+      // Loaded catalog without the chat's agent (deleted or revoked): shows select-agent prompt.
+      agentsMap = { other_agent: { id: 'other_agent', name: 'Other' } };
+      rerender();
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_agent_placeholder');
+
+      // Loaded catalog with no agent_id selected: shows select-agent prompt.
+      mockConversation = { endpoint: 'agents', conversationId: 'convo-1', agent_id: '' };
+      agentsMap = { agent_1: { id: 'agent_1', name: 'Accounts' } };
+      rerender();
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_agent_placeholder');
+    } finally {
+      useAgentsMapContext.mockImplementation(() => ({}));
+      getEntity.mockImplementation(() => ({
+        entity: undefined,
+        isAgent: false,
+        isAssistant: false,
+      }));
+      getEntityName.mockImplementation(() => '');
+      mockLocalize.mockImplementation((key: string) => key);
+    }
   });
 });

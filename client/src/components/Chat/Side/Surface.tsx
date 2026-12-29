@@ -4,6 +4,7 @@ import { ChatContext, ComposerRestoreProvider } from '@librechat/chat/react';
 import type { SideChatSurfaceProps } from '@librechat/chat/react';
 import type { AddedChatContract } from '~/hooks/Chat/contract';
 import type { ChatFormValues } from '~/common';
+import { AgentsMapContext, useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { useComposerPreferences } from '~/Providers/ComposerPreferencesContext';
 import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
@@ -46,6 +47,14 @@ export default function SideChatSurface({
   const { enterToSend, autoSendText, speechSettingsInitialized } = useComposerPreferences();
   const { ask, conversation, setConversation } = contract;
   const target = useTarget(conversation, setConversation);
+  const agentsMap = useAgentsMapContext();
+  const selectedAgents = useMemo(() => {
+    const agent = target.agent;
+    if (!agent || target.denied || target.missing) {
+      return agentsMap;
+    }
+    return { ...agentsMap, [agent.id]: { ...agentsMap?.[agent.id], ...agent } };
+  }, [agentsMap, target.agent, target.denied, target.missing]);
   const readiness = useMemo(
     () => ({
       ready: target.ready,
@@ -208,27 +217,29 @@ export default function SideChatSurface({
     () => (
       <ChatContext.Provider value={chat}>
         <TargetContext.Provider value={readiness}>
-          <ChatFormProvider {...methods}>
-            <ComposerRestoreProvider>
-              <AddedChatContext.Provider value={alone}>
-                <DragDropWrapper className="min-h-0 flex-1 flex-col">
-                  {children}
-                  <div ref={form} className="shrink-0">
-                    <ChatForm
-                      index={index}
-                      routePending={!ready}
-                      isLandingPage={false}
-                      enterToSend={enterToSend}
-                      autoSendText={autoSendText}
-                      speechSettingsInitialized={speechSettingsInitialized}
-                      footerBelow={clearsFooter}
-                      centerFormOnLanding={false}
-                    />
-                  </div>
-                </DragDropWrapper>
-              </AddedChatContext.Provider>
-            </ComposerRestoreProvider>
-          </ChatFormProvider>
+          <AgentsMapContext.Provider value={selectedAgents}>
+            <ChatFormProvider {...methods}>
+              <ComposerRestoreProvider>
+                <AddedChatContext.Provider value={alone}>
+                  <DragDropWrapper className="min-h-0 flex-1 flex-col">
+                    {children}
+                    <div ref={form} className="shrink-0">
+                      <ChatForm
+                        index={index}
+                        routePending={!ready}
+                        isLandingPage={false}
+                        enterToSend={enterToSend}
+                        autoSendText={autoSendText}
+                        speechSettingsInitialized={speechSettingsInitialized}
+                        footerBelow={clearsFooter}
+                        centerFormOnLanding={false}
+                      />
+                    </div>
+                  </DragDropWrapper>
+                </AddedChatContext.Provider>
+              </ComposerRestoreProvider>
+            </ChatFormProvider>
+          </AgentsMapContext.Provider>
         </TargetContext.Provider>
       </ChatContext.Provider>
     ),
@@ -239,6 +250,7 @@ export default function SideChatSurface({
       methods,
       children,
       readiness,
+      selectedAgents,
       enterToSend,
       autoSendText,
       clearsFooter,

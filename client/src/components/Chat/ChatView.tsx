@@ -272,12 +272,12 @@ function ChatViewPane({
   const agentsMap = useAgentsMapContext();
   const selectedAgents = useMemo(() => {
     const agent = target.agent;
-    if (!agent) {
+    if (!agent || target.denied || target.missing) {
       return agentsMap;
     }
     // Keep chat metadata already authorized by the catalog, such as the agent's skill scope.
     return { ...agentsMap, [agent.id]: { ...agentsMap?.[agent.id], ...agent } };
-  }, [agentsMap, target.agent]);
+  }, [agentsMap, target.agent, target.denied, target.missing]);
   const addedChatHelpers = useAddedResponse();
   const addedTarget = useTarget(addedChatHelpers.conversation, addedChatHelpers.setConversation);
   const readiness = useMemo(
