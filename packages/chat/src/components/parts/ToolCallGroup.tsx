@@ -392,6 +392,8 @@ export default function ToolCallGroup({
       getToolDisplayLabel(tool?.name ?? '', localize, mcpServerNames);
     return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : '';
   }, [toolEntries, singleToolWords, localize, mcpServerNames]);
+  /** Inside a sentence, such as "Failed: table list", the host's name stays as it wrote it. */
+  const singleToolSubject = singleToolWords?.name ?? singleToolLabel;
 
   const autoExpand = host.useAutoExpandTools();
   /** A labeled activity block is summarized by its header, so it collapses
@@ -597,7 +599,7 @@ export default function ToolCallGroup({
       }
       if (count === 1) {
         return singleToolLabel
-          ? localize('com_ui_tool_preparing', { 0: singleToolLabel })
+          ? localize('com_ui_tool_preparing', { 0: singleToolSubject })
           : localize('com_ui_preparing_action');
       }
       return localize(
@@ -609,7 +611,7 @@ export default function ToolCallGroup({
     if (groupDone && activitySummary.notRunCount > 0) {
       return count === 1
         ? localize('com_ui_not_run_subject', {
-            0: singleToolLabel || localize('com_ui_tool_call'),
+            0: singleToolSubject || localize('com_ui_tool_call'),
           })
         : localize('com_ui_n_actions', { 0: String(count) });
     }
@@ -665,7 +667,7 @@ export default function ToolCallGroup({
         const interrupted =
           !isSubmitting && legacyCall?.runStepStatus == null && (legacyCall?.progress ?? 0.1) < 1;
         if (only?.failed) {
-          return localize('com_ui_failed_subject', { 0: singleToolLabel });
+          return localize('com_ui_failed_subject', { 0: singleToolSubject });
         }
         if (only?.cancelled || interrupted) {
           return localize('com_ui_cancelled');

@@ -30,6 +30,8 @@ const labeled = hostWith(clickHouseToolLabel);
 const plain = hostWith();
 
 type Call = { name: string; output?: string; args?: string; failed?: boolean };
+/** Arguments that are still being written. */
+const partial = { args: '{"database":"sa' };
 const select = { name: 'run_select_query_mcp_clickhouse' };
 const tables = { name: 'list_tables_mcp_clickhouse' };
 const done = { output: 'rows' };
@@ -48,13 +50,14 @@ const part = ({ name, output, args = '{}', failed }: Call, index = 0) =>
     },
   }) satisfies TMessageContentParts;
 
-const row = ({ name, output, args = '{}' }: Call) => (
+const row = ({ name, output, args = '{}', failed }: Call) => (
   <ToolCall
     name={name}
     args={args}
     output={output}
     initialProgress={output == null ? 0.5 : 1}
     isSubmitting={output == null}
+    runStepStatus={failed ? 'failed' : undefined}
     isLast
   />
 );
@@ -93,6 +96,8 @@ describe('the words a host has for a tool', () => {
   it.each([
     ['running', select, 'Running SELECT query'],
     ['completed', { ...select, ...done }, 'Ran SELECT query'],
+    ['preparing', { ...tables, ...partial }, 'Preparing table list'],
+    ['failed', { ...tables, output: 'Error: no access', failed: true }, 'Failed: table list'],
     ['with an intent', { ...select, ...done, args: '{"intent":"Count orders"}' }, 'Count orders'],
     ['of a tool without words', { name: 'ping_mcp_clickhouse', ...done }, 'Ran ping'],
     ['of another server', { name: 'list_tables_mcp_weather', ...done }, 'Ran list_tables'],
@@ -110,14 +115,15 @@ describe('the words a host has for a tool', () => {
   it.each([
     ['one running call', [select], 'Running SELECT query'],
     ['one completed call', [{ ...select, ...done }], 'Ran SELECT query'],
-    ['one failed call', [{ ...select, ...done, failed: true }], 'Failed: SELECT query'],
+    ['one call being prepared', [{ ...tables, ...partial }], 'Preparing table list'],
+    ['one failed call', [{ ...tables, ...done, failed: true }], 'Failed: table list'],
     [
       'several calls',
       [
         { ...tables, ...done },
         { ...select, ...done },
       ],
-      'tables, SELECT query',
+      'table list, SELECT query',
     ],
   ])('name a group: %s', (_state, calls, text) => {
     expect(draw(group(...calls))).toHaveTextContent(text);
@@ -126,7 +132,8 @@ describe('the words a host has for a tool', () => {
   it.each([
     ['a running call', [select], 'Running SELECT query'],
     ['a completed call', [{ ...tables, ...done }], 'Listed tables'],
-    ['a failed call', [{ ...select, ...done, failed: true }], 'Failed: SELECT query'],
+    ['a call being prepared', [{ ...tables, ...partial }], 'Preparing table list'],
+    ['a failed call', [{ ...tables, ...done, failed: true }], 'Failed: table list'],
   ])('name the activity line: %s', (_state, calls, text) => {
     expect(draw(line(...calls))).toHaveTextContent(text);
   });
