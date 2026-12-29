@@ -489,9 +489,11 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
   async function announce<T>(change: Outcome<T>): Outcome<T> {
     const result = await change;
     if (result.ok) {
-      await deps.onChange?.().catch((error) => {
+      try {
+        await deps.onChange?.();
+      } catch (error) {
         deps.logger.error('[plugins] A change was not announced', getSafeErrorMetadata(error));
-      });
+      }
     }
     return result;
   }

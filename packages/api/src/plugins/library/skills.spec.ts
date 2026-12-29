@@ -788,7 +788,12 @@ describe('the remote servers of the plugins a person has', () => {
   });
 
   it('are announced when they change, and only then', async () => {
-    const onChange = jest.fn().mockRejectedValue(new Error('cache is away'));
+    const onChange = jest
+      .fn()
+      .mockRejectedValue(new Error('cache is away'))
+      .mockImplementationOnce(() => {
+        throw new Error('no registry yet');
+      });
     const announcing = service({ onChange });
     const who = caller();
     const pluginId = await add(who);
