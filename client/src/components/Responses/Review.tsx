@@ -116,8 +116,8 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
         const refreshed = await refresh().catch(() => undefined);
         const rejected =
           exhausted ||
-          filtered ||
-          (response?.status === 400 && response.data?.error === 'invalid_response_decision') ||
+          /** Always answered before anything is saved. */
+          response?.status === 400 ||
           (response?.status === 403 && response.data?.error === 'response_decision_rejected');
         if (
           mounted.current &&
