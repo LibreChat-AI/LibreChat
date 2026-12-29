@@ -728,8 +728,9 @@ export default function useAskAnswerMode(conversationId?: string | null) {
     /** The last submission failed but the question is still answerable — the
      *  popover surfaces this so a composer/popover answer doesn't fail
      *  silently (the chat card's error line is hidden while the popover is up). */
-    errored: status === 'error' || status === 'balance',
+    errored: status === 'error' || status === 'balance' || status === 'unavailable',
     exhausted: status === 'balance',
+    unavailable: status === 'unavailable',
     /** Model-supplied "Other"-style label, folded into the inline input. */
     otherLabel,
     draftId,

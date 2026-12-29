@@ -94,7 +94,7 @@ beforeAll(async () => {
     '/api/agents/host',
     createRunQueueRouter({
       settings: () => settings,
-      service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn() },
+      service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn(), fillPlace: jest.fn() },
       signingSecret: () => signing,
       tickets: {
         read: async (id) => ended.get(id),

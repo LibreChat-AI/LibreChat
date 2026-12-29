@@ -759,6 +759,10 @@ describe('AskUserQuestions', () => {
   test.each<[AskAnswerStatus, string]>([
     ['error', "Your answer couldn't be sent. Try again."],
     ['balance', 'You do not have enough balance left for this request.'],
+    [
+      'unavailable',
+      "Agents can't run right now, so nothing was sent. Try again in a few minutes. If this keeps happening, tell your administrator.",
+    ],
   ])('says why an answer failed (%s) and stays answerable', (status, text) => {
     act(() => setStatus(`ask-failed-${status}`, status));
     renderBatch(`ask-failed-${status}`);

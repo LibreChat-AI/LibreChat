@@ -21,6 +21,7 @@ import {
 } from '../../react/parts/inputs';
 import { pendingApprovalActionFamily, useApprovalResumeHost } from '../../react/approval';
 import { resolveAskUserQuestionPart } from '../../core/parts/questions';
+import { isServerNotReadyError } from '../../core/resumable/start';
 import { takePauseCardText } from '../../react/parts/unsent';
 import { askSubmitStatusAtom } from '../../react/parts/ask';
 import { markApproval } from '../../core/pending';
@@ -147,7 +148,8 @@ const FALLBACK: ApprovalContextValue = {
 
 /** Where a failed submission leaves its action. The review of a background response names its
  *  code `error`, the chat's resume route `code`. */
-const getFailedStatus = (error: unknown): 'expired' | 'balance' | 'error' => {
+const getFailedStatus = (error: unknown): 'expired' | 'balance' | 'unavailable' | 'error' => {
+  if (isServerNotReadyError(error)) return 'unavailable';
   const response = (
     error as
       | { response?: { status?: number; data?: { code?: string; error?: string } } }
