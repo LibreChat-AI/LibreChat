@@ -125,6 +125,25 @@ export function withSandboxCsp(
   }
 }
 
+/** The deployment's rules did not let an App run a tool, although the person had agreed to it. */
+export class MCPAppToolRefusedError extends Error {
+  name = 'MCPAppToolRefusedError';
+}
+
+async function readRefusal(response: Response): Promise<MCPAppToolRefusedError | undefined> {
+  if (response.status !== 403) {
+    return undefined;
+  }
+  try {
+    const body: { error?: string; message?: string } | null = await response.json();
+    return body?.error === 'tool_not_allowed'
+      ? new MCPAppToolRefusedError(body.message)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function postMCPAppRequest<T>(
   path: string,
   body: Record<string, unknown>,
@@ -137,7 +156,7 @@ async function postMCPAppRequest<T>(
     signal,
   });
   if (!response.ok) {
-    throw new Error(`MCP App request failed (${response.status})`);
+    throw (await readRefusal(response)) ?? new Error(`MCP App request failed (${response.status})`);
   }
   return (await response.json()) as T;
 }

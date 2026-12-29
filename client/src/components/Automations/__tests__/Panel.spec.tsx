@@ -209,8 +209,26 @@ jest.mock('../Fix', () => ({
 
 jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({
   __esModule: true,
-  default: ({ name }: { name: string }) => (
-    <div role="dialog" aria-label={`Tool access: ${name}`} />
+  default: ({
+    name,
+    onOpenChange,
+    triggerRef,
+  }: {
+    name: string;
+    onOpenChange: (open: boolean) => void;
+    triggerRef: { current: HTMLElement | null };
+  }) => (
+    <div role="dialog" aria-label={`Tool access: ${name}`}>
+      <button
+        type="button"
+        aria-label="Close access"
+        /* As the dialog does it: focus goes back once the caller has closed it. */
+        onClick={() => {
+          setTimeout(() => triggerRef.current?.focus(), 0);
+          onOpenChange(false);
+        }}
+      />
+    </div>
   ),
 }));
 
@@ -616,6 +634,110 @@ describe('AutomationsPanel', () => {
     expect(
       await screen.findByRole('dialog', { name: 'Tool access: An issue is opened on GitHub' }),
     ).toBeInTheDocument();
+  });
+
+  describe('the menu of a card in the workspace', () => {
+    const event = 'An issue is opened on GitHub';
+    const openMenu = (name: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `More options: ${name}` }));
+      return screen.getAllByRole('menuitem').map((entry) => entry.textContent);
+    };
+
+    it.each([
+      ['a schedule', 'Morning briefing', ['Edit', 'Turn off', 'Run now', 'Delete']],
+      ['an event trigger', event, ['Edit', 'Turn off', 'Tool access', 'Delete']],
+    ])('offers the same for %s as the row in the side panel', (_kind, name, expected) => {
+      const panel = renderPanel();
+      expect(openMenu(name)).toEqual(expected);
+      panel.unmount();
+
+      renderPanel({ workspace: true });
+      expect(openMenu(name)).toEqual(expected);
+    });
+
+    it('runs, turns off and deletes without opening the card', async () => {
+      renderPanel({ workspace: true });
+      const closed = () =>
+        waitFor(() => expect(screen.queryByRole('menuitem')).not.toBeInTheDocument());
+
+      openMenu('Morning briefing');
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Run now' }));
+      expect(mockRunScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
+      await closed();
+
+      openMenu(event);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Turn off' }));
+      expect(mockUpdateSubMutate).toHaveBeenCalledWith(
+        { id: 'sub-gh', agentId: 'agent-2', payload: { enabled: false, expectedRevision: 2 } },
+        expect.any(Object),
+      );
+      await closed();
+
+      openMenu(event);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(mockDeleteSubMutate).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      expect(mockDeleteSubMutate).toHaveBeenCalledWith('sub-gh', expect.any(Object));
+
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the card', () => fireEvent.click(screen.getByRole('button', { name: /^An issue/ }))],
+      [
+        'Edit in its menu',
+        () => {
+          openMenu(event);
+          fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+        },
+      ],
+    ])('opens an event trigger from %s', (_from, open) => {
+      renderPanel({ workspace: true });
+      open();
+      expect(mockNavigate).toHaveBeenCalledWith(
+        '/workspace/automations/activity?subscription=sub-gh',
+      );
+    });
+
+    it('shows Tool access beside the menu only while the trigger needs attention', () => {
+      const calm = renderPanel({ workspace: true });
+      expect(screen.queryByRole('button', { name: /^Tool access/ })).not.toBeInTheDocument();
+      calm.unmount();
+
+      mockGrantStates = new Map([['sub-gh', { state: 'changed' }]]);
+      renderPanel({ workspace: true });
+      expect(screen.getByRole('button', { name: `Tool access: ${event}` })).toBeInTheDocument();
+    });
+
+    it('moves focus to the card before a deleted one, which keeps its place', async () => {
+      mockDeleteSubMutate.mockImplementation((_id, opts) => opts?.onSuccess?.());
+      renderPanel({ workspace: true });
+
+      openMenu(event);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /^Weekly release notes/ })).toHaveFocus(),
+      );
+    });
+
+    it('returns focus to the menu button once Tool access is no longer beside it', async () => {
+      mockGrantStates = new Map([['sub-gh', { state: 'changed' }]]);
+      const view = renderPanel({ workspace: true });
+      fireEvent.click(screen.getByRole('button', { name: `Tool access: ${event}` }));
+      expect(await screen.findByRole('dialog', { name: `Tool access: ${event}` })).toBeVisible();
+
+      mockGrantStates = new Map();
+      view.rerender(<AutomationsPanel />);
+      expect(screen.queryByRole('button', { name: /^Tool access/ })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Close access' }));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: `More options: ${event}` })).toHaveFocus(),
+      );
+    });
   });
 
   it('opens schedules inside the side panel and routes workspace schedule navigation through leaveGuardAtom', () => {

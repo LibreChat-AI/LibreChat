@@ -14,6 +14,7 @@ import {
   DEFAULT_MCP_QUESTION_RESULT_BYTES,
 } from 'librechat-data-provider';
 import type {
+  ResourceType,
   ToolInputForm,
   ToolInputField,
   ToolInputAnswer,
@@ -77,6 +78,8 @@ export interface MCPKeepAccess {
   /** How large a result may be that one process hands to another. */
   maxResultBytes: number;
   agentId?: string;
+  /** How the agent was reached: over the API, where access is granted apart from the chat's. */
+  resourceType?: ResourceType.REMOTE_AGENT;
   /** Whether the person may still use the agent and its servers. */
   isAllowed?: () => Promise<boolean>;
 }
@@ -100,7 +103,10 @@ export function createKeepAccess(
     round = 0,
     pauseMs,
     ...call
-  }: Pick<MCPKeepAccess, 'callId' | 'signal' | 'agentId'> & { round?: number; pauseMs: number },
+  }: Pick<MCPKeepAccess, 'callId' | 'signal' | 'agentId' | 'resourceType'> & {
+    round?: number;
+    pauseMs: number;
+  },
 ): MCPKeepAccess {
   return {
     ...call,

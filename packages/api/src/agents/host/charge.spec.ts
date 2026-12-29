@@ -80,7 +80,7 @@ beforeAll(async () => {
     '/api/agents/host',
     createRunQueueRouter({
       settings: () => settings,
-      service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn() },
+      service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn(), fillPlace: jest.fn() },
       signingSecret: () => signing,
       charges: { db: web },
     }),
@@ -416,7 +416,7 @@ describe('while the web process is away', () => {
       other,
       createRunQueueRouter({
         settings: () => ({ ...settings, queueTimeoutMs: timeoutMs }),
-        service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn() },
+        service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn(), fillPlace: jest.fn() },
         signingSecret: () => signing,
         charges: { db: web },
       }),

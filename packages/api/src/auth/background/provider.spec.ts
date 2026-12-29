@@ -1,5 +1,5 @@
 import { BackgroundSignInError, BackgroundSignInRefusedError } from './errors';
-import { createOpenIDBackgroundProvider } from './provider';
+import { createOpenIDBackgroundProvider, readOpenIDLogin } from './provider';
 
 const issuer = 'https://issuer.example.test';
 const redirectUri = 'https://chat.example.test/oauth/openid/callback';
@@ -143,5 +143,14 @@ describe('createOpenIDBackgroundProvider', () => {
 
     await expect(provider.refresh('r')).rejects.toBeInstanceOf(BackgroundSignInError);
     expect(() => provider.issuer()).toThrow(BackgroundSignInError);
+  });
+
+  it('defaults blank DOMAIN_SERVER and OPENID_CALLBACK_URL to valid absolute URLs', () => {
+    expect(readOpenIDLogin({ DOMAIN_SERVER: '   ', OPENID_CALLBACK_URL: ' ' }).redirectUri).toBe(
+      'http://localhost:3080/oauth/openid/callback',
+    );
+    expect(readOpenIDLogin({ DOMAIN_SERVER: 'https://chat.example.com/' }).redirectUri).toBe(
+      'https://chat.example.com/oauth/openid/callback',
+    );
   });
 });

@@ -14,6 +14,7 @@ import { useAnyFetching, useGetEndpointsQuery, useGetStartupConfig } from '~/dat
 import { isModelSelectorResolving, readTriggerWidth, writeTriggerWidth } from './bounds';
 import { ModelSelectorProvider, useModelSelectorContext } from './ModelSelectorContext';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
+import { useTargetContext } from '~/Providers/TargetContext';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
 import { useLocale } from '~/Providers/LocaleContext';
@@ -46,9 +47,11 @@ export interface ModelSelectorField {
 export function ModelSelectorContent({
   field,
   resolving = false,
+  agentGone = false,
 }: {
   field?: ModelSelectorField;
   resolving?: boolean;
+  agentGone?: boolean;
 } = {}) {
   const localize = useLocalize();
   const lang = useLocale();
@@ -98,8 +101,9 @@ export function ModelSelectorContent({
         modelSpecs,
         selectedValues,
         mappedEndpoints,
+        agentGone,
       }),
-    [localize, lang, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
+    [localize, lang, agentsMap, modelSpecs, selectedValues, mappedEndpoints, agentGone],
   );
 
   const showSkeleton = !field && resolving;
@@ -241,6 +245,7 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     agent_id: chatAgentId,
   } = useModelSelectorChatContext();
   const { selectedValues, mappedEndpoints, modelSpecs, agentsMap } = useModelSelectorContext();
+  const { selected: target } = useTargetContext();
   const rolesFetching = useAnyFetching({ queryKey: [QueryKeys.roles] });
   /** A refetch of a loaded catalog has nothing left to settle, and neither has another endpoint's. */
   const modelsFetching = useAnyFetching({
@@ -277,10 +282,16 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     endpointsLoading: endpointsQuery.isLoading && endpointsQuery.failureCount === 0,
     rolesFetching,
     modelsFetching,
+    agentPending: target?.pending,
     routeConversationPending: isConcreteRoute && convoFetching,
   });
 
-  return <ModelSelectorContent resolving={resolving} />;
+  return (
+    <ModelSelectorContent
+      resolving={resolving}
+      agentGone={target?.missing === true || target?.denied === true}
+    />
+  );
 }
 
 export default function ModelSelector({ startupConfig }: ModelSelectorProps) {

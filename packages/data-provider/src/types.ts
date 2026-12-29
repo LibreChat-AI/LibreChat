@@ -714,6 +714,8 @@ export type TCodeApprovalModeResponse = {
 };
 
 export type TForkConvoResponse = {
+  /** Copied message at the end of the branch to show when opening the fork. */
+  targetMessageId?: string;
   conversation: TConversation;
   messages: TMessage[];
 };

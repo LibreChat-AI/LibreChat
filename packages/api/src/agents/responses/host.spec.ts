@@ -48,11 +48,14 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
+import { createUserTextKeys, derivePurposeKey } from '~/protection/private/keys';
 import { MCP_NOT_READY_MESSAGE, AgentRunBalanceError } from '~/agents/errors';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { createUserTextCipher } from '~/protection/private/crypto';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { PreflightError } from '~/agents/authority/preflight';
+import { sharedKey } from '~/protection/private/keys.helper';
 import { createRemoteRunFailure } from '../failures/remote';
 import { stoppedOutput, stoppedResponse } from './segments';
 import { enrollAgentExecution } from '../remote/lifecycle';
@@ -60,6 +63,7 @@ import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
+import { createOwnerTextFactory } from '../host/keys';
 import { bufferSubagentUpdate } from '../aggregation';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAgentRunEnvelope } from '../envelope';
@@ -104,8 +108,10 @@ beforeEach(async () => {
   await runAsSystem(async () => {
     await Promise.all(
       [
+        'ProcessPresence',
         'StoredResponse',
         'ResponseScope',
+        'UserTextKey',
         'AgentTriggerDelivery',
         'AgentTriggerLaneSequence',
         'AgentTriggerUserPurge',
@@ -167,6 +173,7 @@ async function fixture(
   ) => Promise<void>,
   concurrency?: AgentRunConcurrency,
   presence?: BackgroundResponsesHostDependencies['presence'],
+  getOwnerText?: BackgroundResponsesHostDependencies['getOwnerText'],
 ) {
   const config: AppConfig = {
     config: {},
@@ -215,6 +222,7 @@ async function fixture(
     interactive,
     runs: concurrency,
     presence,
+    getOwnerText,
     storage: new Proxy(storage, {
       get(target, property, receiver) {
         if (property === 'reserve')
@@ -2497,7 +2505,9 @@ it('preserves ordinary synchronous Responses and defaults background execution o
 function servers() {
   const open = () => {
     const presence = createProcessPresence({
+      publicationFloor: () => GenerationJobManager.publicationFloor(),
       renewProcessPresence: db.renewProcessPresence,
+      hasLiveProcess: db.hasLiveProcess,
       isProcessGone: db.isProcessGone,
       listGoneProcesses: db.listGoneProcesses,
       removeGoneProcess: db.removeGoneProcess,
@@ -2517,6 +2527,7 @@ function servers() {
     presence: {
       id: ran.id,
       isGone: other.isGone,
+      canRecover: other.canRecover,
       onGone: other.onGone,
       start: () => {
         ran.start();
@@ -2537,6 +2548,7 @@ async function kill(server: ReturnType<typeof servers>['ran'], responseId: strin
 it('names a server for a run only once the record of that server is stored', async () => {
   let down = true;
   const presence = createProcessPresence({
+    hasLiveProcess: db.hasLiveProcess,
     renewProcessPresence: async (processId, ttlMs) => {
       if (down) throw new Error('The database is away');
       return db.renewProcessPresence(processId, ttlMs);
@@ -2557,6 +2569,7 @@ it('names a server for a run only once the record of that server is stored', asy
 it('renews a record that has run out before a new run names it', async () => {
   const presence = createProcessPresence({
     renewProcessPresence: db.renewProcessPresence,
+    hasLiveProcess: db.hasLiveProcess,
     isProcessGone: db.isProcessGone,
     listGoneProcesses: db.listGoneProcesses,
     removeGoneProcess: db.removeGoneProcess,
@@ -2585,11 +2598,13 @@ it('ends nothing that a gone server left while it drains its own runs', async ()
   const ended: string[] = [];
   const presence = createProcessPresence({
     renewProcessPresence: db.renewProcessPresence,
+    hasLiveProcess: db.hasLiveProcess,
     isProcessGone: db.isProcessGone,
     listGoneProcesses: db.listGoneProcesses,
     removeGoneProcess: db.removeGoneProcess,
     onError: () => {},
     isDraining: () => draining,
+    publicationFloor: () => new Date(),
     ttlMs: 500,
     beatMs: 50,
   });
@@ -2599,9 +2614,11 @@ it('ends nothing that a gone server left while it drains its own runs', async ()
     return false;
   });
   await db.renewProcessPresence('left-while-draining', -3_600_000);
-  presence.start();
+  const preparedAt = new Date();
+  const id = (await presence.id())!;
   await settle(900);
   expect(ended).not.toContain('left-while-draining');
+  expect(await db.hasLiveProcess({ id, preparedAt }, 0)).toBe(true);
 
   draining = false;
 
@@ -2612,6 +2629,7 @@ it('does not call a server gone when the database failed while it was asked', as
   let away = false;
   let failing = false;
   const presence = createProcessPresence({
+    hasLiveProcess: db.hasLiveProcess,
     renewProcessPresence: async (processId, ttlMs) => {
       if (away) throw new Error('The database is away');
       return db.renewProcessPresence(processId, ttlMs);
@@ -2656,6 +2674,9 @@ it('ends a background response once its server is gone, and never while it lives
   expect((await read()).body.status).toBe('in_progress');
 
   const runner = (await ran.id())!;
+  expect(await presence.canRecover()).toBe(false);
+  expect(await presence.canRecover(undefined, new Date(0))).toBe(true);
+  expect(await presence.canRecover(runner)).toBe(false);
   await kill(ran, id);
   // A server that just started has not watched long enough to say so.
   expect(await open().isGone(runner)).toBe(false);
@@ -2666,8 +2687,161 @@ it('ends a background response once its server is gone, and never while it lives
   });
   // Its record goes last, after what it left. A grace into the future matches any stored row.
   while (await db.isProcessGone(runner, -3_600_000)) await settle(50);
+  expect(await presence.canRecover(runner)).toBe(true);
   finish('Nobody is left to hear this');
 }, 30_000);
+
+it.each([
+  { proof: 'retained', stop: 'none', status: 'completed', personal: false },
+  { proof: 'expired', stop: 'none', status: 'completed', personal: false },
+  { proof: 'expired', stop: 'recorded', status: 'cancelled', personal: false },
+  { proof: 'expired', stop: 'late', status: 'completed', personal: false },
+  { proof: 'running', stop: 'late', status: 'completed', personal: false },
+  { proof: 'expired', stop: 'none', status: 'completed', personal: true },
+])(
+  'recovers after the worker stops with Redis proof $proof, Stop $stop and personal key $personal',
+  async ({ proof, stop, status, personal }) => {
+    let alive = true;
+    const presence = {
+      id: async () => (alive ? 'worker' : 'survivor'),
+      canRecover: async () => !alive,
+      isGone: async () => !alive,
+      start: () => {},
+      onGone: () => {},
+    };
+    let getOwnerText: BackgroundResponsesHostDependencies['getOwnerText'];
+    if (personal) {
+      const previousKey = process.env.CREDS_KEY;
+      process.env.CREDS_KEY = sharedKey;
+      cleanup.push(async () => {
+        if (previousKey === undefined) delete process.env.CREDS_KEY;
+        else process.env.CREDS_KEY = previousKey;
+      });
+      const own = await createUserTextKeys({ store: db, getKey: () => sharedKey }).ensure(
+        String(user._id),
+      );
+      const reader = createOwnerTextFactory('responses', db);
+      const cipher = createUserTextCipher(derivePurposeKey(own, 'responses'));
+      getOwnerText = (userId) => {
+        const text = reader(userId);
+        return (
+          text && {
+            seal: (value, binding) => cipher.seal(value, binding('v2')),
+            unlock: (sealed) => text.unlock(sealed),
+          }
+        );
+      };
+    }
+    const f = await fixture(
+      undefined,
+      undefined,
+      '127.0.0.1',
+      undefined,
+      undefined,
+      presence,
+      getOwnerText,
+    );
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    f.holdAfterSettle(() => {
+      reached.resolve();
+      return release.promise;
+    });
+    const secretData = 'c2VjcmV0LXBheWxvYWQ=';
+    const input = personal
+      ? [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'input_file',
+                filename: 'secret.txt',
+                file_data: `data:text/plain;base64,${secretData}`,
+              },
+            ],
+          },
+        ]
+      : 'Short work';
+    const result = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({ model: 'agent', input, background: true, store: true })
+      .expect(202);
+    const responseId = result.body.id as string;
+    try {
+      await reached.promise;
+      if (personal) {
+        const prepared = await mongoose.models.StoredResponse.collection.findOne({ responseId });
+        expect(JSON.parse(prepared!.requestJSON).input.sealedFileInput).toMatch(/^v2:/);
+        expect(JSON.stringify(prepared)).not.toMatch(
+          /c2VjcmV0LXBheWxvYWQ|secret-payload|file_data|secret\.txt/,
+        );
+      }
+      const redis = jest.spyOn(GenerationJobManager, 'isRedis', 'get').mockReturnValue(true);
+      cleanup.push(async () => redis.mockRestore());
+      if (proof === 'expired') await jobStore.deleteJob(responseId);
+      if (stop === 'recorded')
+        await scoped(() =>
+          storage.requestCancellation(
+            { userId: String(user._id), tenantId },
+            responseId,
+            Date.now(),
+          ),
+        );
+      await mongoose.models.StoredResponse.collection.updateOne(
+        { responseId },
+        { $set: { updatedAt: new Date(Date.now() - 90_000) } },
+      );
+      const recover = f.host.sourceDispatchers.get('responses')!.recoverPending!;
+      await runAsSystem(() => recover(25, { found: false }));
+      const read = () =>
+        scoped(() => storage.read({ userId: String(user._id), tenantId }, responseId));
+      expect((await read())?.status).toBe('materializing');
+      // A new Stop after the job disappeared must not change what a later sweep publishes.
+      if (stop === 'late' && proof === 'expired')
+        await scoped(() =>
+          f.host.cancelResponse({ userId: String(user._id), tenantId }, responseId),
+        );
+      alive = false;
+      if (proof === 'running') {
+        // The worker died before recording its drain. Redis has not fenced the job yet.
+        await jobStore.updateJob(responseId, { status: 'running', providerDrained: false });
+        await scoped(() =>
+          f.host.cancelResponse({ userId: String(user._id), tenantId }, responseId),
+        );
+        expect((await read())?.cancellationRequestedAt).toBeUndefined();
+        await jobStore.deleteJob(responseId);
+      }
+      await Promise.all([1, 2].map(() => runAsSystem(() => recover(25, { found: false }))));
+      const saved = await read();
+      expect(saved?.status).toBe(status);
+      const messages = await scoped(() =>
+        db.getMessages({ user: String(user._id), conversationId: saved!.conversationId }),
+      );
+      expect(messages.map(({ text }) => text)).toEqual([
+        personal ? JSON.stringify([{ type: 'text', text: '[File: secret.txt]' }]) : 'Short work',
+        '# Real Responses lifecycle',
+      ]);
+      expect(messages[1].parentMessageId).toBe(messages[0].messageId);
+      if (personal) {
+        const stored = await mongoose.models.StoredResponse.collection.findOne({ responseId });
+        expect(JSON.parse(stored!.requestJSON).input.sealedFileInput).toMatch(/^v2:/);
+        expect(JSON.stringify(stored)).not.toMatch(
+          /c2VjcmV0LXBheWxvYWQ|secret-payload|file_data|secret\.txt/,
+        );
+        const storedMessages = await mongoose.models.Message.collection
+          .find({ conversationId: saved!.conversationId })
+          .toArray();
+        expect(JSON.stringify(storedMessages)).not.toMatch(
+          /c2VjcmV0LXBheWxvYWQ|secret-payload|file_data/,
+        );
+      }
+    } finally {
+      release.resolve();
+    }
+  },
+  30_000,
+);
 
 it('publishes the whole answer that a server had prepared before it died', async () => {
   const { ran, presence } = servers();

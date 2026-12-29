@@ -30,6 +30,7 @@ import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types'
 import type { ChatHeaders } from './headers';
 import { createGenerationTransport } from './generation';
 import { generationProtocolHeaders } from '../protocol';
+import { sendWhenReady } from '../resumable/start';
 import { isLocalImagePath } from '../media';
 import { createSSETransport } from './sse';
 import { readHeaders } from './headers';
@@ -159,7 +160,7 @@ export function createChatBackend({
   });
   return {
     ...transport,
-    resume: (payload) => request(chatResume(base), payload),
+    resume: (payload) => sendWhenReady(() => request(chatResume(base), payload)),
     sendMessages(request) {
       const { payload } = request;
       const keyed = payload.clientRequestId ? payload : { ...payload, clientRequestId: v4() };

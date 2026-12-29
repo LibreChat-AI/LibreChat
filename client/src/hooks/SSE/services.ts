@@ -29,6 +29,7 @@ import {
   requestChatFocus,
   withoutListFlags,
   setDocumentTitle,
+  persistParkedDraft,
   applyServerReplyStamp,
   mayClearComposerDrafts,
   getConversationDraftId,
@@ -177,6 +178,13 @@ export default function useEventServices({
           return;
         }
         persistReturnedDraft(targetConversationId, index, draft);
+      },
+      parkDraft: (targetConversationId, index, row, options) => {
+        const temporary = options?.isTemporary === true || (index === 0 && isTemporary);
+        if (!saveDrafts || temporary || index !== 0) {
+          return;
+        }
+        persistParkedDraft(getConversationDraftId(index, targetConversationId), row);
       },
       recoverApproval: (submission, id) =>
         recoverDraftApproval(queryClient, submission, id, jotai.get(submissionByIndex(runIndex))),

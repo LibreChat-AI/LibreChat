@@ -100,11 +100,19 @@ afterEach(() => {
   delete process.env.OPENID_CLIENT_ID;
   delete process.env.OPENID_CLIENT_SECRET;
   delete process.env.OPENID_ISSUER;
+  delete process.env.OPENID_SCOPE;
   delete process.env.OPENID_SESSION_SECRET;
+  delete process.env.OPENID_USE_PKCE;
   delete process.env.GITHUB_CLIENT_ID;
   delete process.env.GITHUB_CLIENT_SECRET;
   delete process.env.DISCORD_CLIENT_ID;
   delete process.env.DISCORD_CLIENT_SECRET;
+  delete process.env.FACEBOOK_CLIENT_ID;
+  delete process.env.FACEBOOK_CLIENT_SECRET;
+  delete process.env.APPLE_CLIENT_ID;
+  delete process.env.APPLE_TEAM_ID;
+  delete process.env.APPLE_KEY_ID;
+  delete process.env.APPLE_PRIVATE_KEY_PATH;
   delete process.env.SAML_ENTRY_POINT;
   delete process.env.SAML_ISSUER;
   delete process.env.SAML_CERT;
@@ -352,6 +360,36 @@ describe('GET /api/config', () => {
 
       expect(response.body.socialLogins).toEqual(['google', 'github']);
       expect(response.body.turnstile).toEqual({ siteKey: 'test-key' });
+    });
+
+    it('matches strategy setup for OpenID scope, SAML precedence, and default Apple login', async () => {
+      mockGetAppConfig.mockResolvedValue({});
+      process.env.OPENID_CLIENT_ID = 'oidc-id';
+      process.env.OPENID_CLIENT_SECRET = 'oidc-secret';
+      process.env.OPENID_ISSUER = 'https://issuer.example.com';
+      process.env.OPENID_SESSION_SECRET = 'oidc-session';
+      process.env.SAML_ENTRY_POINT = 'https://idp.example.com';
+      process.env.SAML_ISSUER = 'saml-issuer';
+      process.env.SAML_CERT = 'cert.pem';
+      process.env.SAML_SESSION_SECRET = 'saml-session';
+      process.env.APPLE_CLIENT_ID = 'apple-id';
+      process.env.APPLE_TEAM_ID = 'apple-team';
+      process.env.APPLE_KEY_ID = 'apple-key';
+      process.env.APPLE_PRIVATE_KEY_PATH = '/keys/apple.p8';
+
+      const withoutScope = await request(createApp(null)).get('/api/config').expect(200);
+      expect(withoutScope.body.openidLoginEnabled).toBe(false);
+      expect(withoutScope.body.samlLoginEnabled).toBe(true);
+      expect(withoutScope.body.appleLoginEnabled).toBe(true);
+      expect(withoutScope.body.socialLogins).toContain('apple');
+
+      process.env.OPENID_SCOPE = 'openid profile email';
+      delete process.env.APPLE_KEY_ID;
+
+      const withScope = await request(createApp(null)).get('/api/config').expect(200);
+      expect(withScope.body.openidLoginEnabled).toBe(true);
+      expect(withScope.body.samlLoginEnabled).toBe(false);
+      expect(withScope.body.appleLoginEnabled).toBe(false);
     });
 
     it('should include only privacyPolicy and termsOfService from interface config', async () => {

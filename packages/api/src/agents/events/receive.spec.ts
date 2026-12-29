@@ -9,6 +9,7 @@ import {
   createMethods,
   tenantStorage,
   createWatches,
+  createEventLogs,
   createConnections,
   createSubscriptions,
 } from '@librechat/data-schemas';
@@ -248,6 +249,7 @@ beforeEach(async () => {
     mongoose.models.AgentEventConnection.deleteMany({}),
     mongoose.models.AgentTriggerDelivery.deleteMany({}),
     mongoose.models.AgentEventWatch.deleteMany({}),
+    mongoose.models.AgentEventLog?.deleteMany({}),
   ]);
 });
 
@@ -619,6 +621,75 @@ describe('receive', () => {
     expect(first.body.enqueued).toBe(1);
     expect(again.body).toMatchObject({ code: 'routed', enqueued: 0, duplicates: 1 });
     expect(await queued()).toHaveLength(1);
+  });
+
+  describe('a delivery GitHub sends again', () => {
+    const send = (overrides: Partial<ReceiveDeps> = {}) =>
+      createReceive(deps({ log: createEventLogs(mongoose), ...overrides }))(
+        settings(),
+        'github',
+        signed('pull_request_review', reviewSubmitted()),
+      );
+    /** Queues the run, then loses the answer: GitHub is told 503 and sends the event again. */
+    const lost: ReceiveDeps['enqueue'] = async (envelope, options) => {
+      await store(envelope, options);
+      throw new Error('connection closed');
+    };
+    const levels = ['warn', 'error'] as const;
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['was taken the first time', () => send()],
+      [
+        'was answered with an error after its run was queued',
+        async () => {
+          expect(await send({ enqueue: lost })).toMatchObject({ status: 503 });
+        },
+      ],
+      [
+        'has a run that is over',
+        async () => {
+          await send();
+          await mongoose.models.AgentTriggerDelivery.updateMany(
+            {},
+            { $set: { status: 'succeeded' } },
+          );
+        },
+      ],
+      [
+        'came before its trigger was edited',
+        async () => {
+          await send();
+          const [{ id }] = await mongoose.models.AgentEventSubscription.find({}).lean<
+            Subscription[]
+          >();
+          const edited = await subscriptions.update(id, OWNER, { prompt: 'Summarise it.' });
+          expect(edited.ok).toBe(true);
+        },
+      ],
+    ])('starts no second run and logs no warning when it %s', async (_name, before) => {
+      await subscribe(await bind());
+      const spies = levels.map((level) => jest.spyOn(logger, level).mockReturnValue(logger));
+      await before();
+      const runs = await queued();
+      expect(runs).toHaveLength(1);
+      spies.forEach((spy) => spy.mockClear());
+
+      expect(await send()).toEqual({
+        status: 202,
+        body: { code: 'routed', enqueued: 0, duplicates: 1, skipped: {} },
+      });
+      expect(await queued()).toEqual(runs);
+      expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    });
+
+    it('starts one run and logs no warning when its copies arrive at once', async () => {
+      await subscribe(await bind());
+      const spies = levels.map((level) => jest.spyOn(logger, level).mockReturnValue(logger));
+      const answers = await Promise.all([send(), send(), send()]);
+      expect(answers.map(({ status }) => status)).toEqual([202, 202, 202]);
+      expect(await queued()).toHaveLength(1);
+      expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    });
   });
 
   it('builds the app once per configuration, so its token is reused', async () => {

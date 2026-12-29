@@ -740,6 +740,15 @@ function QueueRow({
               {localize('com_ui_queued_turn_blocked')}
             </span>
           )}
+          {(isRejected || isUnconfirmed || isIndeterminate) && (
+            <span
+              className="text-status-warning text-xs wrap-anywhere"
+              title={statusHint != null ? localize(statusHint) : undefined}
+            >
+              {localize(statusLabel)}
+              {statusHint != null && <span className="sr-only">{localize(statusHint)}</span>}
+            </span>
+          )}
         </span>
         {quoteCount > 0 && (
           <span className="text-text-secondary flex shrink-0 items-center gap-0.5 text-xs">
@@ -766,15 +775,6 @@ function QueueRow({
                 },
               )}
             </span>
-          </span>
-        )}
-        {(isRejected || isUnconfirmed || isIndeterminate) && (
-          <span
-            className="text-status-warning shrink-0 text-xs"
-            title={statusHint != null ? localize(statusHint) : undefined}
-          >
-            {localize(statusLabel)}
-            {statusHint != null && <span className="sr-only">{localize(statusHint)}</span>}
           </span>
         )}
         {heldByUser && !revealed && (

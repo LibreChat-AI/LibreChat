@@ -10,6 +10,7 @@ import { RailGlyph } from '../rail';
 export type ToolGroupHeaderProps = {
   label: string;
   detail: string;
+  waiting?: boolean;
   /** Stays whole when a long `detail` is cut. */
   note?: string;
   /** Says that some results need a look. */
@@ -30,6 +31,7 @@ export type ToolGroupHeaderProps = {
 export default function ToolGroupHeader({
   label,
   detail,
+  waiting,
   note,
   doubt,
   ariaLabel,
@@ -43,6 +45,7 @@ export default function ToolGroupHeader({
   onToggle,
   failure,
 }: ToolGroupHeaderProps): ReactElement {
+  const noted = Boolean(note || doubt);
   return (
     <div
       className={cn(
@@ -63,22 +66,42 @@ export default function ToolGroupHeader({
         data-fold-toggle=""
       >
         <RailGlyph hover={hover}>{glyph}</RailGlyph>
-        <span className="tool-status-text min-w-0 truncate font-medium" role="status" title={label}>
-          <PhaseLabel text={label} animate={animate} />
-        </span>
-        {detail && (
+        {/* On a narrow screen the notes take a second line before they leave the label less than its basis. */}
+        <span
+          className={cn(
+            'contents',
+            noted &&
+              'max-md:flex max-md:min-w-0 max-md:flex-1 max-md:flex-wrap max-md:items-center max-md:gap-x-2',
+          )}
+        >
           <span
             className={cn(
-              'text-text-secondary max-w-2/5 min-w-0 truncate text-xs font-normal',
-              (note || doubt) && 'max-md:hidden',
+              'tool-status-text min-w-0 truncate font-medium',
+              noted && 'max-md:max-w-max max-md:grow max-md:basis-24',
             )}
-            title={detail}
+            role="status"
+            title={label}
           >
-            · {detail}
+            <PhaseLabel text={label} animate={animate} />
           </span>
-        )}
-        {note && <span className="text-text-secondary shrink-0 text-xs font-normal">· {note}</span>}
-        {doubt && <span className="shrink-0 text-xs">{doubt}</span>}
+          {detail && (
+            <span
+              className={cn(
+                'text-text-secondary max-w-2/5 min-w-0 truncate text-xs font-normal',
+                (waiting || noted) && 'max-md:hidden',
+              )}
+              title={detail}
+            >
+              · {detail}
+            </span>
+          )}
+          {note && (
+            <span className="text-text-secondary shrink-0 text-start text-xs font-normal max-md:shrink">
+              · {note}
+            </span>
+          )}
+          {doubt && <span className="shrink-0 text-xs">{doubt}</span>}
+        </span>
         <ChevronDown
           className={cn(
             'text-text-secondary absolute end-0 size-4 shrink-0 transition-transform duration-200 ease-out',

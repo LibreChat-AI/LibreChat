@@ -5,11 +5,12 @@ import type { Dispatcher } from 'undici';
 import type FormData from 'form-data';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
+import type { Redactor } from '~/agents/credentials/redact';
 import type { RemoteFileDownloader } from '~/storage/url';
 import { verifyBase64Image, verifyImageBuffer } from '~/files/resize';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
-import { getSafeErrorText } from '~/utils/errors';
 import { ToolInputError } from '../format';
+import { logToolFailure } from '../log';
 
 /** Default descriptions for image generation tool  */
 const DEFAULT_IMAGE_GEN_DESCRIPTION =
@@ -299,6 +300,12 @@ export interface ImageResultParams {
   /** The operator's image API: an image on its origin may be on a private network. */
   baseUrl: string;
   signal?: AbortSignal;
+  /** Tool name for cleaned failure logs. */
+  tool?: string;
+  /** Redactor bound to the calling tool, when guarded by agent credentials. */
+  redact?: Redactor;
+  /** Secrets to clean from logged download failures. */
+  secrets?: readonly (string | null | undefined)[];
 }
 
 /**
@@ -311,6 +318,9 @@ export async function readImageResult({
   read,
   baseUrl,
   signal,
+  tool,
+  redact,
+  secrets,
 }: ImageResultParams): Promise<ImageResult> {
   const base64 = getImageData(response);
   if (base64) {
@@ -339,9 +349,21 @@ export async function readImageResult({
     return { ok: true, url: `data:${described.type};base64,${buffer.toString('base64')}` };
   } catch (error) {
     const cause = error instanceof Error && error.cause ? error.cause : error;
-    /** Only the host is logged: the rest of the URL can be a signature. */
-    const host = URL.canParse(source) ? new URL(source).host : 'an invalid URL';
-    logger.warn(`[ImageTool] Image download from ${host} failed: ${getSafeErrorText(cause)}`);
+    /** Only the host is logged: the rest of the URL can be a signature. Preserve case before cleaning so mixed-case secrets still match. */
+    const trimmed = source.trim();
+    const host = URL.canParse(trimmed)
+      ? (trimmed.match(/^[a-z][a-z0-9+.-]*:[\\/]{2}(?:[^/?#\\]*@)?([^/?#\\]+)/i)?.[1] ??
+        new URL(trimmed).host)
+      : 'an invalid URL';
+    logToolFailure({
+      level: 'warn',
+      tool: tool ?? 'image_tool',
+      message: 'Image download failed',
+      error: cause,
+      redact,
+      secrets,
+      context: { host },
+    });
     return { ok: false, message: IMAGE_DOWNLOAD_MESSAGE };
   }
 }

@@ -46,6 +46,7 @@ import type { AgentRunPrincipal } from '../envelope';
 import type { RatedCall } from '../rating/evidence';
 import type { RunLoop, RunOutcome } from '../loop';
 import type { AnswerPreview } from './preview';
+import type { RunTasks } from './tasks';
 import {
   recordCollectedUsage,
   resolveRunUsageContext,
@@ -89,10 +90,12 @@ export interface RemoteRunStep
   > {
   runId: string;
   principal: AgentRunPrincipal;
-  execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>;
+  execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'isOver'>;
   setup: RemoteRunSetup;
   /** The files the agents share, for an agent that shares them. */
   runFiles?: RemoteRunFiles;
+  /** What the run started in the background, for a run that can. */
+  tasks?: RunTasks;
   logPrefix: string;
 }
 
@@ -111,7 +114,7 @@ export function createRemoteToolOptions(
   }: RemoteRunStep,
   toolEndCallback: ToolEndCallback,
   services: RemoteAgentServices,
-  deps: Pick<RemoteAgentDeps, 'getSkillToolDeps'>,
+  deps: Pick<RemoteAgentDeps, 'getSkillToolDeps' | 'getKeptCalls'>,
 ): ToolExecuteOptions {
   const { primaryConfig, agentToolContexts, getToolContext, getRoutedToolContext } = setup;
   const background = services.appConfig?.endpoints?.[EModelEndpoint.agents]?.backgroundTasks;
@@ -134,6 +137,7 @@ export function createRemoteToolOptions(
     turnUsage: setup.turnUsage,
     runSignal: execution.signal,
     foregroundRunId: runId,
+    backgroundEndsWithRun: true,
     ordinaryToolCancellation: background?.ordinaryToolCancellation === true,
     backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
     runFiles: runFiles?.session,
@@ -156,6 +160,8 @@ export function createRemoteToolOptions(
       enrich: services.enrichTools,
     }),
     toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
+    keptCalls: deps.getKeptCalls(),
+    agentResourceType: ResourceType.REMOTE_AGENT,
     ...deps.getSkillToolDeps(),
   };
 }
@@ -599,6 +605,7 @@ export async function createRemoteRun(
     meter,
     contextMeta,
     rater,
+    tasks,
   }: RemoteRunParams,
   services: RemoteAgentServices,
   helpers: RunHelpers = {
@@ -673,6 +680,7 @@ export async function createRemoteRun(
     summarizationConfig: appConfig?.summarization,
     appConfig,
     signal,
+    runEnd: tasks,
     customHandlers: answer.handlers,
     onSkillPrimed: turnUsage?.skill,
     modelCallbacks,
@@ -742,6 +750,11 @@ export async function createRemoteRun(
       },
       (outcome) => {
         preview?.close();
+        if (tasks && outcome === 'completed' && loop.run.getInterrupt()) {
+          tasks.keepUntil(() => execution.isOver());
+        } else {
+          tasks?.cancel();
+        }
         const estimable = started && (!resumed || answer.contentParts.length > 0);
         execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
       },

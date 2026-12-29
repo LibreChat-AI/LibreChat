@@ -92,6 +92,8 @@ async function reserve(principal: ResponseOwner = owner): Promise<StoredResponse
   return result.record;
 }
 
+const policy = { acknowledgementTimeoutMs: 1000 };
+
 it('executes queued Responses through its registered runtime, never through chat HTTP', () =>
   scope(async () => {
     const executed: StoredResponseRecord[] = [];
@@ -102,7 +104,7 @@ it('executes queued Responses through its registered runtime, never through chat
       refuse: async () => {},
       storage,
       enqueue: (...args) => service!.enqueue(...args),
-      authorize: async (record) => record.sourceKeyId === 'original-api-key',
+      authorize: async (record) => record.sourceKeyId === 'original-api-key' && policy,
       execute: async (record) => {
         executed.push(record);
         return { status: 'started', generationCreatedAt: 100 };
@@ -153,7 +155,7 @@ it('does not let a queue worker without the Responses capability claim the respo
       refuse: async () => {},
       storage,
       enqueue: (...args) => service!.enqueue(...args),
-      authorize: async () => true,
+      authorize: async () => policy,
       execute: async () => {
         throw new Error('Not installed');
       },
@@ -191,7 +193,7 @@ it('rejects a tampered source envelope and revoked original authority before exe
       enqueue: async () => {
         throw new Error('Not used');
       },
-      authorize: async () => authorized,
+      authorize: async () => authorized && policy,
       execute,
     });
     const record = await reserve();
@@ -260,7 +262,7 @@ it('deduplicates saved decisions in the existing queue and excludes old Response
       refuse: async () => {},
       storage,
       enqueue: (...args) => service!.enqueue(...args),
-      authorize: async () => true,
+      authorize: async () => policy,
       resume: async () => {
         throw new Error('Resume host is not installed');
       },
@@ -318,7 +320,7 @@ it('rechecks exact saved decision and source grant before dispatching the resume
       enqueue: async () => {
         throw new Error('Not used');
       },
-      authorize: async () => authorized,
+      authorize: async () => authorized && policy,
       resume: execute,
     });
     const record = await reserveDecision();
@@ -344,6 +346,7 @@ it('rechecks exact saved decision and source grant before dispatching the resume
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledWith(
       expect.objectContaining({ resume: expect.objectContaining({ intentId: 'intent-one' }) }),
+      policy,
       undefined,
     );
   }));
@@ -357,7 +360,7 @@ it('never starts a cancelled decision and does not confuse queue settlement with
       enqueue: async () => {
         throw new Error('Not used');
       },
-      authorize: async () => true,
+      authorize: async () => policy,
       resume: execute,
     });
     const record = await reserveDecision();
@@ -379,7 +382,7 @@ it('rejects an old delivery after a newer provider segment has paused for a diff
       enqueue: async () => {
         throw new Error('Not used');
       },
-      authorize: async () => true,
+      authorize: async () => policy,
       resume: execute,
     });
     const record = await reserveDecision();
@@ -423,7 +426,7 @@ it.each([null, ''])(
         refuse: async () => {},
         storage,
         enqueue: (...args) => service!.enqueue(...args),
-        authorize: async () => true,
+        authorize: async () => policy,
         execute,
       });
       service = createAgentTriggerService({

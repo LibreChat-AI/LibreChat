@@ -18,7 +18,7 @@ const shared = {
   tool_options: { slow_tool: { run_in_background: true } },
 };
 
-it('offers no handoff agent or subagent tools in the background', async () => {
+it('ends what a handoff agent or subagent starts in the background with the run', async () => {
   const root = {
     ...shared,
     id: 'root',
@@ -67,7 +67,7 @@ it('offers no handoff agent or subagent tools in the background', async () => {
       signal: new AbortController().signal,
       requestFiles: [],
       agentChain: false,
-      backgroundTools: false,
+      backgroundEndsWithRun: true,
     } as unknown as AgentRun,
     {
       admit: async () => root,
@@ -98,7 +98,11 @@ it('offers no handoff agent or subagent tools in the background', async () => {
     'subagent',
   ]);
   for (const [given] of initializeAgent.mock.calls) {
-    expect(given).toMatchObject({ backgroundToolsAvailable: false, toolIntentsAvailable: true });
+    expect(given).toMatchObject({
+      backgroundToolsAvailable: true,
+      backgroundEndsWithRun: true,
+      toolIntentsAvailable: true,
+    });
   }
 });
 

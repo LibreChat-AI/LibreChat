@@ -130,6 +130,7 @@ import { applyContextToAgent } from '../context';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
 import { buildRunToolSet } from '../tools';
+import { createRunTasks } from './tasks';
 import { executeAgentRun } from './host';
 
 const LOG_PREFIX = '[Responses API]';
@@ -748,7 +749,16 @@ export async function runRemoteResponse(
        *  Built once every agent of the run is known, because the interception
        *  matches on tool name across the whole graph: a name a subagent owns
        *  collides exactly as a primary one does. */
+      const tasks = createRunTasks({
+        runId: responseId,
+        userId: principal.userId,
+        conversationId,
+        signal: execution.signal,
+        agents: runAgents,
+        appConfig,
+      });
       const clientTools: ClientToolHandoff = helpers.createClientToolHandoff({
+        tasks,
         tools: request.tools,
         agentDefinitions: primaryConfig.toolDefinitions,
         serverDefinitions: modelBoundAgents.flatMap((runAgent) => runAgent.toolDefinitions ?? []),
@@ -937,6 +947,7 @@ export async function runRemoteResponse(
         runId: responseId,
         agent,
         setup,
+        tasks,
         runtime,
         execution,
         principal,

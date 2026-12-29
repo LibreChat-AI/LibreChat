@@ -1934,6 +1934,7 @@ describe('MCPManager', () => {
         verify: jest.fn(() => true),
         identify: jest.fn(() => ['identity']),
         readScope: jest.fn(),
+        readOrigin: jest.fn(),
       });
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
       return manager.callTool({
@@ -2018,6 +2019,7 @@ describe('MCPManager', () => {
         verify: jest.fn(() => true),
         identify: jest.fn(() => ['identity']),
         readScope: jest.fn(),
+        readOrigin: jest.fn(),
       });
       const request = jest.fn(async ({ method }: { method: string }) => {
         if (method === 'tools/call') return toolResult;
@@ -2174,6 +2176,7 @@ describe('MCPManager', () => {
         verify: jest.fn(() => true),
         identify: jest.fn(() => ['identity']),
         readScope: jest.fn(),
+        readOrigin: jest.fn(),
       });
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
 
@@ -5798,6 +5801,7 @@ describe('MCPManager', () => {
       verify: jest.fn(() => true),
       identify: jest.fn(() => ['identity']),
       readScope: jest.fn(),
+      readOrigin: jest.fn(),
     };
     const createAppManager = (configs: t.MCPServers) =>
       MCPManager.createInstance(configs, { appBindingCodec });
@@ -6595,6 +6599,7 @@ describe('MCPManager', () => {
           provider: 'openai',
           flowManager,
           agent: runner,
+          requestBody: { conversationId: 'chat-1' },
           mcpApps: { enabled: true, legacyHtmlEnabled: true },
         });
         const serverBinding = artifacts?.ui_resources?.data?.[0]?.serverBinding;
@@ -6616,6 +6621,29 @@ describe('MCPManager', () => {
 
       afterEach(async () => {
         await Promise.all(closers.splice(0).map((close) => close()));
+      });
+
+      const owned = { ...agentOnly, consumeOnly: undefined, conveyedBy: undefined };
+
+      it.each([
+        ['through an agent', agentOnly],
+        ['and has the server too', owned],
+      ])('remembers the agent and the chat for a person who opens it %s', async (_who, config) => {
+        const { manager, app } = await open(config);
+        expect(manager.getAppOrigin(app())).toEqual({
+          agentId: 'agent_a',
+          conversationId: 'chat-1',
+        });
+        expect(app().serverBinding).not.toMatch(/agent_a|chat-1/);
+      });
+
+      it('limits nobody by the agent who has the server', async () => {
+        const { manager, app } = await open(owned);
+        const call = { ...app(), toolName: 'unselected', toolArguments: {} };
+        await expect(manager.appToolCall(call)).resolves.toMatchObject({
+          content: [{ text: 'done' }],
+        });
+        expect(received).toEqual(['unselected']);
       });
 
       it('keeps the App rendering', async () => {

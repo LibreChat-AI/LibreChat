@@ -8,12 +8,12 @@ import {
   trimTruncatedReasoning,
   OPAQUE_REASONING_START,
 } from 'librechat-data-provider';
-import type { EventHandler, HookCallback, HookInputByEvent } from '@librechat/agents';
+import type { EventHandler, HookCallback, HookInputByEvent, RunStep } from '@librechat/agents';
 import type { OpaqueReasoningCursor } from 'librechat-data-provider';
 import type { ReviewedDecisions } from '~/agents/activityLabels/decisions';
 import type { LooseContentPart } from '~/agents/activityLabels/wiring';
 import { stringifyActivityEvidence } from '~/agents/activityLabels/runtime';
-import { describeDecidedEntries } from '~/agents/activityLabels/decisions';
+import { createEntryDescriber } from '~/agents/activityLabels/decisions';
 
 type PostToolBatchInput = HookInputByEvent['PostToolBatch'];
 type BatchEntry = PostToolBatchInput['entries'][number];
@@ -123,6 +123,7 @@ export interface ActivityPhaseHostDeps {
   initialSnapshot?: ActivityPhaseSnapshot;
   /** What the reviewer decided, on a run that resumes from an approval pause. */
   decisions?: ReviewedDecisions;
+  steps?: readonly RunStep[];
   getContentParts: () => Array<LooseContentPart | null | undefined>;
   getStepIndex?: (stepId: string) => number | undefined;
   bumpIndexOffset: () => void;
@@ -827,6 +828,11 @@ export function createActivityPhaseWiring(deps: ActivityPhaseHostDeps): Activity
   const maxPerRun = deps.maxPerRun ?? DEFAULT_MAX_PER_RUN;
   const charLimit = deps.charLimit ?? DEFAULT_CHAR_LIMIT;
   const content = deps.getContentParts();
+  const describeEntries = createEntryDescriber({
+    decisions: deps.decisions,
+    steps: deps.steps,
+    parts: content,
+  });
   const initialSnapshot =
     deps.initialSnapshot?.version === 1 ||
     deps.initialSnapshot?.version === 2 ||
@@ -1438,7 +1444,7 @@ export function createActivityPhaseWiring(deps: ActivityPhaseHostDeps): Activity
     const pendingLane = pendingReasoning.get(reasoningKey);
     const reasoning = pendingLane?.text.trim();
     const readableReasoning = pendingLane != null ? readableExcerpt(pendingLane) : '';
-    let trackedEntries = input.entries;
+    let trackedEntries = describeEntries(input.entries);
     let ids = new Set(trackedEntries.map((entry) => entry.toolUseId));
     const parts = deps.getContentParts();
     let childLabelIndex: number | undefined;
@@ -1500,11 +1506,7 @@ export function createActivityPhaseWiring(deps: ActivityPhaseHostDeps): Activity
       pendingReasoning.delete(reasoningKey);
       return {};
     }
-    const entries = describeDecidedEntries({
-      entries: trackedEntries,
-      decisions: deps.decisions,
-      parts,
-    }).map((entry: BatchEntry) => ({
+    const entries = trackedEntries.map((entry: BatchEntry) => ({
       toolName: entry.toolName,
       toolInput: entry.toolInput,
       toolOutput: entry.toolOutput,

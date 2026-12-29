@@ -21,6 +21,7 @@ import {
   findLiveAskUserQuestion,
   isAnsweredAskUserQuestionPart,
 } from '../../ask';
+import { updateContent } from '../../steps/content';
 
 const toolCallPart = (id: string, extra: Record<string, unknown> = {}): TMessageContentParts =>
   ({
@@ -459,11 +460,30 @@ describe('resolveAskUserQuestionPart', () => {
     expect(resolveAskUserQuestionPart(plain, 'a1', 'x')).toBe(plain);
   });
 
-  it('records the submitted answer by tool_call id (render-layer fallback for mid-stream copies)', () => {
-    resolveAskUserQuestionPart(withCardAndToolCall(), 'a1', 'purple');
-    expect(getSubmittedAskAnswer('tc1')).toBe('purple');
-    expect(getSubmittedAskAnswer('unknown')).toBeUndefined();
+  it('keeps an answer on the original part when older messages have no step identity', () => {
+    const paused = withCardAndToolCall();
+    resolveAskUserQuestionPart(paused, 'a1', 'purple');
+    expect(getSubmittedAskAnswer(paused.content?.[1])).toBe('purple');
+    const replay = updateContent(paused, 1, {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id: 'tc1', name: 'ask_user_question', stepId: 'resumed', args: '' },
+    });
+    expect(replay.content?.[1]).toMatchObject({ tool_call: { output: 'purple' } });
+    expect(getSubmittedAskAnswer(withCardAndToolCall().content?.[1])).toBeUndefined();
     expect(getSubmittedAskAnswer(undefined)).toBeUndefined();
+  });
+
+  it('keeps a legacy dispatched answer through successive replay updates', () => {
+    const args = JSON.stringify({ name: ASK_USER_QUESTION, arguments: { question: 'Where?' } });
+    const call = toolCallPart('legacy', { name: 'call_tool', args });
+    const paused = applyPendingAction(msg({ content: [call] }), askAction({ actionId: 'legacy' }));
+    resolveAskUserQuestionPart(paused, 'legacy', 'Lisbon');
+    const replay = (message: TMessage) =>
+      updateContent(message, 0, {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id: 'legacy', name: 'call_tool', stepId: 'replay', args: '' },
+      });
+    expect(replay(replay(paused)).content?.[0]).toMatchObject({ tool_call: { output: 'Lisbon' } });
   });
 
   it('stamps the answer and submitted cache for a dispatched ask_user_question call', () => {
@@ -473,6 +493,7 @@ describe('resolveAskUserQuestionPart', () => {
           type: 'tool_call',
           tool_call: {
             id: 'tc_dispatched_ask',
+            stepId: 'original',
             name: 'call_tool',
             args: JSON.stringify({
               name: 'ask_user_question',
@@ -502,15 +523,15 @@ describe('resolveAskUserQuestionPart', () => {
     expect(content.some((part) => part?.type === 'ask_user_question')).toBe(false);
     expect(content[0]?.tool_call?.output).toBe('staging');
     expect(content[0]?.tool_call?.progress).toBe(1);
-    expect(getSubmittedAskAnswer('tc_dispatched_ask')).toBe('staging');
+    const replay = (stepId: string) =>
+      toolCallPart('tc_dispatched_ask', { stepId, name: 'call_tool' });
+    expect(getSubmittedAskAnswer(replay('original'))).toBe('staging');
+    expect(getSubmittedAskAnswer(replay('next'))).toBeUndefined();
   });
 
   it('stamps the exact tool_call when the payload carried tool_call_id (multi-ask turn)', () => {
     const askToolCallPart = (id: string) =>
-      ({
-        type: 'tool_call',
-        tool_call: { id, name: 'ask_user_question', args: '', type: 'tool_call' },
-      }) as unknown as TMessageContentParts;
+      toolCallPart(id, { name: 'ask_user_question', stepId: 'multi', args: '' });
     const base = msg({ content: [askToolCallPart('tc_a'), askToolCallPart('tc_b')] });
     const withCard = applyPendingAction(
       base,
@@ -528,6 +549,10 @@ describe('resolveAskUserQuestionPart', () => {
     // Without the id, the newest-unanswered fallback would stamp tc_b.
     expect(content[0]?.tool_call?.output).toBe('us-east');
     expect(content[1]?.tool_call?.output).toBeUndefined();
+    const second = applyPendingAction(resolved, askAction({ actionId: 'a-multi-second' }));
+    resolveAskUserQuestionPart(second, 'a-multi-second', 'blue');
+    expect(getSubmittedAskAnswer(askToolCallPart('tc_a'))).toBe('us-east');
+    expect(getSubmittedAskAnswer(askToolCallPart('tc_b'))).toBe('blue');
   });
 
   it('stamps one batched tool call with structured args and answers', () => {

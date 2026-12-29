@@ -1,4 +1,3 @@
-import { isFailedToolOutput } from 'librechat-data-provider';
 import type { SubagentDigestStatus } from 'librechat-data-provider';
 import type { SubagentUpdateEvent } from '@librechat/agents';
 import type {
@@ -12,6 +11,7 @@ import {
   foldTurns,
   emptyFold,
   countLeaves,
+  completedStatus,
   readActivityIntent,
   sanitizeActivityText,
   ACTIVITY_TREE_LIMITS,
@@ -298,9 +298,7 @@ export class ActivityRecorder {
     }
     const leaf = this.ensureTool(state, id, call.name, now, false);
     const output = typeof call.output === 'string' ? call.output : undefined;
-    const failed =
-      call.inputValidationError === true || (output != null && isFailedToolOutput(output));
-    leaf.status = failed ? 'error' : 'ok';
+    leaf.status = completedStatus(output, call.inputValidationError === true);
     leaf.endedAt = now;
     if (output != null) {
       leaf.chars = output.length;

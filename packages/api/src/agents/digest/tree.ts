@@ -1,6 +1,7 @@
 import { isFailedToolOutput } from 'librechat-data-provider';
 import type { SubagentDigestStatus, SubagentActivityItem } from 'librechat-data-provider';
 import type { SubagentTaskSnapshot } from '@librechat/agents';
+import { isBlockedToolOutput } from '../hitl/blocked';
 
 /**
  * Retention bounds for one task's progress tree. The tree travels inside routed
@@ -442,16 +443,26 @@ export function snapshotActivitySummary(task: SubagentTaskSnapshot): ActivitySum
     : boundActivitySummary(decorated.activitySummary);
 }
 
-/** Current SDK results can persist a failure as a completed message, so a
- * completed status is re-checked against the same verdict the live recorder uses. */
+/**
+ * What became of a call that the run closed as completed. A failure and a refusal are both closed
+ * that way, and only the output tells them from a result. A call that was refused never ran.
+ */
+export function completedStatus(
+  output: string | undefined,
+  invalid: boolean,
+): SubagentDigestStatus {
+  if (invalid || (output != null && isFailedToolOutput(output))) {
+    return 'error';
+  }
+  return isBlockedToolOutput(output) ? 'cancelled' : 'ok';
+}
+
 const projectionStatus = (
   item: Extract<SubagentActivityItem, { type: 'tool' }>,
 ): SubagentDigestStatus => {
   if (item.status === 'failed') return 'error';
   if (item.status !== 'completed') return item.status;
-  const failed =
-    item.inputValidationError === true || (item.output != null && isFailedToolOutput(item.output));
-  return failed ? 'error' : 'ok';
+  return completedStatus(item.output, item.inputValidationError === true);
 };
 
 /**

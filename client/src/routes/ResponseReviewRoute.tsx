@@ -40,6 +40,8 @@ function OwnedReview({
   let statusLabel: Parameters<typeof localize>[0] = 'com_ui_response_review_stopped';
   if (review?.status === 'completed') statusLabel = 'com_ui_response_review_complete';
   if (running) statusLabel = 'com_ui_response_review_running';
+  if (running && review.pendingAction && review.canSubmitDecision && !review.pendingDecision)
+    statusLabel = 'com_ui_response_review_waiting';
   if (running && review.oauth.length) statusLabel = 'com_ui_response_review_sign_in';
   if (review?.recovery) statusLabel = 'com_ui_response_review_recovery';
   return (

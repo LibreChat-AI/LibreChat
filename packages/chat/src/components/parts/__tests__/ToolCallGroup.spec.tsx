@@ -3,7 +3,7 @@
  */
 import React, { useContext } from 'react';
 import { createPortal } from 'react-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
 import type { StoredContentPart, TAttachment, TMessageContentParts } from 'librechat-data-provider';
 import type { LiveAskPauses } from '../../../react/parts/ask';
@@ -73,8 +73,10 @@ const mockSubmittedAskAnswers = new Map<string, string>();
 
 jest.mock('../../../core/parts/questions', () => ({
   ...jest.requireActual('../../../core/parts/questions'),
-  getSubmittedAskAnswer: (toolCallId?: string) =>
-    toolCallId != null ? mockSubmittedAskAnswers.get(toolCallId) : undefined,
+  getSubmittedAskAnswer: (part: StoredContentPart) =>
+    part.type === ContentTypes.TOOL_CALL
+      ? mockSubmittedAskAnswers.get(part.tool_call.id ?? '')
+      : undefined,
 }));
 
 jest.mock('../../../core/parts/toolLabels', () => ({
@@ -167,6 +169,15 @@ const completed = (part: TMessageContentParts): TMessageContentParts =>
       runStepStatus: 'completed',
     },
   }) as unknown as TMessageContentParts;
+
+const settledLabel = {
+  part: {
+    type: ContentTypes.ACTIVITY_LABEL,
+    activity_label: 'Checked the files',
+    pending: false,
+  } as TMessageContentParts,
+  idx: 2,
+};
 
 const makeApprovalPart = (id: string, output = ''): TMessageContentParts =>
   ({
@@ -526,19 +537,30 @@ describe('ToolCallGroup image hoisting', () => {
     expect(screen.queryByTestId('inner-0')).not.toBeInTheDocument();
   });
 
-  it('keeps an unnamed streaming batch open between consecutive calls', () => {
+  it.each([
+    { action: 'folds an automatically opened batch', reopened: false },
+    { action: 'keeps a reader-opened batch visible', reopened: true },
+  ])('stays open between calls and $action when prose starts', ({ reopened }) => {
     const parts = [{ part: makePart('first', '', 'lookup'), idx: 0 }];
     const view = renderGroup({ ...baseProps, parts, isSubmitting: true });
-    view.rerender(
+    const finished = (followedByAnswer: boolean) => (
       <Host>
         <ToolCallGroup
           {...baseProps}
           parts={[{ part: makePart('first', 'done', 'lookup'), idx: 0 }]}
           isSubmitting
+          followedByAnswer={followedByAnswer}
         />
-      </Host>,
+      </Host>
     );
-    expect(screen.getByRole('button', { expanded: true })).toBeInTheDocument();
+    view.rerender(finished(false));
+    const header = screen.getByRole('button', { expanded: true });
+    if (reopened) {
+      fireEvent.click(header);
+      fireEvent.click(screen.getByRole('button', { expanded: false }));
+    }
+    view.rerender(finished(true));
+    expect(screen.getByRole('button', { expanded: reopened })).toBeInTheDocument();
   });
 
   it('keeps a pending-label group expanded while its tool has no output', () => {
@@ -597,6 +619,8 @@ describe('ToolCallGroup image hoisting', () => {
   it('keeps a pending approval expanded inside a completed phase', () => {
     renderGroup({
       ...baseProps,
+      labelPart: settledLabel,
+      followedByAnswer: true,
       parts: [
         { part: makeApprovalPart('t1'), idx: 0 },
         { part: makeApprovalPart('t2'), idx: 1 },
@@ -1832,10 +1856,16 @@ describe('ToolCallGroup image hoisting', () => {
       { part: makePart('t1', 'file1\nfile2', 'bash_tool'), idx: 0 },
       { part: makePart('q1', '', 'ask_user_question'), idx: 1 },
     ];
-    const renderMixed = (liveAskPauses: LiveAskPauses | null, isSubmitting = true) => (
+    const renderMixed = (liveAskPauses: LiveAskPauses | null, followedByAnswer = false) => (
       <Host>
         <AskAnswerHostProvider saveDrafts={false} liveAskPauses={liveAskPauses}>
-          <ToolCallGroup {...baseProps} isSubmitting={isSubmitting} parts={mixedParts} />
+          <ToolCallGroup
+            {...baseProps}
+            isSubmitting
+            parts={mixedParts}
+            followedByAnswer={followedByAnswer}
+            labelPart={followedByAnswer ? settledLabel : undefined}
+          />
         </AskAnswerHostProvider>
       </Host>
     );
@@ -1846,10 +1876,10 @@ describe('ToolCallGroup image hoisting', () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'true');
 
-    rerender(renderMixed({ ids: ['q1'], hasUnattributed: false }));
+    rerender(renderMixed({ ids: ['q1'], hasUnattributed: false }, true));
     expect(
       screen.getByRole('button', { name: 'Waiting for your answer, Code, Question' }),
-    ).toBeInTheDocument();
+    ).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'false');
 
     mockSubmittedAskAnswers.set('q1', 'file1');
@@ -2387,5 +2417,71 @@ describe("ToolCallGroup with a remote agent's steps", () => {
     expect(label(step('weather', '21'), step('search'))).toBe(
       '2 actions, weather, search · 1 without a result',
     );
+  });
+});
+
+describe('ToolCallGroup not-run note outside the cut detail', () => {
+  const decided = (id: string, decision: 'approve' | 'reject'): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name: 'lookup',
+      args: '{}',
+      output: 'text',
+      runStepStatus: 'completed',
+      approval: { actionId: 'a', allowed_decisions: ['approve', 'reject', 'respond'], decision },
+    },
+  });
+  const empty = (id: string): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name: 'lookup',
+      args: '{}',
+      output: '[]',
+      runStepStatus: 'completed',
+      cause: 'empty',
+    },
+  });
+  const renderCalls = (...parts: TMessageContentParts[]) =>
+    renderGroup({
+      parts: parts.map((part, idx) => ({ part, idx })),
+      isSubmitting: false,
+      isLast: false,
+      showThinking: false,
+      lastContentIdx: parts.length - 1,
+      renderPart: () => null,
+    });
+
+  it('shows a single refused call outside the cut detail and once in the visible text', () => {
+    renderCalls(decided('a', 'approve'), decided('b', 'reject'));
+    const button = screen.getByRole('button', { name: '2 actions, lookup · 1 not run' });
+    /** The cut detail carries only the tool names; the note is its next sibling. */
+    const detail = within(button).getByTitle('lookup');
+    expect(detail).not.toHaveTextContent('not run');
+    const note = within(button).getByText('· 1 not run');
+    expect(note.previousElementSibling).toBe(detail);
+    expect(button.textContent?.match(/1 not run/g) ?? []).toHaveLength(1);
+  });
+
+  it('shows the empty and not-run notes together, empty first, outside the cut detail', () => {
+    renderCalls(decided('a', 'approve'), empty('e'), decided('b', 'reject'));
+    const button = screen.getByRole('button', {
+      name: '3 actions, lookup · 1 not run · 1 empty',
+    });
+    const detail = within(button).getByTitle('lookup');
+    const note = within(button).getByText('· 1 empty · 1 not run');
+    expect(note.previousElementSibling).toBe(detail);
+    expect(button.textContent?.match(/1 empty/g) ?? []).toHaveLength(1);
+    expect(button.textContent?.match(/1 not run/g) ?? []).toHaveLength(1);
+  });
+
+  it('has no not-run note when every call ran', () => {
+    renderCalls(decided('a', 'approve'), decided('b', 'approve'));
+    const button = screen.getByRole('button', { name: 'Ran 2 actions, lookup' });
+    expect(screen.queryByText(/not run/)).toBeNull();
+    expect(button.textContent).not.toContain('not run');
   });
 });

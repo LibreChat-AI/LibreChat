@@ -126,6 +126,26 @@ describe('ActivityRecorder', () => {
     });
   });
 
+  it('counts a refused call, and a subagent that was refused, as cancelled', () => {
+    const recorder = new ActivityRecorder(0);
+    recorder.record(
+      toolStep('step', [
+        { id: 'child', name: 'subagent' },
+        { id: 'delete', name: 'delete_file' },
+        { id: 'read', name: 'read_file' },
+      ]),
+      1,
+    );
+    recorder.record(completed('child', 'subagent', 'Blocked: Approval required for "subagent"'), 2);
+    recorder.record(completed('delete', 'delete_file', 'Blocked: Not on this server'), 2);
+    recorder.record(completed('read', 'read_file', 'Roads: Blocked: 3'), 2);
+    expect(recorder.snapshot().root.turns[0].children.map(({ status }) => status)).toEqual([
+      'cancelled',
+      'cancelled',
+      'ok',
+    ]);
+  });
+
   it('sanitizes labels to one bounded line without rendering markers', () => {
     const recorder = new ActivityRecorder(0);
     recorder.record(
