@@ -24,6 +24,7 @@ export default function CreateSkillMenu() {
   const { data } = useGetStartupConfig();
   /* On unless configured off, so wait for the config before offering it. */
   const enabled = data != null && isGitHubSkillImportEnabled(data.interface?.skills);
+  const createRef = useRef<HTMLButtonElement>(null);
   const githubRef = useRef<HTMLButtonElement>(null);
   const [githubOpen, setGithubOpen] = useState(false);
 
@@ -66,14 +67,17 @@ export default function CreateSkillMenu() {
         setIsOpen={setIsOpen}
         unmountOnHide={true}
         trigger={
-          <Ariakit.MenuButton render={<CreateButton label={localize('com_ui_skill_new')} />} />
+          <Ariakit.MenuButton
+            ref={createRef}
+            render={<CreateButton label={localize('com_ui_skill_new')} />}
+          />
         }
         items={items}
       />
       {enabled && githubOpen && (
         <GitHubSkillDialog triggerRef={githubRef} onOpenChange={setGithubOpen} />
       )}
-      <UploadSkillDialog isOpen={uploadOpen} setIsOpen={setUploadOpen} />
+      <UploadSkillDialog triggerRef={createRef} isOpen={uploadOpen} setIsOpen={setUploadOpen} />
     </>
   );
 }

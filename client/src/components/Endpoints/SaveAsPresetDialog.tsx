@@ -13,7 +13,12 @@ import { NotificationSeverity } from '~/common';
 import { cleanupPreset } from '~/utils';
 import { useLocalize } from '~/hooks';
 
-const SaveAsPresetDialog = ({ open, onOpenChange, preset }: TEditPresetProps) => {
+const SaveAsPresetDialog = ({
+  open,
+  onOpenChange,
+  preset,
+  triggerRef,
+}: TEditPresetProps & { triggerRef?: React.RefObject<HTMLElement> }) => {
   const localize = useLocalize();
   const formId = useId();
   const inputId = `${formId}-name`;
@@ -56,7 +61,7 @@ const SaveAsPresetDialog = ({ open, onOpenChange, preset }: TEditPresetProps) =>
   }, [localize, open, preset.title]);
 
   return (
-    <OGDialog open={open} onOpenChange={onOpenChange}>
+    <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogTemplate
         title={localize('com_endpoint_save_as_preset')}
         className="z-[90] w-11/12 max-w-md"
