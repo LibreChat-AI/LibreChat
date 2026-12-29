@@ -1,4 +1,4 @@
-const { logger } = require('@librechat/data-schemas');
+const { logToolFailure } = require('@librechat/api');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const { SearchClient, AzureKeyCredential } = require('@azure/search-documents');
 
@@ -129,7 +129,12 @@ class AzureAISearch extends Tool {
       }
       return JSON.stringify(resultDocuments);
     } catch (error) {
-      logger.error('Azure AI Search request failed', error);
+      logToolFailure({
+        tool: this.name,
+        message: 'Azure AI Search request failed',
+        error,
+        secrets: [this.apiKey],
+      });
       return 'There was an error with Azure AI Search.';
     }
   }

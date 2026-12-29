@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 /** Shorter values would also match ordinary text. */
 const MIN_LENGTH = 8;
 
@@ -91,4 +93,18 @@ export function createRedactor(values: readonly string[]): Redactor {
 
   if (forms.length === 0) return (value) => value;
   return (value) => walk(value, new WeakSet());
+}
+
+const activeRedactor = new AsyncLocalStorage<Redactor>();
+
+/** Runs `fn` with `redact` active so provider texts logged during a tool call use the same cleaner. */
+export function withRedactor<T>(redact: Redactor, fn: () => T): T {
+  const outer = activeRedactor.getStore();
+  const combined: Redactor = outer ? (value) => outer(redact(value)) : redact;
+  return activeRedactor.run(combined, fn);
+}
+
+/** The redactor active in the current guarded tool call, if any. */
+export function getActiveRedactor(): Redactor | undefined {
+  return activeRedactor.getStore();
 }

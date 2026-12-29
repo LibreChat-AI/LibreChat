@@ -9,6 +9,7 @@ jest.mock('axios', () => ({
 }));
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'sd-file-id') }));
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: { error: jest.fn(), warn: jest.fn() },
 }));
 jest.mock('@librechat/agents/langchain/tools', () => ({
@@ -23,6 +24,7 @@ jest.mock('@librechat/api', () => {
     configuredRequestBudget: jest.fn(() => ({})),
     getBasePath: jest.fn(() => ''),
     guardAreaEdit: jest.fn((...args) => actual.guardAreaEdit(...args)),
+    logToolFailure: jest.fn((...args) => actual.logToolFailure(...args)),
     writeGeneratedImageFile: (...args) => mockWriteGeneratedImageFile(...args),
   };
 });

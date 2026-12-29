@@ -13,6 +13,7 @@ const {
   configuredRequestBudget,
   guardStoredRequest,
   guardAreaEdit,
+  logToolFailure,
   writeGeneratedImageFile,
 } = require('@librechat/api');
 const paths = require('~/config/paths');
@@ -136,7 +137,11 @@ class StableDiffusionAPI extends Tool {
       };
       generationResponse = await axios.post(requestUrl, payload, requestConfig);
     } catch (error) {
-      logger.error('[StableDiffusion] Error while generating image:', error);
+      logToolFailure({
+        tool: this.name,
+        message: 'Error while generating image',
+        error,
+      });
       return this.returnValue('Error making API request.');
     }
     const decoded = await verifyBase64Image(generationResponse.data?.images?.[0]);
@@ -150,7 +155,11 @@ class StableDiffusionAPI extends Tool {
     try {
       info = JSON.parse(generationResponse.data.info);
     } catch (error) {
-      logger.error('[StableDiffusion] Error while getting image metadata:', error);
+      logToolFailure({
+        tool: this.name,
+        message: 'Error while getting image metadata',
+        error,
+      });
     }
 
     const file_id = uuidv4();
@@ -221,7 +230,11 @@ class StableDiffusionAPI extends Tool {
       });
       return this.returnValue(this.getMarkdownImageUrl(imageName));
     } catch (error) {
-      logger.error('[StableDiffusion] Error while saving the image:', error);
+      logToolFailure({
+        tool: this.name,
+        message: 'Error while saving the image',
+        error,
+      });
       throw error;
     }
   }

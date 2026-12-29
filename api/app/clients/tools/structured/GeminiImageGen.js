@@ -12,6 +12,7 @@ const {
   assertImagePrompt,
   attachProviderImage,
   guardAreaEdit,
+  logToolFailure,
   readImageStream,
   resolveDownloadPath,
   verifyBase64Image,
@@ -114,7 +115,7 @@ async function initializeGeminiClient(options = {}) {
  * @param {Object} params - Parameters
  * @returns {Promise<Array>} - Array of inline data objects
  */
-async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy }) {
+async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy, secrets }) {
   if (!image_ids || image_ids.length === 0) {
     return [];
   }
@@ -180,7 +181,13 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
         inlineData: { mimeType, data: base64Data },
       });
     } catch (error) {
-      logger.error('[GeminiImageGen] Error processing image:', imageFile.file_id, error);
+      logToolFailure({
+        tool: 'gemini_image_gen',
+        message: 'Error processing image',
+        error,
+        secrets,
+        context: { fileId: imageFile.file_id },
+      });
     }
   }
 
@@ -333,6 +340,7 @@ function createGeminiImageTool(fields = {}) {
           image_ids,
           req,
           fileStrategy,
+          secrets: [GEMINI_API_KEY, GOOGLE_KEY],
         });
         contents.push(...contextImages);
         logger.debug('[GeminiImageGen] Added', contextImages.length, 'context images');
@@ -384,7 +392,13 @@ function createGeminiImageTool(fields = {}) {
 
       const safetyBlock = checkForSafetyBlock(apiResponse);
       if (safetyBlock) {
-        logger.warn('[GeminiImageGen] Safety block:', safetyBlock);
+        logToolFailure({
+          level: 'warn',
+          tool: 'gemini_image_gen',
+          message: 'Safety block',
+          detail: safetyBlock,
+          secrets: [GEMINI_API_KEY, GOOGLE_KEY],
+        });
         const errorMsg = 'Image blocked by content safety filters. Please try different content.';
         return [[{ type: ContentTypes.TEXT, text: errorMsg }], { content: [], file_ids: [] }];
       }

@@ -9,10 +9,10 @@ import type { SecretAgent } from './slots';
 import type { Redactor } from './redact';
 import { usesSecret, getOwnField, isSecretField, getSecretOwner, getCredentialSlot } from './slots';
 import { getOwnWebSearchFields, loadOwnWebSearchAuth } from '~/web/own';
+import { createRedactor, withRedactor } from './redact';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { allowsSecrets } from '../secrets/refusal';
 import { AgentCredentialError } from './errors';
-import { createRedactor } from './redact';
 
 type ToolFactory = () => Promise<unknown>;
 
@@ -72,13 +72,14 @@ function redactTool(instance: unknown, redact: Redactor): unknown {
   Object.defineProperty(instance, '_call', {
     configurable: true,
     writable: true,
-    value: async (...args: unknown[]) => {
-      try {
-        return redact(await Reflect.apply(call, instance, args));
-      } catch (error) {
-        throw redact(error);
-      }
-    },
+    value: (...args: unknown[]) =>
+      withRedactor(redact, async () => {
+        try {
+          return redact(await Reflect.apply(call, instance, args));
+        } catch (error) {
+          throw redact(error);
+        }
+      }),
   });
   return instance;
 }
