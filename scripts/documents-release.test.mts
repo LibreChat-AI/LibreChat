@@ -50,13 +50,18 @@ test('compares names and contents', () => {
   try {
     const [a, b] = ['a', 'b'].map((name) => path.join(scratch, name));
     for (const directory of [a, b]) {
-      mkdirSync(directory);
+      mkdirSync(path.join(directory, 'cmaps'), { recursive: true });
       writeFileSync(path.join(directory, 'worker.cjs'), 'one');
+      writeFileSync(path.join(directory, 'cmaps', 'H.bcmap'), 'one');
     }
     assert.equal(differ(a, b), false);
     writeFileSync(path.join(b, 'worker.cjs'), 'two');
     assert.equal(differ(a, b), true);
     writeFileSync(path.join(b, 'worker.cjs'), 'one');
+    writeFileSync(path.join(b, 'cmaps', 'H.bcmap'), 'two');
+    assert.equal(differ(a, b), true);
+    writeFileSync(path.join(b, 'cmaps', 'H.bcmap'), 'one');
+    assert.equal(differ(a, b), false);
     writeFileSync(path.join(b, 'chunk.cjs'), '');
     assert.equal(differ(a, b), true);
   } finally {

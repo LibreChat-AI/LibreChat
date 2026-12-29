@@ -21,7 +21,6 @@ export interface BackgroundResponseTransportDependencies {
   /** A BoundAddress must come from the capable process's initialized server.address(). */
   getOrigin: () => string | BoundAddress;
   signingSecret: () => string;
-  acknowledgementTimeoutMs: (record: StoredResponseRecord) => Promise<number>;
   fetch?: (
     input: Parameters<typeof globalThis.fetch>[0],
     init?: Parameters<typeof globalThis.fetch>[1],
@@ -113,6 +112,7 @@ function createResponseWorkerTransport(
   }
   return async (
     record: StoredResponseRecord,
+    { acknowledgementTimeoutMs },
     signal?: AbortSignal,
   ): Promise<{
     status: 'started' | 'resumed' | 'settled';
@@ -131,8 +131,7 @@ function createResponseWorkerTransport(
       (!initialized && !['127.0.0.1', '::1', '[::1]', 'localhost'].includes(origin.hostname))
     )
       throw new Error('Background Responses requires the capable local listener');
-    const timeoutMs = await deps.acknowledgementTimeoutMs(record);
-    const timeout = AbortSignal.timeout(timeoutMs);
+    const timeout = AbortSignal.timeout(acknowledgementTimeoutMs);
     const token = resumeJobs
       ? mintResponseResumeWorkerToken(record, deps.signingSecret())
       : mintBackgroundResponseWorkerToken(record, deps.signingSecret());

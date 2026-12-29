@@ -1,12 +1,14 @@
 import { ContentTypes } from 'librechat-data-provider';
 import { getKeyId, tenantStorage } from '@librechat/data-schemas';
 import type { TMessageContentParts } from 'librechat-data-provider';
+import type { EventHandler } from '@librechat/agents';
 import type { ResumedCharge, TurnUsage, UsageMethods } from './usage';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RequestUser } from '~/types/http';
 import {
   payer,
   turnUsage,
+  createTurnCharger,
   usageDeps,
   detachedUsageDeps,
   detachedUsageParams,
@@ -55,6 +57,55 @@ function turn(overrides: Partial<TurnUsage> = {}): TurnUsage {
 }
 
 const usage: UsageMetadata = { input_tokens: 100, output_tokens: 20, model: 'agent-model' };
+
+describe('createTurnCharger', () => {
+  it('takes a call from what the turn holds, and notes the totals of the whole answer', async () => {
+    const db = methods();
+    db.updateBalance.mockResolvedValueOnce({ tokenCredits: 0, held: 30 });
+    const req = { user: requestUser };
+    const hold = { id: 'hold', amount: 150 };
+    updateChatTurnState(req, { hold });
+    const stop = new AbortController();
+    const client = {
+      user: 'turn-user',
+      options: { req },
+      conversationId: 'conversation',
+      responseMessageId: 'response',
+      collectedUsage: [usage],
+      usage: undefined as { input_tokens: number; output_tokens: number } | undefined,
+    };
+    const charger = createTurnCharger(db, client, {
+      signal: stop.signal,
+      balance: { enabled: true },
+      transactions: { enabled: true },
+    });
+    const { on_chat_model_end } = charger.handlers<Record<string, EventHandler>>({
+      on_chat_model_end: { handle: () => {} },
+    });
+    await on_chat_model_end.handle('on_chat_model_end', {});
+    client.collectedUsage.push({ ...usage, input_tokens: 7, output_tokens: 3 });
+    stop.abort();
+    await charger.settle();
+
+    expect(client.usage).toEqual({ input_tokens: 100, output_tokens: 23 });
+    expect(hold.amount).toBe(30);
+    const contexts = db.bulkInsertTransactions.mock.calls.map(([rows]) => rows[0].context);
+    expect(contexts).toEqual(['message', 'abort']);
+    expect(db.updateBalance).toHaveBeenCalledWith(expect.objectContaining({ holdId: 'hold' }));
+  });
+
+  it('keeps what the client knew when the turn made no call', async () => {
+    const before = { input_tokens: 1, output_tokens: 2 };
+    const client = {
+      options: { req: { user: requestUser } },
+      conversationId: 'conversation',
+      collectedUsage: [],
+      usage: before,
+    };
+    await createTurnCharger(methods(), client, {}).settle();
+    expect(client.usage).toBe(before);
+  });
+});
 
 describe('payer', () => {
   it('charges the user the turn runs for, not the caller, when the two differ', () => {

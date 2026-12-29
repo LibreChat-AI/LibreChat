@@ -308,7 +308,7 @@ export default function Bar({
 
         {/* They wrap together, and stay at the end also with no note field beside them. */}
         <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
-          <Button type="button" size="sm" variant="ghost" onClick={edit.drop} disabled={isSaving}>
+          <Button type="button" size="sm" variant="ghost" onClick={edit.stop} disabled={isSaving}>
             {localize(
               changed.length > 0 ? 'com_ui_exhibit_editor_discard' : 'com_ui_exhibit_editor_stop',
             )}

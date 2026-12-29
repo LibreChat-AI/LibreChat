@@ -9,8 +9,8 @@ const submission = {
   endpointOption: { endpoint: 'agents' },
 } as unknown as TSubmission;
 
-const httpError = (status: number, data: unknown) =>
-  Object.assign(new Error('failed'), { response: { status, data, headers: {} } });
+const httpError = (status: number, data: unknown, headers: Record<string, string> = {}) =>
+  Object.assign(new Error('failed'), { response: { status, data, headers } });
 
 const setup = () => {
   const host = createHost();
@@ -109,4 +109,164 @@ describe('startGeneration', () => {
     await expect(startGeneration(run, host, submission, controller.signal)).resolves.toBeNull();
     expect(host.events.showStartFailure).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'server not ready with not-taken header (open)',
+      httpError(
+        503,
+        { code: 'SERVER_NOT_READY' },
+        { 'retry-after': '0', 'x-lc-run-not-taken': '1' },
+      ),
+      false,
+      false,
+    ],
+    [
+      'server not ready without header (open)',
+      httpError(503, { code: 'SERVER_NOT_READY' }, { 'retry-after': '0' }),
+      false,
+      true,
+    ],
+    [
+      'lost connection (open)',
+      Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }),
+      false,
+      true,
+    ],
+    [
+      'server not ready with not-taken header (left)',
+      httpError(
+        503,
+        { code: 'SERVER_NOT_READY' },
+        { 'retry-after': '0', 'x-lc-run-not-taken': '1' },
+      ),
+      true,
+      false,
+    ],
+    [
+      'server not ready without header (left)',
+      httpError(503, { code: 'SERVER_NOT_READY' }, { 'retry-after': '0' }),
+      true,
+      true,
+    ],
+  ])(
+    'marks a later refusal uncertain only when an earlier retry may have started: %s',
+    async (_label, firstError, left, expectedUncertain) => {
+      jest.useFakeTimers();
+      try {
+        const { host, run } = setup();
+        const controller = new AbortController();
+        const transport = new AbortController();
+        const body = { type: 'message_limit' };
+        const refusal = httpError(429, body);
+        if (left) {
+          host.trackDraft = () => ({ current: () => true, release: jest.fn() });
+        }
+        (host.start as jest.Mock)
+          .mockRejectedValueOnce(firstError)
+          .mockImplementationOnce(async () => {
+            if (left) controller.abort();
+            throw refusal;
+          });
+        const pending = startGeneration(run, host, submission, controller.signal, transport.signal);
+        await jest.runAllTimersAsync();
+        await expect(pending).resolves.toBeNull();
+        if (left) {
+          expect(host.events.showStartFailure).toHaveBeenCalledWith(
+            submission,
+            body,
+            undefined,
+            refusal,
+            { interrupted: true, hadNetworkRetry: expectedUncertain },
+          );
+        } else if (expectedUncertain) {
+          expect(host.events.showStartFailure).toHaveBeenCalledWith(
+            submission,
+            body,
+            undefined,
+            refusal,
+            { hadNetworkRetry: true },
+          );
+          expect(host.steers.restoreQueued).toHaveBeenCalledWith(submission, undefined, undefined, {
+            needsExplicitSend: true,
+          });
+        } else {
+          expect(host.events.showStartFailure).toHaveBeenCalledWith(
+            submission,
+            body,
+            undefined,
+            refusal,
+          );
+          expect(host.steers.restoreQueued).toHaveBeenCalledWith(submission);
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ['certain refusal', null, false],
+    ['uncertain by network', Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }), true],
+    [
+      'uncertain by server not ready',
+      httpError(503, { code: 'SERVER_NOT_READY' }, { 'retry-after': '0' }),
+      true,
+    ],
+    [
+      'server not ready with not-taken header',
+      httpError(
+        503,
+        { code: 'SERVER_NOT_READY' },
+        { 'retry-after': '0', 'x-lc-run-not-taken': '1' },
+      ),
+      false,
+    ],
+  ])(
+    'restores a plain queued row on refusal (%s) and keeps recovery steers on status check',
+    async (_label, firstError, needsExplicitSend) => {
+      jest.useFakeTimers();
+      try {
+        const queued = {
+          ...submission,
+          queuedMessageOrigin: {
+            item: { id: 'q-1', text: 'Hi', createdAt: 1 },
+            beforeIds: [],
+            afterIds: [],
+          },
+        } as unknown as TSubmission;
+        const refusal = httpError(429, { type: 'message_limit' });
+        const { host, run } = setup();
+        if (firstError != null) {
+          (host.start as jest.Mock).mockRejectedValueOnce(firstError);
+        }
+        (host.start as jest.Mock).mockRejectedValueOnce(refusal);
+        const pending = startGeneration(run, host, queued);
+        await jest.runAllTimersAsync();
+        await expect(pending).resolves.toBeNull();
+        if (needsExplicitSend) {
+          expect(host.steers.restoreQueued).toHaveBeenCalledWith(queued, undefined, undefined, {
+            needsExplicitSend: true,
+          });
+        } else {
+          expect(host.steers.restoreQueued).toHaveBeenCalledWith(queued);
+        }
+
+        if (needsExplicitSend) {
+          const recovery = { ...queued, recoverySteerId: 'steer-1' } as unknown as TSubmission;
+          const recoverySetup = setup();
+          (recoverySetup.host.start as jest.Mock)
+            .mockRejectedValueOnce(firstError)
+            .mockRejectedValueOnce(refusal);
+          const pendingRecovery = startGeneration(recoverySetup.run, recoverySetup.host, recovery);
+          await jest.runAllTimersAsync();
+          await expect(pendingRecovery).resolves.toBeNull();
+          expect(recoverySetup.host.steers.restoreQueued).not.toHaveBeenCalled();
+          expect(recoverySetup.host.fetchStatus).toHaveBeenCalledWith('c-1');
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 });

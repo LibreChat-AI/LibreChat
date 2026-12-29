@@ -492,6 +492,11 @@ export class Server {
     return crash(this.runner);
   }
 
+  /** Shuts down the process that executes runs, as a deployment does. It is not started again. */
+  shutDown(): Promise<void> {
+    return end(this.runner ?? this.child);
+  }
+
   /** With `holds`: from now on no run of this server gets to its start. */
   hold(): void {
     fs.writeFileSync(path.join(this.home, 'hold'), '');

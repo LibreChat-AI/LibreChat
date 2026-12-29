@@ -25,6 +25,9 @@ export function normalizeString(value: unknown): string | undefined {
  */
 const TRUNCATION_SAFETY_BUFFER = 0.98;
 
+/** The share of the limit at which the search for the longest fitting text is close enough. */
+const SUFFICIENT_FILL = 0.9;
+
 /**
  * Processes text content by counting tokens and truncating if it exceeds the specified limit.
  * Uses ratio-based estimation to minimize expensive tokenCountFn calls.
@@ -38,6 +41,8 @@ const TRUNCATION_SAFETY_BUFFER = 0.98;
  * This function uses a ratio-based estimation algorithm instead of binary search.
  * Binary search would require O(log n) tokenCountFn calls (~17 for 100k chars),
  * while this approach typically requires only 2-3 calls for a 90%+ reduction in CPU usage.
+ * Only text of very uneven density, which defeats the estimate, is searched by halving at the end,
+ * so the result never exceeds the limit.
  */
 export async function processTextWithTokenLimit({
   text,
@@ -86,6 +91,27 @@ export async function processTextWithTokenLimit({
     truncatedText = sliceText(charPosition);
     tokenCount = await tokenCountFn(truncatedText);
     iterations++;
+  }
+
+  if (tokenCount > tokenLimit) {
+    /* `fits` only moves to a length that was counted and `over` only shrinks, so this ends within
+       the limit whatever the counter returns. */
+    let fits = 0;
+    let over = charPosition;
+    truncatedText = '';
+    tokenCount = 0;
+    while (over - fits > 1 && tokenCount < tokenLimit * SUFFICIENT_FILL) {
+      const middle = Math.floor((fits + over) / 2);
+      const candidate = sliceText(middle);
+      const count = await tokenCountFn(candidate);
+      if (count <= tokenLimit) {
+        fits = middle;
+        truncatedText = candidate;
+        tokenCount = count;
+      } else {
+        over = middle;
+      }
+    }
   }
 
   logger.warn(

@@ -573,6 +573,10 @@ describe('Agent queued-turn HTTP admission receipts', () => {
       body: { receipt: { queuedTurnId: 'queued-turn-1', status: 'cancelled' } },
     });
     expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ queuedTurnId: 'queued-turn-1' }));
+    expect(cancel).toHaveBeenCalledWith(expect.not.objectContaining({ resend: true }));
+
+    await handleAgentQueuedTurnCancel({ id: USER_ID }, 'queued-turn-1', deps, 'true');
+    expect(cancel).toHaveBeenLastCalledWith(expect.objectContaining({ resend: true }));
   });
 
   it('projects an explicit root admission without a timestamp boundary', async () => {

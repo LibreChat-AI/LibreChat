@@ -108,7 +108,7 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
 
   const question = async (words: string) =>
     (await jobs()).filter((row) => row.isCreatedByUser && row.text === words);
-  const KEPT = ['Asked in vain', 'Hi responses'];
+  const KEPT = ['Asked in vain', ...ROUTES.map((route) => `Hi ${route}`)];
   await until(
     () => Promise.all(KEPT.map(question)),
     (found) => found.every((rows) => rows.length > 0),

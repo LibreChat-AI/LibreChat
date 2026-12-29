@@ -269,6 +269,7 @@ export const getDisplayValue = ({
   selectedValues,
   modelSpecs,
   agentsMap,
+  agentGone = false,
 }: {
   localize: ReturnType<typeof useLocalize>;
   lang?: LocalizedLocaleInput;
@@ -276,6 +277,8 @@ export const getDisplayValue = ({
   mappedEndpoints: Endpoint[];
   modelSpecs: TModelSpec[];
   agentsMap?: TAgentsMap;
+  /** The server said that the selected agent was deleted or may not be used. */
+  agentGone?: boolean;
 }) => {
   if (selectedValues.modelSpec) {
     const spec = modelSpecs.find((s) => s.name === selectedValues.modelSpec);
@@ -288,8 +291,13 @@ export const getDisplayValue = ({
 
   if (selectedValues.model && selectedValues.endpoint) {
     const endpoint = mappedEndpoints.find((e) => e.value === selectedValues.endpoint);
+    const goneLabel =
+      agentGone && isAgentsEndpoint(selectedValues.endpoint)
+        ? localize('com_ui_agent_unavailable')
+        : undefined;
+    /* The endpoint of the agents is left out for a person who has none. */
     if (!endpoint) {
-      return localize('com_ui_select_model');
+      return goneLabel ?? localize('com_ui_select_model');
     }
 
     const name = getModelName(endpoint, selectedValues.model);
@@ -297,8 +305,8 @@ export const getDisplayValue = ({
       return name;
     }
 
-    if (isAgentsEndpoint(endpoint.value) && agentsMap) {
-      return agentsMap[selectedValues.model]?.name || selectedValues.model;
+    if (isAgentsEndpoint(endpoint.value)) {
+      return agentsMap?.[selectedValues.model]?.name || goneLabel || selectedValues.model;
     }
 
     return selectedValues.model;

@@ -54,30 +54,30 @@
     "messages": [],
     "usage": [
       {
-        "context": "abort",
+        "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,
-        "rawAmount": "<estimate>",
+        "rawAmount": -101,
         "tokenType": "completion",
-        "tokenValue": "<estimate>",
+        "tokenValue": -606,
         "updatedAt": "<time>",
         "user": "<user>"
       },
       {
-        "context": "abort",
+        "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,
-        "rawAmount": "<estimate>",
+        "rawAmount": -1101,
         "tokenType": "prompt",
-        "tokenValue": "<estimate>",
+        "tokenValue": -6606,
         "updatedAt": "<time>",
         "user": "<user>"
       }

@@ -258,7 +258,6 @@ router.delete('/', async (req, res) => {
       const agentDeletion = await deleteAgentResourceFiles(
         {
           agentId: req.body.agent_id,
-          agentObjectId: agent._id.toString(),
           toolResource: req.body.tool_resource,
           requestedFileIds: fileIds,
           attachedFileIds: agent.tool_resources?.[req.body.tool_resource]?.file_ids ?? [],
@@ -269,23 +268,23 @@ router.delete('/', async (req, res) => {
             file,
           })),
           userId: req.user.id.toString(),
+          tenantId: req.user.tenantId,
+          config: req.config,
         },
         {
-          getSharedResourceFileIds: db.getSharedResourceFileIds,
           removeAgentResourceFiles: db.removeAgentResourceFiles,
-          deleteFiles: (agentFiles) => processDeleteRequest({ req, files: agentFiles }),
+          getUsedFileIds: db.getUsedFileIds,
+          trashFile: db.trashFile,
         },
       );
 
-      if (agentDeletion.outcome == null) {
-        res.status(200).json({ message: 'File associations removed successfully from agent' });
-        return;
-      }
-
       logger.debug(
-        `[/files] Agent files deleted successfully: ${agentDeletion.destroyedFileIds.join(', ')}`,
+        `[/files] Agent files removed: unlinked=${agentDeletion.unlinkedFileIds.join(', ')}, trashed=${agentDeletion.trashedFileIds.join(', ')}`,
       );
-      sendDeleteResult(agentDeletion.outcome, 'Files deleted successfully');
+      sendDeleteResult(
+        { trashedFileIds: agentDeletion.trashedFileIds },
+        'File associations removed successfully from agent',
+      );
       return;
     }
 

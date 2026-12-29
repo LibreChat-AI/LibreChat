@@ -1,8 +1,8 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { FileSources, QueryKeys } from 'librechat-data-provider';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { EToolResources, FileSources, QueryKeys } from 'librechat-data-provider';
 import type { TFile, BatchFile } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useUploadFileMutation, useDeleteFilesMutation } from '../mutations';
@@ -211,5 +211,65 @@ describe('recent-files cache after file mutations', () => {
 
     await waitFor(() => expect(result.current.recent.data).toEqual([]));
     expect(mockGetFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it('toasts Trash move and refreshes file caches when an agent file moves to Trash', async () => {
+    const queryClient = createClient();
+    let stored = [makeFile({ file_id: 'trashed-1' })];
+    await queryClient.prefetchQuery([QueryKeys.files], async () => stored);
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+    mockDeleteFiles.mockImplementation(async () => {
+      stored = [];
+      return {
+        message: 'File associations removed successfully from agent',
+        deletedFileIds: [],
+        failedFileIds: [],
+        trashedFileIds: ['trashed-1'],
+      };
+    });
+    const { result } = renderPalette(queryClient, false);
+
+    await act(async () => {
+      await result.current.remove.mutateAsync({
+        agent_id: 'agent-1',
+        tool_resource: EToolResources.context,
+        files: [{ file_id: 'trashed-1', filepath: '/files/old.pdf' } as BatchFile],
+      });
+    });
+
+    expect(mockToast).toHaveBeenCalledWith({
+      message: 'com_files_trashed',
+      status: 'success',
+    });
+    await waitFor(() => expect(queryClient.getQueryData([QueryKeys.files])).toEqual([]));
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: [QueryKeys.trashedFiles] }),
+    );
+  });
+
+  it('toasts removal and keeps the file cached when an agent file stays in the library', async () => {
+    const queryClient = createClient();
+    const kept = makeFile({ file_id: 'kept-1' });
+    await queryClient.prefetchQuery([QueryKeys.files], async () => [kept]);
+    mockDeleteFiles.mockResolvedValue({
+      message: 'File associations removed successfully from agent',
+      deletedFileIds: [],
+      failedFileIds: [],
+    });
+    const { result } = renderPalette(queryClient, false);
+
+    await act(async () => {
+      await result.current.remove.mutateAsync({
+        agent_id: 'agent-1',
+        tool_resource: EToolResources.context,
+        files: [{ file_id: 'kept-1', filepath: '/files/old.pdf' } as BatchFile],
+      });
+    });
+
+    expect(mockToast).toHaveBeenCalledWith({
+      message: 'com_ui_project_file_removed',
+      status: 'success',
+    });
+    expect(queryClient.getQueryData([QueryKeys.files])).toEqual([kept]);
   });
 });

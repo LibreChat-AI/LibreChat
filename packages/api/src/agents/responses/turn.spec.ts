@@ -193,7 +193,7 @@ it('leaves the question to the end of the run when the early write fails', () =>
     turn.ask(execution, deps);
     await Promise.all(tracked);
     expect(await questions()).toHaveLength(0);
-    expect(execution.announceChat).not.toHaveBeenCalled();
+    expect(execution.announceChat).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalledTimes(1);
     await stage();
     turn.beforeSettle(execution, undefined);

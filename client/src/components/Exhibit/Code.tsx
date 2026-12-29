@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
 import * as Ariakit from '@ariakit/react';
 import { Check, ChevronDown, Download, Pencil } from 'lucide-react';
@@ -137,6 +137,19 @@ export default function Code({
   const menuId = useId();
   const [isOpen, setOpen] = useState(false);
   const [jump, setJump] = useState<(Cursor & { path: string }) | null>(null);
+  const land = edit?.land;
+  const landInText = useCallback(
+    (field: HTMLTextAreaElement) => land?.('text', field) ?? false,
+    [land],
+  );
+  const landAtStart = useCallback(
+    (button: HTMLButtonElement | null) => {
+      if (button) {
+        land?.('start', button);
+      }
+    },
+    [land],
+  );
   const { entry, number } = version;
   /** Once saving is over, what is left to read and copy is what the person changed. */
   const files =
@@ -210,6 +223,7 @@ export default function Code({
           readOnly={ended !== undefined}
           marked={marked}
           cursor={jump?.path === file.path ? jump : undefined}
+          onLand={landInText}
           onChange={(text) => edit.write(file.path, text, { original, crlf, bom })}
         />
       );
@@ -267,6 +281,7 @@ export default function Code({
         <span className="flex shrink-0 items-center gap-1">
           {edit && !edit.draft && editable && newest !== undefined && (
             <Button
+              ref={landAtStart}
               type="button"
               size="sm"
               variant="ghost"

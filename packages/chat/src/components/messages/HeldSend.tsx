@@ -1,7 +1,10 @@
 import { useAtomValue } from 'jotai';
 import { cn, useLocalize } from '@librechat/client';
-import type { ReactElement } from 'react';
+import type { TMessage } from 'librechat-data-provider';
+import type { ReactElement, ReactNode } from 'react';
+import type { HeldReason } from '../../core/turns/refused';
 import { ErrorBox, ERROR_CONNECTION_TEXT } from '../errors/ErrorMessage';
+import { ErrorAction, ErrorActions, ErrorBody } from '../errors/parts';
 import { useComposerRestoreHost } from '../../react/steer/restore';
 import { getReasoningStateKey } from '../../react/composer';
 import { useChatContext } from '../../react/chat/context';
@@ -10,12 +13,69 @@ import { heldSendFamily } from '../../react/held';
 import PluginNotice from '../errors/PluginNotice';
 import { getMessageRowWidthClass } from './width';
 import { useOnline } from '../../react/errors';
-import { ErrorBody } from '../errors/parts';
 import ErrorText from '../errors/ErrorText';
 
+/** Renders a plugin refusal or a pre-start error inside the shared transcript error card. */
+export function HeldNotice({
+  held,
+  outcome,
+  onRetry,
+  onSkip,
+  failedTurn,
+  retryError = false,
+  disabled = false,
+}: {
+  held: HeldReason;
+  outcome: string;
+  onRetry?: () => void;
+  onSkip?: () => void;
+  failedTurn?: TMessage;
+  retryError?: boolean;
+  disabled?: boolean;
+}): ReactNode {
+  const localize = useLocalize();
+  const online = useOnline();
+  const { renderErrorActions } = useMessagePartsHost();
+  if (held.refusal != null) {
+    return (
+      <PluginNotice
+        refusal={held.refusal}
+        disabled={disabled}
+        onRetry={onRetry}
+        onSkip={onSkip}
+        outcome={outcome}
+      />
+    );
+  }
+  const connectionCopy = localize(online ? 'com_ui_error_connection' : 'com_ui_error_offline');
+  return (
+    <ErrorBox>
+      <ErrorBody>
+        {held.plain || held.error === ERROR_CONNECTION_TEXT ? (
+          <p className="text-text-primary">{held.plain ? held.error : connectionCopy}</p>
+        ) : (
+          <ErrorText text={held.error} />
+        )}
+        <p className="text-text-secondary text-xs">{outcome}</p>
+        {failedTurn != null &&
+          !held.plain &&
+          held.error !== ERROR_CONNECTION_TEXT &&
+          renderErrorActions?.({ text: held.error, failedTurn })}
+        {retryError && onRetry != null && (
+          <ErrorActions>
+            <ErrorAction variant="outline" onClick={onRetry} disabled={disabled}>
+              {localize('com_ui_try_again')}
+            </ErrorAction>
+          </ErrorActions>
+        )}
+      </ErrorBody>
+    </ErrorBox>
+  );
+}
+
 /**
- * The message or the new answer a plugin kept back, at the end of the chat until the next message
- * goes out. An edited message says so in its own editor instead.
+ * The message or the new answer a plugin or start check kept back, at the end of the chat until
+ * the next message goes out. An edited message says so in its own editor instead.
  */
 export default function HeldSend({
   conversationId,
@@ -29,8 +89,6 @@ export default function HeldSend({
   className?: string;
 }): ReactElement | null {
   const localize = useLocalize();
-  const online = useOnline();
-  const { renderErrorActions } = useMessagePartsHost();
   const { submit } = useComposerRestoreHost();
   const { ask, regenerate, isSubmitting } = useChatContext();
   const held = useAtomValue(heldSendFamily(getReasoningStateKey(conversationId, index)));
@@ -68,35 +126,20 @@ export default function HeldSend({
       ? localize('com_ui_plugin_area_kept', { 0: retry.draft.text })
       : localize('com_ui_plugin_text_back');
   };
-  const connectionCopy = localize(online ? 'com_ui_error_connection' : 'com_ui_error_offline');
 
   return (
     <div
       className={cn('mx-auto min-w-0 px-4 pb-4', getMessageRowWidthClass({ fullWidth }), className)}
     >
-      {held.refusal != null ? (
-        <PluginNotice
-          refusal={held.refusal}
-          disabled={isSubmitting}
-          onRetry={() => again()}
-          onSkip={() => again(true)}
-          outcome={outcome()}
-        />
-      ) : (
-        <ErrorBox>
-          <ErrorBody>
-            {held.plain || held.error === ERROR_CONNECTION_TEXT ? (
-              <p className="text-text-primary">{held.plain ? held.error : connectionCopy}</p>
-            ) : (
-              <ErrorText text={held.error} />
-            )}
-            <p className="text-text-secondary text-xs">{outcome()}</p>
-            {!held.plain &&
-              held.error !== ERROR_CONNECTION_TEXT &&
-              renderErrorActions?.({ text: held.error, failedTurn: held.failedTurn })}
-          </ErrorBody>
-        </ErrorBox>
-      )}
+      <HeldNotice
+        held={held}
+        disabled={isSubmitting}
+        onRetry={() => again()}
+        onSkip={() => again(true)}
+        failedTurn={retry.kind === 'send' ? held.failedTurn : undefined}
+        retryError={retry.kind !== 'send'}
+        outcome={outcome()}
+      />
     </div>
   );
 }
