@@ -1,5 +1,12 @@
 let service;
 
+let erasureDeferred = false;
+
+/** Has this process leave deleted schedules to another one. Call it before the first use. */
+function deferErasure() {
+  erasureDeferred = true;
+}
+
 /**
  * Build the schedule service on first use. Controllers import this facade in many
  * focused test/runtime paths that never use scheduling; eagerly loading Config and
@@ -48,6 +55,7 @@ function getService() {
     isSignInRequired: (userId) =>
       require('~/server/services/BackgroundSignIn').isBlocked('automations', userId),
     isShuttingDown: isShutdownInProgress,
+    erasureDeferred,
     cancelPausedA2A: cancelPausedA2ATasks,
   });
   return service;
@@ -59,6 +67,7 @@ const invoke =
     getService()[method](...args);
 
 module.exports = {
+  deferErasure,
   getLimits: invoke('getLimits'),
   fireScheduleNow: invoke('fireScheduleNow'),
   wakeSchedules: invoke('wake'),

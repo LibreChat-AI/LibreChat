@@ -66,6 +66,10 @@ const { attachAuditPolicy, getAppConfig } = require('./services/Config');
 const initializeMCPs = require('./services/initializeMCPs');
 const { getAccessibleMCPServers } = require('./services/MCP');
 const { readHostSettings, runSignIn } = require('./services/Agents/host');
+const { deferErasure } = require('./services/Schedules');
+
+/** The database login of this process may not remove `scheduleruns`; the web process does. */
+deferErasure();
 
 configureFileConfigRegexEngine();
 configureMessageFilterRegexValidator();

@@ -73,3 +73,24 @@ describe('schedule owner lookup', () => {
     );
   });
 });
+
+describe('deferErasure', () => {
+  it.each([
+    ['erases at once', false],
+    ['leaves deleted schedules to another process', true],
+  ])('%s', (_name, deferred) => {
+    mockCreateSchedulesService.mockClear();
+    mockRecordExpiredScheduleApproval.mockImplementationOnce((_id, _job, getService) => {
+      getService();
+    });
+    jest.isolateModules(() => {
+      const facade = require('./index');
+      if (deferred) facade.deferErasure();
+      facade.recordExpiredScheduleApproval('conversation-1', {});
+    });
+
+    expect(mockCreateSchedulesService).toHaveBeenCalledWith(
+      expect.objectContaining({ erasureDeferred: deferred }),
+    );
+  });
+});
