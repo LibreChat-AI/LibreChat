@@ -17,7 +17,7 @@ export type InputNumberProps = NumericProps<ValueType> & {
   stepBase?: number;
   /** Skip gaps in a setting's allowed values before animating or committing the step. */
   resolveStep?: (next: number, current: number) => number;
-  variant?: 'default' | 'option';
+  variant?: 'default' | 'option' | 'field';
 };
 
 /** Key by decimal place, so crossing 10 or adding a fraction leaves unchanged digits alone.
@@ -228,6 +228,7 @@ export const InputNumber: React.ForwardRefExoticComponent<
           disabledWithinFillClasses,
           disabledWithinPartsClasses,
         ],
+        variant === 'field' && 'rounded-lg',
         option && 'h-7 w-24 shrink-0 px-0',
         className,
       )}

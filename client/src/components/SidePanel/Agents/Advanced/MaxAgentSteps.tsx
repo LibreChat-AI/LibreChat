@@ -27,6 +27,7 @@ export default function MaxAgentSteps() {
       render={({ field }) => (
         <InputNumber
           id="recursion_limit"
+          variant={page ? 'field' : 'default'}
           inputMode="numeric"
           min={1}
           precision={0}
@@ -35,15 +36,26 @@ export default function MaxAgentSteps() {
           stepBase={limit}
           placeholder={system}
           aria-label={localize('com_ui_agent_recursion_limit')}
-          className={page ? 'col-start-1 row-start-1 min-w-0 max-md:h-11' : 'h-9 w-full'}
+          className={
+            page
+              ? 'col-start-1 row-start-1 h-full min-h-9 min-w-0 [contain:inline-size] max-md:min-h-11'
+              : 'h-9 w-full'
+          }
         />
       )}
     />
   );
 
   return (
-    <div className={page ? 'flex flex-wrap items-center gap-x-3 gap-y-1' : 'flex flex-col gap-1.5'}>
-      <div className={cn('flex items-center gap-1.5', page && 'min-w-0 grow')}>
+    <div
+      data-agent-limit={page ? '' : undefined}
+      className={
+        page
+          ? 'flex flex-wrap items-center gap-x-3 gap-y-1 max-md:gap-x-1'
+          : 'flex flex-col gap-1.5'
+      }
+    >
+      <div className={cn('flex items-center gap-1.5', page && 'min-w-0 grow max-md:gap-0')}>
         <Label
           htmlFor="recursion_limit"
           className={cn('w-auto font-medium', page ? 'text-sm' : 'text-1xs')}
@@ -53,15 +65,21 @@ export default function MaxAgentSteps() {
         <InfoHoverCard
           side={ESide.Top}
           text={localize('com_ui_agent_recursion_limit_info', { 0: limit })}
-          label={localize('com_ui_more_info')}
+          label={
+            page
+              ? localize('com_ui_more_info_about', {
+                  label: localize('com_ui_agent_recursion_limit'),
+                })
+              : localize('com_ui_more_info')
+          }
         />
       </div>
       {page ? (
-        <div className="grid max-w-full min-w-32 max-md:min-w-40">
+        <div data-agent-steps="" className="ms-auto grid max-w-full min-w-32 max-md:min-w-40">
           {/* Reserve the translated placeholder plus both step targets even after a value is set. */}
           <span
             aria-hidden="true"
-            className="invisible col-start-1 row-start-1 px-10 text-sm max-md:px-14"
+            className="text-text-secondary pointer-events-none invisible col-start-1 row-start-1 self-center px-9 py-1 text-center text-sm wrap-anywhere max-md:px-13"
           >
             {system}
           </span>

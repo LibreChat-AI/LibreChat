@@ -28,8 +28,9 @@ export default function Rows({
       items={items}
       getKey={keyOf}
       resetKey={agentId}
-      /* Four of these rows, which carry two lines. */
-      className="max-h-52"
+      minRows={1}
+      /* These two-line rows are slightly taller than tool rows. */
+      className="[--agent-row-height:3.25rem]"
       renderItem={(item) => (
         <Row
           as="div"

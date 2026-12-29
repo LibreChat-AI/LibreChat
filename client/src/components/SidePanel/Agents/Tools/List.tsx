@@ -5,9 +5,6 @@ import EdgeFades from '~/components/ui/EdgeFades';
 import { cn } from '~/utils';
 import './fades.css';
 
-/** Maximum rows shown without a scroll container; more than 4 scroll in place at 4 rows high. */
-export const PAGE_LIST_MAX = 4;
-
 const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
 const PRIMARY_FOCUS_SELECTOR = 'button:not(:disabled)';
 const FALLBACK_FOCUS_SELECTOR = '[href], [tabindex="0"]';
@@ -40,12 +37,14 @@ interface Props<T> {
   empty?: EmptyConfig;
   /** Resets scroll position and tracked focus when switching entities (e.g. agentId). */
   resetKey?: string;
+  /** Smallest visible row count across the page's height breakpoints. */
+  minRows?: number;
   className?: string;
 }
 
 /**
  * Full-page capability list shared by Tools, Selected skills, and unfolded All skills.
- * Up to 4 items render flat with no scroll area; more than 4 stay 4 rows high (`12rem`) and
+ * The page reserves whole rows according to the available height. Longer lists
  * scroll in place with edge fades, focus-ring scroll padding, scroll chaining at either end,
  * and focus handoff to the next row after a removal.
  */
@@ -56,12 +55,13 @@ export default function List<T>({
   id,
   empty,
   resetKey,
+  minRows = 3,
   className,
 }: Props<T>) {
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const keys = useMemo(() => items.map(getKey), [items, getKey]);
-  const scrolls = items.length > PAGE_LIST_MAX;
+  const scrolls = items.length > minRows;
   const [fade, setFade] = useState({ top: false, bottom: scrolls });
 
   const prevKeysRef = useRef<string[]>(keys);
@@ -267,7 +267,7 @@ export default function List<T>({
           /* The room above, below and at the start is for a row's focus ring, which the list would
              cut off. */
           scrolls &&
-            '-my-2 -ms-2 box-content max-h-48 scroll-pt-7 scroll-pb-9 overflow-x-hidden overflow-y-auto py-2 ps-2',
+            '-my-2 -ms-2 box-content max-h-[calc(var(--agent-list-rows,4)*var(--agent-row-height,3rem))] scroll-pt-7 scroll-pb-9 overflow-x-hidden overflow-y-auto py-2 ps-2',
           fadeBoth && 'scroll-edge-fade',
           className,
         )}

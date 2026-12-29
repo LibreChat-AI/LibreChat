@@ -512,6 +512,7 @@ function SelectedSection({
         </RowHead>
         {notice}
         <List
+          minRows={1}
           items={items}
           resetKey={resetKey}
           getKey={(item) => `${item.kind}:${item.id}`}
