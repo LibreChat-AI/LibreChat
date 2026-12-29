@@ -1174,7 +1174,9 @@ describe('a question stored ahead of its answer', () => {
     beforeEach(() => prepare(existing));
 
     it('shows it at once and does not write it again with the answer', async () => {
-      const chat = start(existing);
+      const deps = native();
+      const reserveChatPublication = jest.fn(deps.reserveChatPublication);
+      const chat = start(existing, { ...deps, reserveChatPublication });
       await scope(() => chat.ask(input));
       const early = await read();
       expect(early.own).toHaveLength(input.length);
@@ -1187,6 +1189,9 @@ describe('a question stored ahead of its answer', () => {
       await answered();
       const late = (await read()).own.filter((row) => row.messageId !== id);
       expect(late).toEqual(early.own);
+      expect(reserveChatPublication).toHaveBeenLastCalledWith(user, conversation, true, 0, {
+        target: String(early.convo?._id),
+      });
     });
 
     it('leaves nothing of a question it cannot store, and stores it with the answer', async () => {

@@ -60,7 +60,10 @@ export class ChatStorageError extends Error {
 }
 /** A write that may have reached the database, or not. */
 class UnsettledChatError extends ChatStorageError {
-  constructor(readonly settle: () => Promise<boolean>) {
+  constructor(
+    readonly target: string,
+    readonly settle: () => Promise<boolean>,
+  ) {
     super();
   }
 }
@@ -107,9 +110,9 @@ interface WriteDeps {
     conversationId: string,
     existing: boolean,
     inputCount: number,
-    question?: true,
+    options?: { question?: true; target?: string },
   ): Promise<ChatReservation | null>;
-  acknowledgeChatPublication(token: string): Promise<void>;
+  acknowledgeChatPublication(user: string, publication: ChatReservation): Promise<void>;
   renewChatPublication(token: string): Promise<boolean>;
   reconcileChatPublication(
     user: string,
@@ -284,17 +287,17 @@ export function createStoredChat({
     (req?.body != null &&
       'conversation_id' in req.body &&
       req.body.conversation_id === conversationId);
-  let asked: ReturnType<typeof readInputs> | undefined;
+  /** The stored question, and the conversation row that lists it. */
+  let asked: (ReturnType<typeof readInputs> & { target: string }) | undefined;
   /** A question whose own write could not tell whether it is stored. */
-  let unsettled:
-    | { inputs: ReturnType<typeof readInputs>; settle: () => Promise<boolean> }
-    | undefined;
+  let unsettled: { inputs: NonNullable<typeof asked>; settle: () => Promise<boolean> } | undefined;
 
-  /** Shows all rows that `write` saves in the conversation at once, or none of them. */
+  /** Shows all rows that `write` saves in the conversation at once, or none of them. Returns the
+   *  conversation row that lists them. */
   async function publish(
     { inputs, question, signal }: { inputs: number; question?: true; signal?: AbortSignal },
     write: (save: SaveRow) => Promise<void>,
-  ): Promise<void> {
+  ): Promise<string> {
     const existing = named || asked != null;
     const savedIds: string[] = [];
     signal?.throwIfAborted();
@@ -307,7 +310,7 @@ export function createStoredChat({
         conversationId,
         existing,
         inputs,
-        question,
+        { question, target: asked?.target },
       );
       if (!reservation) throw new ChatStorageError();
       const held = reservation;
@@ -358,16 +361,17 @@ export function createStoredChat({
         },
       );
       await requireResponseStorageWrite(Promise.resolve(conversation), { conversationId });
-      await deps.acknowledgeChatPublication(held.token);
+      await deps.acknowledgeChatPublication(context.userId, held);
+      return held.target;
     } catch (error) {
       if (reservation) {
         const held = reservation;
         const settle = () => deps.reconcileChatPublication(context.userId, conversationId, held);
         try {
-          if (await settle()) return;
+          if (await settle()) return held.target;
         } catch {
           // The durable ticket remains available to the recovery worker.
-          throw new UnsettledChatError(settle);
+          throw new UnsettledChatError(held.target, settle);
         }
       }
       if (signal?.aborted) throw error;
@@ -382,12 +386,16 @@ export function createStoredChat({
     async ask(messages) {
       const inputs = readInputs(messages);
       try {
-        await publish({ inputs: inputs.rows.length, question: true }, async (save) => {
-          for (const row of inputs.rows) await save(row);
-        });
-        asked = inputs;
+        const target = await publish(
+          { inputs: inputs.rows.length, question: true },
+          async (save) => {
+            for (const row of inputs.rows) await save(row);
+          },
+        );
+        asked = { ...inputs, target };
       } catch (error) {
-        if (error instanceof UnsettledChatError) unsettled = { inputs, settle: error.settle };
+        if (error instanceof UnsettledChatError)
+          unsettled = { inputs: { ...inputs, target: error.target }, settle: error.settle };
         throw error;
       }
     },

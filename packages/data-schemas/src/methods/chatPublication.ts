@@ -42,15 +42,20 @@ export interface ChatPublicationMethods {
     conversationId: string,
     existing: boolean,
     inputCount: number,
-    /** Reserves the rows of a question whose answer gets a publication of its own. */
-    question?: true,
+    options?: {
+      /** Reserves the rows of a question whose answer gets a publication of its own. */
+      question?: true;
+      /** The `target` of an earlier publication in the same, existing conversation. */
+      target?: string;
+    },
   ): Promise<ChatPublication | null>;
   reconcileChatPublication(
     user: string,
     conversationId: string,
     publication: ChatPublication,
   ): Promise<boolean>;
-  acknowledgeChatPublication(token: string): Promise<void>;
+  /** Call only when `saveConvo` returned the conversation: its write is the proof. */
+  acknowledgeChatPublication(user: string, publication: ChatPublication): Promise<void>;
   renewChatPublication(token: string): Promise<boolean>;
   repairChatPublications(limit: number): Promise<void>;
   startChatPublicationRecovery(): () => Promise<void>;
@@ -115,7 +120,7 @@ export function createChatPublicationMethods(
   // The guarded append created the only commit proof. Save its outcome in the
   // journal before moving it to the terminal, so recovery survives a later
   // native rename or deletion of that terminal at any point during housekeeping.
-  async function finishPublished(ticket: PendingChat): Promise<void> {
+  async function finishPublished(ticket: TerminalIdentity): Promise<void> {
     await pending().updateOne({ _id: ticket._id }, { $set: { published: true } });
     if (!ticket.question) {
       await mongoose.connection
@@ -229,16 +234,20 @@ export function createChatPublicationMethods(
       conversationId: string,
       existing: boolean,
       inputCount: number,
-      question?: true,
+      { question, target: known }: { question?: true; target?: string } = {},
     ): Promise<ChatPublication | null> {
       const token = new mongoose.Types.ObjectId().toHexString();
       const tenantId = getTenantId() ?? null;
       await ensureIndex();
-      const parent = existing
-        ? await collection().findOne({ user, conversationId, tenantId }, { projection: { _id: 1 } })
-        : null;
-      if (existing && !parent) return null;
-      const target = parent?._id ?? new mongoose.Types.ObjectId();
+      const parent =
+        existing && !known
+          ? await collection().findOne(
+              { user, conversationId, tenantId },
+              { projection: { _id: 1 } },
+            )
+          : null;
+      if (existing && !known && !parent) return null;
+      const target = parent?._id ?? new mongoose.Types.ObjectId(known);
       const messageRefs = Array.from(
         { length: question ? inputCount : inputCount + 1 },
         () => new mongoose.Types.ObjectId(),
@@ -313,11 +322,14 @@ export function createChatPublicationMethods(
       return publication;
     },
     /** A failed housekeeping delete is recoverable from the durable ticket. */
-    async acknowledgeChatPublication(token: string): Promise<void> {
+    async acknowledgeChatPublication(user, { token, ...publication }): Promise<void> {
       try {
-        const ticket = await pending().findOne({ _id: token });
-        if (ticket && (ticket.published || (await hasParentProof(ticket))))
-          await finishPublished(ticket);
+        await finishPublished({
+          ...publication,
+          _id: token,
+          user,
+          tenantId: getTenantId() ?? null,
+        });
       } catch {
         logger.warn('[stored Chat] Completion receipt cleanup deferred');
       }

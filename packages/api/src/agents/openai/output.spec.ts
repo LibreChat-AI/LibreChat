@@ -83,7 +83,7 @@ it.each([false, true])(
       'conversation',
       false,
       1,
-      undefined,
+      {},
     );
     expect(storage.saveConvo).not.toHaveBeenCalled();
     expect(storage.acknowledgeChatPublication).not.toHaveBeenCalled();
