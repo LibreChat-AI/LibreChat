@@ -48,11 +48,14 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
+import { createUserTextKeys, derivePurposeKey } from '~/protection/private/keys';
 import { MCP_NOT_READY_MESSAGE, AgentRunBalanceError } from '~/agents/errors';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { createUserTextCipher } from '~/protection/private/crypto';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { PreflightError } from '~/agents/authority/preflight';
+import { sharedKey } from '~/protection/private/keys.helper';
 import { createRemoteRunFailure } from '../failures/remote';
 import { stoppedOutput, stoppedResponse } from './segments';
 import { enrollAgentExecution } from '../remote/lifecycle';
@@ -60,6 +63,7 @@ import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
+import { createOwnerTextFactory } from '../host/keys';
 import { bufferSubagentUpdate } from '../aggregation';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAgentRunEnvelope } from '../envelope';
@@ -107,6 +111,7 @@ beforeEach(async () => {
         'ProcessPresence',
         'StoredResponse',
         'ResponseScope',
+        'UserTextKey',
         'AgentTriggerDelivery',
         'AgentTriggerLaneSequence',
         'AgentTriggerUserPurge',
@@ -168,6 +173,7 @@ async function fixture(
   ) => Promise<void>,
   concurrency?: AgentRunConcurrency,
   presence?: BackgroundResponsesHostDependencies['presence'],
+  getOwnerText?: BackgroundResponsesHostDependencies['getOwnerText'],
 ) {
   const config: AppConfig = {
     config: {},
@@ -216,6 +222,7 @@ async function fixture(
     interactive,
     runs: concurrency,
     presence,
+    getOwnerText,
     storage: new Proxy(storage, {
       get(target, property, receiver) {
         if (property === 'reserve')
@@ -2685,14 +2692,15 @@ it('ends a background response once its server is gone, and never while it lives
 }, 30_000);
 
 it.each([
-  { proof: 'retained', stop: 'none', status: 'completed' },
-  { proof: 'expired', stop: 'none', status: 'completed' },
-  { proof: 'expired', stop: 'recorded', status: 'cancelled' },
-  { proof: 'expired', stop: 'late', status: 'completed' },
-  { proof: 'running', stop: 'late', status: 'completed' },
+  { proof: 'retained', stop: 'none', status: 'completed', personal: false },
+  { proof: 'expired', stop: 'none', status: 'completed', personal: false },
+  { proof: 'expired', stop: 'recorded', status: 'cancelled', personal: false },
+  { proof: 'expired', stop: 'late', status: 'completed', personal: false },
+  { proof: 'running', stop: 'late', status: 'completed', personal: false },
+  { proof: 'expired', stop: 'none', status: 'completed', personal: true },
 ])(
-  'recovers after the worker stops with Redis proof $proof and Stop $stop',
-  async ({ proof, stop, status }) => {
+  'recovers after the worker stops with Redis proof $proof, Stop $stop and personal key $personal',
+  async ({ proof, stop, status, personal }) => {
     let alive = true;
     const presence = {
       id: async () => (alive ? 'worker' : 'survivor'),
@@ -2701,21 +2709,74 @@ it.each([
       start: () => {},
       onGone: () => {},
     };
-    const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
+    let getOwnerText: BackgroundResponsesHostDependencies['getOwnerText'];
+    if (personal) {
+      const previousKey = process.env.CREDS_KEY;
+      process.env.CREDS_KEY = sharedKey;
+      cleanup.push(async () => {
+        if (previousKey === undefined) delete process.env.CREDS_KEY;
+        else process.env.CREDS_KEY = previousKey;
+      });
+      const own = await createUserTextKeys({ store: db, getKey: () => sharedKey }).ensure(
+        String(user._id),
+      );
+      const reader = createOwnerTextFactory('responses', db);
+      const cipher = createUserTextCipher(derivePurposeKey(own, 'responses'));
+      getOwnerText = (userId) => {
+        const text = reader(userId);
+        return (
+          text && {
+            seal: (value, binding) => cipher.seal(value, binding('v2')),
+            unlock: (sealed) => text.unlock(sealed),
+          }
+        );
+      };
+    }
+    const f = await fixture(
+      undefined,
+      undefined,
+      '127.0.0.1',
+      undefined,
+      undefined,
+      presence,
+      getOwnerText,
+    );
     const reached = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     f.holdAfterSettle(() => {
       reached.resolve();
       return release.promise;
     });
+    const secretData = 'c2VjcmV0LXBheWxvYWQ=';
+    const input = personal
+      ? [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'input_file',
+                filename: 'secret.txt',
+                file_data: `data:text/plain;base64,${secretData}`,
+              },
+            ],
+          },
+        ]
+      : 'Short work';
     const result = await f.client
       .post('/api/agents/v1/responses')
       .auth(f.credential.key, { type: 'bearer' })
-      .send({ model: 'agent', input: 'Short work', background: true, store: true })
+      .send({ model: 'agent', input, background: true, store: true })
       .expect(202);
     const responseId = result.body.id as string;
     try {
       await reached.promise;
+      if (personal) {
+        const prepared = await mongoose.models.StoredResponse.collection.findOne({ responseId });
+        expect(JSON.parse(prepared!.requestJSON).input.sealedFileInput).toMatch(/^v2:/);
+        expect(JSON.stringify(prepared)).not.toMatch(
+          /c2VjcmV0LXBheWxvYWQ|secret-payload|file_data|secret\.txt/,
+        );
+      }
       const redis = jest.spyOn(GenerationJobManager, 'isRedis', 'get').mockReturnValue(true);
       cleanup.push(async () => redis.mockRestore());
       if (proof === 'expired') await jobStore.deleteJob(responseId);
@@ -2758,10 +2819,23 @@ it.each([
         db.getMessages({ user: String(user._id), conversationId: saved!.conversationId }),
       );
       expect(messages.map(({ text }) => text)).toEqual([
-        'Short work',
+        personal ? JSON.stringify([{ type: 'text', text: '[File: secret.txt]' }]) : 'Short work',
         '# Real Responses lifecycle',
       ]);
       expect(messages[1].parentMessageId).toBe(messages[0].messageId);
+      if (personal) {
+        const stored = await mongoose.models.StoredResponse.collection.findOne({ responseId });
+        expect(JSON.parse(stored!.requestJSON).input.sealedFileInput).toMatch(/^v2:/);
+        expect(JSON.stringify(stored)).not.toMatch(
+          /c2VjcmV0LXBheWxvYWQ|secret-payload|file_data|secret\.txt/,
+        );
+        const storedMessages = await mongoose.models.Message.collection
+          .find({ conversationId: saved!.conversationId })
+          .toArray();
+        expect(JSON.stringify(storedMessages)).not.toMatch(
+          /c2VjcmV0LXBheWxvYWQ|secret-payload|file_data/,
+        );
+      }
     } finally {
       release.resolve();
     }
