@@ -21,16 +21,23 @@ const env = readFileSync(join(root, '.env.example'), 'utf8');
 const own = [`UID=${process.getuid()}`, `GID=${process.getgid()}`, 'MCP_PROGRAMS=1'];
 writeFileSync(join(root, '.env'), `${env}\n${own.join('\n')}\nMCP_PROGRAMS_KEEP_HOURS=0\n`);
 writeFileSync(join(root, 'librechat.yaml'), 'version: 1.2.8\n');
-const override = join(mkdtempSync(join(tmpdir(), 'programs-')), 'override.json');
+const temporary = mkdtempSync(join(tmpdir(), 'programs-'));
+const override = join(temporary, 'override.json');
+/** Not the database of this checkout, which may hold something or be started with a password. */
+const database = join(temporary, 'database');
+mkdirSync(database);
 const services = {
   api: { image },
+  mongodb: { volumes: [`${database}:/data/db`] },
   'mcp-programs-init': { image },
   'mcp-programs': { image, volumes: [probe] },
 };
 writeFileSync(override, JSON.stringify({ services }));
 
-/** Docker would create it for `root`, and MongoDB runs as the user of this checkout. */
-mkdirSync(join(root, 'data-node'), { recursive: true });
+/** Docker would create them for `root`, and LibreChat runs as the user of this checkout. */
+for (const folder of ['images', 'uploads', 'logs']) {
+  mkdirSync(join(root, folder), { recursive: true });
+}
 
 const options = { cwd: root, encoding: 'utf8' };
 const run = (command, ...args) =>
