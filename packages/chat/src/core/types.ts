@@ -315,6 +315,8 @@ export interface ChatTransport {
   cancelQueued?(input: {
     conversationId: string;
     queuedTurnId: string;
+    /** The message is sent at once instead: the ones queued behind it wait for its reply. */
+    resend?: boolean;
   }): Promise<TAgentQueuedTurnReceipt>;
 }
 

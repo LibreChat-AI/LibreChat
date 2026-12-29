@@ -336,8 +336,10 @@ export interface AgentQueuedTurnMethods {
       queuedTurnId: string;
       conversationId?: string;
       settledAt?: Date;
+      resend?: boolean;
     },
   ) => Promise<CancelAgentQueuedTurnResult>;
+  getAgentQueuedTurnResentAt: (input: AgentQueuedTurnConversationScope) => Promise<Date | null>;
   claimNextAgentQueuedTurn: (
     input: AgentQueuedTurnConversationScope & {
       queuedTurnId: string;
@@ -1561,6 +1563,8 @@ export function createAgentQueuedTurnMethods(
       queuedTurnId: string;
       conversationId?: string;
       settledAt?: Date;
+      /** The sender takes the turn out of the queue to send it at once. */
+      resend?: boolean;
     },
   ): Promise<CancelAgentQueuedTurnResult> {
     const settledAt = input.settledAt ?? new Date();
@@ -1581,7 +1585,11 @@ export function createAgentQueuedTurnMethods(
         {
           $set: {
             status: 'cancelled',
-            terminalReceipt: { outcome: 'cancelled', settledAt },
+            terminalReceipt: {
+              outcome: 'cancelled',
+              settledAt,
+              ...(input.resend === true && { resend: true }),
+            },
           },
           $unset: {
             activeSlot: 1,
@@ -1620,6 +1628,20 @@ export function createAgentQueuedTurnMethods(
       return { outcome: 'already_cancelled', turn: toRecord(current) };
     }
     return { outcome: 'not_cancellable', turn: toRecord(current) };
+  }
+
+  /** When a sender last took a turn of this conversation out of the queue to send it at once. */
+  async function getAgentQueuedTurnResentAt(
+    input: AgentQueuedTurnConversationScope,
+  ): Promise<Date | null> {
+    const turn = await Turn()
+      .findOne(
+        { ...conversationScope(input), status: 'cancelled', 'terminalReceipt.resend': true },
+        { terminalReceipt: 1 },
+      )
+      .sort({ 'terminalReceipt.settledAt': -1 })
+      .lean<Pick<IAgentQueuedTurn, 'terminalReceipt'>>();
+    return turn?.terminalReceipt?.settledAt ?? null;
   }
 
   async function findQueuedTurnsNeedingDelivery(
@@ -3503,6 +3525,7 @@ export function createAgentQueuedTurnMethods(
     confirmAgentQueuedTurnSourceHandoff,
     getAgentQueuedTurnGenerationLineage,
     cancelAgentQueuedTurn,
+    getAgentQueuedTurnResentAt,
     claimNextAgentQueuedTurn,
     hasPendingAgentQueuedTurn,
     beginAgentQueuedTurnAdmission,

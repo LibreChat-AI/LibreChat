@@ -10,10 +10,12 @@ export const getReconnectDelay = (attempt: number): number =>
 export const START_GENERATION_NETWORK_RETRIES = 3;
 export const START_GENERATION_READINESS_TIMEOUT_MS = 120000;
 const SERVER_NOT_READY_CODE = 'SERVER_NOT_READY';
+const RUN_NOT_TAKEN_HEADER = 'x-lc-run-not-taken';
 const PREDECESSOR_MISMATCH_CODE = 'GENERATION_PREDECESSOR_MISMATCH';
 const STEER_RECOVERY_REQUEST_PREFIX = 'steer-recovery:';
 
 export type StartGenerationError = {
+  hadNetworkRetry?: boolean;
   code?: string;
   response?: {
     status?: number;
@@ -186,6 +188,25 @@ export const isServerNotReadyError = (error: unknown): boolean => {
       ? (data as { code?: unknown }).code
       : undefined;
   return candidate?.response?.status === 503 && code === SERVER_NOT_READY_CODE;
+};
+
+/** Whether a 503 start refusal explicitly reports that no run host took the turn. */
+export const isRunNotTakenError = (error: unknown): boolean => {
+  const candidate = toStartGenerationError(error);
+  if (candidate?.response?.status !== 503) {
+    return false;
+  }
+  const headers = candidate.response.headers;
+  if (headers == null) {
+    return false;
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() === RUN_NOT_TAKEN_HEADER) {
+      const raw = Array.isArray(value) ? value[0] : value;
+      return String(raw).trim() === '1';
+    }
+  }
+  return false;
 };
 
 export const getRetryAfterDelay = (error: unknown, fallbackDelay: number): number => {

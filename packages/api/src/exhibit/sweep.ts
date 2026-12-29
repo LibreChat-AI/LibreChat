@@ -26,6 +26,8 @@ export interface ArtifactSweepDeps {
   runAsSystem: <T>(run: () => Promise<T>) => Promise<T>;
   logger: { error: (...args: unknown[]) => void };
   isShuttingDown?: () => boolean;
+  /** Another clean-up of stored files that runs with each pass, so that it needs no timer. */
+  clearPlugins?: () => Promise<void>;
 }
 
 export interface ArtifactSweep {
@@ -137,6 +139,9 @@ export function createArtifactSweeper(
               'Content cleanup',
               settings,
             );
+            if (!isShuttingDown()) {
+              await deps.clearPlugins?.();
+            }
           });
         } catch (error) {
           report('Sweep', error);

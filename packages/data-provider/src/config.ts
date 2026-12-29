@@ -7136,8 +7136,28 @@ export const agentPluginsConfigSchema = z
     requireGuards: z.boolean().default(false),
     /** How long one hook of a portable `hooks.json` may run. That format has no limit of its own. */
     hookTimeoutMs: z.number().int().min(100).max(600_000).default(DEFAULT_PLUGIN_HOOK_TIMEOUT_MS),
+    /** Limits of the plugins people add themselves. Packages of the operator's folder have none. */
+    library: z
+      .object({
+        /** Size of one package as a ZIP file or as the archive of its GitHub repository. */
+        maxZipBytes: z.number().int().min(1024).max(1_000_000_000).default(52_428_800),
+        /** Size of the files of one package once they are unpacked. */
+        maxUnpackedBytes: z.number().int().min(1024).max(4_000_000_000).default(209_715_200),
+        /** Files in one ZIP file or repository. */
+        maxFiles: z.number().int().min(1).max(100_000).default(5000),
+        /** Plugins one person may have, their own and those others share. */
+        maxPerUser: z.number().int().min(1).max(10_000).default(50),
+        /** How long the download of a repository may take. */
+        downloadTimeoutMs: z.number().int().min(1000).max(600_000).default(30_000),
+        /** Packages one server process reads at the same time. Each is held in memory meanwhile. */
+        maxReadsAtOnce: z.number().int().min(1).max(100).default(2),
+      })
+      .strict()
+      .prefault({}),
   })
   .strict();
+
+export type TPluginLibraryConfig = z.infer<typeof agentPluginsConfigSchema>['library'];
 
 /** Regional role caching. Change streams must be enabled on the roles collection. */
 export const roleCacheConfigSchema = z.object({

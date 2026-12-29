@@ -21,6 +21,7 @@ import {
   createChannelFeedbackEventModel,
   createChannelFeedbackModel,
 } from './channelFeedback';
+import { createPluginInstallModel, createPluginVersionModel, createPluginModel } from './plugin';
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
 import { createAgentSecretModel, createOwnAgentSecretModel } from './agentSecret';
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
@@ -146,6 +147,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
+  Plugin: ReturnType<typeof createPluginModel>;
+  PluginVersion: ReturnType<typeof createPluginVersionModel>;
+  PluginInstall: ReturnType<typeof createPluginInstallModel>;
   Artifact: ReturnType<typeof createArtifactModel>;
   ArtifactVersion: ReturnType<typeof createArtifactVersionModel>;
   ArtifactBlob: ReturnType<typeof createArtifactBlobModel>;
@@ -240,6 +244,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),
+    Plugin: createPluginModel(mongoose),
+    PluginVersion: createPluginVersionModel(mongoose),
+    PluginInstall: createPluginInstallModel(mongoose),
     Artifact: createArtifactModel(mongoose),
     ArtifactVersion: createArtifactVersionModel(mongoose),
     ArtifactBlob: createArtifactBlobModel(mongoose),

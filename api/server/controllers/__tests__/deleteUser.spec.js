@@ -147,6 +147,7 @@ jest.mock('~/models', () => ({
   deleteUserSkills: (...args) => mockDeleteUserSkills(...args),
   scrubSkillRevisionUser: jest.fn(),
   deleteUserArtifacts: (...args) => mockDeleteUserArtifacts(...args),
+  deleteUserPlugins: jest.fn().mockResolvedValue(undefined),
   deleteUserCodeEnvironments: (...args) => mockDeleteUserCodeEnvironments(...args),
   deleteTransactions: jest.fn(),
   deleteBalancesForUser: jest.fn(),
