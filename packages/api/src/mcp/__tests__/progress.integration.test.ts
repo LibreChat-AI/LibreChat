@@ -38,7 +38,7 @@ const TIMEOUT = 1000;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** A server whose tool works for `ms` and reports progress every `every` ms, if it is given. */
-async function openServer(json = false) {
+async function openServer(json = false, separate = json) {
   const cancelled: string[] = [];
   let stopped = 0;
   const server = new Server({ name: 'slow', version: '1.0.0' }, { capabilities: { tools: {} } });
@@ -49,7 +49,7 @@ async function openServer(json = false) {
       await pause(Math.min(every ?? 50, end - Date.now()));
       const progressToken = params._meta?.progressToken;
       if (every == null || progressToken == null || signal.aborted) continue;
-      const notify = json ? server.notification.bind(server) : extra.sendNotification;
+      const notify = separate ? server.notification.bind(server) : extra.sendNotification;
       await notify({
         method: 'notifications/progress',
         params: { progressToken, progress },
@@ -155,10 +155,10 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
     expect(server.cancelled).toEqual([]);
   });
 
-  it('waits for JSON while progress arrives on the separate GET stream', async () => {
+  it.each([true, false])('waits while progress arrives on GET (JSON: %s)', async (json) => {
     await server.close();
-    server = await openServer(true);
-    const [text] = await call({ ms: 2 * TIMEOUT, every: 150 });
+    server = await openServer(json, true);
+    const [text] = await call({ ms: 2 * TIMEOUT, every: 150 }, { maxTimeout: 4 * TIMEOUT });
     expect(text).toBe('finished');
   });
 
@@ -179,7 +179,7 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
     await expect(call({ ms: 5 * TIMEOUT })).rejects.toThrow('Request timed out');
     await pause(200);
     expect(server.stopped()).toBe(1);
-    if (json) expect(server.pending.size).toBe(0);
+    expect(server.pending.size).toBe(0);
   });
 
   it('ends a tool that keeps reporting at `maxTimeout` and tells the server', async () => {

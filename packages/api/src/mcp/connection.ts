@@ -311,6 +311,7 @@ function getBodyText(body: unknown): string | null {
 function describeRequest(body: unknown) {
   const requestIds: JSONRPCRequestId[] = [];
   let tool = false;
+  let resource = false;
   const text = getBodyText(body);
   if (text) {
     try {
@@ -318,6 +319,7 @@ function describeRequest(body: unknown) {
       for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
         if (!message || typeof message.method !== 'string') continue;
         if (message.method === 'tools/call') tool = true;
+        if (message.method.startsWith('resources/')) resource = true;
         if (typeof message.id === 'string' || typeof message.id === 'number') {
           requestIds.push(message.id);
         }
@@ -326,7 +328,7 @@ function describeRequest(body: unknown) {
       // Non-JSON bodies carry no JSON-RPC requests.
     }
   }
-  return { requestIds, tool };
+  return { requestIds, tool, resource };
 }
 
 function buildBlockedMCPResponseMessage(
@@ -1548,7 +1550,7 @@ export class MCPConnection extends EventEmitter {
     const appOperationLimits = this.operationLimits;
     const effectiveTimeout = timeout || DEFAULT_TIMEOUT;
     /** The response to a call is silent while a person thinks. The clock of the call limits it. */
-    const responseTimeout = canAnswer(this.capabilityProfile) ? 0 : effectiveTimeout;
+    const silentResponse = canAnswer(this.capabilityProfile);
     const toolTimeout = this.maxTimeout;
     const requestDispatchers = new Map<string, ManagedDispatcher>();
     const ssrfConnects = new Map<string, ReturnType<typeof createSSRFSafeUndiciConnect>>();
@@ -1582,9 +1584,10 @@ export class MCPConnection extends EventEmitter {
       dispatcherAllowedAddresses: string[] | null | undefined,
       forceSafeDirectConnect = false,
     ): ManagedDispatcher => {
+      const headersTimeout = kind === 'tool' ? toolTimeout : effectiveTimeout;
+      const responseTimeout = silentResponse ? 0 : headersTimeout;
       const bodyTimeout =
         kind === 'stream' && sseBodyTimeout != null ? sseBodyTimeout : responseTimeout;
-      const headersTimeout = kind === 'tool' ? toolTimeout : effectiveTimeout;
       const proxyUrl = getProxyUrlForRequest(proxyConfig, targetUrlString);
       const targetPort = getUrlPort(targetUrlString);
       const needsSSRFConnect = !proxyUrl && (useSSRFProtection || forceSafeDirectConnect);
@@ -1646,7 +1649,7 @@ export class MCPConnection extends EventEmitter {
 
       const isGet = (resolvedInit?.method ?? 'GET').toUpperCase() === 'GET';
       const isStream = isGet || normalizeInitHeaders(resolvedInit)[METHOD_HEADER] === LISTEN_METHOD;
-      const { requestIds, tool } = describeRequest(resolvedInit?.body);
+      const { requestIds, tool, resource } = describeRequest(resolvedInit?.body);
       let kind: 'stream' | 'tool' | 'request' = 'request';
       if (isStream) kind = 'stream';
       else if (guardStreamableHTTPResponses && tool) kind = 'tool';
@@ -1715,7 +1718,7 @@ export class MCPConnection extends EventEmitter {
           throw error;
         });
         // The SDK discards Retry-After and includes the response body in the thrown error.
-        if (response.status === 429 && tool) {
+        if (response.status === 429 && (tool || (thisAppProfile && resource))) {
           await response.body?.cancel().catch(() => undefined);
           throw new MCPToolRateLimitError(response.headers.get('retry-after'));
         }
@@ -2836,9 +2839,6 @@ export class MCPConnection extends EventEmitter {
       return;
     }
 
-    // Older revisions signal cancellation by notification only. Also release a pending
-    // JSON POST so a late header timeout cannot take down the shared connection.
-    const pending = new Map<JSONRPCRequestId, AbortController>();
     const originalSend = this.transport.send.bind(this.transport);
     this.transport.send = async (msg, options) => {
       const method = 'method' in msg ? msg.method : undefined;
@@ -2856,7 +2856,6 @@ export class MCPConnection extends EventEmitter {
       if ('method' in msg && msg.method === 'notifications/cancelled' && msg.params) {
         const cancelledId = msg.params.requestId;
         if (typeof cancelledId === 'string' || typeof cancelledId === 'number') {
-          pending.get(cancelledId)?.abort();
           const scope = this.sdkRequestScopes.get(cancelledId);
           if (scope) return scope(() => originalSend(msg, options));
         }
@@ -2866,21 +2865,12 @@ export class MCPConnection extends EventEmitter {
         `${this.getLogPrefix()} Transport sending: method=${method ?? 'response'} id=${id ?? 'none'}`,
       );
       if (method === 'tools/call') {
-        const controller =
-          isStreamableHTTPOptions(this.options) && id != null && !options?.requestSignal
-            ? new AbortController()
-            : undefined;
-        if (controller && id != null) pending.set(id, controller);
-        try {
-          await assertToolApprovalTransportEpoch(this.serverName, this.currentApprovalEpoch);
-          controller?.signal.throwIfAborted();
-          return await originalSend(
-            msg,
-            controller ? { ...options, requestSignal: controller.signal } : options,
-          );
-        } finally {
-          if (controller && id != null) pending.delete(id);
-        }
+        await assertToolApprovalTransportEpoch(this.serverName, this.currentApprovalEpoch);
+        // Earlier revisions cancel by notification alone. Close the pending POST too,
+        // even when the SDK has already returned from send to read an SSE response.
+        const requestSignal = options?.requestSignal ?? getMCPDispatchSignal();
+        requestSignal?.throwIfAborted();
+        if (requestSignal) return originalSend(msg, { ...options, requestSignal });
       }
       // Only initialization opens an autonomous stream; cancellation retains its caller cutoff.
       return method === 'notifications/initialized'
@@ -3615,11 +3605,19 @@ export class MCPConnection extends EventEmitter {
       const results = this.revision === 'new' ? NEW_RESULTS : RESULTS;
       const schema: StandardSchemaV1<unknown, MCPResult<M>> = results[request.method];
       try {
-        const answer = await this.client.request(
-          request,
-          options?.allowInputRequired ? withInputRequired(schema) : schema,
-          headers ? { ...options, headers: { ...options?.headers, ...headers } } : options,
-        );
+        const dispatch = () =>
+          this.client.request(
+            request,
+            options?.allowInputRequired ? withInputRequired(schema) : schema,
+            headers ? { ...options, headers: { ...options?.headers, ...headers } } : options,
+          );
+        const answer =
+          isToolCall(request) &&
+          this.revision === 'old' &&
+          isStreamableHTTPOptions(this.options) &&
+          !getMCPDispatchSignal()
+            ? await withMCPRequestSignal(undefined, dispatch, true)
+            : await dispatch();
         if (redact && !isInputRequiredResult(answer)) cleanList(request.method, answer, redact);
         return answer;
       } catch (error) {
