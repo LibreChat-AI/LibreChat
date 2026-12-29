@@ -8,6 +8,7 @@ import { Case, setup } from './harness.mts';
 import { MODELS } from './config.mts';
 import { Remote } from './remote.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -279,7 +280,7 @@ test('a schedule runs the action functions that its owner allowed', async () => 
       name: 'Golden schedule',
       prompt: 'What is left?',
       agent_id: agent,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: DAILY,
       timezone: 'America/New_York',
       target: 'new',
       enabled: true,

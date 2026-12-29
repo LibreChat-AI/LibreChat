@@ -6,6 +6,7 @@ import { Case, setup } from './harness.mts';
 import { arrived } from './remote.mts';
 import { HOSTED } from './server.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -123,7 +124,7 @@ test('a schedule that stopped as its tool access ran out uses its tools again', 
     name: 'Golden renewal',
     prompt: 'What is new?',
     agent_id: agent,
-    cadence: { frequency: 'daily', hour: 8, minute: 0 },
+    cadence: DAILY,
     timezone: 'America/New_York',
     target: 'new',
     enabled: true,

@@ -9,6 +9,7 @@ import { Case } from './harness.mts';
 import { Browser } from './browser.mts';
 import { HOSTED } from './server.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -157,7 +158,7 @@ test('a scheduled run uses the program of its owner', async () => {
       name: 'Golden schedule',
       prompt: 'What is new?',
       agent_id: agent,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: DAILY,
       timezone: 'America/New_York',
       target: 'new',
       enabled: true,

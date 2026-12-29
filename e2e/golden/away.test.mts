@@ -5,6 +5,7 @@ import { ask } from './remote.mts';
 import { Case, setup } from './harness.mts';
 import { Chat } from './chat.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 
 /**
  * Runs that nobody sits in front of, while the process that executes them is away. They wait for it
@@ -14,11 +15,6 @@ const harness = setup({ redis: true, host: true, waits: 1 });
 const chat = new Chat(harness);
 /** Longer than the tries that a run had before it could wait: eight, within seven seconds. */
 const AWAY_MS = 15_000;
-/**
- * The hour (UTC) at which the schedules here run by themselves, half a day from now. The server's
- * own timer starts whatever is due, also while a test counts what a run process that is back starts.
- */
-const FAR_HOUR = (new Date().getUTCHours() + 12) % 24;
 
 const token = () => harness.owner.token;
 const key = () => harness.owner.key;
@@ -60,8 +56,8 @@ async function schedule(agent: string, name: string): Promise<string> {
       name,
       prompt: `Scheduled: ${name}`,
       agent_id: agent,
-      cadence: { frequency: 'daily', hour: FAR_HOUR, minute: 0 },
-      timezone: 'UTC',
+      cadence: DAILY,
+      timezone: 'America/New_York',
       target: 'new',
       enabled: true,
       clientRequestId: `golden-${name}`,

@@ -11,6 +11,7 @@ import { ask, ENTRIES, over, PATHS, Remote, ROUTES } from './remote.mts';
 import { connectSlack } from './slack.mts';
 import { Case, setup } from './harness.mts';
 import { at, parse, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { A2A, message, state } from './a2a.mts';
 import { REDIS_URI } from './server.mts';
 import { Chat, ROOT } from './chat.mts';
@@ -247,7 +248,7 @@ async function occur(way: 'by hand' | 'when it is due', body: Json): Promise<voi
     body: {
       name: 'Golden schedule',
       prompt: FOUND,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: DAILY,
       timezone: 'America/New_York',
       target: 'new',
       enabled: true,
