@@ -56,7 +56,7 @@ jest.mock('@librechat/api', () => ({
   deleteReplacedAvatar: jest.fn(),
   saveIdentityProviderAvatar: jest.requireActual('@librechat/api').saveIdentityProviderAvatar,
   provisionSamlUser: jest.requireActual('@librechat/api').provisionSamlUser,
-  isEmailDomainAllowed: jest.fn(() => true),
+  isSamlDomainAllowed: jest.requireActual('@librechat/api').isSamlDomainAllowed,
   getBalanceConfig: jest.fn(() => ({
     tokenCredits: 1000,
     startBalance: 1000,
@@ -274,7 +274,6 @@ describe('setupSaml', () => {
     jest.clearAllMocks();
     verifyCallbacks.clear();
     getAppConfig.mockResolvedValue({});
-    require('@librechat/api').isEmailDomainAllowed.mockImplementation(() => true);
 
     // Configure mocks
     const {
@@ -353,9 +352,6 @@ u7wlOSk+oFzDIO/UILIA
   it.each([{ email: undefined }, { email: ['a@example.com', 'b@example.com'] }])(
     'continues a bound account by NameID without a unique email: %p',
     async ({ email }) => {
-      require('@librechat/api').isEmailDomainAllowed.mockImplementation(
-        jest.requireActual('@librechat/api').isEmailDomainAllowed,
-      );
       findUser.mockResolvedValue({
         _id: 'owner',
         provider: 'saml',
@@ -368,9 +364,6 @@ u7wlOSk+oFzDIO/UILIA
   );
 
   it('requires a current email claim when a domain allowlist is configured', async () => {
-    require('@librechat/api').isEmailDomainAllowed.mockImplementation(
-      jest.requireActual('@librechat/api').isEmailDomainAllowed,
-    );
     getAppConfig.mockResolvedValue({ registration: { allowedDomains: ['example.com'] } });
     findUser.mockResolvedValue({
       _id: 'owner',
@@ -653,10 +646,6 @@ u7wlOSk+oFzDIO/UILIA
     });
 
     it("fails the login when the recovered account's role policy rejects the email", async () => {
-      const { isEmailDomainAllowed } = require('@librechat/api');
-      isEmailDomainAllowed.mockImplementation(
-        jest.requireActual('@librechat/api').isEmailDomainAllowed,
-      );
       getAppConfig.mockImplementation(async (options) =>
         options?.role === 'USER' ? { registration: { allowedDomains: ['other.example'] } } : {},
       );
@@ -1060,9 +1049,6 @@ u7wlOSk+oFzDIO/UILIA
 
   it("should refuse a first sign-in the USER role's domain list excludes, creating nothing", async () => {
     const { createUserIfAbsent, updateProviderUser: updateUser } = require('~/models');
-    require('@librechat/api').isEmailDomainAllowed.mockImplementation(
-      jest.requireActual('@librechat/api').isEmailDomainAllowed,
-    );
     getAppConfig.mockImplementation(async (options) =>
       options?.role === 'USER' ? { registration: { allowedDomains: ['other.example'] } } : {},
     );
@@ -1091,11 +1077,7 @@ u7wlOSk+oFzDIO/UILIA
   });
 
   it('should reject before the user lookup when the __base__ override excludes the domain', async () => {
-    const { isEmailDomainAllowed } = require('@librechat/api');
     const { createUserIfAbsent } = require('~/models');
-    isEmailDomainAllowed.mockImplementation(
-      jest.requireActual('@librechat/api').isEmailDomainAllowed,
-    );
     getAppConfig.mockImplementation(async (options) =>
       options?.baseOnly ? {} : { registration: { allowedDomains: ['corp.example'] } },
     );
@@ -1116,7 +1098,6 @@ u7wlOSk+oFzDIO/UILIA
   });
 
   it('should block login when tenant config restricts the domain', async () => {
-    const { isEmailDomainAllowed } = require('@librechat/api');
     const existingUser = {
       _id: 'tenant-blocked',
       provider: 'saml',
@@ -1129,7 +1110,6 @@ u7wlOSk+oFzDIO/UILIA
     resolveAppConfigForUser.mockResolvedValue({
       registration: { allowedDomains: ['other.com'] },
     });
-    isEmailDomainAllowed.mockReturnValueOnce(true).mockReturnValueOnce(false);
 
     const profile = { ...baseProfile };
     const { user } = await validate(profile);

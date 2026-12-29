@@ -14,9 +14,10 @@ import type {
   CreateUserIfAbsent,
   LoginUserResolution,
 } from './provision';
+import { first, profileEmail, profileText } from './profile';
 import { createOAuthStateStore } from '~/oauth/state';
-import { profileEmail, profileText } from './profile';
 import { consumeCacheEntry } from '~/cache/consume';
+import { isEmailDomainAllowed } from './domain';
 import { createUserOnce } from './provision';
 
 const MAX_LOCAL_REQUESTS = 10_000;
@@ -212,10 +213,14 @@ export function resolveSamlSubject(
   return { nameID };
 }
 
+/**
+ * Reads the profile claims. `email` is empty unless the claim holds one usable address; a claim
+ * that is present but unusable sets `rejected` to the addresses in it that name a domain.
+ */
 export function samlProfile(
   profile: Record<string, unknown>,
   fields: { name?: string; given?: string; family?: string; username?: string; email?: string },
-): { name?: string; username: string; email: string } {
+): { name?: string; username: string; email: string; rejected?: string[] } {
   const claim = (key: string | undefined, fallback: string) =>
     (key ? profile[key] : undefined) ?? profile[fallback];
   const address = claim(fields.email, 'email');
@@ -223,6 +228,12 @@ export function samlProfile(
   const value =
     Array.isArray(address) && address.every((item) => item === address[0]) ? address[0] : address;
   const email = profileEmail(value) ? value : '';
+  const rejected =
+    email || first(address) === undefined
+      ? undefined
+      : [address]
+          .flat()
+          .filter((item): item is string => typeof item === 'string' && item.includes('@'));
   const given = claim(fields.given, 'given_name');
   const family = claim(fields.family, 'family_name');
   const login = claim(fields.username, 'username');
@@ -235,7 +246,27 @@ export function samlProfile(
     email,
     name: name || undefined,
     username: profileText(login, '_') || profileText(given, '_') || email,
+    rejected,
   };
+}
+
+/**
+ * Whether every config's domain list admits the login. The claim decides, and a missing one fails
+ * a list. An unusable claim leaves the saved address in place, so both have to pass; without
+ * `user` the saved address is still to be checked once the NameID lookup selects an account.
+ */
+export function isSamlDomainAllowed(
+  { email, rejected }: Pick<ReturnType<typeof samlProfile>, 'email' | 'rejected'>,
+  user: UserRecord | null,
+  ...configs: AppConfig[]
+): boolean {
+  let addresses = [email];
+  if (rejected) addresses = user ? [...rejected, user.email] : rejected;
+  return configs.every((config) =>
+    addresses.every((address) =>
+      isEmailDomainAllowed(address, config?.registration?.allowedDomains),
+    ),
+  );
 }
 
 /**
@@ -311,7 +342,7 @@ export async function provisionSamlUser({
   claimSamlIdentity: (
     userId: string,
     samlId: string,
-    profile: { username: string; name?: string },
+    profile: { username?: string; name?: string },
   ) => Promise<UserRecord | null>;
 }): Promise<ProvisionedUser> {
   let account = user;
@@ -334,7 +365,7 @@ export async function provisionSamlUser({
   }
 
   const claimed = await claimSamlIdentity(account._id.toString(), nameID, {
-    username,
+    ...(username ? { username } : {}),
     ...(account.nameUserSet ? {} : { name }),
   });
   if (!claimed) {

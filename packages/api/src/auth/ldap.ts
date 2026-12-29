@@ -12,7 +12,7 @@ import type {
   LoginUserResolution,
 } from './provision';
 import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
-import { profileEmail, profileText } from './profile';
+import { first, profileEmail, profileText } from './profile';
 import { withBootstrapRole } from './bootstrap';
 import { createUserOnce } from './provision';
 
@@ -41,13 +41,6 @@ export function resolveLdapId(entry: Record<string, unknown>, configured?: strin
     `[ldapStrategy] Sign-in refused: no usable id in the directory entry (checked ${attributes.join(', ')}). Set LDAP_ID to an attribute that is unique and present on every entry.`,
   );
   return null;
-}
-
-function first(value: unknown): unknown {
-  const present = (item: unknown) =>
-    item != null && (typeof item !== 'string' || item.trim() !== '');
-  if (Array.isArray(value)) return value.find(present);
-  return present(value) ? value : undefined;
 }
 
 function idAddress(ldapId: string): string {
