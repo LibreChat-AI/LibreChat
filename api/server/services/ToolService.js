@@ -12,6 +12,7 @@ const {
   getUserMCPAuthMap,
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
+  formatExpectedMCPToolsUnavailableMessage,
   loadToolDefinitions,
   orderMCPServerNames,
   createMCPToolApprovalMetadata,
@@ -387,14 +388,7 @@ const isExpectedMCPTool = (toolName) =>
   !toolName.startsWith(mcpServerPinPrefix) &&
   !isActionTool(toolName);
 const createExpectedMCPToolsUnavailableError = (agentName, cause, reasons) => {
-  const subject = agentName ? `Agent "${agentName}"` : 'The agent';
-  const detail =
-    Array.isArray(reasons) && reasons.length > 0
-      ? reasons.join(' ')
-      : 'Verify that the MCP server is connected and this agent can access its selected tools, then try again.';
-  const error = new Error(
-    `${subject} is configured to use MCP tools, but none are available. ${detail}`,
-  );
+  const error = new Error(formatExpectedMCPToolsUnavailableMessage(agentName, reasons));
   error.name = 'AgentToolInitializationError';
   error.code = AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE;
   error.status = 503;

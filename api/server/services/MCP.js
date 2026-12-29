@@ -366,9 +366,8 @@ async function isEarlyDomainAllowed({
  * @param {string} serverName
  * @param {string} [reason]
  */
-function createUnavailableToolStub(toolName, serverName, reason) {
+function createUnavailableToolStub(toolName, serverName, message = unavailableMsg) {
   const normalizedToolKey = `${toolName}${Constants.mcp_delimiter}${normalizeServerName(serverName)}`;
-  const message = reason || unavailableMsg;
   const _call = async () => [message, null];
   const toolInstance = tool(_call, {
     schema: {

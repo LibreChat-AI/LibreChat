@@ -326,6 +326,19 @@ export function resolveMCPUnavailableTool(
   return refusal ? { stubToolName, refusal } : { stubToolName };
 }
 
+/** Formats the user-facing error when none of an agent's selected MCP tools are available. */
+export function formatExpectedMCPToolsUnavailableMessage(
+  agentName?: string | null,
+  reasons?: readonly string[],
+): string {
+  const subject = agentName ? `Agent "${agentName}"` : 'The agent';
+  const detail =
+    Array.isArray(reasons) && reasons.length > 0
+      ? reasons.join(' ')
+      : 'Verify that the MCP server is connected and this agent can access its selected tools, then try again.';
+  return `${subject} is configured to use MCP tools, but none are available. ${detail}`;
+}
+
 /** Resolves an MCP tool for execution, handling refusal, negative cache, and reconnect in TS. */
 export async function resolveMCPToolForExecution(params: {
   availableTools: LCAvailableTools | null | undefined;
