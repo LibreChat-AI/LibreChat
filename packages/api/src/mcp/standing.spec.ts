@@ -20,6 +20,7 @@ function create(more: Partial<Record<keyof StandingDependencies, jest.Mock>> = {
     hasCapability: jest.fn(async () => false),
     canUseServers: jest.fn(async () => true),
     checkPermission: jest.fn(async () => true),
+    getEffectivePermissions: jest.fn(async () => 0),
     ...more,
   };
   return { mocks, deps: mocks as unknown as StandingDependencies };
@@ -85,6 +86,32 @@ describe('whether a person may still use a waiting call', () => {
       ask(deps, { ...keep, agentId: appendAgentIdSuffix('agent_one', 1) }),
     ).resolves.toBe(true);
     expect(mocks.getAgent).toHaveBeenCalledWith({ id: 'agent_one' });
+  });
+
+  describe('of a run over the API', () => {
+    const remote: MCPKeepAccess = { ...keep, resourceType: ResourceType.REMOTE_AGENT };
+    const grant = (type: ResourceType, bits: number) => ({
+      getEffectivePermissions: jest.fn(async ({ resourceType }) =>
+        resourceType === type ? bits : 0,
+      ),
+      checkPermission: jest.fn(async () => type === ResourceType.AGENT),
+    });
+
+    it.each([
+      ['shared for the API', ResourceType.REMOTE_AGENT, PermissionBits.VIEW, true],
+      ['shared for the chat only', ResourceType.AGENT, PermissionBits.VIEW, false],
+      ['their own', ResourceType.AGENT, PermissionBits.SHARE, true],
+    ])('follows the access to agents over the API: %s', async (_name, type, bits, allowed) => {
+      const { deps, mocks } = create(grant(type, bits));
+      await expect(ask(deps, remote)).resolves.toBe(allowed);
+      expect(mocks.checkPermission).not.toHaveBeenCalled();
+    });
+
+    it('says no when the agent is gone', async () => {
+      const shared = grant(ResourceType.REMOTE_AGENT, PermissionBits.VIEW);
+      const { deps } = create({ ...shared, getAgent: jest.fn(async () => null) });
+      await expect(ask(deps, remote)).resolves.toBe(false);
+    });
   });
 
   it.each(['ephemeral', undefined])('asks about no agent for %s', async (agentId) => {
