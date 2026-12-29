@@ -157,7 +157,7 @@ describe('FilePreviewDialog lifecycle', () => {
     async (error) => {
       mockOwnedPreview.mockResolvedValue({ error });
       render(<FilePreviewDialog {...props} />);
-      expect(await screen.findByText('com_ui_preview_failed')).toBeInTheDocument();
+      expect(await screen.findByText('com_files_load_failed')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /com_ui_download/ })).toBeInTheDocument();
     },
   );

@@ -176,8 +176,7 @@ export default function FilePreviewDialog({
   /** A missing, unreadable or non-PDF original falls back to the extracted text. */
   const hasOriginal = dual && !previewError;
   const showExtractedText = textDelivery && (!hasOriginal || view === 'text');
-  // Check access without downloading an unsupported original. Project files have their own route.
-  const checkAccess = !kind && !textDelivery && (!!shareId || !projectId);
+  const checkAccess = !kind && !textDelivery;
   const {
     data: extractedPreview,
     isInitialLoading: extractedTextLoading,
@@ -189,10 +188,10 @@ export default function FilePreviewDialog({
     fileId,
     {
       enabled: open && (showExtractedText || checkAccess) && !!fileId,
-      ...(checkAccess && { refetchInterval: false }),
+      ...(checkAccess && { accessOnly: true }),
     },
     shareId,
-    sharedProjectId,
+    shareId ? sharedProjectId : (projectId ?? undefined),
   );
   const downloadFilename = getDownloadFilename(fileName, fileId, fileSource, fileType);
   const displayedText = showExtractedText ? (extractedPreview?.text ?? null) : fileContent;
@@ -386,9 +385,9 @@ export default function FilePreviewDialog({
           {hasPreviewError && !isLoading && (
             <div className="bg-surface-secondary flex h-32 flex-col items-center justify-center gap-2 rounded-lg">
               <span className="text-text-secondary text-sm">
-                {localize(unavailable ? 'com_ui_exhibit_shared_gone' : 'com_ui_preview_failed')}
+                {localize(unavailable ? 'com_ui_exhibit_shared_gone' : 'com_files_load_failed')}
               </span>
-              {showExtractedText && !unavailable && (
+              {(showExtractedText || checkAccess) && !unavailable && (
                 <Button
                   type="button"
                   variant="outline"
