@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type { Redactor } from '~/agents/credentials/redact';
-import { createRedactor, getActiveRedactor } from '~/agents/credentials/redact';
 import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
+import { createRedactor } from '~/agents/credentials/redact';
 
 const MAX_BUFFER_BYTES = 1_000_000;
 const MAX_DETAIL_CHARS = 2000;
@@ -17,8 +17,14 @@ export interface ToolFailureLog {
   status?: number;
   error?: unknown;
   detail?: unknown;
+  redact?: Redactor;
   secrets?: readonly (string | null | undefined)[];
   context?: Record<string, unknown>;
+}
+
+export interface ToolTextCleanOptions {
+  redact?: Redactor;
+  secrets?: readonly (string | null | undefined)[];
 }
 
 function readProp(value: object, key: string): unknown {
@@ -37,12 +43,14 @@ const push = (entries: string[], prefix: string, text: string): void => {
   entries.push(prefix ? `${prefix}: ${text}` : text);
 };
 
-function resolveRedactor(secrets?: readonly (string | null | undefined)[]): Redactor | undefined {
-  const active = getActiveRedactor();
+function resolveRedactor(
+  redact?: Redactor,
+  secrets?: readonly (string | null | undefined)[],
+): Redactor | undefined {
   const own = secrets?.filter((v): v is string => typeof v === 'string' && v.length > 0) ?? [];
   const local = own.length > 0 ? createRedactor(own) : undefined;
-  if (active && local) return (value) => local(active(value));
-  return active ?? local;
+  if (redact && local) return (value) => local(redact(value));
+  return redact ?? local;
 }
 
 function decodeBytes(value: ArrayBufferView | ArrayBuffer, redact?: Redactor): string | undefined {
@@ -257,12 +265,9 @@ function extractStatus(error: unknown, explicitStatus?: number): number | undefi
   return undefined;
 }
 
-/** Cleans provider text for server logs using the active tool redactor and any explicit secrets. */
-export function cleanToolText(
-  value: unknown,
-  secrets?: readonly (string | null | undefined)[],
-): string {
-  return formatPayload(value, resolveRedactor(secrets)) ?? '';
+/** Cleans provider text for server logs using an explicit redactor and any explicit secrets. */
+export function cleanToolText(value: unknown, options?: ToolTextCleanOptions): string {
+  return formatPayload(value, resolveRedactor(options?.redact, options?.secrets)) ?? '';
 }
 
 /** Logs a built-in tool failure with its tool name, HTTP status (when known), and cleaned text. */
@@ -273,10 +278,11 @@ export function logToolFailure({
   status: explicitStatus,
   error,
   detail: explicitDetail,
+  redact: explicitRedact,
   secrets,
   context,
 }: ToolFailureLog): void {
-  const redact = resolveRedactor(secrets);
+  const redact = resolveRedactor(explicitRedact, secrets);
   const status = extractStatus(error, explicitStatus);
   const detail =
     (explicitDetail !== undefined ? formatPayload(explicitDetail, redact) : undefined) ??

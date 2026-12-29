@@ -9,10 +9,10 @@ import type { SecretAgent } from './slots';
 import type { Redactor } from './redact';
 import { usesSecret, getOwnField, isSecretField, getSecretOwner, getCredentialSlot } from './slots';
 import { getOwnWebSearchFields, loadOwnWebSearchAuth } from '~/web/own';
-import { createRedactor, withRedactor } from './redact';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { allowsSecrets } from '../secrets/refusal';
 import { AgentCredentialError } from './errors';
+import { createRedactor } from './redact';
 
 type ToolFactory = () => Promise<unknown>;
 
@@ -69,17 +69,24 @@ function redactTool(instance: unknown, redact: Redactor): unknown {
   if (typeof instance !== 'object' || instance == null) return instance;
   const call: unknown = Reflect.get(instance, '_call');
   if (typeof call !== 'function') throw new Error('Expected a tool');
+  const prior: unknown = Reflect.get(instance, 'redact');
+  const combined: Redactor =
+    typeof prior === 'function' ? (value) => (prior as Redactor)(redact(value)) : redact;
+  Object.defineProperty(instance, 'redact', {
+    configurable: true,
+    writable: true,
+    value: combined,
+  });
   Object.defineProperty(instance, '_call', {
     configurable: true,
     writable: true,
-    value: (...args: unknown[]) =>
-      withRedactor(redact, async () => {
-        try {
-          return redact(await Reflect.apply(call, instance, args));
-        } catch (error) {
-          throw redact(error);
-        }
-      }),
+    value: async (...args: unknown[]) => {
+      try {
+        return redact(await Reflect.apply(call, instance, args));
+      } catch (error) {
+        throw redact(error);
+      }
+    },
   });
   return instance;
 }

@@ -115,7 +115,14 @@ async function initializeGeminiClient(options = {}) {
  * @param {Object} params - Parameters
  * @returns {Promise<Array>} - Array of inline data objects
  */
-async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy, secrets }) {
+async function convertImagesToInlineData({
+  imageFiles,
+  image_ids,
+  req,
+  fileStrategy,
+  redact,
+  secrets,
+}) {
   if (!image_ids || image_ids.length === 0) {
     return [];
   }
@@ -185,6 +192,7 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
         tool: 'gemini_image_gen',
         message: 'Error processing image',
         error,
+        redact,
         secrets,
         context: { fileId: imageFile.file_id },
       });
@@ -340,6 +348,7 @@ function createGeminiImageTool(fields = {}) {
           image_ids,
           req,
           fileStrategy,
+          redact: geminiImageGenTool.redact ?? fields.redact,
           secrets: [GEMINI_API_KEY, GOOGLE_KEY],
         });
         contents.push(...contextImages);
@@ -397,6 +406,7 @@ function createGeminiImageTool(fields = {}) {
           tool: 'gemini_image_gen',
           message: 'Safety block',
           detail: safetyBlock,
+          redact: geminiImageGenTool.redact ?? fields.redact,
           secrets: [GEMINI_API_KEY, GOOGLE_KEY],
         });
         const errorMsg = 'Image blocked by content safety filters. Please try different content.';

@@ -75,6 +75,7 @@ class FluxAPI extends Tool {
     }
 
     this.apiKey = fields.FLUX_API_KEY || this.getApiKey();
+    this.redact = fields.redact;
 
     this.name = 'flux';
     this.description =
@@ -227,6 +228,7 @@ class FluxAPI extends Tool {
             message: 'Error in task',
             status: resultResponse.status,
             detail: resultResponse.data,
+            redact: this.redact,
             secrets: [requestApiKey],
           });
           return this.returnValue('An error occurred during image generation.');
@@ -236,6 +238,7 @@ class FluxAPI extends Tool {
           tool: this.name,
           message: 'Error while getting result',
           error,
+          redact: this.redact,
           secrets: [requestApiKey],
         });
         return this.returnValue('An error occurred while retrieving the image.');
@@ -248,6 +251,7 @@ class FluxAPI extends Tool {
         tool: this.name,
         message: 'No image data received from API',
         detail: resultData,
+        redact: this.redact,
         secrets: [requestApiKey],
       });
       return this.returnValue('No image data received from Flux API.');
@@ -276,7 +280,10 @@ class FluxAPI extends Tool {
     }
 
     try {
-      logger.debug('[FluxAPI] Saving image:', cleanToolText(imageUrl, [requestApiKey]));
+      logger.debug(
+        '[FluxAPI] Saving image:',
+        cleanToolText(imageUrl, { redact: this.redact, secrets: [requestApiKey] }),
+      );
       const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Image saved to path:', result.filepath);
@@ -333,6 +340,7 @@ class FluxAPI extends Tool {
               tool: this.name,
               message: 'Error fetching finetune details',
               error,
+              redact: this.redact,
               secrets: [requestApiKey],
               context: { finetuneId },
             });
@@ -453,6 +461,7 @@ class FluxAPI extends Tool {
             message: 'Error in finetuned task',
             status: resultResponse.status,
             detail: resultResponse.data,
+            redact: this.redact,
             secrets: [requestApiKey],
           });
           return this.returnValue('An error occurred during finetuned image generation.');
@@ -462,6 +471,7 @@ class FluxAPI extends Tool {
           tool: this.name,
           message: 'Error while getting finetuned result',
           error,
+          redact: this.redact,
           secrets: [requestApiKey],
         });
         return this.returnValue('An error occurred while retrieving the finetuned image.');
@@ -474,6 +484,7 @@ class FluxAPI extends Tool {
         tool: this.name,
         message: 'No image data received from API',
         detail: resultData,
+        redact: this.redact,
         secrets: [requestApiKey],
       });
       return this.returnValue('No image data received from Flux API.');
@@ -501,7 +512,10 @@ class FluxAPI extends Tool {
     }
 
     try {
-      logger.debug('[FluxAPI] Saving finetuned image:', cleanToolText(imageUrl, [requestApiKey]));
+      logger.debug(
+        '[FluxAPI] Saving finetuned image:',
+        cleanToolText(imageUrl, { redact: this.redact, secrets: [requestApiKey] }),
+      );
       const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Finetuned image saved to path:', result.filepath);

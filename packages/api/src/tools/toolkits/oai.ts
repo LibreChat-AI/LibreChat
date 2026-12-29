@@ -5,6 +5,7 @@ import type { Dispatcher } from 'undici';
 import type FormData from 'form-data';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
+import type { Redactor } from '~/agents/credentials/redact';
 import type { RemoteFileDownloader } from '~/storage/url';
 import { verifyBase64Image, verifyImageBuffer } from '~/files/resize';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
@@ -301,6 +302,8 @@ export interface ImageResultParams {
   signal?: AbortSignal;
   /** Tool name for cleaned failure logs. */
   tool?: string;
+  /** Redactor bound to the calling tool, when guarded by agent credentials. */
+  redact?: Redactor;
   /** Secrets to clean from logged download failures. */
   secrets?: readonly (string | null | undefined)[];
 }
@@ -316,6 +319,7 @@ export async function readImageResult({
   baseUrl,
   signal,
   tool,
+  redact,
   secrets,
 }: ImageResultParams): Promise<ImageResult> {
   const base64 = getImageData(response);
@@ -356,6 +360,7 @@ export async function readImageResult({
       tool: tool ?? 'image_tool',
       message: 'Image download failed',
       error: cause,
+      redact,
       secrets,
       context: { host },
     });

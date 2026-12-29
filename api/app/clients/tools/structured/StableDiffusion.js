@@ -61,6 +61,7 @@ class StableDiffusionAPI extends Tool {
     }
 
     this.name = 'stable-diffusion';
+    this.redact = fields.redact;
     this.url = fields.SD_WEBUI_URL || this.getServerURL();
     this.isUserProvidedEndpoint = fields.userProvidedAuthFields?.has('SD_WEBUI_URL') === true;
     this.description_for_model = `// Generate images and visuals using text.
@@ -141,6 +142,7 @@ class StableDiffusionAPI extends Tool {
         tool: this.name,
         message: 'Error while generating image',
         error,
+        redact: this.redact,
       });
       return this.returnValue('Error making API request.');
     }
@@ -159,6 +161,7 @@ class StableDiffusionAPI extends Tool {
         tool: this.name,
         message: 'Error while getting image metadata',
         error,
+        redact: this.redact,
       });
     }
 
@@ -234,6 +237,7 @@ class StableDiffusionAPI extends Tool {
         tool: this.name,
         message: 'Error while saving the image',
         error,
+        redact: this.redact,
       });
       throw error;
     }

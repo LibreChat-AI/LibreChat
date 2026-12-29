@@ -6,7 +6,7 @@ import {
   redactMessage,
   withProtectedTelemetryScope,
 } from '@librechat/data-schemas';
-import { REDACTED, createRedactor, withRedactor } from '~/agents/credentials/redact';
+import { REDACTED, createRedactor } from '~/agents/credentials/redact';
 import { cleanToolText, logToolFailure } from './log';
 
 const SECRET = 'made-up/key+"42"=9876543210';
@@ -21,56 +21,67 @@ describe('tool log cleaning', () => {
     const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
     const redact = createRedactor([SECRET]);
 
-    withRedactor(redact, () => {
-      // Double-JSON-escaped secret and base64 inside an object payload, plus URL beside sibling fields
-      logToolFailure({
-        tool: 'flux',
-        message: 'Error in task',
-        status: 200,
-        detail: {
-          type: 'https://x.io/errors/quota',
-          reason: 'E42',
-          title: 'Quota exceeded',
-          nested: JSON.stringify({ key: SECRET }),
-          base64: Buffer.from(SECRET).toString('base64'),
-        },
-      });
-
-      // Buffer payload in AxiosError response.data + splat-like %s in provider text
-      const axiosError = Object.assign(new Error('Request failed with status code 401'), {
-        isAxiosError: true,
-        response: {
-          status: 401,
-          data: Buffer.from(`100%s invalid ${encodeURIComponent(SECRET)}`),
-        },
-        config: { headers: { 'x-key': SECRET } },
-      });
-      logToolFailure({ tool: 'flux', message: 'Error while getting result', error: axiosError });
-
-      // Azure RestError with details spanning truncation boundary
-      const padded = `${'a'.repeat(1995)}${SECRET}${'b'.repeat(50)}`;
-      const restError = Object.assign(new Error(`fallback ${SECRET}`), {
-        name: 'RestError',
-        statusCode: 403,
-        details: { message: padded },
-      });
-      logToolFailure({
-        tool: 'azure-ai-search',
-        message: 'Azure AI Search request failed',
-        error: restError,
-      });
-
-      // Stream response falls back to message; circular object does not throw
-      const streamError = Object.assign(new Error(`stream failed ${SECRET}`), {
-        response: { status: 502, data: new Readable({ read() {} }) },
-      });
-      logToolFailure({ level: 'warn', tool: 'flux', message: 'Poll failed', error: streamError });
-
-      const cyclic: Record<string, unknown> = { note: `cycle ${SECRET}` };
-      cyclic.self = cyclic;
-      expect(cleanToolText(cyclic)).toContain(`cycle ${REDACTED}`);
-      expect(cleanToolText(cyclic)).toContain('[Circular]');
+    // Double-JSON-escaped secret and base64 inside an object payload, plus URL beside sibling fields
+    logToolFailure({
+      tool: 'flux',
+      message: 'Error in task',
+      status: 200,
+      redact,
+      detail: {
+        type: 'https://x.io/errors/quota',
+        reason: 'E42',
+        title: 'Quota exceeded',
+        nested: JSON.stringify({ key: SECRET }),
+        base64: Buffer.from(SECRET).toString('base64'),
+      },
     });
+
+    // Buffer payload in AxiosError response.data + splat-like %s in provider text
+    const axiosError = Object.assign(new Error('Request failed with status code 401'), {
+      isAxiosError: true,
+      response: {
+        status: 401,
+        data: Buffer.from(`100%s invalid ${encodeURIComponent(SECRET)}`),
+      },
+      config: { headers: { 'x-key': SECRET } },
+    });
+    logToolFailure({
+      tool: 'flux',
+      message: 'Error while getting result',
+      error: axiosError,
+      redact,
+    });
+
+    // Azure RestError with details spanning truncation boundary
+    const padded = `${'a'.repeat(1995)}${SECRET}${'b'.repeat(50)}`;
+    const restError = Object.assign(new Error(`fallback ${SECRET}`), {
+      name: 'RestError',
+      statusCode: 403,
+      details: { message: padded },
+    });
+    logToolFailure({
+      tool: 'azure-ai-search',
+      message: 'Azure AI Search request failed',
+      error: restError,
+      redact,
+    });
+
+    // Stream response falls back to message; circular object does not throw
+    const streamError = Object.assign(new Error(`stream failed ${SECRET}`), {
+      response: { status: 502, data: new Readable({ read() {} }) },
+    });
+    logToolFailure({
+      level: 'warn',
+      tool: 'flux',
+      message: 'Poll failed',
+      error: streamError,
+      redact,
+    });
+
+    const cyclic: Record<string, unknown> = { note: `cycle ${SECRET}` };
+    cyclic.self = cyclic;
+    expect(cleanToolText(cyclic, { redact })).toContain(`cycle ${REDACTED}`);
+    expect(cleanToolText(cyclic, { redact })).toContain('[Circular]');
 
     const serialized = [...error.mock.calls, ...warn.mock.calls]
       .map((args) => JSON.stringify(args))
