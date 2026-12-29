@@ -2296,7 +2296,7 @@ function resolveSummarizationProvider(
      */
     if (customEndpointConfig.provider === EModelEndpoint.anthropic) {
       const { llmConfig } = getAnthropicLLMConfig(apiKey, {
-        modelOptions: {},
+        modelOptions: target.model ? { model: target.model } : {},
         proxy: process.env.PROXY ?? undefined,
         reverseProxyUrl: baseURL,
         withholdVariables: true,
@@ -2341,7 +2341,11 @@ function resolveSummarizationProvider(
       {
         reverseProxyUrl: baseURL,
         requestIdentity: { userId: headerContext.user?.id, tenantId: headerContext.user?.tenantId },
-        ...(isGpt6Cyber(target.model) ? { modelOptions: { model: target.model } } : {}),
+        ...(target.model &&
+        (isGpt6Cyber(target.model) ||
+          customEndpointConfig.customParams?.defaultParamsEndpoint === EModelEndpoint.anthropic)
+          ? { modelOptions: { model: target.model } }
+          : {}),
         proxy: process.env.PROXY ?? null,
         withholdVariables: true,
         storedEndpoint,

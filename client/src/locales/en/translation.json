@@ -1779,6 +1779,8 @@
   "com_files_storage_azure_ocr": "Azure document recognition",
   "com_files_storage_vertex_ocr": "Vertex AI document recognition",
   "com_files_storage_parser": "Document parser",
+  "com_files_in_trash": "In Trash",
+  "com_files_load_failed": "Couldn't load file",
   "com_files_trash": "Trash",
   "com_files_move_to_trash": "Move to Trash",
   "com_files_undo": "Undo",

@@ -131,12 +131,35 @@ if (useDebugConsole) {
   );
 }
 
+const splat = Symbol.for('splat');
+/** Match logform's format tokens. Without one, splat() treats a string as
+ * metadata and assigns a field per character. Join before transport redaction. */
+const messageFormat = winston.format((info) => {
+  const args = info[splat];
+  if (!Array.isArray(args) || args.length !== 1) {
+    return info;
+  }
+  const value = args[0];
+  if (
+    value === undefined ||
+    (value !== null && typeof value === 'object') ||
+    typeof value === 'function' ||
+    typeof info.message !== 'string' ||
+    /%[scdjifoO]/.test(info.message.replace(/%%/g, ''))
+  ) {
+    return info;
+  }
+  info.message += ` ${String(value)}`;
+  delete info[splat];
+  return info;
+});
+
 // Create logger
 const logger: winston.Logger = winston.createLogger({
   level: level(),
   // Transports sanitize and serialize. Winston otherwise JSON-serializes raw
   // errors here, walking the shared HTTP agent graph before those guards run.
-  format: winston.format((info) => info)(),
+  format: messageFormat(),
   levels: logLevels,
   transports,
 });

@@ -18,6 +18,13 @@ export const FileRowWrapper = ({ children }: { children: ReactNode }): React.JSX
   <div className="flex flex-wrap gap-2">{children}</div>
 );
 
+const availabilityLabels = {
+  trashed: 'com_files_in_trash',
+  unavailable: 'com_ui_exhibit_shared_gone',
+  loading: 'com_ui_loading',
+  failed: 'com_files_load_failed',
+} as const;
+
 export type FileRowProps = {
   files: Map<string, ExtendedFile> | undefined;
   abortUpload?: (fileId?: string) => void;
@@ -116,7 +123,11 @@ export default function FileRow({
             }
             deleteFile({ file, setFiles });
           };
-          const isImage = (file.type?.startsWith('image') ?? false) && !isSvgMimeType(file.type);
+          const status = file.availability && localize(availabilityLabels[file.availability]);
+          const name = file.filename || (status && localize('com_ui_file'));
+          const label = status ? `${name}, ${status}` : undefined;
+          const isImage =
+            !status && (file.type?.startsWith('image') ?? false) && !isSvgMimeType(file.type);
           const isPastedText = isPastedTextFile?.(file) === true;
           const textPreview = isPastedText
             ? (file.pastedText ?? file.textPreview ?? file.text)
@@ -149,6 +160,8 @@ export default function FileRow({
                 /* Ordinary cards match the image height; text previews grow to fit their snippet. */
                 <FileContainer
                   file={file}
+                  displayName={name}
+                  subtitle={status && <div className="text-text-secondary truncate">{status}</div>}
                   textPreview={textPreview}
                   containerClassName="max-w-full"
                   onDelete={handleDelete}
@@ -157,7 +170,7 @@ export default function FileRow({
                   ariaLabel={
                     isEditablePaste
                       ? localize('com_ui_pasted_text_edit_chip', { 0: file.filename ?? '' })
-                      : undefined
+                      : label
                   }
                   subtitleAction={
                     isEditablePaste && onMovePastedTextInline != null

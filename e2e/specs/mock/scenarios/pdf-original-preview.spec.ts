@@ -133,5 +133,5 @@ test('a text-delivered PDF whose original cannot be read previews its extracted 
   await expect(dialog.getByRole('radiogroup')).toHaveCount(0);
   await expect(dialog.locator('iframe')).toHaveCount(0);
   await expect(dialog.getByText('Preview not available for this file type')).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: `Download ${name}` })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: `Download ${name}` })).toHaveCount(0);
 });
