@@ -98,6 +98,10 @@ html {
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
 }
+/* A spinner waiting behind its label would otherwise draw the page again on every frame. */
+.t-icon-swap[data-state='a'] .t-icon[data-icon='b'] svg {
+  animation: none;
+}
 /* Leave room for moving parts such as the magnifier pivoting around its handle. */
 [data-icon-motion-scope] svg[class*='lucide'] {
   overflow: visible;
