@@ -9,7 +9,12 @@ import type { ServiceRequest } from './service';
 import { createProgramStarter, readHostPlace, RemoteProgram } from '~/agents/host/program';
 import { createRemotePrograms } from '~/agents/host/recovery';
 
-type Environment = Readonly<Record<string, string | undefined>>;
+/** The name of the service as a place for programs. */
+export const PROGRAM_SERVICE = 'program service';
+/** `MCP_PROGRAMS` in the Compose files until somebody sets it. For now that means off. */
+export const UNDECIDED = 'undecided';
+
+export type Environment = Readonly<Record<string, string | undefined>>;
 
 /** Read when it is first needed: the service may still be creating it while this process starts. */
 function createTokenReader(file: string): () => string {
@@ -29,7 +34,7 @@ export function readServicePlace(
   config: ProgramServiceConfig | undefined,
   env: Environment,
 ): ProgramPlace | undefined {
-  const isOff = env.MCP_PROGRAMS?.trim() === '0';
+  const isOff = ['0', UNDECIDED].includes(env.MCP_PROGRAMS?.trim() ?? '');
   const url = isOff ? undefined : env.MCP_PROGRAMS_URL?.trim();
   if (!config && !url) return;
   const tokenFile = env.MCP_PROGRAMS_TOKEN_FILE?.trim();
@@ -42,7 +47,7 @@ export function readServicePlace(
     throw new Error('Set MCP_PROGRAMS_URL to an address such as unix:/run/mcp-programs/socket');
   }
   const { tokenFile: file, ...place } = settings.data;
-  return { ...place, name: 'program service', token: createTokenReader(file) };
+  return { ...place, name: PROGRAM_SERVICE, token: createTokenReader(file) };
 }
 
 /** Starts programs in the service, which gets the finished command and nothing else to read. */

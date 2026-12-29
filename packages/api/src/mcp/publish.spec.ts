@@ -1,6 +1,7 @@
 import type { FailedServers, HostPrograms } from '~/agents/host/recovery';
 import type { LCAvailableTools, MCPServers } from './types';
 import { publishAppTools } from './publish';
+import * as needs from './programs/needs';
 
 const servers: MCPServers = { echo: { type: 'stdio', command: 'node', args: [] } };
 const registry: FailedServers = {
@@ -51,6 +52,22 @@ describe('the tools of shared servers', () => {
     );
     expect(manager.connectAppServers).toHaveBeenCalledTimes(1);
     expect(programs.recover).not.toHaveBeenCalled();
+  });
+
+  it('come with one report of what their programs need, also where two processes share them', async () => {
+    const { programs, given } = setup();
+    const report = jest.spyOn(needs, 'reportProgramNeeds').mockImplementation(() => undefined);
+    const publish = (more: object) =>
+      publishAppTools({ ...given, registry: () => registry, ...more });
+    await publish({ sealed: true, programs });
+    expect(report).not.toHaveBeenCalled();
+    await publish({ programs });
+    await publish({ sealed: true });
+    expect(report.mock.calls).toEqual([
+      [{ servers, place: 'somewhere' }],
+      [{ servers, place: undefined }],
+    ]);
+    report.mockRestore();
   });
 
   it('are published again by what brings back programs, which the caller does not wait for', async () => {

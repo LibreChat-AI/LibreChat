@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import cluster from 'node:cluster';
 import { logger } from '@librechat/data-schemas';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import type { MCPOptions } from 'librechat-data-provider';
@@ -11,39 +12,69 @@ afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 const program = (...args: string[]): MCPOptions => ({ type: 'stdio', command: 'node', args });
 
+const env = { MCP_PROGRAMS: 'undecided' };
+const service = 'program service';
+
 describe('what a program needs from the LibreChat container', () => {
-  let info: jest.SpyInstance;
+  let warn: jest.SpyInstance;
   beforeEach(() => {
-    info = jest.spyOn(logger, 'info').mockImplementation(() => logger);
+    warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
   });
+  afterEach(() => jest.restoreAllMocks());
 
-  it('is said with the names of the servers alone', () => {
+  const servers = {
+    file: program(`${folder}/server.js`),
+    option: program(`--root=${folder}`),
+    address: program('${NEEDS_URL}'),
+    both: program(folder, 'http://localhost:3080/api'),
+    fine: program('-y', '@scope/server', 'https://example.com', 'http://host.docker.internal'),
+    gone: program(`${folder}/missing.js`),
+    remote: { type: 'streamable-http', url: 'http://neighbour/mcp' } as const,
+  };
+
+  it('is one line for each server, with what to do before the service is the default', () => {
     process.env.NEEDS_URL = 'postgres://user:secret@vectordb:5432/db';
-    reportProgramNeeds(
-      {
-        file: program(`${folder}/server.js`),
-        option: program(`--root=${folder}`),
-        address: program('${NEEDS_URL}'),
-        both: program(folder, 'http://localhost:3080/api'),
-        fine: program('-y', '@scope/server', 'https://example.com', 'http://host.docker.internal'),
-        gone: program(`${folder}/missing.js`),
-        remote: { type: 'streamable-http', url: 'http://neighbour/mcp' },
-      },
-      undefined,
-      [folder],
-    );
+    reportProgramNeeds({ servers, folders: [folder], env });
     delete process.env.NEEDS_URL;
-    expect(info).toHaveBeenCalledTimes(1);
-    const [[text]] = info.mock.calls;
-    expect(text).toMatch(
-      /: file \(a folder\), option \(a folder\), address \(an address\), both \(a folder and an address\)$/,
-    );
-    expect(text).not.toContain('secret');
+    const lines = warn.mock.calls.map(([line]) => String(line));
+    expect(lines.map((line) => /of "(\w+)" uses (.*?) of the/.exec(line)?.slice(1))).toEqual([
+      ['file', 'a folder'],
+      ['option', 'a folder'],
+      ['address', 'an address'],
+      ['both', 'a folder and an address'],
+    ]);
+    for (const line of lines) {
+      expect(line).toMatch(/by default\. Before that, .*`mcp-programs`.*MCP_PROGRAMS=0/);
+      expect(line).not.toContain('\n');
+      expect(line).not.toContain('secret');
+    }
   });
 
-  it('is not looked for outside of a container', () => {
-    reportProgramNeeds({ address: program('http://localhost') }, undefined, undefined);
-    expect(info).not.toHaveBeenCalled();
+  it('is said while the service is on, without the default to come', () => {
+    reportProgramNeeds({ servers: { file: servers.file }, place: service, folders: [folder] });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('If it does not work in the program service, add');
+    expect(warn.mock.calls[0][0]).not.toContain('by default');
+  });
+
+  it.each([
+    ['somebody has decided', { env: { MCP_PROGRAMS: '0' } }],
+    ['these are not the Compose files', { env: {} }],
+    ['the agent host runs the programs and says it', { env, place: 'agent host' }],
+    ['this is not a container', { env, folders: undefined }],
+  ])('is not said where %s', (_why, given) => {
+    reportProgramNeeds({ servers, folders: [folder], ...given });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('is said by one worker of a cluster', () => {
+    const worker = cluster.worker;
+    for (const id of [1, 2, 3]) {
+      Object.defineProperty(cluster, 'worker', { value: { id }, configurable: true });
+      reportProgramNeeds({ servers: { file: servers.file }, folders: [folder], env });
+    }
+    Object.defineProperty(cluster, 'worker', { value: worker, configurable: true });
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('starts from the folders that were added to it', () => {

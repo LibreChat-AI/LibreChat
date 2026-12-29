@@ -205,7 +205,9 @@ describe('where programs run', () => {
       'program service',
     );
     const off = { MCP_PROGRAMS_URL: url, MCP_PROGRAMS: '0' };
+    const undecided = { MCP_PROGRAMS_URL: url, MCP_PROGRAMS: 'undecided' };
     expect(placePrograms(undefined, undefined, off)).toBeUndefined();
+    expect(placePrograms(undefined, undefined, undecided)).toBeUndefined();
   });
 
   it('is what librechat.yaml says before the variables', () => {

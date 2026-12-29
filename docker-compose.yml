@@ -27,7 +27,7 @@ services:
       - RAG_PORT=${RAG_PORT:-8000}
       - RAG_API_URL=http://rag_api:${RAG_PORT:-8000}
       - EXTRACTION_URL=${EXTRACTION_URL-http://extraction:8000}
-      - MCP_PROGRAMS=${MCP_PROGRAMS:-0}
+      - MCP_PROGRAMS=${MCP_PROGRAMS:-undecided}
       - MCP_PROGRAMS_URL=${MCP_PROGRAMS_URL:-unix:/run/mcp-programs/socket}
       - PROXY=${PROXY:-}
       - HTTP_PROXY=${HTTP_PROXY:-}

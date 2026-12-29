@@ -18,15 +18,19 @@ LibreChat then starts no program itself, also not while the service is away. The
 connected, and come back with their next use. To go back, remove the line and run `docker compose up -d
 --remove-orphans`.
 
-At its start LibreChat names in the log the servers that use a folder or an address of its own
-container. Look at these before you turn it on.
+The service is off unless you turn it on. A later release will turn it on by default in the Compose
+files. Until you decide, LibreChat writes a line to its log at each start for every server that uses a
+folder or an address of its own container, with what to do about it. `MCP_PROGRAMS=0` keeps the programs
+where they are, also after that release, and ends these lines.
 
 ## What a program has there
 
 - **A user and a folder of its own.** The folder is its home and its working directory, and `npx` and
   `uvx` keep their downloads in it. A server whose settings hold a value of the person (`{{...}}`)
-  gets one for each person. That one is deleted 24 hours after its last use, see
-  `MCP_PROGRAMS_KEEP_HOURS`. The others stay in the volume `mcp-programs-data`.
+  gets one for each person. That one is deleted 24 hours after its last use, with everything that the
+  program stored there. If such a server keeps a sign-in or data of its own in its home folder, raise
+  `MCP_PROGRAMS_KEEP_HOURS`, for example to `720` for 30 days. The folders of the other servers stay in
+  the volume `mcp-programs-data`.
 - **The variables in its `env`,** and `PATH`, `HOME`, `TMPDIR`, `USER` and `LOGNAME`. Put secrets into
   `env` and not into `args`: a command line can be read by every program in the container.
 - **The internet,** and services of the Docker host as `host.docker.internal`. The container shares no
@@ -56,7 +60,7 @@ Variables in `.env`:
 
 | Setting                   | Default                         | Meaning                                                          |
 | ------------------------- | ------------------------------- | ---------------------------------------------------------------- |
-| `MCP_PROGRAMS`            | `0`                             | `1` starts the service and uses it                               |
+| `MCP_PROGRAMS`            | not set, which is off           | `1` starts the service and uses it, `0` keeps it off             |
 | `MCP_PROGRAMS_KEEP_HOURS` | `24`                            | Hours after which the folder of a person is deleted              |
 | `MCP_PROGRAMS_GROUP`      | `GID`                           | Group that every program is in, for folders that you add         |
 | `MCP_PROGRAMS_URL`        | `unix:/run/mcp-programs/socket` | Address of the service: a socket, or `http://` and host and port |

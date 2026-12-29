@@ -1,8 +1,11 @@
+import cluster from 'node:cluster';
 import { relative, resolve } from 'node:path';
 import { logger } from '@librechat/data-schemas';
 import { existsSync, readFileSync } from 'node:fs';
 import { extractEnvVariable } from 'librechat-data-provider';
 import type { MCPServers, StdioOptions } from '~/mcp/types';
+import type { Environment } from './settings';
+import { PROGRAM_SERVICE, UNDECIDED } from './settings';
 import { isStdioOptions } from '~/mcp/program';
 
 const SYSTEM_FOLDERS = ['/proc', '/dev', '/sys', '/tmp'];
@@ -54,29 +57,56 @@ function namesNeighbour(options: StdioOptions): boolean {
     .some((host) => /^(127\.[\d.]+|\[::1\]|[a-z0-9_-]+)$/.test(host));
 }
 
+type Need = 'folder' | 'address';
+
+const STEPS: Record<Need, string> = {
+  folder: 'add that folder to the service `mcp-programs`',
+  address: 'make that address reachable from the service `mcp-programs`',
+};
+
+function needsOf(options: StdioOptions, folders: readonly string[]): Need[] {
+  const needs: Need[] = [];
+  if (namesFile(options, folders)) needs.push('folder');
+  if (namesNeighbour(options)) needs.push('address');
+  return needs;
+}
+
+export interface NeedsReport {
+  servers: MCPServers;
+  /** Where the programs run, if not in this process. */
+  place?: string;
+  folders?: readonly string[];
+  env?: Environment;
+}
+
 /**
- * Names the programs that use something which only this container has: a folder that was added to
- * it, or an address on its networks. They need the same in the container of the program service.
+ * Says for each program that uses something which only this container has what to do about it: for a
+ * folder that was added to it, and for an address on its networks. The program service needs both too.
+ *
+ * With the service off this prepares for the release in which the Compose files turn it on. Nothing is
+ * said without them, or once somebody has set `MCP_PROGRAMS`.
  */
-export function reportProgramNeeds(
-  servers: MCPServers,
-  place?: string,
-  folders: readonly string[] | undefined = readAddedFolders(),
-): void {
-  if (!folders) return;
-  const needs = Object.entries(servers).flatMap(([name, options]) => {
-    if (!isStdioOptions(options)) return [];
-    const what = [
-      ...(namesFile(options, folders) ? ['a folder'] : []),
-      ...(namesNeighbour(options) ? ['an address'] : []),
-    ];
-    return what.length > 0 ? [`${name} (${what.join(' and ')})`] : [];
-  });
-  if (needs.length === 0) return;
-  const list = needs.join(', ');
-  logger.info(
-    place === 'program service'
-      ? `[MCP] These programs name something of the LibreChat container. The program service needs it too, see docs/mcp-programs.md: ${list}`
-      : `[MCP] These programs name something that the program service does not have by itself. Before you turn it on, see docs/mcp-programs.md: ${list}`,
-  );
+export function reportProgramNeeds({
+  servers,
+  place,
+  folders = readAddedFolders(),
+  env = process.env,
+}: NeedsReport): void {
+  const isOn = place === PROGRAM_SERVICE;
+  /** Another process runs them, and says it for its own container. */
+  if (place != null && !isOn) return;
+  if (!folders || (!isOn && env.MCP_PROGRAMS !== UNDECIDED)) return;
+  /** Every worker of a cluster gets here. */
+  if (cluster.worker && cluster.worker.id !== 1) return;
+  for (const [name, options] of Object.entries(servers)) {
+    const needs = isStdioOptions(options) ? needsOf(options, folders) : [];
+    if (needs.length === 0) continue;
+    const uses = `[MCP] The program of "${name}" uses ${needs.map((need) => (need === 'folder' ? 'a folder' : 'an address')).join(' and ')} of the LibreChat container`;
+    const steps = needs.map((need) => STEPS[need]).join(' and ');
+    logger.warn(
+      isOn
+        ? `${uses}. If it does not work in the program service, ${steps}: docs/mcp-programs.md`
+        : `${uses}. A later release runs it in a container of its own by default. Before that, ${steps}, or set MCP_PROGRAMS=0 to keep it here: docs/mcp-programs.md`,
+    );
+  }
 }
