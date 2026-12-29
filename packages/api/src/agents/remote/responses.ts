@@ -1043,7 +1043,7 @@ export async function runRemoteResponse(
             },
             sdkFiles: sdkFiles?.session,
             processRun: responseRuntime.processRun,
-            settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
+            settlement: helpers.createRemoteUsageSettlement(step, services, deps, collectedUsage),
             ...(request.store === true && { rater: createRemoteRater(step, services, deps) }),
             preview: responseRuntime.answerPreview?.(execution),
             ...(request.store === true && { subagents }),

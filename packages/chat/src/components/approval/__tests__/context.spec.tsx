@@ -307,12 +307,13 @@ describe('useResumeSubmit', () => {
   );
 
   test.each(['tool', 'ask'] as const)(
-    'names an empty balance as the reason and lets the same %s decision be sent again',
+    'names why it was refused and lets the same %s decision be sent again',
     async (kind) => {
       const send = jest
         .fn<Promise<void>, []>()
         .mockRejectedValueOnce({ response: { status: 429, data: { code: 'token_balance' } } })
         .mockRejectedValueOnce({ response: { status: 429 } })
+        .mockRejectedValueOnce({ response: { status: 503, data: { code: 'SERVER_NOT_READY' } } })
         .mockResolvedValueOnce(undefined);
       const hostWrapper = ({ children }: { children: React.ReactNode }) => (
         <JotaiProvider>
@@ -353,8 +354,10 @@ describe('useResumeSubmit', () => {
       await act(async () => submit());
       expect(status()).toBe('error');
       await act(async () => submit());
+      expect(status()).toBe('unavailable');
+      await act(async () => submit());
       expect(status()).toBe('submitted');
-      expect(send).toHaveBeenCalledTimes(3);
+      expect(send).toHaveBeenCalledTimes(4);
     },
   );
 

@@ -307,7 +307,6 @@ export async function runRemoteChat(
     envelope,
     runId: responseId,
     conversationId,
-    writesChat: request.store === true,
     record: services.openRecord({
       runId: responseId,
       agentId,
@@ -567,6 +566,7 @@ export async function runRemoteChat(
         signal: execution.signal,
       });
       const { tracker, projection } = completion;
+      const messages = withNotes(request.messages, asked.pluginContext);
       if (isStreaming) {
         output.beginStream();
 
@@ -699,12 +699,13 @@ export async function runRemoteChat(
             terminalRunError: failure,
             onTraversalFailure: reportLocatorTraversalFailure,
             resolvedFiles: modelBoundFiles,
+            onAllowed: completion.ask && (() => completion.ask?.(execution, messages)),
           }),
           collectedUsage,
           meter,
           options: { ...projection.runOptions, a2aTurn },
           sdkFiles: sdkFiles?.session,
-          settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
+          settlement: helpers.createRemoteUsageSettlement(step, services, deps, collectedUsage),
         },
         services,
       );
@@ -715,12 +716,7 @@ export async function runRemoteChat(
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(
-        usage,
-        finish,
-        run.readUsage(),
-        withNotes(request.messages, asked.pluginContext),
-      );
+      const result = await completion.complete(usage, finish, run.readUsage(), messages);
 
       // Finalize response
       const duration = Date.now() - receivedAt;

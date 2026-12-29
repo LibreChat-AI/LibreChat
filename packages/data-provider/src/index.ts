@@ -66,6 +66,7 @@ export * from './types/schedules';
 export * from './cadence';
 export * from './types/skills';
 export * from './types/exhibits';
+export * from './types/plugins';
 export * from './types/runs';
 export * from './types/web';
 export * from './types/graph';

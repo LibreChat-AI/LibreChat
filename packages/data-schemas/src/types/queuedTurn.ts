@@ -49,6 +49,8 @@ export interface AgentQueuedTurnTerminalReceipt {
   lineagePredecessorId?: string;
   /** This admission consumed no predecessor generation boundary. */
   rootPredecessor?: true;
+  /** Cancelled by its sender to send it at once, outside the queue. */
+  resend?: true;
   failure?: AgentQueuedTurnFailure;
 }
 

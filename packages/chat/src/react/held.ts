@@ -45,11 +45,11 @@ export function holdRefusedTurn(
 ): TMessage[] {
   const { messages, retry, draft } = undoRefusedTurn(submission);
   if (retry != null) {
-    if (reason.refusal != null) {
-      store.set(heldSendFamily(key), { refusal: reason.refusal, retry });
-    } else if (retry.kind === 'send') {
-      store.set(heldSendFamily(key), { ...reason, retry, failedTurn: submission.userMessage });
-    }
+    store.set(heldSendFamily(key), {
+      ...reason,
+      retry,
+      ...(reason.refusal == null && { failedTurn: submission.userMessage }),
+    });
   }
   if (draft != null) {
     persist?.(draft);

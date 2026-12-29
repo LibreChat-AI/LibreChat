@@ -22,6 +22,8 @@ const limits = {
   maxBatchFrames: 10,
   maxBatchBytes: 1024,
 };
+/** Whoever creates, claims or renews a lease decides how long it holds. This one outlasts a slow machine. */
+const lasting = { ...limits, retentionMs: 120_000, leaseMs: 60_000 };
 const session = () => ({ sessionId: randomUUID(), scope: 'a'.repeat(64) });
 let redis: RedisTestClient;
 beforeAll(async () => {
@@ -82,7 +84,7 @@ describe('persistent runtime journal', () => {
     expect(value(await journal.read(id, 0, 10)).head).toBe(1);
   });
   it('binds reads and writes to identity and fences stale execution owners after takeover', async () => {
-    const journal = createRedisRuntimeJournal(redis, { ...limits, leaseMs: 300 });
+    const journal = createRedisRuntimeJournal(redis, lasting);
     const id = session();
     const old = value(await journal.create(id, randomUUID()));
     value(await journal.markStarted(id, old));
@@ -91,7 +93,9 @@ describe('persistent runtime journal', () => {
       error: { code: 'scope_mismatch' },
     });
     expect(await journal.claim(id, randomUUID())).toEqual({ ok: false, error: { code: 'fenced' } });
-    await delay(350);
+    const ending = createRedisRuntimeJournal(redis, { ...lasting, leaseMs: 1 });
+    value(await ending.renew(id, old));
+    await delay(20);
     const replacement = value(await journal.claim(id, randomUUID()));
     expect(replacement.epoch).toBe(old.epoch + 1);
     expect(replacement.started).toBe(true);
@@ -125,7 +129,7 @@ describe('persistent runtime journal', () => {
   it('expires session metadata, frames, and retry receipts together', async () => {
     const journal = createRedisRuntimeJournal(redis, { ...limits, retentionMs: 150, leaseMs: 100 });
     const id = session();
-    const lease = value(await journal.create(id, randomUUID()));
+    const lease = value(await createRedisRuntimeJournal(redis, lasting).create(id, randomUUID()));
     value(await journal.append(id, lease, randomUUID(), ['expiring']));
     await delay(200);
     expect(await journal.read(id, 0, 1)).toEqual({ ok: false, error: { code: 'missing' } });

@@ -123,27 +123,36 @@ export interface UnusedFileDeps {
 }
 
 /**
- * Moves to Trash the files among `fileIds` that nothing references any more. Call it once whatever
- * carried them is gone, so its own references do not count. A failed lookup rejects before any
- * file moves; a file that does not move stays in the library and is only logged.
+ * Moves to Trash the files among `fileIds` that nothing references any more, and returns the ids
+ * that moved. Call it once whatever carried them is gone, so its own references do not count. A
+ * failed lookup rejects before any file moves; a file that does not move stays in the library and
+ * is only logged.
  */
 export async function trashUnusedFiles(
   fileIds: string[],
   scope: Scope,
   deps: UnusedFileDeps,
   config?: AppConfig,
-): Promise<void> {
-  if (fileIds.length === 0) return;
+): Promise<string[]> {
+  if (fileIds.length === 0) return [];
   const used = new Set(await deps.getUsedFileIds(fileIds, scope.tenantId));
   const unused = fileIds.filter((fileId) => !used.has(fileId));
+  if (unused.length === 0) return [];
   const results = await trashFiles(deps.trashFile, scope, unused, config);
-  const kept = unused.filter((_, index) => {
+  const trashed: string[] = [];
+  const kept: string[] = [];
+  for (const [index, fileId] of unused.entries()) {
     const result = results[index];
-    return result.status === 'rejected' || !result.value;
-  });
+    if (result.status === 'fulfilled' && result.value) {
+      trashed.push(fileId);
+    } else {
+      kept.push(fileId);
+    }
+  }
   if (kept.length > 0) {
     logger.warn('[files/trash] Some unused files could not be moved to Trash', { fileIds: kept });
   }
+  return trashed;
 }
 
 type Handler = (req: TrashRequest, res: Response) => Promise<void>;

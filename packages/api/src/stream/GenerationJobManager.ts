@@ -5411,9 +5411,11 @@ class GenerationJobManagerClass {
 
     if (beforeErrorPublication) {
       const recovery = this.terminalClaimRecoveries.get(claim);
+      let turnStored = false;
       let persistenceFinalized = false;
       try {
         const conversation = await beforeErrorPublication();
+        turnStored = true;
         persistenceFinalized =
           claim.terminalPersistenceOwner === 'external' ||
           (await this.finalizeTerminalPayload(
@@ -5428,8 +5430,17 @@ class GenerationJobManagerClass {
           `[GenerationJobManager] Failed required error persistence for ${streamId}:`,
           persistenceError,
         );
+        const owned = claim.terminalPersistenceOwner !== 'external';
+        /** Without a stored turn an open page has no history to read the reason from. Once the job
+         * is settled it gets the error the job holds, as a page that connects later does. */
+        if (owned && !turnStored) {
+          persistenceFinalized = await this.finalizeTerminalPayload(
+            claim,
+            JSON.stringify(buildTerminalPersistenceReconcile(claim)),
+          ).catch(() => false);
+        }
         try {
-          if (claim.terminalPersistenceOwner !== 'external')
+          if (owned && !persistenceFinalized)
             await this.publishTerminalPayload(claim, null, recovery != null);
         } catch (publishError) {
           logger.error(

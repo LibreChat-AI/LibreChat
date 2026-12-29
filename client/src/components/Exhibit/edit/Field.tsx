@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import useLocalize from '~/hooks/useLocalize';
+import { hasLostFocus } from './focus';
 
 /** Puts text where the cursor is, keeping the browser's undo where it can. */
 function insert(field: HTMLTextAreaElement, text: string): string {
@@ -44,6 +45,7 @@ export default function Field({
   cursor,
   readOnly,
   onChange,
+  onLand,
 }: {
   path: string;
   text: string;
@@ -56,6 +58,8 @@ export default function Field({
   /** The text can be read and copied, and no longer changed. */
   readOnly?: boolean;
   onChange: (text: string) => void;
+  /** Gives the field the focus where editing has just begun, and says whether it did. */
+  onLand: (field: HTMLTextAreaElement) => boolean;
 }) {
   const localize = useLocalize();
   const hintId = useId();
@@ -106,10 +110,16 @@ export default function Field({
       ?.scrollIntoView({ block: 'center' });
   }, [cursor]);
 
+  /** The browser would start at the end of the text. */
+  useEffect(() => {
+    if (field.current && onLand(field.current)) {
+      field.current.setSelectionRange(0, 0);
+    }
+  }, [onLand]);
+
   /** The control that had the focus may have gone, or been switched off, with the right to save. */
   useEffect(() => {
-    const active = document.activeElement;
-    if (readOnly && (!active || active === document.body || active.matches(':disabled'))) {
+    if (readOnly && hasLostFocus()) {
       field.current?.focus({ preventScroll: true });
     }
   }, [readOnly]);

@@ -172,6 +172,22 @@ describe('Viewer', () => {
     expect(frame()).not.toHaveAttribute('inert');
   });
 
+  it('tells the page around the artifact what its frame is called', () => {
+    render(<Host first={ready('a')} />);
+    const post = jest.fn();
+    const source = frame().contentWindow;
+    if (source) {
+      source.postMessage = post;
+    }
+    const data = { method: 'exhibit/hello' };
+    window.dispatchEvent(new MessageEvent('message', { source, origin: ORIGIN, data }));
+    expect(post).toHaveBeenCalledWith(
+      { method: 'exhibit/connect', title: 'Sales report' },
+      ORIGIN,
+      expect.anything(),
+    );
+  });
+
   it('gives it the theme of the moment it connects', async () => {
     render(<Host first={ready('a')} />);
     document.documentElement.classList.add('dark');

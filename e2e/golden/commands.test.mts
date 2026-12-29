@@ -73,15 +73,15 @@ async function post(
   return answer;
 }
 
-/** Until the app has read the whole answer after the command, which it charges for. */
-async function answered(): Promise<void> {
-  await harness.timeline.reached('provider', 'golden-main', 2);
-  await new Promise((resolve) => setTimeout(resolve, 500));
-}
-
 /** What the model was sent last. */
 const read = () => JSON.stringify(harness.provider.attempts.at(-1)?.messages);
 const notes = () => read().split('Background tasks of this response have ended').length - 1;
+
+/** Waits until so many model calls were charged, which happens once the app has read an answer. */
+const paid = (calls: number) =>
+  until(`the charge of ${calls} calls`, async () =>
+    (await harness.store.fresh('transactions')).length >= 2 * calls ? true : undefined,
+  );
 
 const wrong = async () =>
   auditUsage(harness.provider.attempts, await harness.store.fresh('transactions'));
@@ -220,7 +220,7 @@ for (const route of ROUTES) {
     const { agent } = await begin({ tools: [slow.use] }, { text: ['It runs. '] });
     const caller = remote.begin(route, ask(route, agent, 'Run it'));
     await slow.started();
-    await answered();
+    await paid(2);
     caller.leave();
     await caller.ended;
     assert.equal(await slow.ended(), 'dropped');
@@ -242,10 +242,7 @@ for (const route of ROUTES) {
   test(`${route}: a run that uses up its steps ends the command`, { timeout }, async () => {
     const slow = command(30_000);
     const wait = new Gate();
-    const { agent, run } = await begin(
-      { tools: [slow.use] },
-      { wait, tools: [check(0)] },
-    );
+    const { agent, run } = await begin({ tools: [slow.use] }, { wait, tools: [check(0)] });
     await run.change(agent, { recursion_limit: 4 });
     await post(route, agent, slow, wait);
     assert.equal(await slow.ended(), 'dropped');
@@ -258,7 +255,7 @@ test('a stopped background response ends the command', { timeout }, async () => 
   const { agent } = await begin({ tools: [slow.use] }, { text: ['It runs. '] });
   const run = await ways['background responses'].start(agent, 'Run it');
   await slow.started();
-  await answered();
+  await paid(2);
   await run.cancel();
   assert.equal(await slow.ended(), 'dropped');
   await finished();

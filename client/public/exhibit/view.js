@@ -344,6 +344,9 @@
       if (data?.method === 'exhibit/connect' && ports[0] && !host) {
         [host] = ports;
         host.onmessage = fromHost;
+        if (typeof data.title === 'string') {
+          frame.title = data.title;
+        }
         frame.src = src;
         if (plain !== undefined) {
           frame.addEventListener('load', reportShown);

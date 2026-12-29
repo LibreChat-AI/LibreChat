@@ -67,6 +67,7 @@ const wakeSchema = z.union([
     settled: z.boolean().optional(),
   }),
   z.object({ deliveryKeys: z.array(z.string().min(1)).min(1) }),
+  z.object({ placeOf: z.string().min(1), open: z.boolean().optional() }),
 ]);
 
 const receiptSchema = z.object({
@@ -127,7 +128,7 @@ export function createRunQueueClient({
 export interface RunQueueRouterDependencies {
   /** Undefined while runs execute in this process; read again until it is set. */
   settings: () => RunHostSettings | undefined;
-  service: Pick<AgentTriggerService, 'enqueue' | 'expediteCompletionWakeups'>;
+  service: Pick<AgentTriggerService, 'enqueue' | 'expediteCompletionWakeups' | 'fillPlace'>;
   signingSecret: () => string;
   /** Answers what runs ask about their user: tokens, and what only this process opens or signs. */
   signIn?: Omit<RunQuestionDependencies & RunSignInDependencies, 'signingSecret' | 'tickets'>;
@@ -212,7 +213,8 @@ export function createRunQueueRouter({
   router.post('/wake', (req, res) => {
     const parsed = wakeSchema.safeParse(req.body);
     if (!parsed.success) return refuse(res, 400, 'invalid_run_work');
-    service.expediteCompletionWakeups(parsed.data);
+    if ('placeOf' in parsed.data) service.fillPlace(parsed.data);
+    else service.expediteCompletionWakeups(parsed.data);
     res.status(204).end();
   });
   if (charges) addRunChargeCalls(router, signingSecret, () => timeoutMs, charges);
