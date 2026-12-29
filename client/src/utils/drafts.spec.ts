@@ -387,6 +387,30 @@ describe('browser tab ownership of unsaved-chat drafts', () => {
     });
   });
 
+  it('leaves a parked tab its attachments when its duplicate opens the chat URL', () => {
+    const original = getBrowserTabId();
+    window.dispatchEvent(new Event('pagehide'));
+    const origin = jest
+      .spyOn(performance, 'timeOrigin', 'get')
+      .mockReturnValue(performance.timeOrigin + performance.now() + 1);
+    try {
+      jest.isolateModules(() => {
+        const drafts = jest.requireActual<typeof import('./drafts')>('./drafts');
+        withNavigationType('navigate', () => {
+          expect(
+            drafts.isFilesDraftOwnedByThisTab({
+              fileIds: ['note'],
+              pendingPastes: {},
+              tabId: original,
+            }),
+          ).toBe(false);
+        });
+      });
+    } finally {
+      origin.mockRestore();
+    }
+  });
+
   it('still mints an id when the browser has no randomUUID', () => {
     /** Insecure origins and older webviews have none, and an empty id would leave every draft
      * unowned and every guard reading another tab's record as its own. */
