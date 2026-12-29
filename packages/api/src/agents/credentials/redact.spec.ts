@@ -199,6 +199,26 @@ describe('the values that are taken out of a result', () => {
     expect(repeated.a).toBe(repeated.b);
     expect(repeated.x).toBe(repeated.y);
 
+    const frozenA: Record<string, unknown> = {};
+    const frozenB: Record<string, unknown> = { a: frozenA };
+    frozenA.b = frozenB;
+    frozenA.s = secret;
+    Object.freeze(frozenB);
+    Object.freeze(frozenA);
+    const cleanedCycle = redact(frozenA) as { s: string; b: { a: { s: string } } };
+    expect(cleanedCycle.s).toBe(REDACTED);
+    expect(cleanedCycle.b.a).toBe(cleanedCycle);
+    expect(cleanedCycle.b.a.s).toBe(REDACTED);
+
+    const encodedRedact = createRedactor([
+      'ab&cd<ef>gh12',
+      'Ab1/cd ef+gh',
+      'made-up-Strong-secret-42\n',
+    ]);
+    expect(encodedRedact('go \\u0026: ab\\u0026cd\\u003cef\\u003egh12')).toContain(REDACTED);
+    expect(encodedRedact('https://x.test/v/Ab1/cd%20ef+gh')).toBe(`https://x.test/v/${REDACTED}`);
+    expect(encodedRedact('trimmed made-up-Strong-secret-42')).toBe(`trimmed ${REDACTED}`);
+
     let deepResult: Record<string, unknown> = { ok: 'preserved', leaked: secret };
     for (let index = 0; index < 3_500; index++) deepResult = { next: deepResult };
     redact(deepResult);

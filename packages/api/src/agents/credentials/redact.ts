@@ -40,15 +40,25 @@ function getBase64Forms(value: string): string[] {
 
 /** Every form in which a service may echo a value, the longest first. */
 function getForms(values: readonly string[]): string[] {
-  const forms = values
+  const expanded = values.flatMap((value) => {
+    const trimmed = value.trim();
+    return trimmed !== value && trimmed.length >= MIN_LENGTH ? [value, trimmed] : [value];
+  });
+  const forms = expanded
     .filter((value) => value.length >= MIN_LENGTH)
-    .flatMap((value) => [
-      value,
-      JSON.stringify(value).slice(1, -1),
-      encodeURIComponent(value),
-      new URLSearchParams([['', value]]).toString().slice(1),
-      ...getBase64Forms(value),
-    ]);
+    .flatMap((value) => {
+      const json = JSON.stringify(value).slice(1, -1);
+      const htmlJson = json.replace(/[<>&]/g, (ch) => `\\u00${ch.charCodeAt(0).toString(16)}`);
+      return [
+        value,
+        json,
+        htmlJson,
+        encodeURI(value),
+        encodeURIComponent(value),
+        new URLSearchParams([['', value]]).toString().slice(1),
+        ...getBase64Forms(value),
+      ];
+    });
   return [...new Set(forms)]
     .filter((form) => form.length >= MIN_LENGTH)
     .sort((left, right) => right.length - left.length);
@@ -218,6 +228,7 @@ export function createRedactor(values: readonly string[]): Redactor {
       visited.set(frame.orig, clone);
       const list = watchers.get(frame.orig);
       if (list) {
+        watchers.delete(frame.orig);
         for (const notify of list) pendingNotifies.push(() => notify(clone));
         flushNotifies();
       }
@@ -354,7 +365,6 @@ export function createRedactor(values: readonly string[]): Redactor {
       if (frame.kind === 'array') {
         if (frame.index >= frame.orig.length) {
           stack.pop();
-          watchers.delete(frame.orig);
           if (frame.mutated && frame.onMutate) frame.onMutate(frame.target);
           continue;
         }
@@ -387,7 +397,6 @@ export function createRedactor(values: readonly string[]): Redactor {
 
       if (frame.index >= frame.fields.length) {
         stack.pop();
-        watchers.delete(frame.orig);
         if (frame.mutated && frame.onMutate) frame.onMutate(frame.target);
         continue;
       }
