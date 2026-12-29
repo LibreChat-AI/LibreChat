@@ -87,6 +87,7 @@ import type { TurnUsage } from '~/insights/record';
 import type { BackgroundTask } from './background';
 import type { CallTrack } from '~/insights/tools';
 import type { CodeToolBatch } from './hitl/code';
+import type { KeptCallFlows } from '~/mcp/kept';
 import type { ServerRequest } from '~/types';
 import type { SkillScope } from './skills';
 import type { TextEdit } from './edits';
@@ -409,6 +410,8 @@ interface ToolOptions {
   foregroundRunId?: string;
   /** Loads tools by name, using agentId to look up agent-specific context */
   loadTools: ToolBatchLoader;
+  /** Where the processes meet about an MCP call that one of them keeps open for an answer. */
+  keptCalls?: KeptCallFlows;
   /** Trusted detached-subagent task scope for polling and parent controls. */
   subagentTasks?: SubagentTaskConfig;
   /** Shared-file grants and tool contexts scoped to the executing run instance. */
@@ -8465,28 +8468,20 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       stripIntentForInvoke(foregroundArgs, tool),
                       tool,
                     );
-                    const filtered = filteredToolArgumentsResult(
-                      tc,
-                      mergedConfigurable?.req as ServerRequest | undefined,
-                      normalizedArgs,
-                    );
+                    const toolReq = mergedConfigurable?.req as ServerRequest | undefined;
+                    const takesQuestions = mayAsk && isMCPTool(tool);
+                    const reply = takesQuestions
+                      ? (tc.inputResponse as MCPQuestionReply | undefined)
+                      : undefined;
+                    const filtered =
+                      filteredToolArgumentsResult(tc, toolReq, normalizedArgs) ??
+                      (reply && filteredToolArgumentsResult(tc, toolReq, reply.answer));
                     if (filtered != null) {
+                      dropKeptCall(reply?.state, options.keptCalls);
                       return filtered;
                     }
-                    if (mayAsk && isMCPTool(tool)) {
-                      const reply = tc.inputResponse as MCPQuestionReply | undefined;
-                      const filteredAnswer =
-                        reply &&
-                        filteredToolArgumentsResult(
-                          tc,
-                          mergedConfigurable?.req as ServerRequest | undefined,
-                          reply.answer,
-                        );
-                      if (filteredAnswer) {
-                        dropKeptCall(reply.state);
-                        return filteredAnswer;
-                      }
-                      const config = (mergedConfigurable?.req as ServerRequest | undefined)?.config;
+                    if (takesQuestions) {
+                      const config = toolReq?.config;
                       const question: MCPQuestionAccess = {
                         reply,
                         keep: createKeepAccess(config?.mcpSettings, {
@@ -8683,7 +8678,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           : undefined,
                     });
                     if (filteredError != null) {
-                      dropKeptCall(inputRequired?.state);
+                      dropKeptCall(inputRequired?.state, options.keptCalls);
                       logToolFailure({
                         errorName: logContext.errorName,
                         contentFiltered: true,

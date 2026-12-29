@@ -218,6 +218,7 @@ export const DERIVED_CONFIG_PATHS = ['endpoints.anthropic.vertexConfig'] as cons
 export const DEFAULT_MCP_QUESTION_ROUNDS = 5;
 export const DEFAULT_MCP_OPEN_CALLS = 5;
 export const DEFAULT_MCP_QUESTION_RESULT_BYTES = 32 * 1024 * 1024;
+export const DEFAULT_MCP_QUESTION_WAIT_MS = 10 * 60_000;
 
 /** How long the admin config catalog reuses a scope's model lists unless
  * `endpoints.catalogModelsTtlMs` sets it: the two minutes a provider's model list is cached for. */
@@ -7800,6 +7801,16 @@ export const configSchema = z.object({
             .positive()
             .max(256 * 1024 * 1024)
             .default(DEFAULT_MCP_QUESTION_RESULT_BYTES),
+          /**
+           * How long such a call waits for one answer, in milliseconds. It holds a connection all
+           * that time. An approval that expires sooner ends it as well.
+           */
+          maxWaitMs: z
+            .number()
+            .int()
+            .positive()
+            .max(24 * 60 * 60_000)
+            .default(DEFAULT_MCP_QUESTION_WAIT_MS),
         })
         .optional(),
       fileTransfer: z

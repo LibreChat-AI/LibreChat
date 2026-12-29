@@ -73,6 +73,7 @@ function setup({ strict = false }: { strict?: boolean } = {}) {
     },
     tools: {
       createArtifactToolEnd: () => jest.fn(async () => undefined),
+      keptCalls: undefined,
       loadForExecution: jest.fn(async () => ({ loadedTools: [] })),
       enrichLoaded: ({ result }) => result,
       getActionObserver: () => undefined,

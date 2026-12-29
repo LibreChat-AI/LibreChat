@@ -818,9 +818,15 @@ export class FlowStateManager<T = unknown> {
    * Stores initial PENDING flow state without starting the monitor loop.
    * Use this when you need to guarantee the state is persisted before
    * performing an action (e.g., an OAuth redirect), then call createFlow()
-   * separately to start monitoring for completion.
+   * separately to start monitoring for completion. `ttl` is how long it waits, in milliseconds,
+   * where that differs from the other flows.
    */
-  async initFlow(flowId: string, type: string, metadata: FlowMetadata = {}): Promise<void> {
+  async initFlow(
+    flowId: string,
+    type: string,
+    metadata: FlowMetadata = {},
+    ttl: number = this.ttl,
+  ): Promise<void> {
     const flowKey = this.getFlowKey(flowId, type);
     const initialState: FlowState = {
       type,
@@ -829,7 +835,7 @@ export class FlowStateManager<T = unknown> {
       createdAt: Date.now(),
     };
     logger.debug(`[${flowKey}] Storing initial flow state`);
-    await this.write(flowKey, initialState, this.ttl);
+    await this.write(flowKey, initialState, ttl);
   }
 
   /** Installs an authorization attempt without replacing a concurrent winner. */

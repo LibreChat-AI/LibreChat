@@ -281,12 +281,15 @@ async function build(
     maxToolInputRounds = 5,
     approval = false,
     isFiltered = false,
+    isElsewhere = false,
     hook,
   }: {
     waits?: boolean;
     maxToolInputRounds?: number;
     approval?: boolean;
     isFiltered?: boolean;
+    /** The run goes on in a process that does not keep the calls of the others. */
+    isElsewhere?: boolean;
     hook?: ToolApprovalHook;
   } = {},
 ) {
@@ -299,7 +302,15 @@ async function build(
           hook ? [{ hook }] : [],
         )
       : undefined;
-  const handler = createToolExecuteHandler({
+  let create = createToolExecuteHandler;
+  if (isElsewhere) {
+    jest.isolateModules(() => {
+      ({ createToolExecuteHandler: create } =
+        jest.requireActual<typeof import('../handlers')>('../handlers'));
+    });
+  }
+  const handler = create({
+    keptCalls,
     loadTools: async () => ({
       loadedTools: [createTool('book'), createTool('look')],
       ...(isFiltered && { configurable: { req: { user, config: { filters } } } }),
@@ -856,12 +867,15 @@ describe('a server of an older revision that asks while its call stays open', ()
     await until(() => cancelled === 1);
   });
 
-  it('ends the call when a filter refuses the answer', async () => {
+  it.each([
+    ['this process', false],
+    ['another process', true],
+  ])('ends the call when a filter refuses the answer in %s', async (_name, isElsewhere) => {
     const saver = new MemorySaver();
     const first = await build(saver, ['book'], { isFiltered: true });
     await start(first);
     const reply = { action: 'accept', content: { day: 'PROTECTED-DAY' } };
-    const second = await build(saver, [], { isFiltered: true });
+    const second = await build(saver, [], { isFiltered: true, isElsewhere });
     await second.resume(answer(getQuestion(first), reply, 'question'), config);
     expect(second.getInterrupt()).toBeUndefined();
     expect(getOutputs(second)[nameOf('book')]).not.toContain('PROTECTED');

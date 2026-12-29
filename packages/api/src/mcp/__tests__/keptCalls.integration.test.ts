@@ -28,13 +28,13 @@ import type { MCPKeepAccess, MCPQuestionAccess } from '~/mcp/questions';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import type { CallOwner } from '~/mcp/kept';
-import { MCPQuestionError, MCPQuestionRefusedError } from '~/mcp/questions';
+import { createKeepAccess, MCPQuestionError, MCPQuestionRefusedError } from '~/mcp/questions';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
+import { answerKeptCall, dropKeptCall } from '~/mcp/kept';
 import { getMCPOAuthLeaseId } from '~/mcp/oauth/tokens';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
-import { answerKeptCall } from '~/mcp/kept';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -661,8 +661,39 @@ describe('the access of a person who answers', () => {
   });
 });
 
+describe('how long a question waits', () => {
+  const read = (pauseMs: number, maxWaitMs?: number) =>
+    createKeepAccess({ questions: { maxWaitMs } }, { callId: 'call', pauseMs }).maxMs;
+
+  it('is ten minutes, or what the operator set, and never longer than the run waits', () => {
+    expect(read(3_600_000)).toBe(600_000);
+    expect(read(3_600_000, 1_800_000)).toBe(1_800_000);
+    expect(read(300_000, 1_800_000)).toBe(300_000);
+  });
+
+  it('is also how long another process can leave the answer', async () => {
+    const store = new Keyv();
+    flows = new FlowStateManager<string>(store, { ttl: 2_000, ci: true });
+    const keep = createKeep();
+    const { state = '' } = await open(keep);
+    await pause(2_500);
+    let elsewhere = answerKeptCall;
+    jest.isolateModules(() => {
+      ({ answerKeptCall: elsewhere } = jest.requireActual('~/mcp/kept'));
+    });
+    const result = await elsewhere(state, accept('Inbox'), {
+      key,
+      flows: new FlowStateManager<string>(store, { ttl: 600_000, ci: true }),
+      maxTimeoutMs: 10_000,
+      owner: { userId: user.id, tenantId: undefined, serverName, toolName, callId: keep.callId },
+    });
+    expect(JSON.stringify(result)).toContain('Inbox');
+  });
+});
+
 describe('an answer that another process took', () => {
   let elsewhere: typeof answerKeptCall;
+  let drop: typeof dropKeptCall;
   const shared = (callId: string, more: Partial<CallOwner> = {}) => ({
     key,
     flows,
@@ -672,7 +703,7 @@ describe('an answer that another process took', () => {
 
   beforeEach(() => {
     jest.isolateModules(() => {
-      ({ answerKeptCall: elsewhere } = jest.requireActual('~/mcp/kept'));
+      ({ answerKeptCall: elsewhere, dropKeptCall: drop } = jest.requireActual('~/mcp/kept'));
     });
     if (elsewhere === answerKeptCall) throw new Error('This is the same process');
   });
@@ -723,6 +754,21 @@ describe('an answer that another process took', () => {
     expect(cancelled).toBe(0);
     run.abort();
     await until(() => cancelled === 1);
+  });
+
+  it('ends the call when it goes no further there', async () => {
+    tool = async (ask) => text([await ask(), await ask()]);
+    const keep = createKeep();
+    const { state = '' } = await open(keep);
+    const next = await elsewhere(state, accept('one'), shared(keep.callId));
+    const { requestState = '' } = next as { requestState?: string };
+    drop('a state of the server itself', flows);
+    await pause(1_500);
+    expect(cancelled).toBe(0);
+    drop(requestState, flows);
+    await until(() => cancelled === 1, 3_000);
+    await pause(50);
+    await expect(flows.getFlowState(requestState.slice(15), 'mcp_call_stop')).resolves.toBeFalsy();
   });
 
   it('leaves nothing readable behind, and nothing at all afterwards', async () => {

@@ -8,6 +8,7 @@ import {
 import {
   DEFAULT_MCP_RESENDS,
   DEFAULT_MCP_OPEN_CALLS,
+  DEFAULT_MCP_QUESTION_WAIT_MS,
   DEFAULT_MCP_QUESTION_ROUNDS,
   DEFAULT_MCP_RESEND_DELAY_MS,
   DEFAULT_MCP_QUESTION_RESULT_BYTES,
@@ -90,10 +91,8 @@ interface QuestionSettings {
   maxRounds?: number;
   maxOpenCalls?: number;
   maxResultBytes?: number;
+  maxWaitMs?: number;
 }
-
-/** A question waits for ten minutes at most, or for as long as the run does. */
-const MAX_WAIT_MS = 10 * 60_000;
 
 export function createKeepAccess(
   settings: { questions?: QuestionSettings } | null | undefined,
@@ -106,7 +105,8 @@ export function createKeepAccess(
   return {
     ...call,
     rounds: getMaxQuestionRounds(settings) - round,
-    maxMs: Math.min(pauseMs, MAX_WAIT_MS),
+    /** Never longer than the run itself waits. */
+    maxMs: Math.min(pauseMs, settings?.questions?.maxWaitMs ?? DEFAULT_MCP_QUESTION_WAIT_MS),
     maxCalls: settings?.questions?.maxOpenCalls ?? DEFAULT_MCP_OPEN_CALLS,
     maxResultBytes: settings?.questions?.maxResultBytes ?? DEFAULT_MCP_QUESTION_RESULT_BYTES,
   };

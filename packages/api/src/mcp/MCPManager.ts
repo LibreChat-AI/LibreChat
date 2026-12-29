@@ -2726,7 +2726,7 @@ export class MCPManager extends UserConnectionManager {
             requestState === result.requestState
               ? toQuestionError(result, serverName, toolName)
               : new MCPQuestionRefusedError(serverName, toolName, 'a secret to be stored');
-          if (asked instanceof MCPQuestionRefusedError) dropKeptCall(requestState);
+          if (asked instanceof MCPQuestionRefusedError) dropKeptCall(requestState, keptCalls);
           throw asked;
         }
         const toolResult = result as t.MCPToolCallResponse;
@@ -2915,7 +2915,7 @@ export class MCPManager extends UserConnectionManager {
           continue;
         }
         /** The answer stays behind, as when the person signed out while the question was open. */
-        if (keptState && !isAnswerGiven) dropKeptCall(keptState);
+        if (keptState && !isAnswerGiven) dropKeptCall(keptState, keptCalls);
         if (usual && !options?.signal?.aborted) {
           logger.warn(
             `${logPrefix} Could not open a connection for questions; using the usual one`,

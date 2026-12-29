@@ -3018,12 +3018,16 @@ describe('allowedAddressesSchema', () => {
         maxRounds: 5,
         maxOpenCalls: 5,
         maxResultBytes: 32 * 1024 * 1024,
+        maxWaitMs: 600_000,
       });
       expect(read({ maxOpenCalls: 0 }).success).toBe(true);
       expect(read({ maxOpenCalls: -1 }).success).toBe(false);
       expect(read({ maxOpenCalls: 101 }).success).toBe(false);
       expect(read({ maxResultBytes: 0 }).success).toBe(false);
       expect(read({ maxResultBytes: 256 * 1024 * 1024 + 1 }).success).toBe(false);
+      expect(read({ maxWaitMs: 86_400_000 }).success).toBe(true);
+      expect(read({ maxWaitMs: 86_400_001 }).success).toBe(false);
+      expect(read({ maxWaitMs: 0 }).success).toBe(false);
     });
 
     it('accepts the field on mcpSettings', () => {

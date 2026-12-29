@@ -77,7 +77,7 @@ const CANCEL: ElicitResult = { action: 'cancel' };
 
 const ANSWER = 'mcp_call_answer';
 const RESULT = 'mcp_call_result';
-/** Left by the process that took an answer when its run stopped. */
+/** Left by another process whose run no longer waits for the call. */
 const STOP = 'mcp_call_stop';
 
 /** The longest delay a timer takes. The clock of the call ends it, not the client's own. */
@@ -151,6 +151,17 @@ function createSeal({ owner, key }: Shared, name: string) {
     seal: (type: string, value: unknown) => cipher.seal(JSON.stringify(value), bind(type)),
     open: (type: string, text: string) => cipher.open(text, bind(type)),
   };
+}
+
+/** Tells the process that keeps a call to end it. */
+async function leaveStop(flows: KeptCallFlows, name: string): Promise<void> {
+  try {
+    await flows.initFlow(name, STOP);
+    /** While its question waits, that process looks only at the place for the answer. */
+    await flows.deleteFlow(name, ANSWER);
+  } catch (error) {
+    logger.warn('[MCP] Could not stop a waiting call', getSafeErrorMetadata(error));
+  }
 }
 
 /** Waits until the other process wrote its part, or, for `gone`, took what was left for it. */
@@ -499,17 +510,20 @@ export class KeptCall {
     }
   }
 
+  private async endIfStopped(flows: KeptCallFlows, name: string): Promise<void> {
+    if (!(await flows.getFlowState(name, STOP))) return;
+    this.endBecause('because the run no longer waits for it');
+    await flows.deleteFlow(name, STOP);
+  }
+
   /** Ends the call when the run of the process that took its answer stops. */
   private lookForStop(flows: KeptCallFlows, name: string): void {
     clearInterval(this.looking);
     if (this.isEnded) return;
-    const look = async () => {
-      if (!(await flows.getFlowState(name, STOP))) return;
-      this.endBecause('because the run that waited for it was stopped');
-      await flows.deleteFlow(name, STOP);
-    };
     this.looking = setInterval(() => {
-      look().catch((error: unknown) => this.logFailure('look after', error));
+      this.endIfStopped(flows, name).catch((error: unknown) =>
+        this.logFailure('look after', error),
+      );
     }, LOOK_MS);
     this.looking.unref();
   }
@@ -527,7 +541,8 @@ export class KeptCall {
       try {
         const { signal } = listening;
         const found = await waitFor(flows, name, ANSWER, { limit: access.maxMs, signal });
-        if (found?.result == null || signal.aborted) return;
+        if (signal.aborted) return;
+        if (found?.result == null) return await this.endIfStopped(flows, name);
         isTaken = true;
         answer = JSON.parse(seal.open(ANSWER, found.result));
       } finally {
@@ -543,7 +558,7 @@ export class KeptCall {
       await flows.completeFlow(name, RESULT, seal.seal(RESULT, this.fit(message)));
     };
     try {
-      await flows.initFlow(name, ANSWER);
+      await flows.initFlow(name, ANSWER, {}, access.maxMs + TAKEN_MS);
       take().catch((error: unknown) => {
         if (isTaken || !listening.signal.aborted) this.logFailure('hand over', error);
       });
@@ -611,23 +626,16 @@ export async function answerKeptCall(
   if (!flows || !seal) throw createLostError(owner);
   signal?.throwIfAborted();
   run?.throwIfAborted();
-  const stop = () => {
-    flows.initFlow(name, STOP).catch((error: unknown) => {
-      logger.warn('[MCP] Could not stop a waiting call', getSafeErrorMetadata(error));
-    });
-  };
+  const stop = () => void leaveStop(flows, name);
   /** Stays while the call waits for its next answer, when no step is there to stop. */
   run?.addEventListener('abort', stop, { once: true });
   let message: Message;
   try {
-    await flows.initFlow(name, RESULT);
+    await flows.initFlow(name, RESULT, {}, TAKEN_MS + maxTimeoutMs);
     const isLeft = await flows.completeFlow(name, ANSWER, seal.seal(ANSWER, answer));
     if (!isLeft) throw createLostError(owner);
     const isTaken = await waitFor(flows, name, ANSWER, { limit: TAKEN_MS, signal, gone: true });
-    if (!isTaken) {
-      await flows.deleteFlow(name, ANSWER);
-      throw createLostError(owner);
-    }
+    if (!isTaken) throw createLostError(owner);
     const found = await waitFor(flows, name, RESULT, { limit: maxTimeoutMs, signal });
     if (found?.result == null) throw createLostError(owner);
     message = JSON.parse(seal.open(RESULT, found.result));
@@ -644,10 +652,13 @@ export async function answerKeptCall(
   return message.outcome;
 }
 
-/** Ends a call whose question or answer goes no further. */
-export function dropKeptCall(state: string | undefined): void {
-  const [, id = ''] = NAME.exec(state ?? '') ?? [];
-  kept.get(id)?.endBecause('because LibreChat did not pass its question on');
+/** Ends a call whose question or answer goes no further, in this process or another one. */
+export function dropKeptCall(state: string | undefined, flows: KeptCallFlows | undefined): void {
+  const [, id, number] = NAME.exec(state ?? '') ?? [];
+  if (!id) return;
+  const call = kept.get(id);
+  if (call) return call.endBecause('because LibreChat did not pass its question on');
+  if (flows) void leaveStop(flows, `${id}:${number}`);
 }
 
 /** Ends the calls of a person on a server, or on all, whose settings or sign-in changed. */
