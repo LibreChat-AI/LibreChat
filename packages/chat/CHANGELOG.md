@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `cancelQueued` and `useCancelQueuedTurn` get `resend: true` when a queued message is taken back to be sent at once. A host that passes it on to the server keeps the messages behind it waiting for the reply. A host that ignores it works as before.
+
 ## 0.1.0-next.24
 
 - A command stopped at its time limit or for lack of memory counts as failed again, and its card says why. Commands whose run time or memory was measured read as successful.

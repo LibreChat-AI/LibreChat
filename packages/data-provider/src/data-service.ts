@@ -2432,8 +2432,12 @@ export function listAgentQueuedTurns(
 
 export function cancelAgentQueuedTurn(
   queuedTurnId: string,
+  resend?: boolean,
 ): Promise<qt.TCancelAgentQueuedTurnResponse> {
-  return request.delete(endpoints.agentQueuedTurn(queuedTurnId));
+  return request.deleteWithOptions(
+    endpoints.agentQueuedTurn(queuedTurnId),
+    resend === true ? { params: { resend } } : undefined,
+  );
 }
 
 export function getSchedule(id: string): Promise<sch.TSchedule> {
