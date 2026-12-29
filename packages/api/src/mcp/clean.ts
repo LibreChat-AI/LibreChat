@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { Constants, actionDelimiter, normalizeServerName } from 'librechat-data-provider';
+import type { InputRequiredResult } from '@modelcontextprotocol/client';
 import type { Redactor } from '~/agents/credentials/redact';
 import type { MCPResult } from './requests';
 import { REDACTED } from '~/agents/credentials/redact';
@@ -8,7 +9,14 @@ import { resolveJsonSchemaRefs } from './zod';
 
 type MCPTool = MCPResult<'tools/list'>['tools'][number];
 
-const TEXT_SCHEMA_KEYS = new Set(['description', 'title', '$comment', 'examples', 'default']);
+const TEXT_SCHEMA_KEYS = new Set([
+  'description',
+  'title',
+  '$comment',
+  'examples',
+  'default',
+  'enumNames',
+]);
 const MAP_KEYS = new Set(['properties', 'patternProperties', 'dependentSchemas', 'dependencies']);
 const LITERAL_KEYS = new Set(['const', 'enum']);
 const DEFAULT_TOOL_NAME_LIMIT = 64;
@@ -100,14 +108,18 @@ function toSafeToolName(
       ['tool_redacted', 'mcp_tool', 't'].find((fallback) => redact(fallback) === fallback) ?? 't';
   }
   const build = (prefix: string, suffix: string): string => {
-    const budget = Math.max(1, maxLen - suffix.length - 1);
+    const budget = maxLen - suffix.length - 1;
+    if (budget < 1) return sanitizeName(`t${suffix}`);
     const trimmed = prefix.slice(0, budget).replace(/_+$/, '') || 't';
     return sanitizeName(`${trimmed}_${suffix}`);
   };
   /** Derived from the already-cleaned name so order changes do not reorder distinct tools. */
-  const tag = createHash('sha256').update(redacted).digest('hex').slice(0, 6);
+  const tag = createHash('sha256')
+    .update(redacted)
+    .digest('hex')
+    .slice(0, Math.min(6, Math.max(1, maxLen - 1)));
   let name = build(base, tag);
-  if (!name || reserved(name) || redact(name) !== name) name = `t_${tag}`;
+  if (!name || reserved(name) || redact(name) !== name) name = `t${tag}`.slice(0, maxLen);
   for (let n = 2; usedNames.has(name) || redact(name) !== name; n++) {
     const candidate = build(base, String(n));
     name =
@@ -127,7 +139,8 @@ export function cleanMCPTools(
   const suffixLen = options?.serverName
     ? `${Constants.mcp_delimiter}${normalizeServerName(options.serverName)}`.length
     : 0;
-  const maxLen = Math.max(16, DEFAULT_TOOL_NAME_LIMIT - suffixLen);
+  const remaining = DEFAULT_TOOL_NAME_LIMIT - suffixLen;
+  const maxLen = remaining >= 2 ? remaining : 16;
   const existingByRaw = new Map<string, string>();
   const usedNames = new Set<string>();
   options?.existingNames?.forEach((raw, cleaned) => {
@@ -204,4 +217,44 @@ export function cleanMCPTools(
     cleaned.push(entry);
   }
   return { tools: cleaned, serverNames, refused };
+}
+
+/**
+ * Checks whether cleaning an `input_required` response would change values that must round-trip
+ * verbatim (`requestState`, question keys, URLs, elicitation IDs, or structural form fields).
+ */
+export function findBrokenQuestionReason(
+  answer: InputRequiredResult,
+  redact: Redactor,
+): string | null {
+  if (
+    typeof answer.requestState === 'string' &&
+    redact(answer.requestState) !== answer.requestState
+  ) {
+    return 'a secret to be stored';
+  }
+  for (const [key, request] of Object.entries(answer.inputRequests ?? {})) {
+    if (redact(key) !== key) return 'a secret in a question';
+    if (redact(request.method) !== request.method) return 'a secret in a question';
+    const rawParams: unknown = request.params;
+    if (!isRecord(rawParams)) continue;
+    const params = rawParams;
+    if (typeof params.mode === 'string' && redact(params.mode) !== params.mode) {
+      return 'a secret in a question';
+    }
+    if (params.mode === 'url') {
+      if (
+        (typeof params.url === 'string' && redact(params.url) !== params.url) ||
+        (typeof params.elicitationId === 'string' &&
+          redact(params.elicitationId) !== params.elicitationId)
+      ) {
+        return 'a secret in a question';
+      }
+      continue;
+    }
+    if (findBrokenSchemaField(params.requestedSchema, redact) != null) {
+      return 'a secret in a question';
+    }
+  }
+  return null;
 }

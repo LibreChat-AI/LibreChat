@@ -86,10 +86,11 @@ import {
 } from './apps/budget';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
 import { hasApps, canAnswer, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
+import { withQuestions, toLinkRequest, MCPQuestionRefusedError } from './questions';
 import { readHeaderParameters, toParameterHeaders } from './parameters';
-import { withQuestions, MCPQuestionRefusedError } from './questions';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { isStdioOptions, readProgramParameters } from './program';
+import { cleanMCPTools, findBrokenQuestionReason } from './clean';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { RESULTS, NEW_RESULTS, isToolCall } from './requests';
 import { DispatchedWebSocketTransport } from './websocket';
@@ -108,7 +109,6 @@ import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
 import { ChangeListener } from './listener';
 import { RESOURCE_MIME_TYPE } from './apps';
-import { cleanMCPTools } from './clean';
 import { mcpConfig } from './mcpConfig';
 import { askInCall } from './kept';
 
@@ -3654,11 +3654,13 @@ export class MCPConnection extends EventEmitter {
         );
         if (!redact) return answer;
         if (isInputRequiredResult(answer)) {
-          const { requestState } = answer;
+          const reason = findBrokenQuestionReason(answer, redact);
+          if (reason != null) {
+            const name = isToolCall(request) ? request.params.name : request.method;
+            throw new MCPQuestionRefusedError(this.serverName, name, reason);
+          }
           redact(answer);
-          if (requestState === answer.requestState) return answer;
-          const name = isToolCall(request) ? request.params.name : request.method;
-          throw new MCPQuestionRefusedError(this.serverName, name, 'a secret to be stored');
+          return answer;
         }
         if (request.method === 'tools/list') {
           if (rawTools) return answer;
@@ -3673,7 +3675,16 @@ export class MCPConnection extends EventEmitter {
         }
         return redact(answer) as MCPResult<M>;
       } catch (error) {
-        throw this.cleanError(toMCPError(error));
+        const mcpError = toMCPError(error);
+        if (redact && options?.allowInputRequired) {
+          const links = toLinkRequest(mcpError);
+          const reason = links && findBrokenQuestionReason(links, redact);
+          if (reason != null) {
+            const name = isToolCall(request) ? request.params.name : request.method;
+            throw new MCPQuestionRefusedError(this.serverName, name, reason);
+          }
+        }
+        throw this.cleanError(mcpError);
       }
     };
 
