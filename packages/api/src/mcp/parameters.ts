@@ -23,22 +23,20 @@ const NAMED_KEYS: ReadonlySet<string> = new Set([
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// Use the same per-tool depth and work ceilings as MCP argument schema analysis.
-const MAX_SCHEMA_WORK = 10_000;
+// The catalog byte budget bounds total input. This ceiling bounds the traversal stack.
 const MAX_SCHEMA_DEPTH = 64;
 
 /**
- * The arguments that go into headers too. A malformed or oversized schema is refused: until
+ * The arguments that go into headers too. A malformed or overly deep schema is refused: until
  * the traversal succeeds we cannot tell which headers are required for a call.
  */
 export function readHeaderParameters(inputSchema: unknown): HeaderParameter[] | null {
   const parameters: HeaderParameter[] = [];
   const names = new Set<string>();
   const path: string[] = [];
-  let remaining = MAX_SCHEMA_WORK;
 
   function visit(schema: unknown, depth: number, hasPath: boolean): boolean {
-    if (depth > MAX_SCHEMA_DEPTH || --remaining < 0) return false;
+    if (depth > MAX_SCHEMA_DEPTH) return false;
 
     if (Array.isArray(schema)) {
       for (const child of schema) {
@@ -61,7 +59,6 @@ export function readHeaderParameters(inputSchema: unknown): HeaderParameter[] | 
 
     for (const key in schema) {
       if (!Object.prototype.hasOwnProperty.call(schema, key)) continue;
-      if (--remaining < 0) return false;
       if (DATA_KEYS.has(key)) continue;
       const value = schema[key];
       if (!NAMED_KEYS.has(key) || !isRecord(value)) {
