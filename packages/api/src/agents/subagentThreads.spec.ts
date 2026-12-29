@@ -2109,13 +2109,20 @@ describe('SubagentThreadTaskStore', () => {
     const userId = 'activity-stream-failure-user';
     const parentConversationId = randomUUID();
     await saveParent(userId, parentConversationId);
-    const store = new SubagentThreadTaskStore(methods);
-    const emitChunk = jest.fn(() => {
-      throw new Error('activity transport unavailable');
+    const store = new SubagentThreadTaskStore(methods, {
+      activity: { retryBaseDelayMs: 1, recoveryDelayMs: 100 },
     });
+    const sent: SubagentActivityEnvelope[] = [];
+    const sentBefore: number[] = [];
     const unavailableTransport = {
-      emitChunk,
-      emitDone: async () => Promise.reject(new Error('activity transport unavailable')),
+      emitChunk: (_streamId: string, envelope: SubagentActivityEnvelope) => {
+        sent.push(envelope);
+        throw new Error('activity transport unavailable');
+      },
+      emitDone: async () => {
+        sentBefore.push(sent.length);
+        throw new Error('activity transport unavailable');
+      },
       emitError: async () => undefined,
       subscribe: () => ({ unsubscribe: () => undefined }),
       getSubscriberCount: () => 0,
@@ -2157,6 +2164,7 @@ describe('SubagentThreadTaskStore', () => {
         data: { delta: { content: [{ type: 'text', text: 'after-error' }] } },
         timestamp: '2026-08-21T20:00:00.010Z',
       });
+      await waitUntil(() => sent.length > 3, 'a gap marker while the child runs');
       return defaultRun(...args);
     });
 
@@ -2166,10 +2174,15 @@ describe('SubagentThreadTaskStore', () => {
     expect(store.get(config.scopeId, requireAccepted(started).task.taskId)?.status).toBe(
       'completed',
     );
-    await waitUntil(
-      () => emitChunk.mock.calls.length === 6,
-      'bounded activity and gap-marker retries',
-    );
+    await waitUntil(() => sentBefore.length === 3, 'the last try to end the stream');
+    /* How many rounds there are depends on how long the child takes. Each has three tries. */
+    expect(sent.length % 3).toBe(0);
+    expect(sentBefore).toEqual([sent.length, sent.length, sent.length]);
+    const [event, ...markers] = sent.filter((_, index) => index % 3 === 0);
+    expect(sent).toEqual([event, ...markers].flatMap((envelope) => Array(3).fill(envelope)));
+    expect(event.droppedCount).toBeUndefined();
+    expect(markers.every(({ data }) => data.data === undefined)).toBe(true);
+    expect(markers[markers.length - 1].droppedCount).toBe(2);
   });
 
   it('bounds stalled activity and still attempts terminal delivery', async () => {
