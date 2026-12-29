@@ -297,7 +297,7 @@ describe('configureSocialLogins OAuth state options', () => {
     });
   });
 
-  it('skips incomplete Apple setup and skips SAML when OpenID is configured', async () => {
+  it('skips incomplete Apple setup and keeps SAML registered when OpenID is also configured', async () => {
     const strategies = require('~/strategies');
     process.env = {
       JWT_SECRET: 'jwt-secret',
@@ -320,6 +320,6 @@ describe('configureSocialLogins OAuth state options', () => {
     expect(strategies.appleLogin).not.toHaveBeenCalled();
     expect(strategies.appleAdminLogin).not.toHaveBeenCalled();
     expect(mockRegisterOpenIdWithRetry).toHaveBeenCalledTimes(1);
-    expect(mockSetupSaml).not.toHaveBeenCalled();
+    expect(mockSetupSaml).toHaveBeenCalledTimes(1);
   });
 });

@@ -18,7 +18,10 @@ export type SocialLoginAvailability = {
   discord: boolean;
   apple: boolean;
   openid: boolean;
+  /** True whenever all required SAML settings are present, even alongside OpenID. */
   saml: boolean;
+  /** True when SAML should appear on the login page (hidden when OpenID is active). */
+  samlButton: boolean;
 };
 
 const present = (value?: string): boolean => Boolean(value?.trim());
@@ -48,7 +51,6 @@ export function getConfiguredSocialLogins(env: SocialLoginEnv): SocialLoginAvail
   });
 
   const saml =
-    !openid &&
     present(env.SAML_ENTRY_POINT) &&
     present(env.SAML_ISSUER) &&
     present(env.SAML_CERT) &&
@@ -66,5 +68,6 @@ export function getConfiguredSocialLogins(env: SocialLoginEnv): SocialLoginAvail
       present(env.APPLE_PRIVATE_KEY_PATH),
     openid,
     saml,
+    samlButton: !openid && saml,
   };
 }
