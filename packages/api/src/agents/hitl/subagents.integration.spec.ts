@@ -84,7 +84,7 @@ afterAll(async () => {
 const book: Call = { id: 'book', name: 'book', args: {} };
 const delegate = (id: string, subagent_type: string, more: object = {}): Call => ({
   id,
-  name: Constants.SUBAGENT,
+  name: String(Constants.SUBAGENT),
   args: { description: `task ${id}`, subagent_type, ...more },
 });
 

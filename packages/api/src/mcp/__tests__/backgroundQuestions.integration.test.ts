@@ -1,6 +1,7 @@
 /**
  * A tool that was started in the background and whose server asks the person. Nobody can be asked
- * there, so the call ends with the reason instead of waiting. Both servers are real ones: one of
+ * there, so the call ends with the reason, and a run of the API that waits for its background tasks
+ * does not wait for an answer. Both servers are real ones: one of
  * protocol revision 2026-07-28 and one of an older revision.
  */
 import { Keyv } from 'keyv';
@@ -21,6 +22,7 @@ import type { MCPOAuthTokens } from '~/mcp/oauth';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { backgroundTaskRegistry } from '~/agents/background';
 import { createToolExecuteHandler } from '~/agents/handlers';
+import { createRunTasks } from '~/agents/remote/tasks';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -128,7 +130,7 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
-/** Starts the tool in the background, and gives back how its task ended. */
+/** Starts the tool in the background of a run, and gives back what the run saw when it waited. */
 async function runInBackground(path: string) {
   const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   const serverConfig: ParsedServerConfig = {
@@ -172,6 +174,7 @@ async function runInBackground(path: string) {
     { name, description: '', schema: listed.inputSchema, responseFormat: 'content_and_artifact' },
   );
   const handler = createToolExecuteHandler({
+    backgroundEndsWithRun: true,
     loadTools: async () => ({ loadedTools: [Object.assign(tool, { mcp: true })] }),
   });
   const id = randomUUID();
@@ -191,11 +194,15 @@ async function runInBackground(path: string) {
   const read = () =>
     backgroundTaskRegistry.list(user.id, conversationId).find((task) => task.messageId === id);
   expect(read()?.status).toBe('running');
-  const end = Date.now() + 10_000;
-  while (read()?.status === 'running' && Date.now() < end) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  return { task: read(), questions };
+  const tasks = createRunTasks({
+    conversationId,
+    runId: id,
+    userId: user.id,
+    signal: AbortSignal.timeout(10_000),
+    agents: [{ backgroundToolNames: [name] }],
+  });
+  const news = await tasks?.finish();
+  return { task: read(), news, questions };
 }
 
 describe('a background tool whose server asks the person', () => {
@@ -203,12 +210,13 @@ describe('a background tool whose server asks the person', () => {
     ['a server of revision 2026-07-28', '/new', 'nobody can answer in this run'],
     ['a server of an older revision', '/old', 'Client does not support'],
   ])('ends at once with the reason: %s', async (_name, path, reason) => {
-    const { task, questions } = await runInBackground(path);
+    const { task, news, questions } = await runInBackground(path);
     expect(questions).toEqual([undefined]);
     expect(task).toMatchObject({
       status: 'error',
       error: expect.stringContaining(reason),
     });
+    expect(news).toContain(`${task?.id} (${toolName}_mcp_${serverName}): error`);
     expect(calls).toBe(1);
   });
 });
