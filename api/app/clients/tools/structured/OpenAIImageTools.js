@@ -203,6 +203,9 @@ function createOpenAIImageTools(fields = {}) {
         read: readRemoteFileBuffer,
         baseUrl: baseURL,
         signal: runnableConfig?.signal,
+        tool: 'image_gen_oai',
+        redact: imageGenTool.redact ?? fields.redact,
+        secrets: [apiKey],
       });
 
       if (!image.ok) {
@@ -362,6 +365,9 @@ function createOpenAIImageTools(fields = {}) {
           read: readRemoteFileBuffer,
           baseUrl: baseURL,
           signal: derivedSignal,
+          tool: 'image_edit_oai',
+          redact: imageEditTool.redact ?? fields.redact,
+          secrets: [apiKey],
         });
         if (!image.ok) {
           return returnValue(image.message);

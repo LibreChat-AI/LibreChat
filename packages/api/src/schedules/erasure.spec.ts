@@ -6,7 +6,11 @@ import {
   registerShutdownTask,
   __resetShutdownStateForTests,
 } from '~/app/shutdown';
-import { startScheduleErasureSweep } from './erasure';
+import {
+  startScheduleErasureSweep,
+  deferScheduleErasure,
+  isScheduleErasureDeferred,
+} from './erasure';
 
 const oldRun = (overrides: Partial<IScheduleRun> = {}): IScheduleRun =>
   ({
@@ -900,4 +904,10 @@ describe('schedule erasure fallback idle back-off', () => {
     expect(registerShutdown).not.toHaveBeenCalled();
     expect(jest.getTimerCount()).toBe(0);
   });
+});
+
+it('defers erasure only after the process asked for it', () => {
+  expect(isScheduleErasureDeferred()).toBe(false);
+  deferScheduleErasure();
+  expect(isScheduleErasureDeferred()).toBe(true);
 });

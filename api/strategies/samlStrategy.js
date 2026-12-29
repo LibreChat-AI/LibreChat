@@ -15,6 +15,7 @@ const {
   getAvatarSaveParams,
   resolveAppConfigForUser,
   resolvePreAuthAppConfig,
+  resolveSamlCallback,
   resolveSamlSubject,
   createSamlRequestStore,
   createSamlRelayBinding,
@@ -274,7 +275,7 @@ async function setupSaml(maxLocalRequests) {
     const samlConfig = {
       cacheProvider: store.cacheProvider,
       ...baseConfig,
-      callbackUrl: process.env.SAML_CALLBACK_URL,
+      callbackUrl: resolveSamlCallback(process.env.DOMAIN_SERVER, process.env.SAML_CALLBACK_URL),
     };
 
     passport.use(

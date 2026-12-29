@@ -115,14 +115,17 @@ function Announcer({ toasts }: { toasts: readonly ToastState[] }) {
   const clearing = React.useRef(new Set<number>());
 
   React.useEffect(() => {
+    // Merging two cards removes one entirely, without first marking it closed.
+    const openKeys = new Set(toasts.filter((toast) => toast.open).map((toast) => toast.key));
+    for (const [key, timer] of waiting.current) {
+      if (!openKeys.has(key)) {
+        window.clearTimeout(timer);
+        waiting.current.delete(key);
+      }
+    }
     for (const toast of toasts) {
       const { key, open, shown, severity } = toast;
-      if (!open) {
-        window.clearTimeout(waiting.current.get(key));
-        waiting.current.delete(key);
-        continue;
-      }
-      if (shown <= seen.current) {
+      if (!open || shown <= seen.current) {
         continue;
       }
       window.clearTimeout(waiting.current.get(key));

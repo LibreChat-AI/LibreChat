@@ -17,10 +17,18 @@ import type {
 import { first, profileEmail, profileText } from './profile';
 import { createOAuthStateStore } from '~/oauth/state';
 import { consumeCacheEntry } from '~/cache/consume';
+import { getOAuthCallbackUrl } from '~/oauth/url';
 import { isEmailDomainAllowed } from './domain';
 import { createUserOnce } from './provision';
 
 const MAX_LOCAL_REQUESTS = 10_000;
+
+export function resolveSamlCallback(server?: string, callback?: string): string | undefined {
+  if (!server || !callback?.startsWith('/')) {
+    return callback;
+  }
+  return getOAuthCallbackUrl(server, callback);
+}
 
 type SamlStrategy = 'saml' | 'samlAdmin';
 type SamlRequest = Request & { oauthState?: string };

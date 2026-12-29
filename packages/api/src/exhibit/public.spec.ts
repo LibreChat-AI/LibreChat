@@ -1026,6 +1026,16 @@ describe('the address a visitor loads an artifact from', () => {
 
     beforeEach(() => counts.clear());
 
+    async function waitFor(done: () => boolean): Promise<void> {
+      const end = Date.now() + 5_000;
+      while (!done()) {
+        if (Date.now() > end) {
+          throw new Error('Waited 5 seconds');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }
+
     /** A server: the public route, and the routes of a signed-in person for links. */
     function serve(methods: AllMethods = db, person?: Person) {
       const app = express();
@@ -1198,6 +1208,36 @@ describe('the address a visitor loads an artifact from', () => {
       }
       expect((await visit(app, randomId())).status).toBe(404);
       expect((await visit(app, link.linkId)).status).toBe(200);
+    });
+
+    it('counts only opens it let through towards the limit for links that do not work', async () => {
+      const { link } = await share();
+      publicLinks = { enabled: true, refusalsPerMinute: 2 };
+      const app = serve();
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const lookup = db.findArtifactLinkTenant;
+      jest.spyOn(db, 'findArtifactLinkTenant').mockImplementation(async (...args) => {
+        await held;
+        return lookup(...args);
+      });
+      const answered: number[] = [];
+      const opens = Array.from({ length: 6 }, async () => {
+        const { status } = await visit(app, link.linkId);
+        answered.push(status);
+      });
+      await waitFor(() => answered.length === 4);
+      expect(answered).toEqual([404, 404, 404, 404]);
+      release();
+      await Promise.all(opens);
+      expect(answered.slice(4)).toEqual([200, 200]);
+      expect((await visit(app, link.linkId)).status).toBe(200);
+
+      /** Links that do not work still fill it, and asking again does not open it. */
+      for (let index = 0; index < 5; index++) {
+        expect((await visit(app, randomId())).status).toBe(404);
+      }
+      expect((await visit(app, link.linkId)).status).toBe(404);
     });
 
     it('limits how often one address opens links', async () => {

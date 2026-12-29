@@ -29,6 +29,32 @@ describe('execution host persistence authority', () => {
     await manager.destroy();
   });
 
+  it('keeps the job store open through background publication during shutdown', async () => {
+    const drained = Promise.withResolvers<void>();
+    const publish = Promise.withResolvers<void>();
+    const run = executeAgentRun(
+      {
+        envelope,
+        runId: 'shutdown',
+        conversationId: 'conversation',
+        retainTerminalPersistence: true,
+        isPrincipalActive: async () => true,
+        execute: async () => 'answer',
+        afterSettle: async (execution) => {
+          drained.resolve();
+          await publish.promise;
+          expect((await execution.confirmTerminalIdentity()).outcome).toBe('complete');
+        },
+      },
+      { manager },
+    );
+    await drained.promise;
+    const shutdown = manager.destroy({ settlementBudgetMs: 2000 });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    publish.resolve();
+    await Promise.all([run, shutdown]);
+  });
+
   it('waits every required write, journals the failed identity, and rejects provider success', async () => {
     const failure = new Error('required artifact persistence failed');
     let finishTail!: () => void;

@@ -88,25 +88,26 @@ export type ToolCallGroupExpansionState = {
  * finalize stamps `output`, so both homogeneous and mixed groups treat an
  * answered `ask_user_question` call as settled right away.
  */
-function isToolCompleted(meta: ToolMeta, id: string | undefined): boolean {
+function isToolCompleted(meta: ToolMeta, part: StoredContentPart): boolean {
   return (
     meta.hasOutput === true ||
-    (meta.name === ASK_USER_QUESTION && getSubmittedAskAnswer(id) !== undefined)
+    (meta.name === ASK_USER_QUESTION && getSubmittedAskAnswer(part) !== undefined)
   );
 }
 
 /** True while an unanswered `ask_user_question` call owns a live interactive pause. */
 function isLivePausedAsk(
   meta: ToolMeta,
-  id: string | undefined,
+  part: StoredContentPart,
   pauses: LiveAskPauses | null,
 ): boolean {
   if (pauses == null || meta.name !== ASK_USER_QUESTION) {
     return false;
   }
-  if (isToolCompleted(meta, id) || meta.failed || meta.cancelled) {
+  if (meta.failed || meta.cancelled) {
     return false;
   }
+  const id = part.type === ContentTypes.TOOL_CALL ? part.tool_call?.id : undefined;
   return pauses.hasUnattributed || (id != null && pauses.ids.includes(id));
 }
 
@@ -156,15 +157,13 @@ export default function ToolCallGroup({
       parts.map(({ part }) => part),
       attachmentsByToolCallId,
     );
-    const entries: Array<{ meta: ToolMeta; id?: string }> = [];
+    const entries: Array<{ meta: ToolMeta; part: StoredContentPart }> = [];
     for (const { part } of parts) {
       const meta = summary.metaOf(part);
       if (meta == null) {
         continue;
       }
-      const id =
-        part.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL]?.id : undefined;
-      entries.push({ meta, id });
+      entries.push({ meta, part });
     }
     return entries;
   }, [parts, attachmentsByToolCallId]);
@@ -222,8 +221,8 @@ export default function ToolCallGroup({
     let activeAny = false;
     let preparing = 0;
     let executing = 0;
-    for (const { meta, id } of toolEntries) {
-      if (isToolCompleted(meta, id)) {
+    for (const { meta, part } of toolEntries) {
+      if (isToolCompleted(meta, part)) {
         continue;
       }
       everyCompleted = false;
@@ -235,15 +234,15 @@ export default function ToolCallGroup({
           executing++;
         }
       }
-      if (isSubmitting && isLivePausedAsk(meta, id, liveAskPauses)) {
+      if (isSubmitting && isLivePausedAsk(meta, part, liveAskPauses)) {
         pausedAsk = true;
       } else if (!meta.failed && !meta.cancelled) {
         activeNonPaused = true;
       }
     }
     return {
-      allCompleted: !detachedRunning && (labelSettled || everyCompleted),
-      hasLiveAskPause: isSubmitting && !labelSettled && pausedAsk,
+      allCompleted: !detachedRunning && !pausedAsk && (labelSettled || everyCompleted),
+      hasLiveAskPause: pausedAsk,
       hasRunningCall: detachedRunning || (isSubmitting && !labelSettled && activeNonPaused),
       hasActiveToolCall: isSubmitting && activeAny,
       preparingCount: preparing,
@@ -408,11 +407,12 @@ export default function ToolCallGroup({
    *  hand (on reload the body is not even mounted). */
   const autoCollapse =
     !autoExpand &&
+    !hasPendingApproval &&
     !(showThinking && hasReasoning) &&
     allCompleted &&
     (!isSubmitting || labelSettled || followedByAnswer) &&
     (count >= 1 || activityLabelText.length > 0);
-  const suppressAutoExpand = withinActivityPhase && !hasPendingApproval;
+  const suppressAutoExpand = withinActivityPhase && !hasPendingApproval && !hasLiveAskPause;
   const reply = useContext(ReplyContext);
   const keysOf = useCallback(
     (items: PartWithIndex[]) =>
@@ -693,10 +693,9 @@ export default function ToolCallGroup({
       { 0: String(count) },
     );
   };
-  /** The generated line wins over the generic category verb — but only once
-   *  it exists. An unfilled label part leaves the block rendering exactly as
-   *  it would without the feature. */
-  const groupLabel = activityLabelText.length > 0 ? activityLabelText : resolveGroupLabel();
+  /** A question waiting on the reader takes priority over a generated label. */
+  const groupLabel =
+    !hasLiveAskPause && activityLabelText.length > 0 ? activityLabelText : resolveGroupLabel();
   const groupDetailParts: string[] = [];
   if (searchesOnly && count > 1) {
     groupDetailParts.push(localize('com_ui_n_searches', { 0: String(count) }));
@@ -810,6 +809,7 @@ export default function ToolCallGroup({
         <ToolGroupHeader
           label={groupLabel}
           detail={visibleGroupDetail}
+          waiting={hasLiveAskPause}
           note={headerNote}
           doubt={doubtfulCount > 0 && <DoubtCount count={doubtfulCount} />}
           ariaLabel={groupAriaLabel}

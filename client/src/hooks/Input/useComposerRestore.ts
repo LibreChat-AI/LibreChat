@@ -1,6 +1,7 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useStore } from 'jotai';
 import {
+  filesFamily,
   getReasoningStateKey,
   pendingQuotesByConvoId,
   pendingRepliesByConvoId,
@@ -11,6 +12,27 @@ import type { QueuedMessageContext } from '@librechat/chat';
 import type { TMessage } from 'librechat-data-provider';
 import type { ExtendedFile, FileSetter } from '~/common';
 import type { useChatFormContext } from '~/Providers';
+import { forceResize, getConversationDraftId, setComposerContextDraft } from '~/utils';
+
+export interface CanRestoreMatch {
+  text?: string;
+  files?: TMessage['files'];
+}
+
+/** Whether a conversation currently holds any live staged compose-time context (quotes, replies,
+ *  manual skill picks, or a one-shot reasoning override). */
+export function hasStagedComposerContext(
+  store: Pick<ReturnType<typeof useStore>, 'get'>,
+  conversationId: string,
+  index = 0,
+): boolean {
+  return (
+    store.get(pendingQuotesByConvoId(conversationId)).length > 0 ||
+    store.get(pendingRepliesByConvoId(conversationId)).length > 0 ||
+    store.get(pendingManualSkillsByConvoId(conversationId)).length > 0 ||
+    store.get(pendingReasoningOverrideFamily(getReasoningStateKey(conversationId, index))) != null
+  );
+}
 
 export interface ComposerRestore {
   /** Chip "Edit message": replaces the draft outright, since the caller has
@@ -32,8 +54,9 @@ export interface ComposerRestore {
   ) => boolean;
   /** Whether `restoreReclaimedSteer` would take words for this conversation
    *  right now, without writing anything. A caller about to give up a durable
-   *  copy checks this first, so a refusal cannot strand the words locally. */
-  canRestoreToComposer: (originConversationId: string) => boolean;
+   *  copy checks this first, so a refusal cannot strand the words locally.
+   *  Pass `matching` to ignore text/files already restored from the same draft. */
+  canRestoreToComposer: (originConversationId: string, matching?: CanRestoreMatch) => boolean;
 }
 
 interface UseComposerRestoreParams {
@@ -45,6 +68,8 @@ interface UseComposerRestoreParams {
   textAreaRef: React.RefObject<HTMLTextAreaElement>;
   /** A paused `ask_user_question` owns the composer; see `restoreReclaimedSteer`. */
   answerModeActive: boolean;
+  settleText?: (text: string, targetConversationId?: string | null) => void;
+  persistRestoredContext?: boolean;
 }
 
 /**
@@ -64,6 +89,8 @@ export default function useComposerRestore({
   setFiles,
   textAreaRef,
   answerModeActive,
+  settleText,
+  persistRestoredContext = false,
 }: UseComposerRestoreParams): ComposerRestore {
   const reasoningStore = useStore();
   const reasoningStateKey = getReasoningStateKey(conversationId, index);
@@ -153,6 +180,8 @@ export default function useComposerRestore({
   /** Same reason: attachments staged after the click must be seen. */
   const liveFilesRef = useRef(files);
   liveFilesRef.current = files;
+  const storeFilesAtRenderRef = useRef(reasoningStore.get(filesFamily(index)));
+  storeFilesAtRenderRef.current = reasoningStore.get(filesFamily(index));
   /** A reclaim can resolve after the composer unmounts (left the route, closed
    *  the pane). Its refs still hold the origin chat, so the restore would pass
    *  its checks and write into a dead form, reporting success and making the
@@ -166,20 +195,6 @@ export default function useComposerRestore({
     [],
   );
 
-  /** A draft is anything the user has staged, not just typed: `editToComposer`
-   *  MERGES the steer's attachments into the composer's file map and its quotes
-   *  and skill picks into their atoms, so restoring over staged context would
-   *  glue the two submissions together. */
-  const hasStagedContext = useCallback(
-    (convoId: string) =>
-      reasoningStore.get(pendingQuotesByConvoId(convoId)).length > 0 ||
-      reasoningStore.get(pendingRepliesByConvoId(convoId)).length > 0 ||
-      reasoningStore.get(pendingManualSkillsByConvoId(convoId)).length > 0 ||
-      reasoningStore.get(pendingReasoningOverrideFamily(getReasoningStateKey(convoId, index))) !=
-        null,
-    [index, reasoningStore],
-  );
-
   /**
    * `editToComposer` for a steer whose reclaim was a round-trip: by the time it
    * resolves the composer may have moved on. Refuses (returning false, so the
@@ -188,7 +203,7 @@ export default function useComposerRestore({
    * navigated to.
    */
   const canRestoreToComposer = useCallback(
-    (originConversationId: string): boolean => {
+    (originConversationId: string, matching?: CanRestoreMatch): boolean => {
       if (!mountedRef.current || liveAnswerModeRef.current) {
         return false;
       }
@@ -196,13 +211,35 @@ export default function useComposerRestore({
       if (originConversationId !== liveConversationId) {
         return false;
       }
-      return (
-        (methods.getValues('text') ?? '').trim().length === 0 &&
-        (liveFilesRef.current?.size ?? 0) === 0 &&
-        !hasStagedContext(liveConversationId)
-      );
+      const typed = methods.getValues('text') ?? '';
+      if (typed.trim().length > 0 && (matching == null || typed !== matching.text)) {
+        return false;
+      }
+      const storeFiles = reasoningStore.get(filesFamily(index));
+      const currentFiles =
+        storeFiles !== storeFilesAtRenderRef.current ||
+        liveFilesRef.current === storeFilesAtRenderRef.current
+          ? storeFiles
+          : liveFilesRef.current;
+      const matchesDraftFile = (key: string, file: ExtendedFile) =>
+        matching != null &&
+        (matching.files?.some(
+          (entry) =>
+            entry.file_id === key ||
+            (file.file_id != null && entry.file_id === file.file_id) ||
+            (file.temp_file_id != null && entry.file_id === file.temp_file_id),
+        ) ??
+          false);
+      if (
+        Array.from(currentFiles?.entries() ?? []).some(
+          ([key, file]) => !matchesDraftFile(key, file),
+        )
+      ) {
+        return false;
+      }
+      return !hasStagedComposerContext(reasoningStore, liveConversationId, index);
     },
-    [methods, hasStagedContext],
+    [index, methods, reasoningStore],
   );
 
   const restoreReclaimedSteer = useCallback(
@@ -218,9 +255,39 @@ export default function useComposerRestore({
       /** `editToComposer` repeats the answer-mode refusal: a question can pause
        *  the run mid-reclaim, and restoring into the answer box would turn the
        *  steer into the tool's answer on the next Enter. */
-      return editToComposer(text, steerFiles, context);
+      if (!editToComposer(text, steerFiles, context)) {
+        return false;
+      }
+      settleText?.(text, originConversationId);
+      if (textAreaRef.current?.style) {
+        forceResize(textAreaRef.current);
+      }
+      if (
+        persistRestoredContext &&
+        ((context.quotes?.length ?? 0) > 0 ||
+          (context.manualSkills?.length ?? 0) > 0 ||
+          context.reasoningOverride != null)
+      ) {
+        const draftId = getConversationDraftId(index, originConversationId);
+        setComposerContextDraft(draftId, {
+          quotes: reasoningStore.get(pendingQuotesByConvoId(originConversationId)),
+          manualSkills: reasoningStore.get(pendingManualSkillsByConvoId(originConversationId)),
+          reasoningOverride: reasoningStore.get(
+            pendingReasoningOverrideFamily(getReasoningStateKey(originConversationId, index)),
+          ),
+        });
+      }
+      return true;
     },
-    [canRestoreToComposer, editToComposer],
+    [
+      index,
+      settleText,
+      textAreaRef,
+      reasoningStore,
+      editToComposer,
+      canRestoreToComposer,
+      persistRestoredContext,
+    ],
   );
 
   return { editToComposer, restoreReclaimedSteer, canRestoreToComposer };

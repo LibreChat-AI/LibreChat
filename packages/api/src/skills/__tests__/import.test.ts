@@ -1685,6 +1685,46 @@ describe('GitHub skill import', () => {
     });
   });
 
+  it.each([403, 429])('reports only retry times GitHub gave for a %i limit', async (status) => {
+    const now = 1800000000000;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    const limited = async (headers: Record<string, string>) => {
+      const req = mockZipRequest(Buffer.alloc(0));
+      req.body = { source: 'owner/repo' };
+      const res = mockResponse();
+      await createImportHandler({
+        ...mockImportDeps(),
+        download: async () => {
+          throw Object.assign(new Error(), {
+            isAxiosError: true,
+            response: { status, headers, data: Buffer.from('secondary rate limit') },
+          });
+        },
+      })(req, res);
+      expect(res.statusCode).toBe(429);
+      return res.body;
+    };
+    const later = { error: 'github_rate_limited' };
+    const reset = { 'x-ratelimit-reset': String(now / 1000 + 1800) };
+    try {
+      expect(await limited({})).toEqual(later);
+      expect(await limited({ ...reset, 'x-ratelimit-remaining': '97' })).toEqual(later);
+      expect(await limited({ ...reset, 'x-ratelimit-remaining': '0' })).toEqual({
+        ...later,
+        retryAt: now + 1800000,
+      });
+      for (const delay of ['30', new Date(now + 30000).toUTCString()]) {
+        expect(await limited({ ...reset, 'retry-after': delay })).toEqual({
+          ...later,
+          retryAt: now + 30000,
+        });
+      }
+      expect(await limited({ 'retry-after': 'invalid' })).toEqual(later);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('bounds running installs per user and per process, then frees the slot', async () => {
     let fail = () => {};
     const handler = createImportHandler({
