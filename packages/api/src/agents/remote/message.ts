@@ -1,13 +1,17 @@
 import type { PluginNote } from 'librechat-data-provider';
 import type { SubmissionAdmission, SubmissionCheck } from '../hooks/submission';
 import type { SessionStart } from '../hooks/source';
-import { findNotedIndex, findPersonIndex, readTypedText } from './prompt';
+import { findNotedIndex, readTypedText } from './prompt';
 import { admitSubmission } from '../hooks/submission';
 import { startSession } from '../hooks/start';
 
+const ANSWERS: ReadonlySet<string> = new Set(['assistant', 'tool']);
+
 /**
- * Lets plugins read the person's newest message of an API request. Nobody can be asked there.
- * Tells them of a conversation that starts too, with or without such a message.
+ * Lets plugins read the person's newest message of an API request, or its instructions where no
+ * person speaks. One with only images or files is read as an empty text. An answer or the result
+ * of a tool is nobody's message. Nobody can be asked here. Plugins hear of a conversation that
+ * starts too.
  */
 export async function admitRemoteMessage(
   {
@@ -20,10 +24,13 @@ export async function admitRemoteMessage(
   },
   config: Parameters<typeof admitSubmission>[1],
 ): Promise<SubmissionAdmission> {
-  const text = readTypedText(messages[findPersonIndex(messages)]?.content);
+  const message = messages[findNotedIndex(messages)];
   const admission: SubmissionAdmission =
-    text.length > 0
-      ? await admitSubmission({ ...ids, text, quotes: undefined, canAsk: false }, config)
+    message !== undefined && !ANSWERS.has(message.role)
+      ? await admitSubmission(
+          { ...ids, text: readTypedText(message.content), quotes: undefined, canAsk: false },
+          config,
+        )
       : { ok: true };
   if (!admission.ok) {
     return admission;

@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import type { Json } from './json.mts';
-import { ask, Remote } from './remote.mts';
+import { ask, pdfs, Remote } from './remote.mts';
 import { Case, setup } from './harness.mts';
 import { HOSTED } from './server.mts';
 import { createWays } from './ways.mts';
+import { BROWSER } from './client.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
@@ -43,7 +44,9 @@ function reads(): Read[] {
     .flatMap((name) => fs.readFileSync(path.join(root, name), 'utf8').trim().split('\n'))
     .map((line) => {
       const { input, ancestors } = JSON.parse(line);
-      return { prompt: text(JSON.parse(input), 'prompt'), ancestors };
+      const prompt = at(JSON.parse(input), 'prompt');
+      assert.ok(typeof prompt === 'string', 'the program always gets a text, which may be empty');
+      return { prompt, ancestors };
     });
 }
 
@@ -293,6 +296,62 @@ test('a plugin reads quotes as a model does', { timeout }, async () => {
   await harness.store.settled(() => chat.idle());
   assert.equal(reads().at(-1)?.prompt, '> It is late\n\nWhy?');
 });
+
+/** What a person can send without a word, by the route it takes. */
+const wordless: Record<string, (agent: string) => Promise<unknown>> = {
+  web: async (agent) => {
+    const form = new FormData();
+    const fields = { endpoint: 'agents', file_id: randomUUID(), message_file: 'true' };
+    for (const [key, value] of Object.entries(fields)) form.append(key, value);
+    form.append('agent_id', agent);
+    form.append('tool_resource', 'context');
+    form.append('file', new Blob(['The sky is green.'], { type: 'text/plain' }), 'notes.txt');
+    const response = await fetch(`${harness.server.origin}/api/files`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${harness.owner.token}`, 'User-Agent': BROWSER },
+      body: form,
+    });
+    const { file_id, filepath, type } = (await response.json()) as Json;
+    assert.ok(response.ok);
+    return chat.run(chat.turn(agent, '', { files: [{ file_id, filepath, type }] }));
+  },
+  completions: (model) =>
+    remote.post('completions', { model, messages: [pdfs('completions', { page: 1 })] }),
+  responses: (model) =>
+    remote.post('responses', { model, input: [pdfs('responses', { page: 1 })] }),
+  saved: async (agent) => {
+    const { started } = await chat.run(chat.turn(agent, 'Hello'));
+    await harness.store.settled(() => chat.idle());
+    const own = (await rows('messages')).find(
+      (row) => row.conversationId === started.conversation && row.isCreatedByUser,
+    );
+    const { _id, ...copy } = own ?? {};
+    return harness.client.send(`/api/messages/${started.conversation}`, {
+      token: harness.owner.token,
+      body: { ...copy, messageId: randomUUID(), text: '' },
+    });
+  },
+};
+
+/** What a plugin reads then. The Responses API puts the name of a file in the text. */
+const WORDLESS: Record<string, string[]> = {
+  responses: ['[File: page.pdf]'],
+  saved: ['Hello', ''],
+};
+
+for (const [name, send] of Object.entries(wordless)) {
+  test(`${name}: a message without text is read too`, { timeout }, async () => {
+    const agent = await agentThatSays('Fine', 'Fine');
+    const before = reads().length;
+    await send(agent);
+    await harness.store.settled(() => chat.idle());
+    const prompts = reads().slice(before);
+    assert.deepEqual(
+      prompts.map(({ prompt }) => prompt),
+      WORDLESS[name] ?? [''],
+    );
+  });
+}
 
 test('the plugin reads the text as the content rules leave it', { timeout }, async () => {
   const agent = await agentThatSays('Fine');

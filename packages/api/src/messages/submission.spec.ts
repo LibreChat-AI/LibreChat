@@ -132,10 +132,17 @@ describe('saving a message without a run', () => {
     expect(unread.saveMessage.mock.calls[0][1]).not.toHaveProperty('pluginContext');
   });
 
-  it('asks nobody about a message without text', async () => {
-    const { sent } = await save({ files: [] });
+  it('has a message without text read too', async () => {
+    const body = { files: [{ file_id: 'file-1' }] };
+    const { sent } = await save(body);
     expect(sent.status).toBe(201);
-    expect(checker).not.toHaveBeenCalled();
+    expect(read).toEqual(['']);
+    checker.mockImplementation(async (check) =>
+      judgeSubmission([{ plugin: 'Guard', failures: [], notes: [], refusal: 'No.' }], check),
+    );
+    const refused = await save(body);
+    expect(refused.sent).toMatchObject({ status: 400, body: refusal });
+    expect(refused.saveMessage).not.toHaveBeenCalled();
   });
 
   it('reads every text once', () => {

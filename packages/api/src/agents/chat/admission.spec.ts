@@ -102,6 +102,11 @@ describe('admitChatTurn', () => {
     expect(checker.mock.calls[0][0]).toMatchObject({ prompt: '> one\n\nhello' });
   });
 
+  it('asks for a message without text too', async () => {
+    await admitChatTurn(request(), { ...turn, text: '' }, deps);
+    expect(checker.mock.calls[0][0]).toMatchObject({ prompt: '' });
+  });
+
   it('does not ask again for a message read when it was queued', async () => {
     const pluginContext = [{ plugin: 'b', text: 'from the queue' }];
     const req = request({ kind: 'queued', delivery: { pluginContext } } as never);
