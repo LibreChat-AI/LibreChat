@@ -255,6 +255,8 @@ export interface Setup {
    * remembers, and counts of what is used. Nothing caches the groups a person is in.
    */
   rare?: boolean;
+  /** An MCP server is there whose tools ask the person something (`/asking` in `mcp.mts`). */
+  asking?: boolean;
   /**
    * Every tool that changes something of the person's is there, and no rule lets one run unasked.
    * Actions may reach the provider's address and no other.

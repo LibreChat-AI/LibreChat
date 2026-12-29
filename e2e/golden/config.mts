@@ -134,6 +134,7 @@ export function createConfig(
     granted,
     guarded,
     rare,
+    asking,
     bounded,
     personal,
     priced,
@@ -236,6 +237,7 @@ export function createConfig(
     mcpServers: {
       ...(programs && createPrograms(programs)),
       plain: server('plain'),
+      ...(asking && { asking: { ...server('asking'), protocol: 'auto' } }),
       /* Nothing answers here; abort retry backoff quickly instead of waiting 6s per connect. */
       gone: server('gone', undefined, 500),
       /* Local mock answers in a few ms (or after a 300ms hold); fail fast when marked down. */
