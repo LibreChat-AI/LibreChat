@@ -702,6 +702,7 @@
   "com_ui_channels_step_create": "Create",
   "com_ui_channels_step_credentials": "Credentials",
   "com_ui_channels_title": "Channels",
+  "com_ui_channels_empty": "No channels connected yet",
   "com_ui_channels_slack": "Slack",
   "com_ui_channels_pending": "Pending installation",
   "com_ui_channels_active": "Active",

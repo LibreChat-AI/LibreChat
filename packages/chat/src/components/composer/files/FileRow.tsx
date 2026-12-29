@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { isSvgMimeType } from 'librechat-data-provider';
-import { Button, useLocalize, useToastContext } from '@librechat/client';
+import { Button, cn, useLocalize, useToastContext } from '@librechat/client';
 import type { Dispatch, ReactNode, FC, SetStateAction } from 'react';
 import type { EToolResources } from 'librechat-data-provider';
 import type { ExtendedFile } from '../../../core/files';
@@ -41,6 +41,9 @@ export type FileRowProps = {
   /** How many files show until the rest are asked for. The most recently added stay shown, so a
    * new upload never lands out of sight. Uncapped when omitted. */
   limit?: number;
+  /** Extra classes for a chip's surface, for a host whose own surface the default one stands out
+   * from too much. */
+  chipClassName?: string;
 };
 
 export default function FileRow({
@@ -58,6 +61,7 @@ export default function FileRow({
   onEditPastedText,
   onMovePastedTextInline,
   limit,
+  chipClassName,
 }: FileRowProps): React.JSX.Element | null {
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -152,7 +156,7 @@ export default function FileRow({
                   textPreview={textPreview}
                   containerClassName="max-w-full"
                   onDelete={handleDelete}
-                  buttonClassName={isPastedText ? undefined : 'h-[58px]'}
+                  buttonClassName={cn(!isPastedText && 'h-[58px]', chipClassName)}
                   onClick={isEditablePaste ? () => onEditPastedText(file) : undefined}
                   ariaLabel={
                     isEditablePaste
