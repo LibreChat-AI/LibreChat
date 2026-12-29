@@ -387,23 +387,26 @@ describe('browser tab ownership of unsaved-chat drafts', () => {
     });
   });
 
-  it('leaves a parked tab its attachments when its duplicate opens the chat URL', () => {
+  it.each([
+    ['navigate', false],
+    ['back_forward', true],
+  ] as const)('checks a parked tab’s attachment claim on %s', (type, owns) => {
     const original = getBrowserTabId();
-    window.dispatchEvent(new Event('pagehide'));
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
     const origin = jest
       .spyOn(performance, 'timeOrigin', 'get')
       .mockReturnValue(performance.timeOrigin + performance.now() + 1);
     try {
       jest.isolateModules(() => {
         const drafts = jest.requireActual<typeof import('./drafts')>('./drafts');
-        withNavigationType('navigate', () => {
+        withNavigationType(type, () => {
           expect(
             drafts.isFilesDraftOwnedByThisTab({
               fileIds: ['note'],
               pendingPastes: {},
               tabId: original,
             }),
-          ).toBe(false);
+          ).toBe(owns);
         });
       });
     } finally {

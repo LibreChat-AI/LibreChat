@@ -847,9 +847,10 @@ let documentTabId: string | null = null;
  * One caveat decides the shape below: duplicated and opener-created tabs start with a COPY of
  * the original's `sessionStorage`, so a stored id on its own proves nothing. Reload of the same
  * document legitimately keeps it. Chromium reports Duplicate Tab as back_forward, so neither
- * history traversal nor a direct link proves ownership of a live draft. The previous document
- * in this tab hides after this navigation starts. A copy made while the original is parked
- * on another site can only carry a timestamp from before this navigation. */
+ * history traversal nor a direct link proves ownership of a live draft. A history return can
+ * reclaim an unused handoff after eviction from the back-forward cache. For a direct link the
+ * previous document must also have hidden after this navigation began. A duplicate made while
+ * the original is parked on another site can only carry an older handoff. */
 /** `crypto.randomUUID` is missing on insecure origins and in older webviews, and letting that
  * throw would leave the tab with no identity at all: every draft would be written unowned and
  * every guard here would read another tab's record as its own. The id only has to tell tabs
@@ -886,7 +887,9 @@ const resolveBrowserTabId = (): string => {
       stored !== '' &&
       (navigationType === 'reload' ||
         (navigationType === 'back_forward' && !isTabLive(stored)) ||
-        Number(handoff) > performance.timeOrigin)
+        (handoff != null &&
+          (navigationType === 'back_forward' || Number(handoff) > performance.timeOrigin) &&
+          readTabPresence(stored)?.handoff === handoff))
     ) {
       documentTabId = stored;
       return stored;
@@ -911,6 +914,7 @@ const resolveBrowserTabId = (): string => {
 type TabPresence = {
   seenAt: number;
   suspended?: boolean;
+  handoff?: string;
   attachments?: Record<string, string[]>;
   /** Ids this tab held recently, kept for a while after they leave the composer. Sending a
    * message empties the map and clears the draft, so without this a file reattached here and
@@ -922,6 +926,7 @@ type TabPresence = {
 type StoredTabPresence = {
   seenAt?: number;
   suspended?: boolean;
+  handoff?: string;
   attachments?: unknown;
   recent?: unknown;
 };
@@ -989,6 +994,7 @@ const readTabPresence = (tabId: string): TabPresence | null => {
     return {
       seenAt: parsed.seenAt,
       suspended: parsed.suspended === true,
+      handoff: typeof parsed.handoff === 'string' ? parsed.handoff : undefined,
       attachments: toAttachments(parsed.attachments),
       recent: toRecent(parsed.recent),
     };
@@ -1037,7 +1043,7 @@ const readLiveTabs = (): Map<string, TabPresence> => {
 
 /** Marks this tab as present. Only ever writes this tab's own key, so concurrent beats cannot
  * overwrite one another. */
-const recordTabPresence = (tabId: string, suspended = false): void => {
+const recordTabPresence = (tabId: string, suspended = false, handoff?: string): void => {
   /** Read before sweeping, never after. Timers pause while the machine sleeps, so a perfectly
    * live tab can come back with its own record already past the liveness window; letting the
    * sweep reap it first and then rewriting from nothing published an empty presence, and because
@@ -1051,6 +1057,7 @@ const recordTabPresence = (tabId: string, suspended = false): void => {
   writeTabPresence(tabId, {
     seenAt: Date.now(),
     ...(suspended ? { suspended: true } : {}),
+    handoff,
     ...(existing?.attachments != null ? { attachments: existing.attachments } : {}),
     ...(existing?.recent != null ? { recent: existing.recent } : {}),
   });
@@ -1237,18 +1244,37 @@ const startTabHeartbeat = (tabId: string): void => {
    * normally again on `pageshow`. */
   window.addEventListener('pagehide', (event) => {
     if (heartbeatTabId == null) return;
+    let handoff: string | undefined;
     try {
       if (sessionStorage.getItem(TAB_SESSION_STORAGE_KEY) === heartbeatTabId) {
-        sessionStorage.setItem(TAB_HANDOFF_KEY, String(performance.timeOrigin + performance.now()));
+        const token = String(performance.timeOrigin + performance.now());
+        sessionStorage.setItem(TAB_HANDOFF_KEY, token);
+        handoff = token;
       }
     } catch {
       // Storage can become unavailable between opening and leaving the page.
     }
-    if (event.persisted) {
-      recordTabPresence(heartbeatTabId, true);
-    }
+    recordTabPresence(heartbeatTabId, event.persisted, handoff);
   });
-  window.addEventListener('pageshow', beat);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && heartbeatTabId != null) {
+      // A copy may have returned through history first. A cached document must
+      // not revive a claim already consumed in that other tab.
+      try {
+        const handoff = sessionStorage.getItem(TAB_HANDOFF_KEY);
+        const presence = readTabPresence(heartbeatTabId);
+        if (handoff != null) sessionStorage.removeItem(TAB_HANDOFF_KEY);
+        if (handoff != null && presence != null && presence.handoff !== handoff) {
+          sessionStorage.removeItem(TAB_SESSION_STORAGE_KEY);
+          getBrowserTabId();
+          return;
+        }
+      } catch {
+        // Keep the document's identity when session storage is blocked.
+      }
+    }
+    beat();
+  });
 };
 
 export const getBrowserTabId = (): string => {
