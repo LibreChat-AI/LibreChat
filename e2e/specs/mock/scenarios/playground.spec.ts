@@ -248,6 +248,28 @@ for (const width of [1280, 390]) {
   });
 }
 
+test('a failed playground check removes the loading row without moving focus', async ({ page }) => {
+  await open(page);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  await page.route('**/api/messages/playground/*', async (route) => {
+    await promise;
+    await route.fulfill({ status: 503, json: { message: 'Offline' } });
+  });
+  try {
+    await page.locator('#export-menu-button').click();
+    const loading = page.getByText('Playground mode', { exact: true });
+    await expect(loading).toBeVisible();
+    const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    await archive.focus();
+    await expect(archive).toBeFocused();
+    resolve();
+    await expect(loading).toHaveCount(0);
+    await expect(archive).toBeFocused();
+  } finally {
+    resolve();
+  }
+});
+
 test('protected history offers no playground toggle', async ({ page }) => {
   await open(page);
   await page.route('**/api/messages/playground/*', (route) =>

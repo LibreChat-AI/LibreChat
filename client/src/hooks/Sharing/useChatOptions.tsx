@@ -3,8 +3,8 @@ import { useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Spinner, useToastContext } from '@librechat/client';
 import { Constants, isRetiredEndpoint } from 'librechat-data-provider';
+import { Spinner, disabledInkClasses, useToastContext } from '@librechat/client';
 import {
   Pen,
   Pin,
@@ -256,6 +256,7 @@ export default function useChatOptions({
       ),
       label: localize('com_ui_playground'),
       show: playground.offered || playground.pending,
+      className: `${disabledInkClasses} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`,
       ariaChecked: playground.pending ? undefined : playground.active,
       /** Reserve the row only while the first answer is pending. It cannot take focus
        *  or announce an action that may not be available. */
@@ -265,6 +266,8 @@ export default function useChatOptions({
     },
     { separate: true },
     {
+      /** Keep focus on the same action when a late answer removes the row above. */
+      id: 'conversation-rename',
       label: localize('com_ui_rename'),
       onClick: () => setShowRename(true),
       icon: <Pen className={iconClass} aria-hidden="true" />,
@@ -277,19 +280,22 @@ export default function useChatOptions({
       render: (props) => <button {...props} />,
     },
     {
+      id: 'conversation-pin',
       label: localize(isPinned ? 'com_ui_unpin' : 'com_ui_pin'),
       onClick: togglePin,
       show: canOrganize,
       icon: <Pin className={iconClass} aria-hidden="true" />,
     },
-    { ...projectItem, show: canOrganize && canUseProjects },
+    { ...projectItem, id: 'conversation-project', show: canOrganize && canUseProjects },
     {
+      id: 'conversation-duplicate',
       label: localize('com_ui_duplicate'),
       onClick: () => run(() => duplicateMutation.mutate({ conversationId })),
       icon: <CopyPlus className={iconClass} aria-hidden="true" />,
     },
     { separate: true },
     {
+      id: 'conversation-archive',
       label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
       onClick: () => (isArchived ? restore : archive)(conversationId),
       show: canOrganize,
@@ -300,6 +306,7 @@ export default function useChatOptions({
       ),
     },
     {
+      id: 'conversation-delete',
       label: localize('com_ui_delete'),
       onClick: () => setShowDelete(true),
       icon: <Trash className={iconClass} aria-hidden="true" />,
