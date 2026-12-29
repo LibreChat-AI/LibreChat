@@ -1,5 +1,5 @@
 import { ContentTypes } from 'librechat-data-provider';
-import type { HookInputByEvent } from '@librechat/agents';
+import type { HookInputByEvent, RunStep } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 
 type BatchEntry = HookInputByEvent['PostToolBatch']['entries'][number];
@@ -21,48 +21,76 @@ const NOT_EXECUTED = {
   respond: 'NOT EXECUTED, nothing was done. The user answered instead: ',
 };
 
-/**
- * Corrects the outcome of the calls that the reviewer kept from running, before a label is written
- * for the batch. The run reports a comment as the successful output of the tool, so a label written
- * from that says the work was done, and it reports a rejection as an error of the tool.
- *
- * The decision is looked up by call id. The run has the ones it resumed with, and a call decided
- * at an earlier pause carries its own on the stored part, which a call decided just now gets only
- * after the run. The reviewer's words are taken from the output, so they are cut and hidden like it.
- */
-export function describeDecidedEntries({
-  entries,
-  decisions,
-  parts,
-}: {
-  entries: BatchEntry[];
-  /** Absent on a run that did not resume from a pause, where nothing was decided. */
+interface Review {
   decisions?: ReviewedDecisions;
+  steps?: readonly RunStep[];
   parts: ReadonlyArray<DecidedPart | null | undefined>;
-}): BatchEntry[] {
+}
+
+/** Each header tracks its own view of the paused batch. Providers can reuse a call id
+ * on the very next turn. Match the resumed step and consume each decision once, even
+ * when an older checkpoint or the batch entry lacks a step id. */
+export function createEntryDescriber({ decisions, steps, parts }: Review) {
   if (decisions == null) {
-    return entries;
+    return (entries: BatchEntry[]) => entries;
   }
-  const byCall = new Map<unknown, unknown>();
+  const stored = new Map<string, unknown>();
   for (const part of parts) {
-    if (part?.type === ContentTypes.TOOL_CALL && part.tool_call?.approval?.decision != null) {
-      byCall.set(part.tool_call.id, part.tool_call.approval.decision);
+    const call = part?.tool_call;
+    if (part?.type === ContentTypes.TOOL_CALL && typeof call?.id === 'string' && call.id) {
+      // A newer undecided part also supersedes an earlier review with the same id.
+      stored.set(call.id, call.approval?.decision);
     }
   }
+  const pending = new Map<string, Agents.ToolApprovalResolution['decision']>();
   for (const { tool_call_id, decision } of decisions) {
-    byCall.set(tool_call_id, decision);
-  }
-  return entries.map((entry) => {
-    const decision = byCall.get(entry.toolUseId);
-    if (decision !== 'reject' && decision !== 'respond') {
-      return entry;
+    if (tool_call_id) {
+      pending.set(tool_call_id, decision);
     }
-    const words = entry.status === 'error' ? entry.error : entry.toolOutput;
-    return {
-      ...entry,
-      status: 'success',
-      error: undefined,
-      toolOutput: `${NOT_EXECUTED[decision]}${typeof words === 'string' ? words : ''}`,
-    };
-  });
+  }
+  const stepIds = new Map<string, string>();
+  for (const { id, stepDetails } of steps ?? []) {
+    if (stepDetails.type === 'tool_calls' && id) {
+      for (const call of stepDetails.tool_calls ?? []) {
+        if (call.id && (pending.has(call.id) || stored.has(call.id))) {
+          stepIds.set(call.id, id);
+        }
+      }
+    }
+  }
+  let resumed = true;
+  return (entries: BatchEntry[]): BatchEntry[] => {
+    if (!entries.length) {
+      return entries;
+    }
+    // Only the interrupted batch can replay earlier decisions without a matching step.
+    const replay = resumed;
+    resumed = false;
+    return entries.map((entry) => {
+      const step = stepIds.get(entry.toolUseId);
+      if (step && entry.stepId && step !== entry.stepId) {
+        return entry;
+      }
+      const decision =
+        pending.get(entry.toolUseId) ??
+        (replay || (step && entry.stepId === step) ? stored.get(entry.toolUseId) : undefined);
+      stored.delete(entry.toolUseId);
+      pending.delete(entry.toolUseId);
+      if (decision !== 'reject' && decision !== 'respond') {
+        return entry;
+      }
+      const words = entry.status === 'error' ? entry.error : entry.toolOutput;
+      return {
+        ...entry,
+        status: 'success',
+        error: undefined,
+        toolOutput: `${NOT_EXECUTED[decision]}${typeof words === 'string' ? words : ''}`,
+      };
+    });
+  };
+}
+
+/** Describe a single batch independently of any later batches in the run. */
+export function describeDecidedEntries({ entries, ...review }: Review & { entries: BatchEntry[] }) {
+  return createEntryDescriber(review)(entries);
 }
