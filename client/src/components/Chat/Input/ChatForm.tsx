@@ -530,6 +530,7 @@ const ChatForm = memo(function ChatForm({
     index,
     textAreaRef,
   });
+  const primaryTarget = target.primary ?? target;
   const {
     isNotAppendable,
     handlePaste,
@@ -549,8 +550,11 @@ const ChatForm = memo(function ChatForm({
     allowSubmitWhileGenerating: steering.duringRunActive || answerMode.composerAnswers,
     onDuringRunModifier: steering.duringRunActive ? handleDuringRunModifier : undefined,
     answerModeActive: answerMode.composerAnswers,
-    targetPending: target.pending,
-    agentUnavailable: target.missing || target.denied || (target.failed && !conversation?.agent_id),
+    targetPending: primaryTarget.pending,
+    agentUnavailable:
+      primaryTarget.missing ||
+      primaryTarget.denied ||
+      (primaryTarget.failed && !conversation?.agent_id),
     enterToSend,
   });
 

@@ -287,6 +287,12 @@ function ChatViewPane({
       failed: target.failed || (addedChatHelpers.conversation != null && addedTarget.failed),
       denied: target.denied || (addedChatHelpers.conversation != null && addedTarget.denied),
       missing: target.missing || (addedChatHelpers.conversation != null && addedTarget.missing),
+      primary: {
+        pending: target.pending,
+        failed: target.failed,
+        denied: target.denied,
+        missing: target.missing,
+      },
       retry: () => {
         target.retry();
         if (addedChatHelpers.conversation) addedTarget.retry();
