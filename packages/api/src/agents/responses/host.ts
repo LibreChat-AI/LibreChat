@@ -56,6 +56,7 @@ import { createResponseRetirement, RUN_LOST } from './retirement';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { storedToolContinuationReference } from './continuation';
 import { createBackgroundResponseService } from './background';
+import { responseTenantId, isResponseTenantId } from './scope';
 import { createResponseDecisionSubmission } from './decision';
 import { resolveResponseContinuation } from './persistence';
 import { unsupportedResponsesOutput } from './admission';
@@ -66,7 +67,6 @@ import { getLimitedKeyId } from '~/apiKeys/chats';
 import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
 import { isTriggered } from '../chat/origin';
-import { responseTenantId } from './scope';
 import { REVIEW_EXPIRED } from './expiry';
 
 const LOST_PAGE = 100;
@@ -257,18 +257,24 @@ export function createBackgroundResponsesHost(
       return listener;
     },
   };
-  const authorizeStart: BackgroundResponseQueueDependencies['authorize'] = async (record) => {
-    const config = await resolveAuthority(record, record.agentId, record.sourceKeyId);
+  const authorizeStart: BackgroundResponseQueueDependencies['authorize'] = async (record, user) => {
+    const config = await resolveAuthority(record, record.agentId, record.sourceKeyId, user);
     if (!config) return false;
     const { acknowledgementTimeoutMs } = config.endpoints?.agents?.remoteApi?.background ?? {};
     if (acknowledgementTimeoutMs == null)
       throw new Error('Background response acknowledgement policy unavailable');
     return { acknowledgementTimeoutMs };
   };
+  const findOwner: BackgroundResponseQueueDependencies['findUser'] = async (owner) => {
+    if (!isResponseTenantId(owner.tenantId)) return null;
+    const context = { tenantId: responseTenantId(owner.tenantId), userId: owner.userId };
+    return tenantStorage.run(context, () => deps.findUser(owner.userId));
+  };
   const transport = createBackgroundResponseTransport(transportDependencies);
   const queue = createBackgroundResponseQueue({
     storage: deps.storage,
     enqueue: deps.enqueue,
+    findUser: findOwner,
     authorize: authorizeStart,
     execute: transport,
     refuse,
@@ -277,6 +283,7 @@ export function createBackgroundResponsesHost(
     ? createResponseResumeQueue({
         storage: deps.storage,
         enqueue: deps.enqueue,
+        findUser: findOwner,
         authorize: authorizeStart,
         resume: createResponseResumeTransport({ ...transportDependencies, jobs: deps.jobs }),
         refuse,
