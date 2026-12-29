@@ -4607,6 +4607,18 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(handle.mock.calls[0][0].headers['x-amz-security-token']).toBe('summary-session');
     });
 
+    it('uses the summary bearer token without requiring unused static Bedrock keys', async () => {
+      const handle = jest
+        .spyOn(NodeHttp2Handler.prototype, 'handle')
+        .mockRejectedValue(new Error('offline'));
+      await send('bedrock', awsDefaults, endpoints, {
+        bedrockBearerToken: '${SUMMARY_KEY}',
+        bedrockApiKey: '${UNUSED_ID}',
+        bedrockApiSecret: '${UNUSED_SECRET}',
+      });
+      expect(handle.mock.calls[0][0].headers.Authorization).toBe('Bearer summary-value');
+    });
+
     it('requires a Bedrock profile variable only when using the default credential chain', async () => {
       const handle = jest
         .spyOn(NodeHttp2Handler.prototype, 'handle')
@@ -5116,6 +5128,26 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       });
       return { input, requests };
     };
+
+    it('checks the Bedrock region and host only when building a client', async () => {
+      const handle = jest
+        .spyOn(NodeHttp2Handler.prototype, 'handle')
+        .mockRejectedValue(new Error('offline'));
+      const env = {
+        BEDROCK_AWS_BEARER_TOKEN: 'bedrock-token',
+        BEDROCK_AWS_DEFAULT_REGION: 'eu-west-1',
+      };
+      const parameters = { region: '${UNUSED}', endpointHost: '${UNUSED}' };
+      await send('bedrock', env, { parameters });
+      const { hostname, headers } = handle.mock.calls[0][0];
+      expect(hostname).toBe('bedrock-runtime.eu-west-1.amazonaws.com');
+      expect(headers.Authorization).toBe('Bearer bedrock-token');
+
+      const { input } = await send('bedrock', env, {
+        parameters: { ...parameters, bedrockBearerToken: 'summary-token' },
+      });
+      expect(input.summarizationEnabled).toBe(false);
+    });
 
     it('uses the client of another endpoint as a whole', async () => {
       const { requests } = await send('Bearer', {}, { provider: 'Other' });

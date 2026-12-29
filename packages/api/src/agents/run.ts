@@ -1231,14 +1231,15 @@ const AZURE_PATH_OPTIONS = [
 const AZURE_CLIENT_OPTIONS = [...AZURE_PATH_OPTIONS, 'azureOpenAIApiInstanceName'];
 const AZURE_KEY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
 const AZURE_SUMMARY_OPTIONS = [...SUMMARY_OPTIONS, ...AZURE_CLIENT_OPTIONS];
-const BEDROCK_OPTIONS = [
+const BEDROCK_AUTH_OPTIONS = [
   'bedrockApiKey',
   'bedrockApiSecret',
   'bedrockApiSessionToken',
   'bedrockBearerToken',
-  'endpointHost',
-  'region',
 ];
+const BEDROCK_ADDRESS_OPTIONS = ['endpointHost', 'region'];
+const BEDROCK_OPTIONS = [...BEDROCK_AUTH_OPTIONS, ...BEDROCK_ADDRESS_OPTIONS];
+const BEDROCK_BEARER_OPTIONS = ['bedrockBearerToken', ...BEDROCK_ADDRESS_OPTIONS];
 const PROFILE_OPTIONS = ['profile'];
 const BEDROCK_SUMMARY_OPTIONS = [...BEDROCK_OPTIONS, ...PROFILE_OPTIONS];
 
@@ -2556,12 +2557,21 @@ function shapeSummarizationConfig(
     options,
     targetsAzure,
   );
-  /** Responses uses the native key only as a fallback. Chat also reads it on its own client. */
+  const selfBedrock = providerName === Providers.BEDROCK && fallbackProvider === Providers.BEDROCK;
+  const summaryAuth = selfBedrock ? getBedrockSummaryAuth(process.env, userParameters) : undefined;
   let required = options;
   if (targetsAzure) {
+    /** Responses uses the native key only as a fallback. Chat also reads it on its own client. */
     required = isNonEmptyString(userParameters?.apiKey) ? SUMMARY_OPTIONS : AZURE_KEY_OPTIONS;
   } else if (providerName === Providers.BEDROCK) {
-    required = BEDROCK_OPTIONS;
+    /** A ready client already has its region and host unless summary credentials replace it. */
+    const inherited: Record<string, unknown> | undefined = agent?.model_parameters;
+    const keepsClient = selfBedrock && inherited?.client != null && !summaryAuth;
+    if (isNonEmptyString(userParameters?.bedrockBearerToken)) {
+      required = BEDROCK_BEARER_OPTIONS;
+    } else {
+      required = keepsClient ? BEDROCK_AUTH_OPTIONS : BEDROCK_OPTIONS;
+    }
   }
   if (
     hasUnavailableSummaryOption(
@@ -2750,28 +2760,25 @@ function shapeSummarizationConfig(
   const isWithheld = withheld != null && ownTarget == null;
   const { provider } = resolvedTarget;
   let { clientOverrides } = resolvedTarget;
-  if (provider === Providers.BEDROCK && provider === fallbackProvider && !clientOverrides) {
-    const auth = getBedrockSummaryAuth(process.env, userParameters);
-    if (auth) {
-      /** A ready AWS client signs as the agent. Keep its proxy handler, not its identity. */
-      const inherited: Record<string, unknown> | undefined = agent?.model_parameters;
-      const client = inherited?.client;
-      const handler =
-        isPlainObject(client) && isPlainObject(client.config)
-          ? client.config.requestHandler
-          : undefined;
-      clientOverrides = {
-        ...auth,
-        client: undefined,
-        credentials: undefined,
-        region: inherited?.region,
-        endpointHost: inherited?.endpointHost ?? process.env.BEDROCK_REVERSE_PROXY,
-        clientOptions: {
-          ...auth.clientOptions,
-          ...(handler != null && { requestHandler: handler }),
-        },
-      };
-    }
+  if (provider === Providers.BEDROCK && summaryAuth && !clientOverrides) {
+    /** A ready AWS client signs as the agent. Keep its proxy handler, not its identity. */
+    const inherited: Record<string, unknown> | undefined = agent?.model_parameters;
+    const client = inherited?.client;
+    const handler =
+      isPlainObject(client) && isPlainObject(client.config)
+        ? client.config.requestHandler
+        : undefined;
+    clientOverrides = {
+      ...summaryAuth,
+      client: undefined,
+      credentials: undefined,
+      region: inherited?.region,
+      endpointHost: inherited?.endpointHost ?? process.env.BEDROCK_REVERSE_PROXY,
+      clientOptions: {
+        ...summaryAuth.clientOptions,
+        ...(handler != null && { requestHandler: handler }),
+      },
+    };
   }
   const targetUnavailable =
     transportUnavailable ||
