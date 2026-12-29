@@ -14,9 +14,11 @@ type TestMessage = {
     | {
         type?: string;
         text?: string | { value?: string };
+        image_url?: { url: string };
       }
     | undefined
   >;
+  metadata?: Record<string, unknown>;
 };
 
 const mockUseGetMessagesByConvoId = jest.fn();
@@ -487,6 +489,63 @@ describe('MessageNav', () => {
       );
       expect(entry.preview).toBe('content-preview');
     });
+
+    describe('of a message sent over the Responses API', () => {
+      /** As it is stored: the parts in `content`, and the same parts as JSON in `text`. */
+      const sent = (content: TestMessage['content'], role = 'user') =>
+        asTMessage(
+          buildMessage({
+            messageId: 'a',
+            isCreatedByUser: role === 'user',
+            metadata: { responseInputRole: role },
+            text: JSON.stringify(content),
+            content,
+          }),
+        );
+      const picture = { type: 'image_url', image_url: { url: 'https://example.com/a.png' } };
+
+      it.each([
+        ['a text and a picture', [{ type: 'text', text: 'What is this?' }, picture]],
+        ['a picture and a text', [picture, { type: 'text', text: 'What is this?' }]],
+        [
+          'two texts',
+          [
+            { type: 'text', text: 'What is this?' },
+            { type: 'text', text: 'And this?' },
+          ],
+        ],
+      ])('shows the first words of %s', (_name, content) => {
+        expect(buildEntry('a', sent(content)).preview).toBe('What is this?');
+      });
+
+      it('shows the words of an earlier answer that was sent along', () => {
+        const answer = sent([{ type: 'text', text: 'A lighthouse.' }], 'assistant');
+        expect(buildEntry('a', answer).preview).toBe('A lighthouse.');
+      });
+
+      it('shows what the row says when there are no words', () => {
+        const node = document.createElement('div');
+        node.textContent = 'Uploaded image';
+        expect(buildEntry('a', sent([picture]), node).preview).toBe('Uploaded image');
+      });
+
+      it('shows a question that is JSON as it was written', () => {
+        const question = '[{"type":"text","text":"Explain this"}]';
+        expect(buildEntry('a', sent([{ type: 'text', text: question }])).preview).toBe(question);
+      });
+    });
+
+    it.each([
+      ['a question that is JSON', true, '[{"type":"text","text":"Explain this"}]'],
+      ['an answer that starts with a link', false, '[Lighthouses](https://example.com) are tall.'],
+    ])(
+      'keeps the text of %s in a chat, also beside other parts',
+      (_name, isCreatedByUser, text) => {
+        const content = [{ type: 'text', text: 'Older words' }];
+        const message = buildMessage({ messageId: 'a', isCreatedByUser, text, content });
+        expect(buildEntry('a', asTMessage(message)).preview).toBe(text);
+      },
+    );
   });
 
   describe('rib magnification', () => {
