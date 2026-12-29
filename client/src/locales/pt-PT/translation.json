@@ -2395,7 +2395,6 @@
   "com_ui_agent_graphs_add": "Adicionar equipa em grafo",
   "com_ui_agent_graphs_add_edge": "Adicionar ligação",
   "com_ui_agent_graphs_add_member": "Adicionar membro à equipa",
-  "com_ui_agent_graphs_approvals": "O SDK de agentes não suporta a aprovação de ferramentas em equipas em grafo. Desative a aprovação de ferramentas nesta instalação antes de executar uma equipa em grafo.",
   "com_ui_agent_graphs_description": "Quando usar esta equipa",
   "com_ui_agent_graphs_drawing": "Como se ligam os agentes de {{0}}",
   "com_ui_agent_graphs_edges": "Ligações",
