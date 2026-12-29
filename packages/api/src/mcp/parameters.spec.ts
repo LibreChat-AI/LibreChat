@@ -28,6 +28,21 @@ describe('readHeaderParameters', () => {
     );
   });
 
+  it('refuses schemas that cannot be scanned within the depth or work limit', () => {
+    let deep = schema({ leaf: mark('Leaf') });
+    for (let i = 0; i < 65; i++) deep = schema({ layer: deep });
+    expect(readHeaderParameters(deep)).toBeNull();
+    expect(
+      readHeaderParameters(
+        schema(
+          Object.fromEntries(
+            Array.from({ length: 10_001 }, (_, i) => [`field${i}`, { type: 'string' }]),
+          ),
+        ),
+      ),
+    ).toBeNull();
+  });
+
   it('does not take an argument or a value for a mark', () => {
     expect(readHeaderParameters(schema({ 'x-mcp-header': { type: 'string' } }))).toEqual([]);
     expect(
