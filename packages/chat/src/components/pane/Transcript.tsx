@@ -253,6 +253,7 @@ function choose(
 
 const UNCONFIRMED: ChatSubmitResult = { accepted: false, code: 'unconfirmed' };
 const TAKEN: TurnResult = { accepted: false, code: 'taken' };
+const QUIT: TurnResult = { accepted: false, code: 'quit' };
 const REFUSED: ChatSubmitResult = { accepted: false, code: 'refused' };
 const STOPPED: ChatSubmitResult = { accepted: false, code: 'stopped' };
 
@@ -386,6 +387,8 @@ function Recovery({
     const lifetime = new AbortController();
     /** Whether it is known what came of the turn sent last. */
     let began = true;
+    /** Whether the reader stopped the turn sent last. */
+    let halted = false;
     /** LibreChat's code for the last failure, if it has one. */
     let code: string | undefined;
     /** What lies behind that failure, if the reader can do something about it. */
@@ -420,7 +423,7 @@ function Recovery({
       });
     }
     function problemOf({ isError }: ChatFinishResult): Problem | undefined {
-      if (!isError) {
+      if (!isError || outcome.current === QUIT) {
         return undefined;
       }
       const sent = reported(outcome.current);
@@ -617,6 +620,7 @@ function Recovery({
           receivedTerminal = false;
           refreshedWithoutStream = false;
           began = false;
+          halted = false;
           why = undefined;
           setCause(undefined);
           outcome.current = UNCONFIRMED;
@@ -812,6 +816,8 @@ function Recovery({
         if (!shows && !isSettled) void withdraw();
         if (!began) {
           if (outcome.current.accepted) identify();
+          /* Without an answer the core calls the connection lost. The reader knows better. */
+          if (halted && outcome.current === UNCONFIRMED) outcome.current = QUIT;
           conclude(outcome.current);
         }
         reply.end(result, receivedTerminal, code);
@@ -840,6 +846,7 @@ function Recovery({
       },
     });
     halt.current = async () => {
+      halted = true;
       const { status } = await follow.stop();
       const { abort, getStatus } = backend;
       const chatId = follow.conversationId;

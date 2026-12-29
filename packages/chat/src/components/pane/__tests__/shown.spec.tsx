@@ -187,6 +187,7 @@ describe('a sent message, before the server answers', () => {
     await act(async () => config.open());
     expect(landing()).toBeVisible();
     expect(field()).toHaveValue('Hello');
+    expect(screen.queryAllByRole('alert')).toEqual([]);
     expect(posts()).toHaveLength(0);
   });
 
@@ -273,6 +274,10 @@ describe('a message the server does not run', () => {
     await waitFor(() => expect(field()).toHaveValue('Hello'));
     await waitFor(() => expect(texts()).toEqual(above));
     expect(landing() != null).toBe(id == null);
+    expect(screen.queryAllByRole('alert')).toEqual([]);
     await act(async () => answer.open());
+    await settle();
+    expect(screen.queryAllByRole('alert')).toEqual([]);
+    expect(field()).toHaveValue('Hello');
   });
 });
