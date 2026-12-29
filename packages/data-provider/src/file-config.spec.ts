@@ -24,6 +24,8 @@ import {
   supportedMimeTypes,
   retrievalMimeTypes,
   mergeFileConfig,
+  bedrockMimeTypes,
+  bedrockAccept,
   inferMimeType,
   textMimeTypes,
   defaultTextMimeTypes,
@@ -2123,6 +2125,16 @@ describe('getConfiguredMimeAccept', () => {
     const bedrockAccept = toSet(getConfiguredMimeAccept(config, BEDROCK));
     expect(bedrockAccept.has('.xlsx')).toBe(true);
     expect(bedrockAccept.has('.xlsm')).toBe(false);
+  });
+
+  it('offers for Bedrock what the server sends it, and nothing else', () => {
+    expect(bedrockMimeTypes).toEqual(expect.arrayContaining([...bedrockDocumentMimeTypes]));
+    const tokens = bedrockAccept.split(',');
+    expect(tokens).toEqual(expect.arrayContaining(['text/*', '.json', '.py', '.sh', '.docx']));
+    const types = tokens.map((token) =>
+      token.startsWith('.') ? inferMimeType(`file${token}`, '') : token,
+    );
+    expect(types.filter((type) => !isBedrockDocumentOrTextType(type))).toEqual([]);
   });
 
   it('translates finite epub and parquet document allowlists', () => {

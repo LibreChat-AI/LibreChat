@@ -123,6 +123,23 @@ describe('getViableUploadOptions', () => {
       expect(getViableUploadOptions([file(XLSX, 'report.xlsx')], ctx)).toEqual([undefined]);
     });
 
+    it('lets Bedrock attach a dropped .json directly', () => {
+      const ctx = baseCtx({
+        provider: 'bedrock',
+        endpoint: 'bedrock',
+        endpointType: 'bedrock',
+        fileSearchEnabled: false,
+        codeEnabled: false,
+        contextEnabled: false,
+      });
+      expect(getViableUploadOptions([file('', 'data.json')], ctx)).toEqual([undefined]);
+      expect(getViableUploadOptions([file('application/json', 'data.json')], ctx)).toEqual([
+        undefined,
+      ]);
+      expect(getViableUploadOptions([file('', 'script.py')], ctx)).toEqual([undefined]);
+      expect(getViableUploadOptions([file('application/zip', 'a.zip')], ctx)).toEqual([]);
+    });
+
     it('honors a permissive custom endpoint config for direct attach', () => {
       const ctx = baseCtx({
         provider: 'MyGateway',
