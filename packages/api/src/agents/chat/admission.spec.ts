@@ -1,6 +1,7 @@
-import type { PluginNote } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
 import type { SubmissionChecker } from '~/agents/hooks/submission';
 import type { SessionStart } from '~/agents/hooks/source';
+import type { NotedMessage } from '~/agents/hooks/start';
 import type { ChatTurnOrigin } from './origin';
 import { SubmissionRefusedError } from '~/agents/hooks/refusal';
 import { admitChatTurn, pluginNoteFields } from './admission';
@@ -187,7 +188,7 @@ describe('admitChatTurn', () => {
 
     describe('and keeps what they said', () => {
       const findStartNotes = jest.fn(async () => [start]);
-      const read = async (history: { pluginContext?: PluginNote[] }[]) => {
+      const read = async (history: NotedMessage[]) => {
         const req = request();
         await admitChatTurn(req, turn, deps);
         return pluginNoteFields(req, {}, { history, findStartNotes });
@@ -196,6 +197,26 @@ describe('admitChatTurn', () => {
       it('in a branch that lost it', async () => {
         const { pluginContext } = await read([{ pluginContext: [note] }, {}]);
         expect(pluginContext).toEqual([start, note]);
+      });
+
+      it('in a chat whose summary covers it', async () => {
+        const summarized = (retainedFromMessageId: string): NotedMessage[] => [
+          { messageId: 'first', pluginContext: [start] },
+          { messageId: 'second' },
+          {
+            messageId: 'third',
+            content: [
+              {
+                type: ContentTypes.SUMMARY,
+                content: [{ type: ContentTypes.TEXT, text: 'So far' }],
+                coverage: { retainedFromMessageId },
+                boundary: { messageId: 'step', contentIndex: 0 },
+              },
+            ],
+          },
+        ];
+        expect(await read(summarized('second'))).toEqual({ pluginContext: [start, note] });
+        expect(await read(summarized('first'))).toEqual({ pluginContext: [note] });
       });
 
       it('only once', async () => {

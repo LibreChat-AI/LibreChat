@@ -161,7 +161,8 @@ test('a copy starts with a changed answer too', { timeout }, async () => {
 });
 
 test('every branch keeps what the hook said, and a shortened chat too', { timeout }, async () => {
-  const agent = await begin(...say('One', 'Again', 'Changed', 'After it', 'A summary', 'Later'));
+  const answers = ['One', 'Again', 'Changed', 'After it', 'Seven', 'Cat', 'A summary', 'Later'];
+  const agent = await begin(...say(...answers));
   const conversation = await talk(chat.turn(agent, 'NOTED question'));
   const first = await chat.last(conversation);
   const again = {
@@ -174,16 +175,21 @@ test('every branch keeps what the hook said, and a shortened chat too', { timeou
   await talk(chat.turn(agent, 'NOTED question', again));
   assert.equal((await messages(conversation))[0].pluginContext.length, 2);
   await talk(chat.turn(agent, 'Changed question', { conversationId: conversation }));
-  await talk(await reply(agent, conversation, 'And then?'));
+  /* The newest turns are kept as they are, so there must be older ones to sum up. */
+  for (const question of ['And then?', 'A number?', 'An animal?']) {
+    await talk(await reply(agent, conversation, question));
+  }
 
   const { reply: leaf } = await chat.last(conversation);
   const shorter = { conversationId: conversation, messageId: leaf, parentMessageId: leaf };
   await talk(chat.turn(agent, '', { ...shorter, overrideUserMessageId: undefined, compact: true }));
   const before = requests().length;
+  assert.match(JSON.stringify((await messages(conversation)).at(-1)?.content), /A summary/);
   await talk(await reply(agent, conversation, 'After the summary'));
   const counts = requests().map((sent) => count(sent, STYLE));
   assert.deepEqual(counts.slice(0, 4), [1, 1, 1, 1]);
   assert.deepEqual(counts.slice(before), [1]);
+  assert.equal(count(requests()[before], 'Changed question'), 0, 'the summary covers it');
   assert.equal(seen('SessionStart', conversation).length, 1);
 });
 

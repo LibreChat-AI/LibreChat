@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { pluginNoteSchema } from 'librechat-data-provider';
 import type { AppConfig, AllMethods } from '@librechat/data-schemas';
 import type { PluginNote } from 'librechat-data-provider';
+import type { NotedMessage } from '~/agents/hooks/start';
 import { keepStartNotes, startSession, startStored } from '~/agents/hooks/start';
 import { admitSubmission, filterPluginNotes } from '~/agents/hooks/submission';
 import { readChatTurnState, updateChatTurnState } from './state';
@@ -122,7 +123,7 @@ export async function pluginNoteFields(
   req?: (object & Pick<TurnRequest, 'config'>) | null,
   turn?: { isEdited?: boolean; isCompaction?: boolean },
   branch?: {
-    history: readonly { pluginContext?: PluginNote[] | null }[];
+    history: readonly NotedMessage[];
     findStartNotes: () => Promise<PluginNote[]>;
   },
 ): Promise<{ pluginContext?: PluginNote[] }> {
