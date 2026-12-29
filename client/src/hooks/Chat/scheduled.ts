@@ -80,7 +80,11 @@ export default function useScheduledAnswer(
   /** A run with a stream of its own, such as one started through the API, is listed once its
    *  question is stored and until its answer is. So the messages have moved whenever the runs of
    *  the chat are others, also when one follows another between two answers. */
-  const runs = jobs == null || chat == null ? undefined : (jobs.answering?.[chat] ?? []).join();
+  // Redis can list the same runs in a different order. Sort a copy to leave the cache intact.
+  const runs =
+    jobs == null || chat == null
+      ? undefined
+      : (jobs.answering?.[chat]?.slice().sort().join() ?? '');
   const written = useRef<{ chat: string; runs: string; checked: boolean } | null>(null);
   useEffect(() => {
     if (chat == null || runs == null) {
