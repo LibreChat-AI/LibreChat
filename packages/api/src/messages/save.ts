@@ -1,6 +1,5 @@
 import { ContentTypes } from 'librechat-data-provider';
 import type { AppConfig, IMessage } from '@librechat/data-schemas';
-import type { PluginNote } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { admitSubmission } from '../agents/hooks/submission';
 import { withoutServerRecords } from '../utils/message';
@@ -84,27 +83,23 @@ export async function handleMessageSave(
       userSubmittedMessageFieldPaths: _fields,
       ...message
     } = withoutServerRecords<PostedMessage>({ ...req.body, conversationId });
-    let pluginContext: PluginNote[] | undefined;
-    const text = readMessageText(message);
-    const quotes = getReferencedQuotes(message.quotes);
-    if (text.length > 0 || quotes !== null) {
-      const admission = await deps.admitSubmission(
-        {
-          text,
-          quotes,
-          canAsk: true,
-          userId: req.user.id,
-          sessionId: conversationId,
-          sendUnchecked: sendUnchecked === true,
-        },
-        req.config,
-      );
-      if (!admission.ok) {
-        res.status(admission.status).json(admission.body);
-        return;
-      }
-      pluginContext = admission.pluginContext;
+    /** A message without text is checked too: it may bring images or files. */
+    const admission = await deps.admitSubmission(
+      {
+        text: readMessageText(message),
+        quotes: getReferencedQuotes(message.quotes),
+        canAsk: true,
+        userId: req.user.id,
+        sessionId: conversationId,
+        sendUnchecked: sendUnchecked === true,
+      },
+      req.config,
+    );
+    if (!admission.ok) {
+      res.status(admission.status).json(admission.body);
+      return;
     }
+    const { pluginContext } = admission;
     const conversation = req.resolvedConversation;
     const ctx: SaveContext = {
       userId: req.user.id,

@@ -11,7 +11,7 @@ const keep = jest.fn(async () => {});
 const checkSubmission = jest.fn();
 const startSession = jest.fn(async ({ isDue }: SessionStart) => ((await isDue()) ? [START] : []));
 
-const admit = (messages: (typeof person)[], due: boolean) =>
+const admit = (messages: { role: string; content?: unknown }[], due: boolean) =>
   admitRemoteMessage(
     { messages, userId: 'user-1', sessionId: 'chat-1', start: { isDue: async () => due, keep } },
     undefined,
@@ -49,6 +49,28 @@ describe('admitRemoteMessage', () => {
     checkSubmission.mockResolvedValue({ ok: false, code: 'prompt_refused', plugin: 'a' });
     expect(await admit([person], true)).toMatchObject({ ok: false });
     expect(startSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['only an image', { role: 'user', content: [{ type: 'image_url', image_url: 'x' }] }, ''],
+    ['only a file', { role: 'user', content: [{ type: 'file', file: {} }] }, ''],
+    ['nothing', { role: 'user', content: '' }, ''],
+    ['no content', { role: 'user' }, ''],
+    ['instructions', { role: 'system', content: 'Say when we ship.' }, 'Say when we ship.'],
+  ])('has a message with %s read', async (_case, message, prompt) => {
+    const read = [person, answer, message];
+    const messages = message.role === 'user' ? read : [message];
+    expect(await admit(messages, false)).toEqual({ ok: true, pluginContext: [NOTE] });
+    expect(checkSubmission).toHaveBeenCalledTimes(1);
+    expect(checkSubmission.mock.calls[0][0]).toMatchObject({ prompt, sessionId: 'chat-1' });
+    checkSubmission.mockResolvedValue({ ok: false, code: 'prompt_refused', plugin: 'a' });
+    expect(await admit(messages, false)).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it('has the result of a tool read by nobody', async () => {
+    expect(await admit([{ role: 'tool', content: 'Friday' }], false)).toEqual({ ok: true });
+    expect(await admit([], false)).toEqual({ ok: true });
+    expect(checkSubmission).not.toHaveBeenCalled();
   });
 
   it('starts a conversation without a message of a person', async () => {
