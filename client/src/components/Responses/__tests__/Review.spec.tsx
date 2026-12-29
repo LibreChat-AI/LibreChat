@@ -68,6 +68,9 @@ function toolInput(): ResponseReviewView {
         id: 'batch',
         requests: ['Which day?', 'Which room?'].map((message, index) => ({
           tool_call_id: `call-${index}`,
+          name: 'book',
+          arguments: {},
+          round: 1,
           request: {
             server: 'calendar',
             questions: [

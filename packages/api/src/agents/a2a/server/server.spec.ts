@@ -119,6 +119,9 @@ const TOOL_INPUT = {
   requests: [
     {
       tool_call_id: 'secret-call',
+      name: 'secret-tool',
+      arguments: {},
+      round: 1,
       request: {
         server: 'secret-server',
         questions: [

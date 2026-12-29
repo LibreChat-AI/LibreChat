@@ -1281,7 +1281,7 @@ it('refuses a pause it cannot show before publishing a review action', () =>
           run: {
             getInterrupt: () => ({
               ...real,
-              payload: { type: 'tool_input', id: 'input-1', requests: [] },
+              payload: { type: 'unknown_question', id: 'input-1' },
             }),
           },
         },

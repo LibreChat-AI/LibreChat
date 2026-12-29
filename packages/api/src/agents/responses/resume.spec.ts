@@ -475,7 +475,7 @@ it('keeps what was asked and answered on the job once', () =>
     await pausedDecision({
       type: 'tool_input',
       id: 'batch',
-      requests: [{ tool_call_id: 'call', request: form }],
+      requests: [{ tool_call_id: 'call', name: 'pay', arguments: {}, round: 1, request: form }],
     });
     const answer: ToolInputAnswer = { replies: { pay: { action: 'accept' } } };
     const admit = admission({ toolInputs: { call: answer } });

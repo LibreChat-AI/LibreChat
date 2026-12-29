@@ -285,6 +285,9 @@ const toolInput: Agents.HumanInterruptPayload = {
   requests: [
     {
       tool_call_id: 'call',
+      name: 'book',
+      arguments: {},
+      round: 1,
       request: {
         server: 'calendar',
         questions: [
