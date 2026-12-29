@@ -2290,6 +2290,50 @@ describe('a stopped run keeps its output', () => {
     expect(saved[1].content).toHaveLength(1);
   });
 
+  it('finishes only the paused turn when the resumed proposal loses its proof', async () => {
+    const { presence } = servers();
+    const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
+    const { id, owner } = await ownerPause(f.credential.id, undefined, beforePause, true);
+    const paused = (await scoped(() => storage.read(owner, id)))!;
+    const providerExecutionId = 'approved';
+    await mongoose.models.StoredResponse.collection.updateOne(
+      { responseId: id },
+      {
+        $set: {
+          processId: await presence.id(),
+          status: 'materializing',
+          updatedAt: new Date(Date.now() - 90_000),
+          resume: { state: 'admitted', providerExecutionId },
+          preparedTerminal: {
+            generationCreatedAt: paused.generationCreatedAt,
+            providerExecutionId,
+            status: 'completed',
+            responseJSON: JSON.stringify({
+              ...buildPendingBackgroundResponse(paused),
+              status: 'completed',
+              output: [{ type: 'message', content: [{ text: 'Private' }] }],
+            }),
+            turnJSON: 'Private',
+          },
+        },
+      },
+    );
+    await jobStore.deleteJob(id);
+    const recover = f.host.sourceDispatchers.get('responses')!.recoverPending!;
+    await runAsSystem(() => recover(25, { found: false }));
+
+    const saved = await scoped(() => storage.read(owner, id));
+    expect(saved?.status).toBe('failed');
+    expect(JSON.parse(saved!.responseJSON!).output).toMatchObject([
+      { content: [{ text: 'Before I go on' }] },
+    ]);
+    expect((await rows())[1]).toMatchObject({
+      messageId: id,
+      content: [{ type: 'text', text: 'Before I go on' }, { type: 'error' }],
+      finish_reason: 'failed',
+    });
+  });
+
   it('keeps what a run had written before it paused, if its process dies after it went on', async () => {
     const f = await fixture();
     const { id, owner } = await ownerPause(f.credential.id, undefined, beforePause, true);

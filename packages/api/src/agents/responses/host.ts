@@ -216,11 +216,8 @@ export function createBackgroundResponsesHost(
       !(await isRestartOrphan(record))
     )
       return result;
-    const saved = await discardPrepared(
-      { storage: deps.storage, cleanupCheckpoint: cleanupResponseCheckpoint, now: deps.now },
-      record,
-    );
-    return saved.ok ? saved.record : result;
+    const saved = await discardPrepared(deps, record);
+    return saved.ok ? completion.finish(saved.record) : result;
   }
   const retire = createResponseRetirement({
     storage: deps.storage,

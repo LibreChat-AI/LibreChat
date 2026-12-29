@@ -170,12 +170,6 @@ function responseExecutionFilter(guard: ResponseExecutionGuard) {
 }
 
 export interface ResponseStorage {
-  /** End an unconfirmed proposal without materializing its private output. */
-  discardPrepared(
-    record: StoredResponseRecord,
-    status: 'failed' | 'cancelled',
-    responseJSON: string,
-  ): Promise<ResponseMutationResult>;
   prepareTerminal(
     owner: ResponseOwner,
     responseId: string,
@@ -187,7 +181,7 @@ export interface ResponseStorage {
     responseId: string,
     guard: ResponseExecutionGuard,
     receipt: ResponseTerminalReceipt,
-    promotion?: { receipt: ResponseTerminalReceipt; cancellationRequestedAt?: number },
+    promotion?: { receipt: ResponseTerminalReceipt; cancellationRequestedAt?: number; lost?: true },
   ): Promise<ResponseMutationResult>;
   finishTerminal(
     owner: ResponseOwner,
@@ -464,32 +458,6 @@ export function createResponseStorage(
     return open ? { expiredAt } : null;
   }
   return {
-    async discardPrepared(record, status, responseJSON) {
-      const { responseId, revision, preparedTerminal } = record;
-      const conflict = { ok: false, code: 'response_conflict' } as const;
-      if (!preparedTerminal || !(await readOpen(record, responseId))) return conflict;
-      const saved = await model
-        .findOneAndUpdate(
-          {
-            ...scope(record),
-            responseId,
-            revision,
-            status: record.status,
-            generationCreatedAt: preparedTerminal.generationCreatedAt,
-            ...terminalFilter('preparedTerminal', preparedTerminal),
-            pendingTerminal: { $exists: false },
-            cancellationRequestedAt: record.cancellationRequestedAt ?? { $exists: false },
-          },
-          {
-            $set: { status, responseJSON },
-            $unset: { preparedTerminal: 1 },
-            $inc: { revision: 1 },
-          },
-          { returnDocument: 'after' },
-        )
-        .lean();
-      return saved ? { ok: true, record: saved } : conflict;
-    },
     async prepareTerminal(owner, responseId, guard, receipt) {
       if (guard.execution.generationCreatedAt !== receipt.generationCreatedAt)
         return { ok: false, code: 'response_conflict' };
@@ -538,7 +506,10 @@ export function createResponseStorage(
         (prepared.generationCreatedAt !== receipt.generationCreatedAt ||
           prepared.providerExecutionId !== receipt.providerExecutionId ||
           prepared.ownerId !== receipt.ownerId ||
-          prepared.turnJSON !== receipt.turnJSON ||
+          (promotion?.lost
+            ? (receipt.status !== 'failed' && receipt.status !== 'cancelled') ||
+              receipt.turnJSON !== guard.execution.review?.stoppedTurnJSON
+            : prepared.turnJSON !== receipt.turnJSON) ||
           prepared.checkpointNamespace !== receipt.checkpointNamespace ||
           prepared.checkpointConfigJSON !== receipt.checkpointConfigJSON)
       )
@@ -556,7 +527,7 @@ export function createResponseStorage(
             responseId,
             ...execution,
             generationCreatedAt: receipt.generationCreatedAt,
-            status: promotion && receipt.turnJSON != null ? 'materializing' : { $in: active },
+            status: prepared?.turnJSON != null ? 'materializing' : { $in: active },
             pendingTerminal: { $exists: false },
             ...(promotion
               ? {
@@ -571,7 +542,11 @@ export function createResponseStorage(
           {
             $set: {
               pendingTerminal,
-              ...(receipt.turnJSON != null ? { status: 'materializing' } : {}),
+              // Only a public paused prefix survives a lost proposal. No turn means the
+              // staged receipt follows the same active-state path as a pre-output failure.
+              ...(prepared?.turnJSON != null &&
+                receipt.turnJSON == null && { status: 'in_progress' }),
+              ...(receipt.turnJSON != null && { status: 'materializing' }),
             },
             $unset: { preparedTerminal: 1 },
             $inc: { revision: 1 },

@@ -78,19 +78,12 @@ const terminal = (record: StoredResponseRecord) =>
 
 /** No drain proof remains. Only output already made public at a pause may survive. */
 export async function discardPrepared(
-  deps: Pick<ResponseRetirementDependencies, 'storage' | 'cleanupCheckpoint' | 'now'>,
+  deps: Pick<ResponseRetirementDependencies, 'storage' | 'now'>,
   record: StoredResponseRecord,
   error: ResponseError = RUN_LOST,
-): ReturnType<ResponseStorage['discardPrepared']> {
+): ReturnType<ResponseStorage['stageTerminal']> {
   const receipt = record.preparedTerminal;
   if (!receipt) throw new Error('Response proposal unavailable');
-  if (receipt.checkpointNamespace) {
-    if (!deps.cleanupCheckpoint) throw new Error('Response checkpoint cleanup unavailable');
-    await deps.cleanupCheckpoint(
-      { ...record, pendingTerminal: receipt },
-      receipt.checkpointNamespace,
-    );
-  }
   const cancelled = record.cancellationRequestedAt != null || receipt.status === 'cancelled';
   const status = cancelled ? 'cancelled' : 'failed';
   const response = {
@@ -100,7 +93,18 @@ export async function discardPrepared(
     error: cancelled ? null : error,
     output: pausedOutput(record.review?.partialResponseJSON),
   };
-  return deps.storage.discardPrepared(record, status, JSON.stringify(response));
+  return deps.storage.stageTerminal(
+    record,
+    record.responseId,
+    { execution: record },
+    {
+      ...receipt,
+      status,
+      responseJSON: JSON.stringify(response),
+      turnJSON: record.review?.stoppedTurnJSON,
+    },
+    { receipt, cancellationRequestedAt: record.cancellationRequestedAt, lost: true },
+  );
 }
 
 /** Internal cleanup authority: may stop one owned response, never execute or disclose its output. */
