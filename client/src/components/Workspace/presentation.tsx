@@ -1,11 +1,17 @@
 import { createContext, useContext } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
+import type { WeekStartDay } from '~/utils/clock';
 import { ACTIVITY_PATH, MARKETPLACE_PATH, isPagePath } from './paths';
 
 /** Lets the existing feature components render their page presentation without duplicating state. */
 export const WorkspaceContext = createContext(false);
 export const useWorkspace = () => useContext(WorkspaceContext);
+
+export const ClockContext = createContext<{ hour12: boolean; weekStartsOn: WeekStartDay }>({
+  hour12: false,
+  weekStartsOn: 0,
+});
 
 /** The page header's action slot, so a section's primary actions sit at its end. */
 export const WorkspaceActionsContext = createContext<HTMLElement | null>(null);
