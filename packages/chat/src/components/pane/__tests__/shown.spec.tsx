@@ -1,0 +1,278 @@
+/**
+ * @jest-environment jsdom
+ */
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { TMessage } from 'librechat-data-provider';
+import type { Answer } from '../../../__fixtures__/server';
+import type { ChatController } from '../controller';
+import type { ChatTarget } from '../target';
+import { ChatPanelComposer } from '../../panel/Composer';
+import { ChatPanelMessages } from '../../panel/Messages';
+import { ChatPanelLanding } from '../../panel/Landing';
+import { Stream } from '../../../__fixtures__/stream';
+import { ChatPanelThread } from '../../panel/Thread';
+import { createChatController } from '../controller';
+import { serve } from '../../../__fixtures__/server';
+import { ChatPanelRoot } from '../../panel/Root';
+
+const none = '00000000-0000-0000-0000-000000000000';
+const plain: ChatTarget = { endpoint: 'openAI', model: 'gpt-5' };
+const spec: ChatTarget = { ...plain, spec: 'analyst' };
+const saved: TMessage[] = [
+  {
+    messageId: 'q1',
+    conversationId: 'saved',
+    parentMessageId: none,
+    isCreatedByUser: true,
+    text: 'First',
+  },
+  {
+    messageId: 'a1',
+    conversationId: 'saved',
+    parentMessageId: 'q1',
+    isCreatedByUser: false,
+    text: 'One',
+    endpoint: 'openAI',
+    model: 'gpt-5',
+  },
+];
+const started = (id: string): Answer => ({
+  body: {
+    streamId: id,
+    conversationId: id,
+    generationCreatedAt: 3000,
+    generationProtocolVersion: 2,
+    status: 'started',
+  },
+});
+
+let routes: Record<string, Answer | undefined>;
+let server: ReturnType<typeof serve>;
+beforeEach(() => {
+  routes = {
+    'GET /api/config': {
+      body: {
+        modelSpecs: {
+          list: [
+            {
+              name: 'analyst',
+              label: 'Analyst',
+              preset: { endpoint: 'openAI', model: 'gpt-5', max_tokens: 900 },
+            },
+          ],
+        },
+      },
+    },
+    'GET /api/convos': { body: { conversations: [], nextCursor: null } },
+    'GET /api/convos/saved': { body: { conversationId: 'saved', title: 'Saved', ...plain } },
+    'GET /api/agents': { body: { data: [] } },
+    'GET /api/messages/saved': { body: saved },
+    'GET /api/messages/fresh': { body: [] },
+    'GET /api/agents/chat/status/saved': { body: { active: false } },
+    'GET /api/agents/chat/status/fresh': { body: { active: false } },
+    'POST /api/agents/chat/openAI': started('fresh'),
+    'POST /api/agents/chat/abort': { body: { success: true } },
+  };
+  server = serve(routes);
+});
+afterEach(() => server.close());
+
+function gate() {
+  let open: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { held, open };
+}
+const field = () => screen.getByRole('textbox');
+const landing = () => screen.queryByRole('button', { name: 'Regions' });
+const texts = () => screen.queryAllByTestId('message-body').map((body) => body.textContent ?? '');
+const posts = () => server.calls.filter(({ route }) => route === 'POST /api/agents/chat/openAI');
+const send = (text: string) => {
+  fireEvent.change(field(), { target: { value: text } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
+};
+/** Lets what the click started run, without anything the server is asked for. */
+const settle = () => act(async () => undefined);
+const write = (...frames: object[]) =>
+  act(async () => Stream.opened[Stream.opened.length - 1].write(...frames));
+
+async function open(id: string | null = null, target = plain): Promise<ChatController> {
+  const chat = createChatController({ defaultTarget: target });
+  render(
+    <StrictMode>
+      <ChatPanelRoot
+        baseUrl="https://chat.example"
+        headers={() => ({})}
+        sessionKey="reader"
+        chat={chat}
+      >
+        <ChatPanelThread>
+          <ChatPanelLanding>
+            <button type="button" onClick={() => chat.setDraft('Which region led?')}>
+              Regions
+            </button>
+          </ChatPanelLanding>
+          <ChatPanelMessages />
+          <ChatPanelComposer />
+        </ChatPanelThread>
+      </ChatPanelRoot>
+    </StrictMode>,
+  );
+  if (id) act(() => void chat.open(id));
+  await ready(chat);
+  return chat;
+}
+const ready = (chat: ChatController) =>
+  waitFor(() =>
+    expect(chat.getSnapshot()).toMatchObject({ status: 'ready', targetStatus: 'ready' }),
+  );
+
+describe('a sent message, before the server answers', () => {
+  it.each<[string, string | null, string[]]>([
+    ['a new chat', null, []],
+    ['a saved chat', 'saved', ['First', 'One']],
+  ])('is on the page with an empty reply in %s', async (_name, id, above) => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started(id ?? 'fresh'), held: answer.held };
+    await open(id);
+    send('Hello');
+    await settle();
+
+    expect(texts()).toEqual([...above, 'Hello', '']);
+    expect(landing()).toBeNull();
+    expect(field()).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
+    await act(async () => answer.open());
+  });
+
+  it('is there for a suggestion, and in a second new chat', async () => {
+    const chat = await open('saved');
+    act(() => void chat.open(null));
+    await ready(chat);
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started('fresh'), held: answer.held };
+    fireEvent.click(await screen.findByRole('button', { name: 'Regions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
+    await settle();
+
+    expect(texts()).toEqual(['Which region led?', '']);
+    expect(landing()).toBeNull();
+    await act(async () => answer.open());
+  });
+
+  it('waits for no preset of its model spec, which the request still carries', async () => {
+    const config = gate();
+    routes['GET /api/config'] = { ...routes['GET /api/config'], held: config.held };
+    await open(null, spec);
+    send('Hello');
+    await settle();
+
+    expect(texts()).toEqual(['Hello', '']);
+    expect(posts()).toHaveLength(0);
+    await act(async () => config.open());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toMatchObject({ text: 'Hello', spec: 'analyst', max_tokens: 900 });
+  });
+
+  it('is not sent when the reader stops it while that preset loads', async () => {
+    const config = gate();
+    routes['GET /api/config'] = { ...routes['GET /api/config'], held: config.held };
+    await open(null, spec);
+    send('Hello');
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+    await waitFor(() => expect(texts()).toEqual([]));
+    await act(async () => config.open());
+    expect(landing()).toBeVisible();
+    expect(field()).toHaveValue('Hello');
+    expect(posts()).toHaveLength(0);
+  });
+
+  it('stays one row from the click to the saved reply', async () => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started('saved'), held: answer.held };
+    await open('saved');
+    send('Hello');
+    await settle();
+    const row = screen.getByText('Hello').closest('.message-render');
+    const body = posts()[0].body as Partial<TMessage>;
+    expect(body).toMatchObject({
+      parentMessageId: 'a1',
+      overrideUserMessageId: `${body.messageId}__0`,
+    });
+
+    await act(async () => answer.open());
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    const prompt = {
+      ...saved[0],
+      messageId: String(body.messageId),
+      parentMessageId: 'a1',
+      text: 'Hello',
+    };
+    const reply = { ...saved[1], messageId: 'a2', parentMessageId: prompt.messageId, text: 'Two' };
+    await write({ created: true, message: prompt, turn: { responseMessageId: 'a2' } });
+    expect(texts()).toEqual(['First', 'One', 'Hello', '']);
+    routes['GET /api/messages/saved'] = { body: [...saved, prompt, reply] };
+    await write({
+      final: true,
+      terminalStatus: 'complete',
+      conversation: { conversationId: 'saved' },
+      requestMessage: prompt,
+      responseMessage: reply,
+    });
+    await waitFor(() => expect(texts()).toEqual(['First', 'One', 'Hello', 'Two']));
+    expect(screen.getByText('Hello').closest('.message-render')).toBe(row);
+  });
+
+  it('keeps one row when the server stores it under an id of its own', async () => {
+    await open();
+    send('Hello');
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    const prompt = { ...saved[0], messageId: 'stored', conversationId: 'fresh', text: 'Hello' };
+    await write({ created: true, message: prompt, turn: { responseMessageId: 'a2' } });
+    expect(texts()).toEqual(['Hello', '']);
+  });
+});
+
+describe('a message the server does not run', () => {
+  it.each<[string, Answer]>([
+    ['the server refuses it', { status: 400 }],
+    ['the connection fails', { status: 502 }],
+  ])('goes back to the box, and the chat as it was, when %s', async (_name, failure) => {
+    for (const [id, above] of [
+      [null, []],
+      ['saved', ['First', 'One']],
+    ] as const) {
+      const answer = gate();
+      routes['POST /api/agents/chat/openAI'] = { ...failure, held: answer.held };
+      const chat = await open(id);
+      send('Hello');
+      await settle();
+      expect(texts()).toEqual([...above, 'Hello', '']);
+      await act(async () => answer.open());
+      await waitFor(() => expect(field()).toHaveValue('Hello'));
+      expect(texts()).toEqual(above);
+      expect(landing() != null).toBe(id == null);
+      expect(chat.getSnapshot().conversationId).toBe(id);
+      document.body.innerHTML = '';
+    }
+  });
+
+  it.each<[string, string | null, string[]]>([
+    ['a new chat', null, []],
+    ['a saved chat', 'saved', ['First', 'One']],
+  ])('goes back to the box when the reader stops it first in %s', async (_name, id, above) => {
+    const answer = gate();
+    routes['POST /api/agents/chat/openAI'] = { ...started(id ?? 'fresh'), held: answer.held };
+    await open(id);
+    send('Hello');
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+    await waitFor(() => expect(field()).toHaveValue('Hello'));
+    await waitFor(() => expect(texts()).toEqual(above));
+    expect(landing() != null).toBe(id == null);
+    await act(async () => answer.open());
+  });
+});
