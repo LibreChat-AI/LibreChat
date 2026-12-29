@@ -150,6 +150,49 @@ describe('buildWatermarkOverlay', () => {
     expect(overlay.left + overlay.width).toBeLessThanOrEqual(width);
     expect(overlay.top + overlay.height).toBeLessThanOrEqual(height);
   });
+
+  it('applies the configured color to the pill', () => {
+    const overlay = buildWatermarkOverlay({
+      width: 768,
+      height: 512,
+      text: 'AI-generated',
+      position: 'bottom-right',
+      color: 'whiteTransparent',
+    });
+    expect(overlay.text).toBe('AI-generated');
+    expect(overlay.svg).toContain('text-anchor="middle"');
+    expect(overlay.svg).toContain('fill="rgb(255, 255, 255)"');
+    expect(overlay.svg).toContain('fill-opacity="0.72"');
+  });
+
+  it('draws a round icon badge when size is small', () => {
+    const overlay = buildWatermarkOverlay({
+      width: 768,
+      height: 512,
+      text: '{{0}} Generated',
+      position: 'bottom-right',
+      size: 'small',
+    });
+    expect(overlay.width).toBe(overlay.height);
+    expect(overlay.svg).toContain('<circle');
+    expect(overlay.svg).toContain('<path');
+    expect(overlay.svg).not.toContain('Generated');
+    expect(overlay.text).toBeNull();
+  });
+
+  it('replaces the icon token with the AI mark', () => {
+    const overlay = buildWatermarkOverlay({
+      width: 768,
+      height: 512,
+      text: '{{0}} Generated',
+      position: 'bottom-right',
+      color: 'whiteTransparent',
+      size: 'large',
+    });
+    expect(overlay.svg).toContain('<path');
+    expect(overlay.svg).toContain('Generated');
+    expect(overlay.text).toBe('Generated');
+  });
 });
 
 describe('applyImageWatermark', () => {
@@ -171,6 +214,29 @@ describe('applyImageWatermark', () => {
     });
     expect(await cornerMean(topLeft.buffer, 'top-left')).toBeLessThan(225);
     expect(await cornerMean(topLeft.buffer, 'bottom-right')).toBeGreaterThan(234);
+  });
+
+  it('burns the configured language from a watermark text map', async () => {
+    const input = await solidImage(512, 512);
+    const text = { en: '{{0}} Generated', nl: 'Gemaakt met {{0}}' };
+    const english = await applyImageWatermark(input, {
+      enabled: true,
+      text,
+      language: 'en',
+      color: 'whiteTransparent',
+      size: 'large',
+      position: 'bottom-right',
+    });
+    const dutch = await applyImageWatermark(input, {
+      enabled: true,
+      text,
+      language: 'nl',
+      color: 'whiteTransparent',
+      size: 'large',
+      position: 'bottom-right',
+    });
+    expect(english.buffer.equals(dutch.buffer)).toBe(false);
+    expect(dutch.type).toBe('image/png');
   });
 
   it('normalizes EXIF orientation and preserves plain EXIF metadata on JPEG and PNG', async () => {
