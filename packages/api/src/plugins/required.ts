@@ -53,6 +53,10 @@ function countGuards(raw: string, hasGroups: boolean): number {
 
 async function countDeclared(file: string, hasGroups: boolean): Promise<number> {
   try {
+    /** Reading a pipe would never end. */
+    if (!(await fs.promises.stat(file)).isFile()) {
+      return 1;
+    }
     return countGuards(await fs.promises.readFile(file, 'utf8'), hasGroups);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1;

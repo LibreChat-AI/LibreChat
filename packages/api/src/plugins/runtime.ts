@@ -227,6 +227,7 @@ export interface RegisterDeploymentPluginHooksOptions {
   names?: ToolNames;
   profiler?: PluginHookSourceOptions['profiler'];
   readEarlier?: PluginHookSourceOptions['readEarlier'];
+  canContinue?: boolean;
 }
 
 /**
@@ -251,14 +252,22 @@ export function registerDeploymentPluginHooks(
       touched.catch((error) => logger.warn('[pluginHooks] Once-store touch failed', error));
     }
   }
-  const onGuardFailure = createGuardFailureRule({
+  const judgeFailure = createGuardFailureRule({
     onGuardFailure: getDeploymentPluginRegistry().onGuardFailure,
     canAsk: options.askDecisionSupported === true,
   });
+  /** The reason is read by people, so it has the name they know. */
+  const onGuardFailure: typeof judgeFailure = (failure) => {
+    const failed = getDeploymentPluginRegistry()
+      .list()
+      .find(({ manifest }) => manifest.name === failure.plugin);
+    return judgeFailure(failed ? { ...failure, plugin: shownName(failed) } : failure);
+  };
   let registered = registerPortableHooks({
     ...portableSettings(sessionId ?? randomUUID()),
     plugins: getPortablePlugins(...PORTABLE_RUN_EVENTS),
     readEarlier: options.readEarlier,
+    canContinue: options.canContinue,
     registry: options.registry,
     profiler: options.profiler,
     onGuardFailure,

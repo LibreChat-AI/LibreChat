@@ -45,6 +45,10 @@ export async function loadPortableHooks(
   }
   let raw: string;
   try {
+    const stat = await fs.promises.stat(hooksPath);
+    if (!stat.isFile()) {
+      return none('hooks_invalid', 'hooks.json is not a regular file; none of its hooks run');
+    }
     raw = await fs.promises.readFile(hooksPath, 'utf8');
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'

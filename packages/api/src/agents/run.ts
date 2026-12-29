@@ -3859,12 +3859,14 @@ function registerPluginHooks(
     agents,
     names,
     readEarlier,
+    canContinue,
     askDecisionSupported,
     ...context
   }: {
     /** Every agent of the run, for what their tools do. */
     agents?: ReadonlyMap<string, RunAgent>;
     readEarlier?: PluginHookSourceOptions['readEarlier'];
+    canContinue: boolean;
     agent: RunAgent | undefined;
     names?: ToolNames;
     askDecisionSupported: boolean;
@@ -3881,6 +3883,7 @@ function registerPluginHooks(
     registry,
     profiler: agents && createToolProfiler(agents),
     readEarlier,
+    canContinue,
     askDecisionSupported,
     context: {
       ...context,
@@ -4288,6 +4291,8 @@ export async function createRun({
     const hooks = registerPluginHooks(undefined, {
       agent,
       readEarlier,
+      /** The remote agent gets one message and has said all it has to say. */
+      canContinue: false,
       sessionStartSource,
       userId: user?.id,
       askDecisionSupported: false,
@@ -5506,6 +5511,7 @@ export async function createRun({
   hooks = registerPluginHooks(hooks, {
     names,
     readEarlier,
+    canContinue: !summarizeOnly,
     agent: agents[0],
     agents: codeFileAgents,
     userId: user?.id,
