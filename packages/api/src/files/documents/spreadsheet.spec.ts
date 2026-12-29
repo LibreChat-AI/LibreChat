@@ -364,13 +364,18 @@ describe('spreadsheet process lifecycle', () => {
     }
   });
 
-  it('starts with an empty environment', async () => {
+  it('keeps the system time zone without inheriting application settings', async () => {
+    const original = process.env.TZ;
+    process.env.TZ = 'Asia/Tokyo';
     process.env.SPREADSHEET_MARKER = 'marker';
     try {
       const names = await createSpreadsheetParser(fixture)('environment');
+      expect(names.split(' ')).toContain('TZ');
       expect(names).not.toContain('SPREADSHEET_MARKER');
     } finally {
       delete process.env.SPREADSHEET_MARKER;
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
     }
   });
 
