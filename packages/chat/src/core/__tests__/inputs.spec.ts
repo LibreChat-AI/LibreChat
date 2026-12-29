@@ -82,7 +82,7 @@ describe('a pause for a question of a tool', () => {
     expect(findPauseActionId(asked.content)).toBe('first');
     const [answered] = markToolInputs([asked], 'first', { deep: answer });
     expect(nested(answered)).toEqual([{ actionId: 'first', form, answer }]);
-    expect(nested(closePendingPause([asked])[0])).toBeUndefined();
+    expect(nested(closePendingPause([asked])[0])).toEqual([]);
   });
 
   it('is taken back when the run ends without an answer', () => {

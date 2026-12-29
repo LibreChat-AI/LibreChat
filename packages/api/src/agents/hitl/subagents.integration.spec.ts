@@ -178,10 +178,11 @@ async function play(steps: Record<string, Call[]>) {
   await run.processStream({ messages: [new HumanMessage('go')] }, config);
   for (let payload = run.getInterrupt()?.payload; payload; payload = run.getInterrupt()?.payload) {
     if (!isToolInputInterrupt(payload)) throw new Error('Expected a question');
+    if (pauses.length > 3) throw new Error(`Asked again: ${JSON.stringify(seen)}`);
     pauses.push(payload as unknown as Agents.ToolInputInterruptPayload);
     const { id, requests } = payload;
     const answers = Object.fromEntries(
-      requests.map(({ tool_call_id }) => [tool_call_id, `for ${tool_call_id}`]),
+      requests.map(({ tool_call_id }) => [tool_call_id, { for: tool_call_id }]),
     );
     run = await build(saver, seen);
     await run.resume({ type: 'tool_input', id, answers }, config);
@@ -209,9 +210,9 @@ describe('a tool of a subagent that asks', () => {
     const [{ tool_call_id: id }] = pauses[0].requests;
     expect(seen).toEqual([
       { id, mayAsk: true },
-      { id, mayAsk: true, answer: `for ${id}` },
+      { id, mayAsk: true, answer: { for: id } },
     ]);
-    expect(results.join()).toContain(`booked`);
+    expect(results.join()).toContain('booked');
   }, 30_000);
 
   it('is found under the row of the reply when it runs below another subagent', async () => {
@@ -240,7 +241,7 @@ describe('a tool of a subagent that asks', () => {
     ]);
     const answered = seen.filter(({ answer }) => answer != null);
     expect(answered).toHaveLength(2);
-    for (const { id, answer } of answered) expect(answer).toBe(`for ${id}`);
+    for (const { id, answer } of answered) expect(answer).toEqual({ for: id });
     expect(results.filter((result) => result.includes('booked'))).toHaveLength(2);
   }, 30_000);
 
