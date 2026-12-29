@@ -4688,7 +4688,29 @@ export const lookupConcurrencySchema = z.object({
 
 export type TLookupConcurrency = z.infer<typeof lookupConcurrencySchema>;
 
+const switchedOff = z.literal([false, 0]);
+const rangeFactor = z.union([switchedOff, z.number().min(1)]).optional();
+
 export const rateLimitSchema = z.object({
+  /** Counts sign-in and account requests per IPv6 range too, next to the limit of one address.
+   *  `false` or `0` switches both factors off. */
+  ipv6Range: z
+    .union([
+      switchedOff,
+      z
+        .object({
+          /** Prefix length of a range, /48 to /64; default 56. */
+          prefix: z.number().int().min(48).max(64).optional(),
+          /** How many times the limit of one address a range gets for failed password sign-ins,
+           *  two-factor codes and two-factor setup before sign-in; default 10. */
+          signInFactor: rangeFactor,
+          /** The same for every registration, password reset, email verification and email change
+           *  confirmation; default 0, which is off. */
+          accountFactor: rangeFactor,
+        })
+        .strict(),
+    ])
+    .optional(),
   twoFactorManagement: z
     .object({
       /** Shared budget; setup needs enable, verify, and confirm within five minutes. */

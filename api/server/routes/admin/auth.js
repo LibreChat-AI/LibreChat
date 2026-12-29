@@ -177,6 +177,7 @@ router.post(
   middleware.logHeaders,
   middleware.requireSameOrigin,
   middleware.loginLimiter,
+  middleware.loginRangeLimiter,
   middleware.checkBan,
   middleware.validateEmailLogin,
   loginAuth,

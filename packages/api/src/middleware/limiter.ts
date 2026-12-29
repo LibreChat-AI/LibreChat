@@ -1,12 +1,12 @@
 import { rateLimit } from 'express-rate-limit';
-import type { Store, RateLimitRequestHandler } from 'express-rate-limit';
+import type { RateLimitRequestHandler } from 'express-rate-limit';
+import type { Request, Response, RequestHandler } from 'express';
 import type { ViolationTypes } from 'librechat-data-provider';
-import type { Request, Response } from 'express';
+import type { RangePolicy, RangeDependencies } from './range';
+import { createRangeLimiter, tooManyAttempts } from './range';
 
-export interface LimiterDependencies<Score extends string | number = string> {
-  env: NodeJS.ProcessEnv;
-  limiterCache: (namespace: string) => Store | undefined;
-  removePorts: (req: Request) => string | undefined;
+export interface LimiterDependencies<Score extends string | number = string>
+  extends RangeDependencies {
   logViolation: (
     req: Request,
     res: Response,
@@ -44,6 +44,17 @@ interface Policy {
   redirect?: (req: Request, res: Response) => boolean;
 }
 
+/** `createLimiter` for a limit by address, followed by the counter for the address's IPv6 range. */
+export function createAddressLimiter(
+  deps: LimiterDependencies,
+  policy: Omit<Policy, 'key' | 'max' | 'onlyFailed'> & Pick<RangePolicy, 'max'>,
+): RequestHandler {
+  const address = createLimiter(deps, policy);
+  const range = createRangeLimiter(deps, policy);
+  return (req, res, next) =>
+    address(req, res, (error) => (error ? next(error) : range(req, res, next)));
+}
+
 export function createLimiter(
   deps: Pick<LimiterDependencies, 'limiterCache' | 'removePorts'> &
     Partial<Pick<LimiterDependencies, 'logViolation'>>,
@@ -51,9 +62,7 @@ export function createLimiter(
 ): RateLimitRequestHandler {
   const windowMs = Number(policy.window) * 60 * 1000;
   const windowInMinutes = windowMs / 60000;
-  const message =
-    policy.message?.(windowInMinutes) ??
-    `Too many attempts, please try again after ${windowInMinutes} minute(s)`;
+  const message = (policy.message ?? tooManyAttempts)(windowInMinutes);
   return rateLimit({
     windowMs,
     max: typeof policy.max === 'function' ? policy.max : Number(policy.max),
