@@ -39,8 +39,9 @@ export interface RunTasks {
   /** Whether a task still runs, or has ended without the model knowing. */
   isOpen: () => boolean;
   /**
-   * Waits for the open tasks and cancels those that are left at the limit, which is one for the
-   * whole run. Returns what to tell the model about them; nothing if the run was stopped.
+   * Waits for the open tasks and cancels those that are left at the limit. It is one for the whole
+   * run; an approval starts a run of its own. Returns what to tell the model about them; nothing
+   * if the run was stopped.
    */
   finish: (signal?: AbortSignal) => Promise<string | undefined>;
   /** Cancels what still runs. */

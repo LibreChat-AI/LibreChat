@@ -4021,8 +4021,8 @@ export const agentsEndpointSchema = baseEndpointSchema
             .default(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT),
           /** How long a run of the agents API waits in all for the tools it started in the
            * background once its model has answered. The model then reads their results and
-           * finishes the same answer. What still runs at the limit is cancelled. Defaults to
-           * 10 minutes, capped at 30. Zero cancels at once. */
+           * finishes the same answer. What still runs at the limit is cancelled. An approval
+           * starts the time again. Defaults to 10 minutes, capped at 30. Zero cancels at once. */
           runEndWaitMs: z
             .number()
             .int()

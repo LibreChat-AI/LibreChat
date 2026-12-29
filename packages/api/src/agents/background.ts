@@ -2717,7 +2717,7 @@ export async function runCheckBackgroundTask(params: {
   recoverDeadBackgroundToolClaim?: BackgroundToolDeadClaimRecovery;
   /** Trusted deployment policy. Defaults false for backward compatibility. */
   ordinaryToolCancellation?: boolean;
-  /** The run cancels what it leaves behind, so its model may always do so itself. */
+  /** The run cancels its own tasks when it ends, so its model may always cancel those itself. */
   endsWithRun?: boolean;
   /** Durable view of this conversation's undelivered background completions. */
   pendingCompletions?: PendingBackgroundCompletionControls;
@@ -2754,7 +2754,7 @@ export async function runCheckBackgroundTask(params: {
            * which retires its pending delivery. */
           if (
             params.ordinaryToolCancellation !== true &&
-            params.endsWithRun !== true &&
+            !(params.endsWithRun === true && task.messageId === params.generationId) &&
             task.status === 'running'
           ) {
             return JSON.stringify({

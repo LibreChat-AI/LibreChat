@@ -236,6 +236,7 @@ describe('what the model has seen for itself', () => {
     expect(tasks.isOpen()).toBe(true);
     await runCheckBackgroundTask({
       ...place,
+      generationId: 'run-1',
       endsWithRun: true,
       args: { background_task_id: task.id, action },
     });

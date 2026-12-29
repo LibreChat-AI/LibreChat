@@ -2373,6 +2373,43 @@ describe('runCheckBackgroundTask (singleton)', () => {
     expect(claimBackgroundToolResult).toHaveBeenCalledTimes(1);
   });
 
+  it('lets the model of a run that ends its tasks cancel only those of this run', async () => {
+    const owner = { userId: 'run-bound-user', conversationId: 'run-bound-conversation' };
+    const requestCancellation = jest.fn();
+    const start = (messageId: string) => {
+      const created = backgroundTaskRegistry.create({
+        ...owner,
+        toolCallId: `${messageId}-call`,
+        toolName: 'bash_tool',
+        messageId,
+        requestCancellation,
+      });
+      if ('atCapacity' in created) {
+        throw new Error('unexpected capacity');
+      }
+      return created.task.id;
+    };
+    const cancel = async (id: string) =>
+      JSON.parse(
+        await runCheckBackgroundTask({
+          ...owner,
+          args: { background_task_id: id, action: 'cancel' },
+          generationId: 'this-response',
+          endsWithRun: true,
+        }),
+      );
+
+    expect(await cancel(start('an-earlier-turn'))).toMatchObject({
+      status: 'invalid',
+      message: 'Cancellation is not enabled for ordinary background tools.',
+    });
+    expect(requestCancellation).not.toHaveBeenCalled();
+    expect(await cancel(start('this-response'))).toMatchObject({
+      status: 'cancellation_requested',
+    });
+    expect(requestCancellation).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects an oversized task id before local or cross-replica lookup', async () => {
     const store = Object.assign(new InMemorySubagentTaskStore(), {
       claimTask: jest.fn(),

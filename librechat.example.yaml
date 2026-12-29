@@ -1799,8 +1799,8 @@ endpoints:
   #     ordinaryToolCancellation: false
   #     # A run started through the agents API (also from Slack or A2A) waits this long in all for
   #     # the commands it started in the background, then finishes its answer with their results.
-  #     # What still runs then is cancelled. Default 600000 (10 minutes), up to 1800000; 0 cancels
-  #     # at once.
+  #     # What still runs then is cancelled. An approval starts the time again. Default 600000
+  #     # (10 minutes), up to 1800000; 0 cancels at once.
   #     runEndWaitMs: 600000
   #   # (optional) Rates whether each tool call delivered what its label says, and shows it in the
   #   # chat. Off by default. Needs the `tool_intents` capability, because the label is the intent.
