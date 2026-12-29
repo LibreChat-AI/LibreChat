@@ -143,6 +143,44 @@ test.describe('a new chat whose code workspace is still loading', () => {
       .toEqual([expect.objectContaining({ codeEnvironmentMode: 'without_attached' })]);
   });
 
+  test('a status that never comes is given up and stops holding the send @scenario:unanswered-workspace-status-releases-send', async ({
+    page,
+  }) => {
+    await installCodeMocks(page, { environments: [ENVIRONMENT] });
+    await page.route('**/api/config', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: {
+          ...((await response.json()) as Record<string, unknown>),
+          codeEnvironmentDecisionVersion: 1,
+          clientLimits: { codeStatusMs: 1500 },
+        },
+      });
+    });
+    await holdStatus(page);
+    const turns = await recordTurns(page);
+    await openCodeChat(page);
+    await expect(workspaceChip(page)).toContainText('Loading workspace…');
+    await messageInput(page).fill('Are you there?');
+    await messageInput(page).press('Enter');
+    await expect(messageInput(page)).toHaveValue('Are you there?');
+    expect(turns).toEqual([]);
+
+    await expect(workspaceChip(page)).toContainText('Workspace unavailable', { timeout: 20000 });
+    await expect(messageInput(page)).toHaveValue('Are you there?');
+    await expect(sendButton(page)).toBeEnabled();
+    await sendButton(page).click();
+    await expect
+      .poll(() => turns)
+      .toEqual([
+        expect.objectContaining({
+          text: 'Are you there?',
+          codeEnvironmentMode: 'without_attached',
+        }),
+      ]);
+  });
+
   test('a status that fails is named and stops holding the send @scenario:failed-workspace-status-releases-send', async ({
     page,
   }) => {
