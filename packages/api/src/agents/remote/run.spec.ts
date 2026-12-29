@@ -8,6 +8,7 @@ import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
 import type { CodeExecutionContext } from '../execution';
+import type { KeptCallFlows } from '~/mcp/kept';
 import type { RemoteRunSetup } from './setup';
 import type { createRun } from '../run';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
@@ -901,6 +902,9 @@ describe('createRemoteUsageSettlement', () => {
 });
 
 describe('createRemoteToolOptions', () => {
+  const keptCalls = {} as KeptCallFlows;
+  const toolDeps = { getSkillToolDeps: () => ({}), getKeptCalls: () => keptCalls };
+
   /**
    * A channel message runs through this path with a key, and whether it may carry its user's
    * stored sign-in is checked from that key. Work that came back as a turn of its own would have
@@ -917,9 +921,7 @@ describe('createRemoteToolOptions', () => {
       ...createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } }),
       executionContext,
     };
-    const options = createRemoteToolOptions(step, jest.fn(), createServices(), {
-      getSkillToolDeps: () => ({}),
-    });
+    const options = createRemoteToolOptions(step, jest.fn(), createServices(), toolDeps);
     const wakeUps: Array<keyof typeof options> = [
       'backgroundToolCompletion',
       'eventActorDetachedAction',
@@ -945,15 +947,15 @@ describe('createRemoteToolOptions', () => {
     const step = createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } });
     const getToolContext = jest.spyOn(step.setup, 'getToolContext').mockReturnValue(child);
     const signal = new AbortController().signal;
-    const options = createRemoteToolOptions(step, jest.fn(), services, {
-      getSkillToolDeps: () => ({}),
-    });
+    const options = createRemoteToolOptions(step, jest.fn(), services, toolDeps);
 
     expect(options).toMatchObject({
       foregroundRunId: 'run-1',
       ordinaryToolCancellation: true,
       backgroundCompletionResultMaxChars: 9,
+      agentResourceType: 'remoteAgent',
     });
+    expect(options.keptCalls).toBe(keptCalls);
     await options.loadTools(['search'], 'agent-2', undefined, undefined, signal);
 
     expect(getToolContext).toHaveBeenCalledWith('agent-2', undefined);
@@ -999,7 +1001,7 @@ describe('createRemoteToolOptions', () => {
         { ...step, runFiles: runFiles as unknown as RemoteRunStep['runFiles'] },
         report,
         services,
-        { getSkillToolDeps: () => ({}) },
+        toolDeps,
       );
       const load = () =>
         options.loadTools(['search'], 'agent-2', undefined, undefined, undefined, child);

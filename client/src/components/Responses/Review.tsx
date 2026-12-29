@@ -3,8 +3,13 @@ import { Provider } from 'jotai';
 import { isAxiosError } from 'axios';
 import { Button } from '@librechat/client';
 import { buildApprovalPreviews } from '@librechat/chat';
-import { ViolationTypes } from 'librechat-data-provider';
-import { ApprovalCard, ToolApproval } from '@librechat/chat/components';
+import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
+import {
+  ApprovalCard,
+  ToolApproval,
+  ToolInputCard,
+  AnsweredInputs,
+} from '@librechat/chat/components';
 import type { ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
 import type { ResumeSubmitTransport } from '~/components/Chat/Messages/Content/ApprovalContext';
 import ApprovalProvider, {
@@ -22,6 +27,8 @@ const FAILURES = {
   invalid: 'com_ui_response_review_decision_invalid',
   balance: 'com_error_token_balance_hidden',
 } as const;
+
+type PendingAction = NonNullable<ResponseReviewView['pendingAction']>;
 
 interface ReviewProps {
   review: ResponseReviewView;
@@ -100,12 +107,16 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
         const response = isAxiosError<{ error?: string }>(error) ? error.response : undefined;
         const exhausted =
           response?.status === 429 && response.data?.error === ViolationTypes.TOKEN_BALANCE;
+        /** The card of a tool's question says itself what the content rules found. */
+        const filtered =
+          response?.status === 400 && response.data?.error === ErrorTypes.CONTENT_FILTER_BLOCK;
         setFailure(exhausted ? 'balance' : 'unconfirmed');
         // The request may already have reserved a durable decision. Keep the exact
         // attempt immutable until the owner's refreshed view confirms its state.
         const refreshed = await refresh().catch(() => undefined);
         const rejected =
           exhausted ||
+          filtered ||
           (response?.status === 400 && response.data?.error === 'invalid_response_decision') ||
           (response?.status === 403 && response.data?.error === 'response_decision_rejected');
         if (
@@ -119,7 +130,8 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
           !refreshed.data.pendingDecision
         ) {
           setAttempt(undefined);
-          if (!exhausted) setFailure('invalid');
+          const explained = filtered && decision.inputs != null;
+          if (!exhausted) setFailure(explained ? undefined : 'invalid');
         }
         throw error;
       } finally {
@@ -140,6 +152,15 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
       if (saved) throw new Error('Response review is unavailable');
       return submit({ actionId, decisions });
     },
+    ...(action?.payload.type === 'tool_input' && {
+      toolInputs: {
+        payload: action.payload,
+        submit: (actionId, inputs) => {
+          if (saved) throw new Error('Response review is unavailable');
+          return submit({ actionId, inputs });
+        },
+      },
+    }),
   };
 
   if (!action && !saved) return null;
@@ -154,12 +175,7 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
       {saved && (
         <>
           <p>{localize('com_ui_response_review_saved')}</p>
-          <pre
-            className="bg-surface-secondary overflow-auto rounded-lg p-3 text-sm break-words whitespace-pre-wrap"
-            aria-label={localize('com_ui_response_review_saved')}
-          >
-            {JSON.stringify(saved, null, 2)}
-          </pre>
+          <Saved decision={saved} action={action} />
           {submitted && <p role="status">{localize('com_ui_response_review_decision_queued')}</p>}
           {!submitted && (
             <Button
@@ -182,7 +198,33 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
   );
 }
 
-function Requests({ action }: { action: NonNullable<ResponseReviewView['pendingAction']> }) {
+function Saved({ decision, action }: { decision: ResponseReviewDecision; action?: PendingAction }) {
+  const localize = useLocalize();
+  const { actionId, inputs } = decision;
+  if (inputs && action?.actionId === actionId && action.payload.type === 'tool_input') {
+    return (
+      <div className="border-border-light bg-surface-secondary rounded-lg border">
+        {action.payload.requests.map(({ tool_call_id: id, request: form }) => (
+          <AnsweredInputs
+            key={id}
+            server={form.server}
+            inputs={[{ actionId, form, answer: inputs[id] }]}
+          />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <pre
+      className="bg-surface-secondary overflow-auto rounded-lg p-3 text-sm break-words whitespace-pre-wrap"
+      aria-label={localize('com_ui_response_review_saved')}
+    >
+      {JSON.stringify(decision, null, 2)}
+    </pre>
+  );
+}
+
+function Requests({ action }: { action: PendingAction }) {
   const localize = useLocalize();
   const { payload } = action;
   if (payload.type === 'ask_user_question') {
@@ -195,7 +237,9 @@ function Requests({ action }: { action: NonNullable<ResponseReviewView['pendingA
     );
   }
   if (payload.type === 'tool_input') {
-    return <p role="alert">{localize('com_ui_response_review_disabled')}</p>;
+    return payload.requests.map(({ tool_call_id: id, request: form }) => (
+      <ToolInputCard key={id} toolCallId={id} inputs={[{ actionId: action.actionId, form }]} />
+    ));
   }
   const configs = new Map(payload.review_configs.map((config) => [config.tool_call_id, config]));
   if (

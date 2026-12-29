@@ -1,6 +1,22 @@
 import { z } from 'zod';
 import type { Agents } from './agents';
 
+const toolInputAnswerSchema = z
+  .object({
+    replies: z.record(
+      z.string(),
+      z
+        .object({
+          action: z.enum(['accept', 'decline']),
+          content: z
+            .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
+            .optional(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
 export const responseReviewDecisionSchema = z
   .object({
     actionId: z.string().min(1).max(256),
@@ -20,6 +36,8 @@ export const responseReviewDecisionSchema = z
           .strict(),
       )
       .optional(),
+    /** The answers to what tools ask, by tool call. They are checked against the questions. */
+    inputs: z.record(z.string().max(512), toolInputAnswerSchema).optional(),
   })
   .strict();
 

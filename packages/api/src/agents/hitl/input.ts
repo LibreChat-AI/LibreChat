@@ -65,6 +65,19 @@ export interface ResolvedToolInput {
   input: Agents.ToolInputRecord;
 }
 
+/** What was asked and answered in a pause, for each of its calls. */
+export function readAnsweredInputs(
+  action: Agents.PendingAction | undefined,
+  answers: ToolInputResumeValue['answers'] | undefined,
+): ResolvedToolInput[] {
+  if (action?.payload.type !== 'tool_input') return [];
+  const { actionId } = action;
+  return action.payload.requests.flatMap(({ tool_call_id: toolCallId, request: form }) => {
+    const answer = answers?.[toolCallId];
+    return answer ? [{ toolCallId, input: { actionId, form, answer } }] : [];
+  });
+}
+
 /** Adds an accepted answer to the job's records. One call may ask several times. */
 export function appendResolvedToolInputs(
   retained: readonly ResolvedToolInput[] | undefined,
@@ -72,18 +85,10 @@ export function appendResolvedToolInputs(
   answers: ToolInputResumeValue['answers'] | undefined,
 ): ResolvedToolInput[] | undefined {
   const records = [...(retained ?? [])];
-  if (action?.payload.type === 'tool_input') {
-    const { actionId } = action;
-    const known = new Set(
-      records.filter(({ input }) => input.actionId === actionId).map((item) => item.toolCallId),
-    );
-    for (const { tool_call_id: toolCallId, request: form } of action.payload.requests) {
-      const answer = answers?.[toolCallId];
-      if (answer && !known.has(toolCallId)) {
-        records.push({ toolCallId, input: { actionId, form, answer } });
-      }
-    }
-  }
+  const known = new Set(
+    records.filter(({ input }) => input.actionId === action?.actionId).map((r) => r.toolCallId),
+  );
+  records.push(...readAnsweredInputs(action, answers).filter((r) => !known.has(r.toolCallId)));
   return records.length > 0 ? records : undefined;
 }
 

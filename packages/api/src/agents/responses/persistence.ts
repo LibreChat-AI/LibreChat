@@ -14,6 +14,7 @@ import {
   responseCauses,
   responseRatings,
   responseForwards,
+  responseInputs,
   responseSubagents,
   responseSummary,
   responseToolRound,
@@ -68,6 +69,7 @@ export function projectResponseMessage(
         | typeof responseCauses
         | typeof responseRatings
         | typeof responseForwards
+        | typeof responseInputs
       >
     >,
   mcpServerNames?: Readonly<Record<string, string>>,
@@ -110,6 +112,7 @@ export function projectResponseMessage(
       const cause = response[responseCauses]?.get(item.call_id);
       const rating = response[responseRatings]?.get(item.call_id);
       const forwarded = response[responseForwards]?.get(item.call_id);
+      const inputs = response[responseInputs]?.get(item.call_id);
       const rawServerName = !isClientTool ? mcpServerNames?.[item.call_id] : undefined;
       const mcpServerName =
         typeof rawServerName === 'string' && rawServerName.length > 0
@@ -130,6 +133,7 @@ export function projectResponseMessage(
           ...(runStepStatus ? { runStepStatus } : {}),
           ...(cause && { cause }),
           ...(rating && { rating }),
+          ...(inputs && { inputs }),
           ...(result !== undefined ? { output: result.output } : {}),
         },
       });

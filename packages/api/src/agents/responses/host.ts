@@ -53,6 +53,7 @@ import { createBackgroundResponseQueue, createResponseResumeQueue } from './queu
 import { createBackgroundResponseHttpHandlers, publicResponse } from './http';
 import { createBackgroundResponseAuthorityResolver } from './authority';
 import { createResponseRetirement, RUN_LOST } from './retirement';
+import { isContentFilterError } from '~/middleware/contentFilter';
 import { storedToolContinuationReference } from './continuation';
 import { createBackgroundResponseService } from './background';
 import { createResponseDecisionSubmission } from './decision';
@@ -502,6 +503,8 @@ export function createBackgroundResponsesHost(
         if (!result.ok) return void res.status(result.status).json({ error: result.code });
         res.status(202).json(result.receipt);
       } catch (error) {
+        // Nothing is saved yet, so the owner can change what the content rules refused.
+        if (isContentFilterError(error)) return void res.status(error.statusCode).json(error.body);
         deps.onError(error);
         res.status(503).json({ error: 'response_service_unavailable' });
       }

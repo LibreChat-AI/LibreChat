@@ -111,7 +111,7 @@ export function createRemoteToolOptions(
   }: RemoteRunStep,
   toolEndCallback: ToolEndCallback,
   services: RemoteAgentServices,
-  deps: Pick<RemoteAgentDeps, 'getSkillToolDeps'>,
+  deps: Pick<RemoteAgentDeps, 'getSkillToolDeps' | 'getKeptCalls'>,
 ): ToolExecuteOptions {
   const { primaryConfig, agentToolContexts, getToolContext, getRoutedToolContext } = setup;
   const background = services.appConfig?.endpoints?.[EModelEndpoint.agents]?.backgroundTasks;
@@ -156,6 +156,8 @@ export function createRemoteToolOptions(
       enrich: services.enrichTools,
     }),
     toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
+    keptCalls: deps.getKeptCalls(),
+    agentResourceType: ResourceType.REMOTE_AGENT,
     ...deps.getSkillToolDeps(),
   };
 }

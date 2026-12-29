@@ -17,20 +17,14 @@ function* getToolNames({ tools, toolRegistry, toolDefinitions }: AskingAgent): I
   for (const { name } of toolDefinitions ?? []) if (name) yield name;
 }
 
-/**
- * Whether the tools of this run may ask the person something: someone follows the run, and one of
- * its agents has a tool of a server that can end a call with a question. Only such a run is built
- * to wait for an answer, since that keeps it from starting tools while the model still writes.
- */
-export function mayToolsAsk(
-  req: Parameters<typeof showsApprovalCard>[0],
+type AskingConfig = Pick<AppConfig, 'mcpConfig' | 'mcpSettings'> | undefined;
+
+/** Whether one of the agents has a tool of a server that can end a call with a question. */
+export function hasAskingTools(
   agents: readonly (AskingAgent | null | undefined)[],
-  appConfig: Pick<AppConfig, 'mcpConfig' | 'mcpSettings'> | undefined,
-  /** A run that goes on with an answer was built to wait, and must be built the same again. */
-  resumeValue?: unknown,
+  appConfig: AskingConfig,
 ): boolean {
-  if (isToolInputResume(resumeValue)) return true;
-  if (!showsApprovalCard(req) || getMaxQuestionRounds(appConfig?.mcpSettings) === 0) return false;
+  if (getMaxQuestionRounds(appConfig?.mcpSettings) === 0) return false;
   const endings = Object.entries(appConfig?.mcpConfig ?? {})
     .filter(([, config]) => mayAskQuestions(config))
     .map(([name]) => `${Constants.mcp_delimiter}${normalizeServerName(name)}`);
@@ -41,4 +35,20 @@ export function mayToolsAsk(
     }
     return false;
   });
+}
+
+/**
+ * Whether the tools of this chat turn may ask the person something: someone follows the run, and
+ * its agents have such tools. Only such a run is built to wait for an answer, since that keeps it
+ * from starting tools while the model still writes.
+ */
+export function mayToolsAsk(
+  req: Parameters<typeof showsApprovalCard>[0],
+  agents: readonly (AskingAgent | null | undefined)[],
+  appConfig: AskingConfig,
+  /** A run that goes on with an answer was built to wait, and must be built the same again. */
+  resumeValue?: unknown,
+): boolean {
+  if (isToolInputResume(resumeValue)) return true;
+  return showsApprovalCard(req) && hasAskingTools(agents, appConfig);
 }
