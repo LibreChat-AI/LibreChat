@@ -11,10 +11,13 @@ import { deletionCutoff, getSettledSearchUploads } from './fileStorage';
 import { createDatabaseClock } from './resourceLock';
 import { findReusedFiles } from './usedFiles';
 import { escapeRegExp } from '~/utils/string';
+import { UNHELD_CONTEXTS } from './fileHolds';
 import { BATCH } from './retentionFiles';
+import logger from '../config/winston';
 
 type Scope = { userId: string; tenantId?: string | null };
 type Target = Scope & { fileId: string };
+type Batch = { limit: number; additional: TrashRecord[]; forced?: boolean };
 type TrashRecord = {
   user: string;
   file_id: string;
@@ -75,7 +78,7 @@ interface FileTrashMethods {
   hasOtherImageReference(userId: string, path: string, fileId: string): Promise<boolean>;
   /** Search uploads without an answer count as finished when they started before `settledBefore`. */
   trashFile(target: Target, now: Date, purgeAfter: Date, settledBefore?: Date): Promise<boolean>;
-  restoreFile(target: Target, now: Date): Promise<boolean>;
+  restoreFile(target: Target, now: Date, forced?: boolean): Promise<boolean>;
   /** Keeps files whose deletion started, so a failed one can be tried again. */
   listTrashedFiles(scope: ListTrashedFilesOptions, now?: Date): Promise<TrashPage>;
   /** `untouched` says the attempt removed nothing, which returns the file to plain Trash. */
@@ -85,7 +88,7 @@ interface FileTrashMethods {
     now: Date,
     target?: Target,
     leaseHours?: number,
-    batch?: { limit: number; additional: TrashRecord[] },
+    batch?: Batch,
   ): Promise<TrashRecord | null>;
 }
 
@@ -190,7 +193,13 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     return result.modifiedCount === 1;
   }
 
-  async function restoreFile(target: Target, now: Date) {
+  // Move a dated upload into the ordinary retention sweep's hold queue atomically
+  // with restoration. releaseHeldFiles checks live holders before expiry can claim it.
+  function deadline(file: Pick<IMongoFile, 'context' | 'expiredAt'>, forced?: boolean) {
+    return !forced && !UNHELD_CONTEXTS.includes(file.context ?? '') && file.expiredAt;
+  }
+
+  async function restoreFile(target: Target, now: Date, forced?: boolean) {
     const scope = {
       ...owner(target),
       file_id: target.fileId,
@@ -202,7 +211,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     };
     const file = await files()
       .findOne(scope)
-      .select('trashedAt trashUploadExpiry usage trashUsage')
+      .select('trashedAt trashUploadExpiry usage trashUsage context expiredAt')
       .lean();
     if (!file) return false;
     // Do not rearm the upload TTL on a staged file used on an older server.
@@ -212,19 +221,28 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       trashedAt: file.trashedAt,
       trashUsage: file.trashUsage,
     };
+    const hold = deadline(file, forced);
     const reused =
-      file.trashUploadExpiry &&
+      (file.trashUploadExpiry || hold) &&
       ((file.trashUsage != null && (file.usage ?? 0) > file.trashUsage) ||
         (await findReusedFiles(mongoose, [candidate], target.tenantId ?? null)).has(candidate));
     const result = await files().updateOne(
-      { ...scope, _id: file._id, trashedAt: file.trashedAt, usage: file.usage ?? null },
+      {
+        ...scope,
+        _id: file._id,
+        trashedAt: file.trashedAt,
+        expiredAt: file.expiredAt ?? null,
+        usage: file.usage ?? null,
+      },
       {
         ...(!reused && { $rename: { trashUploadExpiry: 'expiresAt' } }),
+        ...(reused && hold && { $max: { retentionHold: hold } }),
         $unset: {
           trashedAt: 1,
           purgeAfter: 1,
           trashUsage: 1,
           ...(reused && { trashUploadExpiry: 1 }),
+          ...(reused && hold && { expiredAt: 1 }),
         },
       },
       { timestamps: false },
@@ -358,6 +376,10 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     fresh = false,
   ) {
     const leaseEnd = getLeaseEnd(now, leaseHours);
+    const untriedFilter = {
+      purgeStartedAt: null,
+      'storageOperations.deletionPending': { $ne: true },
+    };
     // The record as it was: whether this is the first attempt decides what a failure may undo.
     const record = await files()
       .findOneAndUpdate(
@@ -366,7 +388,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             ? { ...owner(target), file_id: target.fileId }
             : { purgeAfter: { $lte: now } }),
           trashedAt: { $ne: null },
-          ...(!target && { purgeStartedAt: fresh ? null : { $ne: null } }),
+          ...(!target && (fresh ? untriedFilter : { $nor: [untriedFilter] })),
           $or: [
             {
               'storageOperations.heartbeat': { $lte: deletionCutoff(clock ?? (await readTime())) },
@@ -414,16 +436,11 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   /** Claim only files the caller can start deleting together. A slow provider
    * must not leave a queue of already checked files waiting for their turn. */
-  async function claimTrashedFile(
-    now: Date,
-    target?: Target,
-    leaseHours?: number,
-    batch?: { limit: number; additional: TrashRecord[] },
-  ) {
+  async function claimTrashedFile(now: Date, target?: Target, leaseHours?: number, batch?: Batch) {
     if (target) return claim(now, target, leaseHours);
     const limit = Math.min(BATCH, batch?.limit ?? 1);
     for (;;) {
-      const files = await claimTrashBatch(now, leaseHours, limit);
+      const files = await claimTrashBatch(now, leaseHours, limit, batch?.forced);
       if (!files) return null;
       if (!files.length) continue;
       const [first, ...others] = files;
@@ -434,7 +451,12 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   /** Claim before checking references. A tenant-wide scan per file would read every
    * message once for each expired upload. An empty batch means all were kept. */
-  async function claimTrashBatch(now: Date, leaseHours: number | undefined, limit: number) {
+  async function claimTrashBatch(
+    now: Date,
+    leaseHours: number | undefined,
+    limit: number,
+    forced?: boolean,
+  ) {
     const clock = await readTime();
     const groups = new Map<string | null, NonNullable<Awaited<ReturnType<typeof claim>>>[]>();
     let fresh = true;
@@ -453,7 +475,14 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     if (!groups.size) return null;
     const pending: TrashRecord[] = [];
     for (const [tenantId, group] of groups) {
-      const reused = await findReusedFiles(mongoose, group, tenantId);
+      let reused: Set<(typeof group)[number]>;
+      try {
+        reused = await findReusedFiles(mongoose, group, tenantId);
+      } catch {
+        logger.error('[files/trash] Could not verify reuse. Retrying on the next sweep.');
+        await Promise.all(group.map((file) => retryTrashedFile(file, true)));
+        continue;
+      }
       for (const file of group) {
         // An older server can increment usage before it saves the new message.
         const inUse = file.trashUsage != null && (file.usage ?? 0) > file.trashUsage;
@@ -466,12 +495,14 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           await retryTrashedFile(file);
           continue;
         }
+        const hold = deadline(file, forced);
         await files().updateOne(
           {
             _id: file._id,
             user: file.user,
             tenantId,
             trashedAt: file.trashedAt,
+            expiredAt: file.expiredAt ?? null,
             purgeStartedAt: now,
             purgeIntact: true,
             'storageOperations.deleting': null,
@@ -480,7 +511,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             'storageOperations.deletionReceipt': null,
           },
           {
+            ...(hold && { $max: { retentionHold: hold } }),
             $unset: {
+              ...(hold && { expiredAt: 1 }),
               trashedAt: 1,
               purgeAfter: 1,
               purgeStartedAt: 1,

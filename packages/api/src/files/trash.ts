@@ -1,3 +1,4 @@
+import { FileSources, isAllDataRetention } from 'librechat-data-provider';
 import {
   decodeFileCursor,
   InvalidFileCursorError,
@@ -42,7 +43,7 @@ interface PurgeDependencies {
     now: Date,
     target?: Target,
     leaseHours?: number,
-    batch?: { limit: number; additional: TrashRecord[] },
+    batch?: { limit: number; additional: TrashRecord[]; forced?: boolean },
   ) => Promise<TrashRecord | null>;
   processDeleteRequest: (params: {
     req: ReturnType<typeof createExpiredFileSweepRequest>;
@@ -77,7 +78,8 @@ async function removeClaimedFile(
     untouched = result.intactFileIds?.includes(file.file_id) === true;
     blocked = result.blockedFileIds?.includes(file.file_id) === true;
   } catch (error) {
-    await deps.retryTrashedFile(file);
+    // Text lives in the row itself. A failed verification has removed no copy.
+    await deps.retryTrashedFile(file, file.source === FileSources.text);
     throw error;
   }
   await deps.retryTrashedFile(file, untouched);
@@ -92,7 +94,7 @@ interface TrashDependencies extends PurgeDependencies {
     purgeAfter: Date,
     settledBefore?: Date,
   ) => Promise<boolean>;
-  restoreFile: (target: Target, now: Date) => Promise<boolean>;
+  restoreFile: (target: Target, now: Date, forced?: boolean) => Promise<boolean>;
   getClaimedFiles?: FileLockDeps['getClaimedFiles'];
 }
 
@@ -173,9 +175,10 @@ export function createTrashHandlers(
       try {
         const ids = [...new Set<string>(input)];
         const limit = createConcurrencyLimiter(req.config?.fileTrashWriteConcurrency ?? 4);
+        const forced = isAllDataRetention(req.config?.interfaceConfig?.retentionMode);
         const results = restore
           ? await Promise.allSettled(
-              ids.map((fileId) => limit(() => deps.restoreFile({ ...scope, fileId }, now))),
+              ids.map((fileId) => limit(() => deps.restoreFile({ ...scope, fileId }, now, forced))),
             )
           : await trashFiles(deps.trashFile, scope, ids, req.config, now);
         for (const [index, result] of results.entries()) {
@@ -361,6 +364,7 @@ export function startTrashPurge(
         await deps.runAsSystem(async () => {
           const now = new Date();
           const limit = options.appConfig?.fileTrashWriteConcurrency ?? 4;
+          const forced = isAllDataRetention(options.appConfig?.interfaceConfig?.retentionMode);
           const remove = async (file: TrashRecord) => {
             try {
               const outcome = await tenantStorage.run(
@@ -381,7 +385,7 @@ export function startTrashPurge(
               now,
               undefined,
               options.appConfig?.fileTrashPurgeLeaseHours,
-              { limit, additional },
+              { limit, additional, forced },
             );
             if (!file) return;
             await Promise.all([file, ...additional].map(remove));
