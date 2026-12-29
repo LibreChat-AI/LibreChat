@@ -42,16 +42,12 @@ const servesKey = ({
   !partialFilterExpression;
 
 /**
- * Indexes the collection by `key`. An older version may have left a unique `key_1`, which makes
- * the database refuse ours. It serves the same lookups, so that is no failure.
+ * Throws the refusal of our index on `key`, unless another one serves the same lookups. An older
+ * version may have left a unique `key_1`, which makes the database refuse ours.
  */
-async function indexByKey(store: Collection): Promise<void> {
-  try {
-    await store.createIndex({ key: 1 });
-  } catch (error) {
-    const existing = await store.indexes().catch(() => []);
-    if (!existing.some(servesKey)) throw error;
-  }
+async function acceptExisting(store: Collection, refusal: unknown): Promise<void> {
+  const existing = await store.indexes().catch(() => []);
+  if (!existing.some(servesKey)) throw refusal;
 }
 
 class KeyvMongoCustom extends EventEmitter {
@@ -107,11 +103,12 @@ class KeyvMongoCustom extends EventEmitter {
         /** Every read and upsert filters on `key`; unindexed, each one scans the collection.
          *  Built in the background, and skipped when the deployment disables auto indexing. */
         if (mongoose.connection.config?.autoIndex !== false) {
-          buildIndexWithRetry(() => indexByKey(store), `KeyvMongo "${collection}" key index`).catch(
-            (error: unknown) => {
-              logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
-            },
-          );
+          buildIndexWithRetry(
+            () => store.createIndex({ key: 1 }).catch((error) => acceptExisting(store, error)),
+            `KeyvMongo "${collection}" key index`,
+          ).catch((error: unknown) => {
+            logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
+          });
           /** `set` stamps `expiresAt` from the ttl (null when there is none, which a TTL index
            *  ignores), so entries Keyv already treats as expired are also removed from disk. */
           buildIndexWithRetry(
