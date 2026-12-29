@@ -500,12 +500,102 @@ it('recovers a legacy refused file when reused and its bytes exist, but rejects 
   await missingSweep.stop();
   await new Promise<void>((resolve) => setImmediate(resolve));
   await request(server).post('/trash/notes/restore').expect(404);
-  expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+  const [missingListed] = await listed(server);
+  expect(missingListed).toMatchObject({ file_id: 'notes', deletion: 'failed' });
+  expect(missingListed.restorable).toBeUndefined();
 
-  // When bytes are really present on disk, manual restore succeeds.
+  // When bytes are really present on disk, Trash lists it as restorable and manual restore succeeds.
   await writeFile(bytes(), 'notes');
+  expect(await listed(server)).toMatchObject([
+    { file_id: 'notes', deletion: 'failed', restorable: true },
+  ]);
   await request(server).post('/trash/notes/restore').expect(204);
   expect(await listed(server)).toEqual([]);
+});
+
+it('propagates storage verification outages as 500 on restore and honors per-owner retention overrides in sweeps', async () => {
+  const now = Date.now();
+  const trashedAt = new Date(now - 31 * day);
+  await addFile({
+    ...codeCopy,
+    embedded: false,
+    trashedAt,
+    purgeAfter: new Date(now - day),
+    purgeStartedAt: new Date(now - 2 * day),
+    purgeRetryable: true,
+    usage: 2,
+  });
+  await mongoose.models.Message.collection.insertOne({
+    user: userId,
+    conversationId: 'chat-outage',
+    messageId: 'm-outage',
+    files: [{ file_id: 'notes' }],
+    createdAt: new Date(now - 1000),
+  });
+
+  const failingServer = express();
+  failingServer.use(express.json());
+  failingServer.use((req, _res, next) => {
+    Object.assign(req, { user: { id: userId }, config: config(false) });
+    next();
+  });
+  const failingHandlers = createTrashHandlers({
+    ...methods,
+    processDeleteRequest: deleter(false),
+    hasStoredFile: createStoredFileChecker({
+      hasLocalFile: async () => {
+        throw Object.assign(new Error('storage offline'), { code: 'EIO' });
+      },
+    }),
+  });
+  failingServer.get('/trash', failingHandlers.list);
+  failingServer.post('/trash/:fileId/restore', failingHandlers.restore);
+
+  await request(failingServer).post('/trash/notes/restore').expect(500);
+  const [failedListRow] = await listed(failingServer);
+  expect(failedListRow).toMatchObject({ file_id: 'notes', deletion: 'failed' });
+  expect(failedListRow.restorable).toBeUndefined();
+
+  // Per-owner override (30 days) overrides a shorter YAML base (5 days) for a 20-day-old unmarked turn.
+  await File.deleteMany({});
+  await mongoose.models.Message.deleteMany({});
+  const turnAt = new Date(now - 20 * day);
+  const before = new Date(trashedAt.getTime() - day);
+  await addFile({
+    embedded: false,
+    trashedAt,
+    purgeAfter: new Date(now - 1000),
+    trashUsage: 1,
+    usage: 1,
+  });
+  await mongoose.models.Message.collection.insertMany([
+    {
+      user: userId,
+      conversationId: 'chat-override',
+      _id: mongoose.Types.ObjectId.createFromTime(Math.floor(before.getTime() / 1000)),
+      messageId: 'mo1',
+      files: [{ file_id: 'notes' }],
+      createdAt: before,
+    },
+    { user: userId, conversationId: 'chat-override', messageId: 'mo2', createdAt: turnAt },
+  ]);
+  const base = { ...config(true), fileTrashRetentionDays: 5 } as AppConfig;
+  const overrideSweep = startTrashPurge(
+    {
+      appConfig: base,
+      loadAppConfig: async () => ({ ...base, fileTrashRetentionDays: 30 }) as AppConfig,
+    },
+    {
+      ...methods,
+      processDeleteRequest: deleter(true),
+      getUserById: async () => ({ role: 'USER' }),
+      runAsSystem,
+    },
+  );
+  await overrideSweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const row = await File.findOne({ file_id: 'notes' }).lean();
+  expect(row?.purgeAfter?.toISOString()).toBe(new Date(turnAt.getTime() + 30 * day).toISOString());
 });
 
 it('preserves purgeIntact when a manual purge is refused before removing anything', async () => {

@@ -122,24 +122,27 @@ export async function hasLocalFile(
   const ownerId = req.user?.id;
   const paths = req.config?.paths;
   if (!ownerId || !paths || !file.filepath) return false;
+  const clean = stripCacheBust(file.filepath);
+  const prefix = `/uploads/${ownerId}/`;
+  let root: string;
+  let filePath: string;
+  if (clean.startsWith(prefix)) {
+    root = path.join(paths.uploads, ownerId);
+    filePath = await resolveLocalFile(root, clean.slice(prefix.length));
+  } else {
+    const sep = clean.startsWith('/images/') && !clean.includes('\\') ? '/' : path.sep;
+    const [, subfolder] = clean.split(sep, 2);
+    if (!subfolder) return false;
+    root = path.join(paths.publicPath, subfolder, ownerId);
+    filePath = await resolveLocalFile(paths.publicPath, clean);
+  }
+  if (!isStrictlyWithin(root, filePath)) return false;
   try {
-    const clean = stripCacheBust(file.filepath);
-    const prefix = `/uploads/${ownerId}/`;
-    let root: string;
-    let filePath: string;
-    if (clean.startsWith(prefix)) {
-      root = path.join(paths.uploads, ownerId);
-      filePath = await resolveLocalFile(root, clean.slice(prefix.length));
-    } else {
-      const sep = clean.startsWith('/images/') && !clean.includes('\\') ? '/' : path.sep;
-      const [, subfolder] = clean.split(sep, 2);
-      if (!subfolder) return false;
-      root = path.join(paths.publicPath, subfolder, ownerId);
-      filePath = await resolveLocalFile(paths.publicPath, clean);
-    }
-    return isStrictlyWithin(root, filePath) && (await stat(filePath)).isFile();
-  } catch {
-    return false;
+    return (await stat(filePath)).isFile();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
   }
 }
 

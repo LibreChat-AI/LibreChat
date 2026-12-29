@@ -443,8 +443,10 @@ export type TrashedFile = Pick<
 > & {
   trashedAt: string;
   purgeAfter: string;
-  /** Set once deleting for good has started: still running, or failed. Neither can be restored. */
+  /** Set once deleting for good has started: still running, or failed. */
   deletion?: 'running' | 'failed';
+  /** Set when a failed purge can still be restored after reuse and backing storage verification. */
+  restorable?: boolean;
 };
 
 /** Why an account was kept: some of its files could not be removed. */

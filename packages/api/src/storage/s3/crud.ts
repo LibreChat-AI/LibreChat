@@ -18,6 +18,7 @@ import type {
   CompletedPart,
   GetObjectCommandInput,
   PutObjectCommandInput,
+  S3Client,
 } from '@aws-sdk/client-s3';
 import type { AgentAvatar, TFile } from 'librechat-data-provider';
 import type {
@@ -54,6 +55,7 @@ import {
   sanitizeContentDispositionFilename,
 } from '~/storage/validation';
 import { dispatchFileDeletion } from '~/files/dispatch';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getInlineImageType } from '~/files/mime';
 import { initializeS3 } from '~/cdn/s3';
@@ -915,6 +917,7 @@ export async function uploadFileToS3({
 export async function hasS3File(
   req: TurnCaller,
   file: Pick<TFile, 'filepath' | 'storageKey' | 'user' | 'tenantId'>,
+  options?: { client?: Pick<S3Client, 'send'> },
 ): Promise<boolean> {
   const ownerId = file.user?.toString?.() ?? req.user?.id;
   const fileTenantId = file.tenantId?.toString?.() ?? req.user?.tenantId ?? null;
@@ -924,19 +927,25 @@ export async function hasS3File(
   if (!parsedKey || parsedKey.userId !== ownerId || (parsedKey.tenantId ?? null) !== fileTenantId) {
     return false;
   }
-  const s3 = initializeS3();
-  if (!s3) return false;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15_000);
+  const s3 = options?.client ?? initializeS3();
+  if (!s3) {
+    throw new Error('[hasS3File] S3 not initialized');
+  }
   try {
     await s3.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }), {
-      abortSignal: controller.signal,
+      abortSignal: AbortSignal.timeout(getOutboundTimeoutMs(req.config, 'fileFetchMs')),
     });
     return true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timeout);
+  } catch (error) {
+    const err = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+    if (
+      err?.name === 'NotFound' ||
+      err?.name === 'NoSuchKey' ||
+      err?.$metadata?.httpStatusCode === 404
+    ) {
+      return false;
+    }
+    throw error;
   }
 }
 

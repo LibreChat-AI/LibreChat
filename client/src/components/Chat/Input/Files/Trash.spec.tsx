@@ -125,6 +125,52 @@ it('keeps a file whose deletion failed, without offering restore', async () => {
   }
 });
 
+it('enables restore for a failed Trash item marked restorable', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const past = new Date(Date.now() - 60000).toISOString();
+  const list = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockResolvedValueOnce({
+      files: [
+        {
+          file_id: 'legacy',
+          filename: 'legacy.py',
+          bytes: 5,
+          type: 'text/plain',
+          trashedAt: past,
+          purgeAfter: past,
+          deletion: 'failed',
+          restorable: true,
+        },
+      ],
+      nextCursor: null,
+    })
+    .mockResolvedValue({ files: [], nextCursor: null });
+  const restore = jest
+    .spyOn(dataService, 'restoreTrashedFiles')
+    .mockResolvedValue({ changed: ['legacy'], failed: [] });
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_files_actions: legacy.py' }),
+    );
+    const restoreItem = await screen.findByRole('menuitem', { name: 'com_files_restore' });
+    expect(restoreItem).not.toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(restoreItem);
+    await waitFor(() => expect(restore).toHaveBeenCalledWith(['legacy']));
+  } finally {
+    list.mockRestore();
+    restore.mockRestore();
+    client.clear();
+  }
+});
+
 it('follows a running deletion until it ends', async () => {
   jest.useFakeTimers();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

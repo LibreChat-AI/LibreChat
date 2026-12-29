@@ -198,6 +198,7 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 25,
     includeTotal: true,
+    retentionDays: 5,
     cursorFormat: 'opaque',
     search: 'notes',
     cursor: opaque,
@@ -213,6 +214,7 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 100,
     includeTotal: true,
+    retentionDays: 5,
     cursorFormat: 'legacy',
     cursor: '1000.' + id,
   });
@@ -224,6 +226,7 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 100,
     includeTotal: true,
+    retentionDays: 5,
     cursorFormat: 'opaque',
   });
 
@@ -234,6 +237,7 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 100,
     includeTotal: true,
+    retentionDays: 5,
     cursorFormat: 'legacy',
   });
 

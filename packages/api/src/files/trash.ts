@@ -42,6 +42,16 @@ type TrashRecord = {
 };
 
 type VerifyIntact = (file: TrashRecord) => Promise<boolean>;
+type RetentionDaysResolver = (file: {
+  user: string;
+  tenantId?: string;
+}) => Promise<number | undefined>;
+type LoadAppConfig = (options?: {
+  userId?: string;
+  role?: string;
+  idOnTheSource?: string;
+  tenantId?: string;
+}) => Promise<AppConfig | undefined>;
 
 interface PurgeDependencies {
   retryTrashedFile: (file: TrashRecord, untouched?: boolean) => Promise<void>;
@@ -52,7 +62,7 @@ interface PurgeDependencies {
     batch?: {
       limit: number;
       additional: TrashRecord[];
-      retentionDays?: number;
+      retentionDays?: number | RetentionDaysResolver;
       verifyIntact?: VerifyIntact;
     },
   ) => Promise<TrashRecord | null>;
@@ -78,12 +88,17 @@ async function removeClaimedFile(
   file: TrashRecord,
   appConfig?: AppConfig,
   loadAppConfig?: () => Promise<AppConfig | undefined>,
+  resolveConfig?: () => Promise<AppConfig | undefined>,
 ): Promise<'removed' | 'blocked' | 'failed'> {
   let untouched = false;
   let blocked = false;
+  let started = false;
   try {
-    const config = await resolveExpiredFileSweepConfig({ appConfig, file, loadAppConfig });
+    const config = resolveConfig
+      ? await resolveConfig()
+      : await resolveExpiredFileSweepConfig({ appConfig, file, loadAppConfig });
     const req = createExpiredFileSweepRequest({ appConfig: config, file, userId: file.user });
+    started = true;
     const result = await deps.processDeleteRequest({ req, files: [file] });
     if (
       result.deletedFileIds.includes(file.file_id) &&
@@ -93,8 +108,8 @@ async function removeClaimedFile(
     untouched = result.intactFileIds?.includes(file.file_id) === true;
     blocked = result.blockedFileIds?.includes(file.file_id) === true;
   } catch (error) {
-    // Text lives in the row itself. A failed verification has removed no copy.
-    await deps.retryTrashedFile(file, file.source === FileSources.text);
+    // Before processDeleteRequest runs (or for text rows), no external copy has been removed.
+    await deps.retryTrashedFile(file, !started || file.source === FileSources.text);
     throw error;
   }
   await deps.retryTrashedFile(file, untouched);
@@ -315,6 +330,12 @@ export function createTrashHandlers(
           limit: resolvedLimit,
           includeTotal: true,
           leaseHours: req.config?.fileTrashPurgeLeaseHours,
+          ...(req.config?.fileTrashRetentionDays != null && {
+            retentionDays: req.config.fileTrashRetentionDays,
+          }),
+          ...(deps.hasStoredFile && {
+            verifyIntact: (file) => deps.hasStoredFile!(req, file),
+          }),
           cursorFormat: wantsOpaqueCursor ? 'opaque' : 'legacy',
           ...(resolvedSortOrder !== 'desc' && { sortOrder: resolvedSortOrder }),
           ...(typeof search === 'string' && search.length > 0 && { search }),
@@ -363,8 +384,15 @@ export function createTrashHandlers(
 }
 
 export function startFileSweeps(
-  options: Parameters<typeof startExpiredFileSweep>[0] = {},
-  deps: Parameters<typeof startExpiredFileSweep>[1] & PurgeDependencies,
+  options: Omit<NonNullable<Parameters<typeof startExpiredFileSweep>[0]>, 'loadAppConfig'> & {
+    loadAppConfig?: LoadAppConfig;
+  } = {},
+  deps: Parameters<typeof startExpiredFileSweep>[1] &
+    PurgeDependencies & {
+      getUserById?: (
+        userId: string,
+      ) => Promise<{ role?: string | null; idOnTheSource?: string | null } | null>;
+    },
 ): FileSweepHandle {
   const trash = startTrashPurge(options, deps);
   const expired = startExpiredFileSweep(options, deps);
@@ -380,9 +408,12 @@ export function startFileSweeps(
 }
 
 export function startTrashPurge(
-  options: { appConfig?: AppConfig; loadAppConfig?: () => Promise<AppConfig | undefined> },
+  options: { appConfig?: AppConfig; loadAppConfig?: LoadAppConfig },
   deps: PurgeDependencies & {
     runAsSystem: (work: () => Promise<void>) => Promise<void>;
+    getUserById?: (
+      userId: string,
+    ) => Promise<{ role?: string | null; idOnTheSource?: string | null } | null>;
     isShuttingDown?: () => boolean;
   },
 ): FileSweepHandle {
@@ -400,11 +431,42 @@ export function startTrashPurge(
         await deps.runAsSystem(async () => {
           const now = new Date();
           const limit = options.appConfig?.fileTrashWriteConcurrency ?? 4;
+          const ownerConfigs = new Map<string, Promise<AppConfig | undefined>>();
+          const resolveOwnerConfig = (file: { user: string; tenantId?: string }) => {
+            if (!options.loadAppConfig) return Promise.resolve(options.appConfig);
+            const key = `${file.tenantId ?? ''}:${file.user}`;
+            let pending = ownerConfigs.get(key);
+            if (!pending) {
+              pending = tenantStorage.run(
+                { userId: file.user, tenantId: file.tenantId },
+                async () => {
+                  const user = deps.getUserById ? await deps.getUserById(file.user) : null;
+                  return (
+                    (await options.loadAppConfig!({
+                      userId: file.user,
+                      role: user?.role ?? undefined,
+                      idOnTheSource: user?.idOnTheSource ?? undefined,
+                      tenantId: file.tenantId,
+                    })) ?? options.appConfig
+                  );
+                },
+              );
+              ownerConfigs.set(key, pending);
+            }
+            return pending;
+          };
           const remove = async (file: TrashRecord) => {
             try {
               const outcome = await tenantStorage.run(
                 { userId: file.user, tenantId: file.tenantId },
-                () => removeClaimedFile(deps, file, options.appConfig, options.loadAppConfig),
+                () =>
+                  removeClaimedFile(
+                    deps,
+                    file,
+                    options.appConfig,
+                    options.loadAppConfig,
+                    options.loadAppConfig ? () => resolveOwnerConfig(file) : undefined,
+                  ),
               );
               if (outcome !== 'removed') {
                 logger.warn('[files/trash] Provider cleanup incomplete; retry on next purge');
@@ -416,17 +478,16 @@ export function startTrashPurge(
           const verifyIntact: VerifyIntact | undefined = deps.hasStoredFile
             ? (file) =>
                 tenantStorage.run({ userId: file.user, tenantId: file.tenantId }, async () => {
-                  const config = await resolveExpiredFileSweepConfig({
-                    appConfig: options.appConfig,
-                    file,
-                    loadAppConfig: options.loadAppConfig,
-                  });
+                  const config = await resolveOwnerConfig(file);
                   return deps.hasStoredFile!(
                     createExpiredFileSweepRequest({ appConfig: config, file, userId: file.user }),
                     file,
                   );
                 })
             : undefined;
+          const retentionDays: number | RetentionDaysResolver | undefined = options.loadAppConfig
+            ? async (file) => (await resolveOwnerConfig(file))?.fileTrashRetentionDays
+            : options.appConfig?.fileTrashRetentionDays;
           for (;;) {
             if (stopped || isShuttingDown()) return;
             const additional: TrashRecord[] = [];
@@ -437,7 +498,7 @@ export function startTrashPurge(
               {
                 limit,
                 additional,
-                retentionDays: options.appConfig?.fileTrashRetentionDays,
+                retentionDays,
                 ...(verifyIntact && { verifyIntact }),
               },
             );

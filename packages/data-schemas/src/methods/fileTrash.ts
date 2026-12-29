@@ -27,6 +27,10 @@ import logger from '../config/winston';
 type Scope = { userId: string; tenantId?: string | null };
 type Target = Scope & { fileId: string };
 type TrashIntactVerifier = (file: TrashRecord) => Promise<boolean>;
+type RetentionDaysResolver = (file: {
+  user: string;
+  tenantId?: string;
+}) => Promise<number | undefined>;
 type RestoreOptions = {
   leaseHours?: number;
   retentionDays?: number;
@@ -35,7 +39,7 @@ type RestoreOptions = {
 type Batch = {
   limit: number;
   additional: TrashRecord[];
-  retentionDays?: number;
+  retentionDays?: number | RetentionDaysResolver;
   verifyIntact?: TrashIntactVerifier;
 };
 type TrashRecord = {
@@ -54,13 +58,25 @@ type TrashRecord = {
    *  attempt may have removed something, or when the deadline had already passed. */
   restorableUntil?: Date;
 };
-type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter' | 'deletion'> & {
-  _id: { toString(): string };
+type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter' | 'deletion' | 'restorable'> & {
+  _id: IMongoFile['_id'];
+  user: { toString(): string };
+  tenantId?: string;
   trashedAt: Date;
   purgeAfter: Date;
   purgeStartedAt?: Date | null;
   purgeRetryable?: boolean;
-  storageOperations?: { deletionPending?: boolean; heartbeat?: Date };
+  purgeIntact?: boolean;
+  usage?: number;
+  trashUsage?: number;
+  expiredAt?: Date;
+  trashUploadExpiry?: Date;
+  source?: string;
+  filepath?: string;
+  storageKey?: string;
+  storageRegion?: string;
+  metadata?: IMongoFile['metadata'];
+  storageOperations?: IMongoFile['storageOperations'];
 };
 
 const DEFAULT_LEASE_HOURS = 24;
@@ -93,6 +109,8 @@ export type ListTrashedFilesOptions = Scope &
     cursorFormat?: 'opaque' | 'legacy';
     /** After this long without an answer, a purge claim counts as failed. */
     leaseHours?: number;
+    retentionDays?: number;
+    verifyIntact?: TrashIntactVerifier;
   };
 
 interface FileTrashMethods {
@@ -273,14 +291,16 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       | '_id'
       | 'file_id'
       | 'tenantId'
-      | 'source'
-      | 'filepath'
       | 'storageKey'
       | 'storageRegion'
       | 'metadata'
-      | 'purgeStartedAt'
       | 'storageOperations'
-    > & { user: string | { toString(): string } },
+    > & {
+      source?: string;
+      filepath?: string;
+      user: string | { toString(): string };
+      purgeStartedAt?: Date | null;
+    },
     verifyIntact?: TrashIntactVerifier,
   ): Promise<boolean> {
     const ops = file.storageOperations;
@@ -296,18 +316,13 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       return (await files().exists({ _id: file._id, text: { $type: 'string' } })) != null;
     }
     if (!verifyIntact || !file.purgeStartedAt) return false;
-    try {
-      return (
-        (await verifyIntact({
-          ...file,
-          user: String(file.user),
-          purgeStartedAt: file.purgeStartedAt,
-        })) === true
-      );
-    } catch {
-      logger.warn('[files/trash] Could not verify stored file bytes');
-      return false;
-    }
+    return (
+      (await verifyIntact({
+        ...file,
+        user: String(file.user),
+        purgeStartedAt: file.purgeStartedAt,
+      })) === true
+    );
   }
 
   async function restoreFile(target: Target, now: Date, options?: RestoreOptions) {
@@ -402,6 +417,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       includeTotal = false,
       cursorFormat = 'opaque',
       leaseHours,
+      retentionDays,
+      verifyIntact,
       ...scope
     }: ListTrashedFilesOptions,
     now = new Date(),
@@ -449,8 +466,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       files()
         .find(pageFilter)
         .select(
-          'file_id filename originalName context type bytes trashedAt purgeAfter ' +
-            'purgeStartedAt purgeRetryable storageOperations.deletionPending storageOperations.heartbeat',
+          'file_id user tenantId filename originalName context type bytes trashedAt purgeAfter ' +
+            'purgeStartedAt purgeRetryable purgeIntact usage trashUsage expiredAt trashUploadExpiry ' +
+            'source filepath storageKey storageRegion metadata storageOperations',
         )
         .sort({ trashedAt: direction, _id: direction })
         .limit(limit + 1)
@@ -477,21 +495,60 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         });
       }
     }
+    const states = rows.map((stored) => getDeletionState(stored, leaseEnd, cutoff));
+    const restorableIds = new Set<string>();
+    const legacyRows = rows.filter((row, index) => {
+      const ops = row.storageOperations;
+      return (
+        states[index] === 'failed' &&
+        row.purgeStartedAt != null &&
+        ops?.deleting == null &&
+        !ops?.deletionPending &&
+        !ops?.deletionComplete &&
+        ops?.deletionReceipt == null
+      );
+    });
+    if (legacyRows.length > 0) {
+      const retentionMs = (retentionDays ?? DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS;
+      const candidates = legacyRows.map((row) => ({
+        row,
+        file_id: row.file_id,
+        user: String(row.user),
+        trashedAt: row.trashedAt,
+        trashUsage: row.trashUsage,
+        expiredAt: row.expiredAt,
+        trashUploadExpiry: row.trashUploadExpiry,
+      }));
+      const reused = await findReusedFiles(mongoose, candidates, scope.tenantId ?? null);
+      await Promise.all(
+        candidates.map(async (candidate) => {
+          const { row } = candidate;
+          const inUse = row.trashUsage != null && (row.usage ?? 0) > row.trashUsage;
+          if (!inUse && !isPurgeDeferredByReuse(candidate, reused, now, retentionMs)) return;
+          try {
+            if (row.purgeIntact === true || (await verifyLegacyIntact(row, verifyIntact))) {
+              restorableIds.add(row.file_id);
+            }
+          } catch {
+            logger.warn('[files/trash] Could not verify stored file bytes while listing Trash');
+          }
+        }),
+      );
+    }
     return {
-      files: rows.map((stored) => {
-        const deletion = getDeletionState(stored, leaseEnd, cutoff);
-        const {
-          _id,
-          purgeStartedAt: _startedAt,
-          purgeRetryable: _retryable,
-          storageOperations: _operations,
-          ...row
-        } = stored;
+      files: rows.map((stored, index) => {
+        const deletion = states[index];
         return {
-          ...row,
-          trashedAt: row.trashedAt.toISOString(),
-          purgeAfter: row.purgeAfter.toISOString(),
+          file_id: stored.file_id,
+          filename: stored.filename,
+          ...(stored.originalName !== undefined && { originalName: stored.originalName }),
+          ...(stored.context !== undefined && { context: stored.context }),
+          type: stored.type,
+          bytes: stored.bytes,
+          trashedAt: stored.trashedAt.toISOString(),
+          purgeAfter: stored.purgeAfter.toISOString(),
           ...(deletion && { deletion }),
+          ...(restorableIds.has(stored.file_id) && { restorable: true }),
         };
       }),
       nextCursor,
@@ -603,18 +660,32 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     now: Date,
     leaseHours: number | undefined,
     limit: number,
-    retentionDays?: number,
+    retentionDays?: number | RetentionDaysResolver,
     verifyIntact?: TrashIntactVerifier,
   ) {
     const clock = await readTime();
-    const retentionMs = (retentionDays ?? DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS;
+    const defaultRetentionMs =
+      (typeof retentionDays === 'number' ? retentionDays : DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS;
+    const ownerRetentionMs = new Map<string, Promise<number>>();
+    const resolveRetentionMs = (file: { user: string; tenantId?: string }) => {
+      if (typeof retentionDays !== 'function') return Promise.resolve(defaultRetentionMs);
+      const key = `${file.tenantId ?? ''}:${file.user}`;
+      let pending = ownerRetentionMs.get(key);
+      if (!pending) {
+        pending = retentionDays(file).then(
+          (days) => (days ?? DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS,
+        );
+        ownerRetentionMs.set(key, pending);
+      }
+      return pending;
+    };
     const groups = new Map<string | null, NonNullable<Awaited<ReturnType<typeof claim>>>[]>();
     let fresh = true;
     for (let i = 0; i < limit; i++) {
-      let file = await claim(now, undefined, leaseHours, clock, fresh, retentionMs);
+      let file = await claim(now, undefined, leaseHours, clock, fresh, defaultRetentionMs);
       if (!file && fresh) {
         fresh = false;
-        file = await claim(now, undefined, leaseHours, clock, false, retentionMs);
+        file = await claim(now, undefined, leaseHours, clock, false, defaultRetentionMs);
       }
       if (!file) break;
       const tenant = file.tenantId ?? null;
@@ -637,9 +708,22 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         // An older server can increment usage before it saves the new message.
         const inUse = file.trashUsage != null && (file.usage ?? 0) > file.trashUsage;
         const certain = inUse || reused.certain.has(file);
+        let fileRetentionMs = defaultRetentionMs;
+        if (!certain) {
+          try {
+            fileRetentionMs = await resolveRetentionMs(file);
+          } catch {
+            logger.error(
+              '[files/trash] Could not resolve Trash retention policy. Retrying on the next sweep.',
+            );
+            await retryTrashedFile(file, true);
+            continue;
+          }
+          if (file.purgeClaim) file.purgeClaim.retentionMs = fileRetentionMs;
+        }
         const extended = certain
           ? null
-          : getExtendedPurgeAfter(file, reused.unmarkedTurnAt.get(file), retentionMs);
+          : getExtendedPurgeAfter(file, reused.unmarkedTurnAt.get(file), fileRetentionMs);
         const defer = !certain && extended != null && extended > now;
         if (!certain && !defer) {
           pending.push(file);
@@ -647,7 +731,18 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         }
         // A prior attempt might already have removed a copy. Verify actual bytes for
         // legacy attempts that lack purgeIntact before restoring or extending Trash.
-        const intact = file.purgeIntact === true || (await verifyLegacyIntact(file, verifyIntact));
+        let intact = file.purgeIntact === true;
+        if (!intact) {
+          try {
+            intact = await verifyLegacyIntact(file, verifyIntact);
+          } catch {
+            logger.error(
+              '[files/trash] Could not verify stored file bytes. Retrying on the next sweep.',
+            );
+            await retryTrashedFile(file);
+            continue;
+          }
+        }
         if (!intact) {
           await retryTrashedFile(file);
           continue;

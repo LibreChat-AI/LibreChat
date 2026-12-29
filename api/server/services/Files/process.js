@@ -57,6 +57,11 @@ const {
   shouldConvertAgentUploadImage,
   startFileSweeps,
   createStoredFileChecker,
+  hasLocalFile,
+  hasS3File,
+  hasCloudFrontFile,
+  getAzureContainerClient,
+  getFirebaseStorage,
   deleteAgentWithFiles: deleteAgentWithFilesAndDeps,
   resolveToolRoleGrants,
   resolveAgentUploadRouting,
@@ -309,6 +314,11 @@ async function sweepExpiredFiles(options = {}) {
 
 const hasStoredFile = (req, file) =>
   createStoredFileChecker({
+    hasLocalFile,
+    hasS3File,
+    hasCloudFrontFile,
+    getAzureContainerClient,
+    getFirebaseStorage,
     ragBaseUrl: process.env.RAG_API_URL,
     azureContainerName: process.env.AZURE_CONTAINER_NAME,
   })(req, file);
@@ -319,6 +329,7 @@ function startExpiredFileSweep(options = {}) {
     retryTrashedFile: db.retryTrashedFile,
     processDeleteRequest,
     hasStoredFile,
+    getUserById: db.getUserById,
     sweepExpiredFiles,
     runAsSystem,
     isLeader,

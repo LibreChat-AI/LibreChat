@@ -213,7 +213,7 @@ export default function Trash() {
                       {
                         icon: <ArchiveRestore aria-hidden="true" className="size-4" />,
                         label: localize('com_files_restore'),
-                        disabled: busy || file.deletion != null,
+                        disabled: busy || running || (file.deletion != null && !file.restorable),
                         className: disabledRow,
                         onClick: () => {
                           purge.reset();

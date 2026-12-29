@@ -35,6 +35,7 @@ import {
 } from '~/storage/url';
 import { AVATAR_BASE_PATH, DEFAULT_BASE_PATH as defaultBasePath } from '~/storage/constants';
 import { sanitizeContentDispositionFilename } from '~/storage/validation';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { getCloudFrontConfig } from '~/cdn/cloudfront';
 import { s3Config } from '~/storage/s3/s3Config';
 
@@ -296,6 +297,7 @@ export function getLocalStorageRegion(): string | undefined {
 export async function hasCloudFrontFile(
   req: TurnCaller,
   file: Pick<TFile, 'filepath' | 'storageKey' | 'user' | 'tenantId'>,
+  options?: { fetch?: typeof fetch; hasS3?: typeof hasS3File },
 ): Promise<boolean> {
   const ownerId = file.user?.toString?.() ?? req.user?.id;
   const fileTenantId = file.tenantId?.toString?.() ?? req.user?.tenantId ?? null;
@@ -306,22 +308,21 @@ export async function hasCloudFrontFile(
     return false;
   }
   if (!parsedKey.storageRegion || parsedKey.storageRegion === getLocalStorageRegion()) {
-    return hasS3File(req, file);
+    return (options?.hasS3 ?? hasS3File)(req, file);
   }
   const unsignedUrl = buildCloudFrontUrl(key);
   const config = getCloudFrontConfig();
   const url = config?.privateKey && config.keyPairId ? signUrl(unsignedUrl) : unsignedUrl;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), getRemoteFileFetchTimeoutMs());
-  try {
-    const response = await fetch(url, { method: 'HEAD', signal: controller.signal });
-    await response.body?.cancel().catch(() => undefined);
-    return response.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timeout);
-  }
+  const response = await (options?.fetch ?? fetch)(url, {
+    method: 'HEAD',
+    signal: AbortSignal.timeout(getOutboundTimeoutMs(req.config, 'fileFetchMs')),
+  });
+  await response.body?.cancel().catch(() => undefined);
+  if (response.ok) return true;
+  if (response.status === 404) return false;
+  throw new Error(
+    `[hasCloudFrontFile] CloudFront returned ${response.status} ${response.statusText}`,
+  );
 }
 
 /** Get a file stream from its owning regional origin. */
