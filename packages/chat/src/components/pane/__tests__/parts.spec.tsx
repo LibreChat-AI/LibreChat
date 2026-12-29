@@ -96,14 +96,17 @@ function send(text: string) {
   fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
 }
 
-/** The markup without the ids React numbers by position in the tree, which say nothing. */
+/** The markup without what says nothing: the ids React numbers by position in the tree, those a new
+ *  message is given, and the times, since two drawings can fall in different seconds. */
 const markup = () => {
   const ids = new Map<string, string>();
-  return document.body.innerHTML.replace(/:r[0-9a-z]+:/g, (id) => {
-    const known = ids.get(id) ?? `id-${ids.size}`;
-    ids.set(id, known);
-    return known;
-  });
+  return document.body.innerHTML
+    .replace(/<time [^>]*>[^<]*/g, '<time>')
+    .replace(/:r[0-9a-z]+:|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, (id) => {
+      const known = ids.get(id) ?? `id-${ids.size}`;
+      ids.set(id, known);
+      return known;
+    });
 };
 
 const draws = async (view: (chat: ChatController) => ReactElement): Promise<string[]> => {
