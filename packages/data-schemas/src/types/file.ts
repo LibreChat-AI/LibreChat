@@ -41,6 +41,8 @@ export type FileProvisionCommit = {
 };
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
+  /** A scheduled purge must still own the lease and see the same usage count. */
+  purgeClaim?: { startedAt: Date; usage: number | null };
   /** The caller can still hold a sandbox pointer the original delete has already cleared. */
   unverifiedCodeRef?: true;
   updatedAt?: Date | string;
@@ -52,6 +54,7 @@ export type FileStorageDeleteClaim = FileStorageClaim & {
 
 /** Content snapshot whose primary and secondary storage cleanup must agree. */
 export type FileStorageCleanupParams = {
+  purgeClaim?: FileStorageDeleteClaim['purgeClaim'];
   deletionToken?: string;
   file_id: string;
   userId: string;
@@ -192,9 +195,11 @@ export interface StoredBlobFile {
 export interface IMongoFile extends Omit<Document, 'model'> {
   trashedAt?: Date;
   trashUploadExpiry?: Date;
+  trashUsage?: number;
   purgeAfter?: Date;
   purgeStartedAt?: Date;
   purgeRetryable?: boolean;
+  purgeIntact?: boolean;
   user: Types.ObjectId;
   conversationId?: string;
   messageId?: string;

@@ -2561,13 +2561,18 @@ it('renews a record that has run out before a new run names it', async () => {
     listGoneProcesses: db.listGoneProcesses,
     removeGoneProcess: db.removeGoneProcess,
     onError: () => {},
-    ttlMs: 500,
     // No beat of its own comes in time, as after an outage.
     beatMs: 60_000,
   });
   cleanup.push(async () => presence.stop());
   const id = (await presence.id())!;
-  await settle(700);
+  // Two hours pass at once, for the server and for its record.
+  const later = performance.now() + 7_200_000;
+  jest.spyOn(performance, 'now').mockReturnValue(later);
+  await mongoose.models.ProcessPresence.updateOne(
+    { _id: id },
+    { expiresAt: new Date(Date.now() - 7_200_000) },
+  );
   expect(await db.isProcessGone(id, 0)).toBe(true);
 
   expect(await presence.id()).toBe(id);

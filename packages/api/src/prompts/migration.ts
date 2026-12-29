@@ -48,7 +48,7 @@ export async function checkPromptPermissionsMigration({
   try {
     const db = mongoose.connection.db;
     if (db) {
-      await ensureRequiredCollectionsExist(db);
+      await ensureRequiredCollectionsExist(db, 'check');
     }
 
     const [ownerRole, viewerRole, editorRole] = await Promise.all([

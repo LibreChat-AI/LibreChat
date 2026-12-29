@@ -29,6 +29,7 @@ jest.mock('../../../packages/api/src/agents/responses/host', () => ({
 const mockActualSchemas = jest.requireActual('@librechat/data-schemas');
 const mockActualApi = jest.requireActual('@librechat/api');
 jest.mock('@librechat/api', () => ({
+  createOwnerTextFactory: () => () => undefined,
   createInteractiveResponsesHost: jest.requireActual(
     '../../../packages/api/src/agents/responses/interactive',
   ).createInteractiveResponsesHost,

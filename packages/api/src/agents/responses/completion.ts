@@ -8,7 +8,7 @@ import type {
   ResponseCleanupIdentity,
 } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import { projectCanonicalResponseTurn } from './turnProjection';
 import { responseTenantId } from './scope';
 
@@ -30,7 +30,7 @@ export interface ResponseCompletion {
 }
 
 export interface ResponseCompletionDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   storage: ResponseStorage;
   cleanupCheckpoint: (record: StoredResponseRecord, namespace: string) => Promise<void>;
   /** A prepared result is a proposal; only exact canonical drain permits its promotion. */
@@ -381,7 +381,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
         record.responseId,
         record.revision,
         receipt,
-        projectCanonicalResponseTurn(record, receipt, deps.getFileCipher),
+        await projectCanonicalResponseTurn(record, receipt, deps.getOwnerText),
       );
       current = result.ok ? result.record : await deps.storage.read(record, record.responseId);
     } catch (error) {
@@ -469,7 +469,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
     stageAndFinish,
     async prepare(record, receipt) {
       assertReceipt(record, receipt);
-      projectCanonicalResponseTurn(record, receipt, deps.getFileCipher);
+      await projectCanonicalResponseTurn(record, receipt, deps.getOwnerText);
       try {
         const staged = await deps.storage.prepareTerminal(
           record,

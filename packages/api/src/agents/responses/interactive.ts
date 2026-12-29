@@ -25,7 +25,7 @@ export function createInteractiveResponsesHost(
   deps: InteractiveResponsesHostDependencies,
 ): BackgroundResponsesHost {
   const validation = createResponseResumeValidation({
-    getFileCipher: deps.getFileCipher,
+    getOwnerText: deps.getOwnerText,
     jobs: deps.jobs,
     findUser: deps.findUser,
     getConfig: deps.getConfig,

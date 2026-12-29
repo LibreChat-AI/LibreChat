@@ -7,7 +7,7 @@ let s3: S3Client | null = null;
 /**
  * Initializes and returns an instance of the AWS S3 client.
  *
- * If AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are provided, they will be used.
+ * If AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are provided, use them with AWS_SESSION_TOKEN when set.
  * Otherwise, the AWS SDK's default credentials chain (including IRSA) is used.
  *
  * If AWS_ENDPOINT_URL is provided, it will be used as the endpoint.
@@ -45,9 +45,10 @@ export const initializeS3 = (): S3Client | null => {
   };
 
   if (accessKeyId && secretAccessKey) {
+    const sessionToken = process.env.AWS_SESSION_TOKEN;
     s3 = new S3Client({
       ...config,
-      credentials: { accessKeyId, secretAccessKey },
+      credentials: { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) },
     });
     logger.info('[initializeS3] S3 initialized with provided credentials.');
   } else {

@@ -11,6 +11,7 @@ import type {
 
 import { createDatabaseClock } from './resourceLock';
 import { fileContentUpdate } from './fileContent';
+import { findReusedFiles } from './usedFiles';
 
 function claimFilter(data: FileStorageClaim): QueryFilter<IMongoFile> {
   if (
@@ -231,6 +232,11 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     const snapshot: QueryFilter<IMongoFile> = {
       ...claimFilter(data),
       updatedAt: data.updatedAt ?? { $exists: false },
+      // v0.8.9 increments usage without advancing updatedAt.
+      ...(data.purgeClaim && {
+        purgeStartedAt: data.purgeClaim.startedAt,
+        usage: data.purgeClaim.usage,
+      }),
       // An expiry-driven delete only goes ahead while the file is still dated as the deleter saw
       // it and no holder has marked it since, so a hold that landed first keeps the file.
       ...(data.expiredAt != null
@@ -254,6 +260,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
           },
           $unset: {
             expiresAt: '',
+            ...(!data.purgeClaim && { purgeIntact: '' }),
             'storageOperations.observedToken': '',
             'storageOperations.firstSeen': '',
             'storageOperations.deletionReceipt': '',
@@ -263,6 +270,8 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
       )
         .select({
           updatedAt: 1,
+          trashedAt: 1,
+          trashUsage: 1,
           'storageOperations.deletionPending': 1,
           'storageOperations.deletionComplete': 1,
         })
@@ -341,6 +350,37 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     }
     if (!result) return null;
     const resumed = takeover || result.storageOperations?.deletionPending === true;
+    if (data.purgeClaim) {
+      // A new holder can be saved without touching usage. Check under the
+      // storage claim before authorizing any provider to remove a copy.
+      const file = {
+        file_id: data.file_id,
+        user: data.userId,
+        trashedAt: result.trashedAt,
+        trashUsage: result.trashUsage,
+      };
+      let allowed = false;
+      try {
+        if (!(await findReusedFiles(mongoose, [file], data.tenantId ?? null)).has(file)) {
+          // A stopped verification has not touched storage. Give up the proof
+          // only once this token can actually start removing copies.
+          const ready = await File.updateOne(
+            {
+              _id: result._id,
+              'storageOperations.deleting': data.token,
+              purgeStartedAt: data.purgeClaim.startedAt,
+              usage: data.purgeClaim.usage,
+            },
+            { $unset: { purgeIntact: '' } },
+            { timestamps: false },
+          );
+          allowed = ready.matchedCount === 1;
+        }
+      } finally {
+        if (!allowed) await releaseFileDeletion({ ...data, retainDeletion: resumed });
+      }
+      if (!allowed) return null;
+    }
     return {
       resumed,
       ...(takeover && { updatedAt: result.updatedAt }),

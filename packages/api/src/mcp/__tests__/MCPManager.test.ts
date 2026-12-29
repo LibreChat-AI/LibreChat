@@ -38,6 +38,8 @@ import { MCPServersInitializer } from '~/mcp/registry/MCPServersInitializer';
 import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
+import { isAbortError, isOwnedAbortError } from '~/utils/errors';
+import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { attachScheduledMCPBearer } from '~/schedules/bearer';
 import { createMCPAppBindingCodec } from '~/mcp/apps/binding';
 import { MCPAuthenticationRejectedError } from '~/mcp/errors';
@@ -45,10 +47,13 @@ import { getMCPToolApprovalAuthKind } from '~/mcp/approval';
 import { OAuthLifecycleRelay } from '~/mcp/oauth/pending';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getMCPAgentConnectionKey } from '~/mcp/utils';
+import { getOutboundTimeout } from '~/utils/timeouts';
 import { createTurnUsage } from '~/insights/record';
 import { isMCPDomainAllowed } from '~/auth/domain';
 import * as toolsChanged from '~/mcp/toolsChanged';
+import { toInputRequired } from '~/mcp/questions';
 import { FlowStateManager } from '~/flow/manager';
+import { formatToolError } from '~/tools/format';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 import * as graphUtils from '~/utils/graph';
@@ -1272,6 +1277,122 @@ describe('MCPManager', () => {
       (graphUtils.preProcessGraphTokens as jest.Mock).mockImplementation(
         async (options) => options,
       );
+    });
+
+    it.each([
+      'stop',
+      'custom stop',
+      'deadline',
+      'HTTP 502',
+      'HTTP timeout',
+      'question',
+      'permission',
+    ])('keeps the meaning of a keyed tool failure on %s', async (kind) => {
+      const manager = new MCPManager();
+      const connection = createConnection();
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
+      let signal: AbortSignal | undefined;
+      if (kind === 'stop') signal = AbortSignal.abort();
+      if (kind === 'custom stop') signal = AbortSignal.abort(new Error('Engine stopping'));
+      if (kind === 'deadline') signal = AbortSignal.timeout(1);
+      if (signal && !signal.aborted) {
+        await new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true }));
+      }
+      const request = jest.fn();
+      connection.request = request;
+      if (kind === 'question') {
+        request.mockResolvedValue({
+          resultType: 'input_required',
+          inputRequests: {
+            ask: {
+              method: 'elicitation/create',
+              params: {
+                mode: 'url',
+                message: 'Open this page',
+                url: 'https://example.org/',
+                elicitationId: 'one',
+              },
+            },
+          },
+        });
+      } else if (kind === 'permission') {
+        request.mockRejectedValue(new RunGrantPolicyError('credential_rejected', 'calendar'));
+      } else if (kind === 'HTTP 502') {
+        request.mockRejectedValue(
+          Object.assign(new Error('Gateway'), { response: { status: 502 } }),
+        );
+      } else if (kind === 'HTTP timeout') {
+        const timeoutErrorMessage = 'Exceeded timeouts.toolsMs';
+        request.mockRejectedValue(
+          Object.assign(new Error(timeoutErrorMessage), {
+            code: 'ERR_CANCELED',
+            config: { timeoutErrorMessage },
+          }),
+        );
+      }
+      const error = await manager
+        .callTool({
+          user: mockUser,
+          serverName: 'calendar',
+          toolName: 'lookup',
+          provider: 'openai',
+          flowManager: mockFlowManager,
+          options: { signal },
+          serverConfig: {
+            ...serverConfig,
+            source: 'yaml',
+            requiresOAuth: false,
+            customUserVars: { KEY: { title: 'Key', description: '' } },
+            agentKey: { agentId: 'agent_demo', allowed: true },
+          },
+          readServerKey: async () => ({ KEY: 'calendar' }),
+          findPluginAuthsByKeys: async () => [],
+        })
+        .catch((failure: unknown) => failure);
+
+      if (signal) {
+        expect(error).toBe(signal.reason);
+        expect(isOwnedAbortError(error, signal)).toBe(true);
+      } else if (kind === 'HTTP 502') {
+        expect(formatToolError(error)).toContain('502');
+      } else if (kind === 'HTTP timeout') {
+        expect(isAbortError(error)).toBe(false);
+        expect(getOutboundTimeout(error)?.message).toBe('Exceeded timeouts.toolsMs');
+      } else if (kind === 'question') {
+        expect(toInputRequired(error)?.request.server).toBe('calendar');
+      } else {
+        expect(error).toMatchObject({ outcomes: [{ server: 'calendar' }] });
+      }
+    });
+
+    it('prefers the agent Apps instructions over a general standard connection', async () => {
+      const manager = new MCPManager();
+      const config = {
+        ...serverConfig,
+        serverInstructions: true,
+        customUserVars: { KEY: { title: 'Key', description: '' } },
+      };
+      mockRegistryInstance.getAllServerConfigs.mockResolvedValue({ calendar: config });
+      const agentId = 'agent_demo';
+      const context = createMCPRequestContext();
+      const key = getMCPAgentConnectionKey(
+        getMCPUserConnectionPoolKey(mockUser.id, 'calendar', MCP_APPS_CAPABILITY_PROFILE),
+        { ...config, agentKey: { agentId, allowed: true } },
+      );
+      context.connections.set(key, { getInstructions: () => 'Agent rules' });
+      const general = createConnection();
+      general.getInstructions = () => 'General rules';
+      getManagerInternals(manager).userConnections.set(
+        mockUser.id,
+        new Map([[getMCPConnectionPoolKey('calendar', STANDARD_MCP_CAPABILITY_PROFILE), general]]),
+      );
+      const read = (id: string) =>
+        manager.getInstructions(['calendar'], undefined, mockUser, {
+          agentId: id,
+          requestScopedConnections: context,
+        });
+      await expect(read('agent_other')).resolves.toEqual({ calendar: 'General rules' });
+      await expect(read(agentId)).resolves.toEqual({ calendar: 'Agent rules' });
     });
 
     it('counts dispatched errors and timeouts against the stored server but excludes a stop', async () => {

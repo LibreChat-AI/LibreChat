@@ -114,6 +114,7 @@ const UPLOAD_WARNING_KEYS: Readonly<Record<string, TranslationKeys>> = {
   com_ui_files_extraction_parser_limit: 'com_ui_files_extraction_parser_limit',
   com_ui_files_extraction_policy: 'com_ui_files_extraction_policy',
   com_ui_files_extraction_storage_limit: 'com_ui_files_extraction_storage_limit',
+  com_ui_files_extraction_unavailable: 'com_ui_files_extraction_unavailable',
 };
 
 const noop = () => {};
