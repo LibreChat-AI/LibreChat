@@ -7,6 +7,7 @@ import type { ChildProcess } from 'node:child_process';
 import type { SpreadsheetReply } from './spreadsheet-worker';
 import { SPREADSHEET_LIMITS, SpreadsheetLimitError } from './workbook';
 import { SpreadsheetBusyError } from '../upload/errors';
+import { childEnv } from '../../utils/childEnv';
 
 /** No queue or in-process fallback: read() shares neither the API heap nor its event loop. */
 export function createSpreadsheetParser(
@@ -32,7 +33,7 @@ export function createSpreadsheetParser(
             '--max-semi-space-size=8',
             '--stack-size=1024',
           ],
-          env: {},
+          env: childEnv('worker'),
           serialization: 'advanced',
           stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         });
