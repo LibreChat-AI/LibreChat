@@ -2,25 +2,28 @@ import { useContext, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import type { ReactNode } from 'react';
 import { pendingApprovalActionFamily } from '../../../react/approval';
+import { useMessagesHost } from '../../../react/messages/host';
 import { ChatContext } from '../../../react/chat/context';
 import { HostedToolInput } from '../../approval/hosted';
 
 /**
  * What the tools of a subagent ask while it runs. Its steps are kept apart from the message until
- * the reply is saved, so the questions are read from the pause itself and drawn below its row.
+ * the reply is saved, so the questions are read from the pause itself. They are drawn below the
+ * row of the subagent, and in its panel.
  */
 export default function NestedInputs({
   conversationId: fallback,
-  isOwner,
+  toolCallId,
 }: {
   conversationId: string;
-  /** Whether the call with this id is the subagent's own, or one that was made inside it. */
-  isOwner: (toolCallId: string) => boolean;
+  /** The call in the reply that started the subagent, or the one that it was started from. */
+  toolCallId: string;
 }): ReactNode {
   const conversationId = useContext(ChatContext)?.conversation?.conversationId ?? fallback;
+  const agentsMap = useMessagesHost().useAgentsMap();
   const action = useAtomValue(pendingApprovalActionFamily(conversationId));
   const payload = action?.payload.type === 'tool_input' ? action.payload : undefined;
-  const parentId = payload?.subagent?.parent_tool_call_id;
+  const subagent = payload?.subagent;
   const actionId = action?.actionId;
   const waiting = useMemo(
     () =>
@@ -32,8 +35,11 @@ export default function NestedInputs({
           })),
     [actionId, payload],
   );
-  if (parentId == null || !isOwner(parentId)) return null;
+  if (!subagent || (subagent.root_tool_call_id ?? subagent.parent_tool_call_id) !== toolCallId) {
+    return null;
+  }
+  const agent = agentsMap?.[subagent.agent_id ?? '']?.name ?? undefined;
   return waiting.map(({ id, inputs }) => (
-    <HostedToolInput key={id} toolCallId={id} inputs={inputs} />
+    <HostedToolInput key={id} toolCallId={id} inputs={inputs} agent={agent} />
   ));
 }

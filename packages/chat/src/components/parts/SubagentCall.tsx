@@ -71,14 +71,6 @@ export interface SubagentCallProps {
   hideAttachments?: boolean;
 }
 
-/** Whether a subagent made this call, itself or through one it started. */
-const hasCall = (parts: readonly unknown[] | undefined, id: string): boolean =>
-  (parts as (TMessageContentParts | undefined)[] | undefined)?.some((part) => {
-    if (part?.type !== ContentTypes.TOOL_CALL) return false;
-    const call = part.tool_call as { id?: string; subagent_content?: TMessageContentParts[] };
-    return call?.id === id || hasCall(call?.subagent_content, id);
-  }) === true;
-
 /** Trailing-edge refresh window for the live preview once the ticker has
  *  enough text to fill the row. Keeps long streaming lines from repainting
  *  every token while still letting the collapsed subagent UI feel responsive. */
@@ -435,11 +427,6 @@ export default function SubagentCall({
     toolCallId,
   ]);
 
-  const isOwner = useCallback(
-    (id: string) => id === toolCallId || hasCall(progress?.contentParts, id),
-    [progress?.contentParts, toolCallId],
-  );
-
   const openDetails = useCallback(() => {
     if (!canOpenDetails || openPanel == null) return;
     openPanel(panelSelection);
@@ -567,7 +554,7 @@ export default function SubagentCall({
         ) : null}
       </div>
       {running && !isSharedConvo && (
-        <NestedInputs conversationId={parentConversationId} isOwner={isOwner} />
+        <NestedInputs conversationId={parentConversationId} toolCallId={toolCallId} />
       )}
 
       {!hideAttachments &&

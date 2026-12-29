@@ -640,14 +640,23 @@ export namespace Agents {
     round: number;
   }
 
+  /** The subagent whose tools ask. */
+  export interface ToolInputSubagent {
+    agent_id?: string;
+    /** The call that started it, which may itself be that of a subagent. */
+    parent_tool_call_id?: string;
+    /** The call in the reply under which all of that happened. */
+    root_tool_call_id?: string;
+  }
+
   /** Interrupt payload for tool calls that wait for an answer. */
   export interface ToolInputInterruptPayload {
     type: 'tool_input';
     /** Identifies this pause to the SDK, which takes no answer to another one. */
     id: string;
     requests: ToolInputRequest[];
-    /** Set when the calls are those of a subagent, with the call that started it. */
-    subagent?: { parent_tool_call_id?: string };
+    /** Set when the calls are those of a subagent. */
+    subagent?: ToolInputSubagent;
   }
 
   /**

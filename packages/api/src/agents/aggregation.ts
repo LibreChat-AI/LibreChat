@@ -177,6 +177,45 @@ export function joinSubagentBuffers(
   return joined;
 }
 
+/**
+ * The call of the reply under which `id` was made, through however many subagents. A call that is
+ * found nowhere is one of the reply itself.
+ */
+function findRootCall(
+  id: string,
+  content: readonly (AnswerPart | undefined)[] = [],
+  buffers: ReadonlyMap<string, SubagentBuffer> = new Map(),
+): string {
+  const holds = (parts: readonly (AnswerPart | undefined)[] | undefined, wanted: string): boolean =>
+    parts?.some((part) => {
+      const call = part && callOf(part);
+      return call?.id === wanted || holds(call?.subagent_content, wanted);
+    }) === true;
+  const open = new Map(buffers);
+  let root = id;
+  for (;;) {
+    const [own] = content.filter((part) => holds([part], root));
+    const ownId = own && callOf(own)?.id;
+    if (ownId) return ownId;
+    open.delete(root);
+    const next = [...open].find(([, buffer]) => holds(bufferedParts(buffer), root));
+    if (!next) return root;
+    [root] = next;
+  }
+}
+
+/** Adds the row of the reply that a subagent's question belongs to. Leaves other pauses alone. */
+export function locateToolInputs(
+  payload: Agents.HumanInterruptPayload,
+  content: TMessageContentParts[],
+  buffers?: ReadonlyMap<string, SubagentBuffer>,
+): Agents.HumanInterruptPayload {
+  const id = payload.type === 'tool_input' && payload.subagent?.parent_tool_call_id;
+  if (!id) return payload;
+  const root_tool_call_id = findRootCall(id, content, buffers);
+  return { ...payload, subagent: { ...payload.subagent, root_tool_call_id } };
+}
+
 type PausedContent = { aggregatedContent?: (TMessageContentParts | undefined)[] };
 
 /** The answer that was saved when its run paused. */
