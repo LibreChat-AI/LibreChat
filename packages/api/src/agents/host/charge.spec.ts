@@ -227,16 +227,82 @@ describe('a reservation', () => {
   const held = async () =>
     (await web.findBalanceByUser(userId, { includeReservedCredits: true }))?.reservedCredits;
 
-  it('is released only at the amount it holds, and never adds credits', async () => {
+  it('gives up what the run is charged, in the same request', async () => {
+    await web.upsertBalanceFields(userId, { tokenCredits: 5_000 });
+    await asRun(async () => {
+      const reservation = await check(400);
+      seen.length = 0;
+      const cost = { user: userId, holdId: reservation.hold.id };
+      await host.updateBalance({ ...cost, incrementValue: -150 });
+      expect(await held()).toBe(250);
+      await host.updateBalance({ ...cost, incrementValue: -350 });
+      expect(await held()).toBe(0);
+      expect(seen).toEqual(['debit', 'debit']);
+      await reservation.release();
+    });
+    expect(await credits()).toBe(4_500);
+    expect(await held()).toBe(0);
+  });
+
+  it('is released in one write after the run was charged', async () => {
+    await web.upsertBalanceFields(userId, { tokenCredits: 5_000 });
+    const { Balance } = mongoose.models;
+    await asRun(async () => {
+      const { hold, release } = await check(400);
+      await bulkWriteTransactions(
+        {
+          user: userId,
+          docs: [{ doc: { user: userId, tokenType: 'prompt' }, tokenValue: -149.5, balance }],
+          hold,
+        },
+        { insertMany: host.bulkInsertTransactions, updateBalance: host.updateBalance },
+      );
+      expect(hold.amount).toBe(250);
+      expect(await held()).toBe(250);
+      const reads = jest.spyOn(Balance, 'findOne');
+      const writes = jest.spyOn(Balance, 'bulkWrite');
+      await release();
+      expect(reads).not.toHaveBeenCalled();
+      expect(writes).toHaveBeenCalledTimes(1);
+      reads.mockRestore();
+      writes.mockRestore();
+    });
+    expect(await held()).toBe(0);
+    expect(await credits()).toBe(4_850.5);
+  });
+
+  it('is gone once it is spent, and needs no release', async () => {
+    await web.upsertBalanceFields(userId, { tokenCredits: 5_000 });
+    await asRun(async () => {
+      const { hold, release } = await check(400);
+      await bulkWriteTransactions(
+        {
+          user: userId,
+          docs: [{ doc: { user: userId, tokenType: 'prompt' }, tokenValue: -900, balance }],
+          hold,
+        },
+        { insertMany: host.bulkInsertTransactions, updateBalance: host.updateBalance },
+      );
+      const record = await mongoose.models.Balance.findOne({ user: userId }).select(
+        '+reservations',
+      );
+      expect(record.reservations).toHaveLength(0);
+      seen.length = 0;
+      await release();
+      expect(seen).toEqual([]);
+    });
+    expect(await held()).toBe(0);
+    expect(await credits()).toBe(4_100);
+  });
+
+  it('is released only by who knows what it held, and never adds credits', async () => {
     const hold = { user: userId, reservationId: 'r-1' };
     await web.upsertBalanceFields(userId, { tokenCredits: 5_000 });
     await asRun(async () => {
       await host.reserveBalance({ ...hold, amount: 40, expiresAt: new Date(Date.now() + 60_000) });
-      for (const amount of [39, 41, 1_000_000]) {
-        await host.releaseBalanceReservation({ ...hold, amount });
-      }
+      await host.releaseBalanceReservation({ ...hold, amount: 39 });
       expect(await held()).toBe(40);
-      await host.releaseBalanceReservation({ ...hold, amount: 40 });
+      await host.releaseBalanceReservation({ ...hold, amount: 1_000_000 });
       await host.releaseBalanceReservation({ ...hold, amount: 40 });
     });
     expect(await held()).toBe(0);

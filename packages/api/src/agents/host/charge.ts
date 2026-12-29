@@ -77,7 +77,7 @@ const transactionSchema: z.ZodType<RemoteTransaction> = z.object({
 
 const chargeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('record'), docs: z.array(transactionSchema).min(1) }),
-  z.object({ kind: z.literal('debit'), debitId: id, credits }),
+  z.object({ kind: z.literal('debit'), debitId: id, credits, holdId: id.optional() }),
   z.object({
     kind: z.literal('reserve'),
     /** Empty where a balance is only read: that applies a refill that is due, and holds nothing. */
@@ -176,12 +176,13 @@ export function createRunCharges(
       const kept = docs.map((doc) => transactionSchema.parse(removeNullishValues(doc)));
       await ask(user, { kind: 'record', docs: kept });
     },
-    debit: async (user, amount) =>
+    debit: async (user, amount, holdId) =>
       leftSchema.parse(
         await ask(user, {
           kind: 'debit',
           debitId: randomBytes(12).toString('base64url'),
           credits: amount,
+          holdId,
         }),
       ).left,
     reserve: async ({ user, ...request }) =>
@@ -256,6 +257,7 @@ export function addRunChargeCalls(
             until: new Date(Date.now() + retryWindow(queueTimeoutMs())),
           },
           incrementValue: -charge.credits,
+          holdId: charge.holdId,
         });
         return { left: tokenCredits };
       }

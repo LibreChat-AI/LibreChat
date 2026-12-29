@@ -1,6 +1,7 @@
 import { CANCEL_RATE } from '@librechat/data-schemas';
 import type { TCustomConfig, TTransactionsConfig } from 'librechat-data-provider';
 import type { TransactionData } from '@librechat/data-schemas';
+import type { BalanceHold } from '~/middleware/checkBalance';
 import type { EndpointTokenConfig } from '~/types/tokens';
 
 type TokenType = 'prompt' | 'completion';
@@ -100,6 +101,7 @@ export interface BulkWriteDeps {
     user: string;
     incrementValue: number;
     balanceConfig?: Partial<TCustomConfig['balance']>;
+    holdId?: string;
   }) => Promise<unknown>;
 }
 
@@ -380,7 +382,7 @@ export function prepareStructuredTokenSpend(
 }
 
 export async function bulkWriteTransactions(
-  { user, docs }: { user: string; docs: PreparedEntry[] },
+  { user, docs, hold }: { user: string; docs: PreparedEntry[]; hold?: BalanceHold },
   dbOps: BulkWriteDeps,
 ): Promise<void> {
   if (!docs.length) {
@@ -404,6 +406,13 @@ export async function bulkWriteTransactions(
   await dbOps.insertMany(plainDocs);
 
   if (balanceConfig) {
-    await dbOps.updateBalance({ user, incrementValue: totalTokenValue, balanceConfig });
+    await dbOps.updateBalance({
+      user,
+      incrementValue: totalTokenValue,
+      balanceConfig,
+      ...(hold && { holdId: hold.id }),
+    });
+    /** As the write lowered it, so that the release names what is left without reading it. */
+    if (hold) hold.amount = Math.max(0, hold.amount - Math.max(0, Math.ceil(-totalTokenValue)));
   }
 }

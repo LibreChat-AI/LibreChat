@@ -28,6 +28,7 @@ import type {
 } from './transactions';
 import type { CollectedMetadataEntry } from './activityLabels/host';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { BalanceHold } from '~/middleware/checkBalance';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import {
   getTokenConfigKey,
@@ -1383,11 +1384,30 @@ export interface RecordUsageParams {
    * callers (responses.js / openai.js) omit it and use `endpointTokenConfig`.
    */
   resolveEndpointTokenConfig?: (usage: UsageMetadata) => EndpointTokenConfig | undefined;
+  /** The reservation of the run that this usage belongs to, which its cost is taken from first. */
+  hold?: BalanceHold;
 }
 
 export interface RecordUsageResult {
   input_tokens: number;
   output_tokens: number;
+}
+
+/** Charged, but no part of the answer that the message shows. */
+const HIDDEN_USAGE_TYPES: ReadonlySet<string> = new Set(['subagent', 'sequential']);
+
+/** What a message says its answer took: the prompt of its first call, and all its visible output. */
+export function getCollectedTotals(
+  collectedUsage: ReadonlyArray<UsageMetadata | null | undefined>,
+): RecordUsageResult {
+  const own = collectedUsage.filter(
+    (usage) => usage != null && !HIDDEN_USAGE_TYPES.has(usage.usage_type ?? ''),
+  );
+  const first = own.find((usage) => usage?.usage_type !== 'summarization');
+  return {
+    input_tokens: first ? splitUsage(first).totalInput : 0,
+    output_tokens: own.reduce((sum, usage) => sum + (usage ? splitUsage(usage).completion : 0), 0),
+  };
 }
 
 export interface DetachedSubagentUsageRecorderParams {
@@ -1422,6 +1442,7 @@ export async function recordCollectedUsage(
     collectedUsage,
     endpointTokenConfig,
     resolveEndpointTokenConfig,
+    hold,
     context = 'message',
   } = params;
 
@@ -1450,11 +1471,6 @@ export async function recordCollectedUsage(
     }
   }
 
-  const firstUsage = messageUsages[0];
-  const input_tokens = firstUsage == null ? 0 : splitUsage(firstUsage).totalInput;
-
-  let total_output_tokens = 0;
-
   const { pricing, bulkWriteOps } = deps;
   const useBulk = pricing && bulkWriteOps;
 
@@ -1462,7 +1478,6 @@ export async function recordCollectedUsage(
     usages: UsageMetadata[],
     usageContext: string,
     docs: PreparedEntry[],
-    options?: { excludeFromOutputTotal?: boolean },
   ): void => {
     for (const usage of usages) {
       if (!usage) {
@@ -1478,10 +1493,6 @@ export async function recordCollectedUsage(
         cacheReported,
         completion,
       } = splitUsage(usage);
-
-      if (options?.excludeFromOutputTotal !== true) {
-        total_output_tokens += completion;
-      }
 
       const txMetadata: TxMetadata = {
         user,
@@ -1572,20 +1583,20 @@ export async function recordCollectedUsage(
    * `getStreamUsage` consumer), and child output the parent never saw would
    * distort next-turn context accounting by orders of magnitude.
    */
-  processUsageGroup(subagentUsages, 'subagent', allDocs, { excludeFromOutputTotal: true });
-  processUsageGroup(sequentialUsages, 'sequential', allDocs, { excludeFromOutputTotal: true });
+  processUsageGroup(subagentUsages, 'subagent', allDocs);
+  processUsageGroup(sequentialUsages, 'sequential', allDocs);
   if (useBulk && allDocs.length > 0) {
     try {
-      await bulkWriteTransactions({ user, docs: allDocs }, bulkWriteOps);
+      await bulkWriteTransactions({ user, docs: allDocs, hold }, bulkWriteOps);
     } catch (err) {
-      logger.error('[packages/api #recordCollectedUsage] Error in bulk write', err);
+      logger.error(
+        '[packages/api #recordCollectedUsage] Error in bulk write',
+        getSafeErrorMetadata(err),
+      );
     }
   }
 
-  return {
-    input_tokens,
-    output_tokens: total_output_tokens,
-  };
+  return getCollectedTotals(collectedUsage);
 }
 
 /**

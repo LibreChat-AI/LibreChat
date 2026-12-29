@@ -13,7 +13,7 @@ import { text } from './json.mts';
  * A run asks the model, uses a tool and asks again. Its process dies during the second answer. The
  * first one is finished and paid for, so the person is charged for it, once.
  */
-const harness = setup({ redis: true, host: true, limited: true });
+const harness = setup({ redis: true, host: true });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
 const TOOL = 'echo_mcp_plain';

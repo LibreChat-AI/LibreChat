@@ -18,9 +18,11 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import type { sendEvent } from '~/utils/events';
+import type { UsageCharger } from '../charger';
 import type { TurnScope } from '../scope';
 import {
   computeUsageCostUSD,
+  recordCollectedUsage,
   hasRecordedPrimaryUsage,
   buildModelEndUsageEvent,
   resolveAgentTokenConfig,
@@ -29,6 +31,7 @@ import {
 } from '../usage';
 import { countFormattedMessageTokens } from '../client';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createUsageCharger } from '../charger';
 import { readChatTurnState } from './state';
 
 /** The database methods a chat turn bills with. */
@@ -188,6 +191,25 @@ export function collectedUsageParams(turn: TurnUsage, charge: CollectedCharge): 
       ? {}
       : { resolveEndpointTokenConfig: (usage: UsageMetadata) => agentRates(turn.rates, usage) }),
   };
+}
+
+/** Charges the model calls of a chat turn as they end, taken from what the turn holds. */
+export function createTurnCharger(
+  methods: ChargeMethods,
+  client: UsageClient & { collectedUsage: UsageMetadata[] },
+  charge: Pick<CollectedCharge, 'balance' | 'transactions'> & { signal?: AbortSignal },
+): UsageCharger {
+  const turn = turnUsage(client);
+  const { signal, balance, transactions } = charge;
+  return createUsageCharger({
+    signal,
+    collectedUsage: client.collectedUsage,
+    record: (collectedUsage, context) =>
+      recordCollectedUsage(usageDeps(methods), {
+        ...collectedUsageParams(turn, { collectedUsage, context, balance, transactions }),
+        hold: readChatTurnState(turn.caller).hold,
+      }),
+  });
 }
 
 /** Where a subagent's usage goes while the parent turn streams. */
