@@ -1389,6 +1389,116 @@ describe('createAgentTriggerDeliveryEngine', () => {
     expect(claimNext).toHaveBeenCalledTimes(1);
   });
 
+  describe('with four slots', () => {
+    const queue = (count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        delivery({ id: `row-${index}`, claimToken: `claim-${index}` }),
+      );
+    const gated = () => {
+      let open = () => {};
+      const gate = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return { gate, open };
+    };
+    const engineOf = (
+      claimNext: AgentTriggerDeliveryStore['claimNext'],
+      dispatch = jest.fn(async () => successResult()),
+    ) => {
+      const store = storeWith({ claimNext });
+      const engine = createAgentTriggerDeliveryEngine(
+        { store, dispatch, now: () => START },
+        { concurrency: 4 },
+      );
+      return { store, dispatch, engine };
+    };
+
+    it('ends the search with the first claim that finds nothing', async () => {
+      const records = queue(1);
+      const claimNext = jest.fn(async () => records.shift() ?? null);
+      const { engine, dispatch } = engineOf(claimNext);
+      await expect(engine.runTick()).resolves.toBe(1);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(claimNext).toHaveBeenCalledTimes(2);
+    });
+
+    it('runs four at the same time and leaves the fifth', async () => {
+      const records = queue(5);
+      const claimNext = jest.fn(async () => records.shift() ?? null);
+      const { gate, open } = gated();
+      const running = gated();
+      const dispatch = jest.fn(async () => {
+        if (dispatch.mock.calls.length === 4) running.open();
+        await gate;
+        return successResult();
+      });
+      const { engine } = engineOf(claimNext, dispatch);
+      const tick = engine.runTick();
+      await running.gate;
+      open();
+      await expect(tick).resolves.toBe(4);
+      expect(claimNext).toHaveBeenCalledTimes(4);
+    });
+
+    it('starts a delivery before the next search has ended', async () => {
+      const [first] = queue(1);
+      const { gate, open } = gated();
+      const claimNext = jest
+        .fn<Promise<AgentTriggerDeliveryRecord | null>, []>()
+        .mockResolvedValueOnce(first)
+        .mockImplementationOnce(() => gate.then(() => null));
+      const running = gated();
+      const { engine } = engineOf(
+        claimNext,
+        jest.fn(async () => {
+          running.open();
+          return successResult();
+        }),
+      );
+      const tick = engine.runTick();
+      await running.gate;
+      open();
+      await expect(tick).resolves.toBe(1);
+    });
+
+    it('keeps what it has when a later claim fails', async () => {
+      const [first] = queue(1);
+      const claimNext = jest
+        .fn<Promise<AgentTriggerDeliveryRecord | null>, []>()
+        .mockResolvedValueOnce(first)
+        .mockRejectedValueOnce(new Error('mongo unavailable'));
+      const { engine, store } = engineOf(claimNext);
+      await expect(engine.runTick()).resolves.toBe(1);
+      expect(store.complete).toHaveBeenCalledTimes(1);
+      expect(claimNext).toHaveBeenCalledTimes(2);
+    });
+
+    it('hands back what a claim finds after the stop, and claims no more', async () => {
+      const [first, late] = queue(2);
+      const { gate, open } = gated();
+      const claimNext = jest
+        .fn<Promise<AgentTriggerDeliveryRecord | null>, []>()
+        .mockResolvedValueOnce(first)
+        .mockImplementation(() => gate.then(() => late));
+      const running = gated();
+      const { engine, store, dispatch } = engineOf(
+        claimNext,
+        jest.fn(async () => {
+          running.open();
+          return successResult();
+        }),
+      );
+      const tick = engine.runTick();
+      await running.gate;
+      const stopping = engine.stop();
+      open();
+      await Promise.all([tick, stopping]);
+      expect(store.release).toHaveBeenCalledWith(expect.objectContaining({ id: late.id }));
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(claimNext).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('fills an open worker slot while an earlier independent delivery is still running', async () => {
     const records = [delivery({ envelope: { delivery: 1 } })];
     const store = storeWith({
