@@ -1,4 +1,4 @@
-/** v0.9.0-rc1 */
+/** v0.9.0 */
 const { maxWorkers } = require('../config/jest.workers.cjs');
 const swcTransformer = require.resolve('../config/jest.swc.cjs');
 
