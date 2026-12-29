@@ -1,4 +1,10 @@
-import { Constants, ContentTypes, ToolCallTypes, getNonEmptyValue } from 'librechat-data-provider';
+import {
+  Constants,
+  ContentTypes,
+  ToolCallTypes,
+  getNonEmptyValue,
+  resolveDisplayToolCall,
+} from 'librechat-data-provider';
 import type {
   Agents,
   TMessage,
@@ -452,13 +458,14 @@ function writeContent(
     ) {
       /** Replaying an older pause can give its call a step for the first time.
        * Carry the answer from this exact slot before replacing its part. */
-      const answer = !existingToolCall.stepId
-        ? getSubmittedAskAnswer(message.content?.[index])
-        : undefined;
-      if (answer != null) {
+      const answer =
+        existingToolCall.output ||
+        (!existingToolCall.stepId ? getSubmittedAskAnswer(message.content?.[index]) : undefined);
+      if (answer && resolveDisplayToolCall(existingToolCall).name === ASK_USER_QUESTION) {
         newToolCall.output = answer;
-      } else if (name === ASK_USER_QUESTION && existingToolCall.output) {
-        newToolCall.output = existingToolCall.output;
+        if (existingToolCall.dispatched) {
+          newToolCall.dispatched = existingToolCall.dispatched;
+        }
       }
     }
 

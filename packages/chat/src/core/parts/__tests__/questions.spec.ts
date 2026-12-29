@@ -473,6 +473,19 @@ describe('resolveAskUserQuestionPart', () => {
     expect(getSubmittedAskAnswer(undefined)).toBeUndefined();
   });
 
+  it('keeps a legacy dispatched answer through successive replay updates', () => {
+    const args = JSON.stringify({ name: ASK_USER_QUESTION, arguments: { question: 'Where?' } });
+    const call = toolCallPart('legacy', { name: 'call_tool', args });
+    const paused = applyPendingAction(msg({ content: [call] }), askAction({ actionId: 'legacy' }));
+    resolveAskUserQuestionPart(paused, 'legacy', 'Lisbon');
+    const replay = (message: TMessage) =>
+      updateContent(message, 0, {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id: 'legacy', name: 'call_tool', stepId: 'replay', args: '' },
+      });
+    expect(replay(replay(paused)).content?.[0]).toMatchObject({ tool_call: { output: 'Lisbon' } });
+  });
+
   it('stamps the answer and submitted cache for a dispatched ask_user_question call', () => {
     const base = msg({
       content: [
