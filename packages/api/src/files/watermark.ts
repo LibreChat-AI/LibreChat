@@ -52,12 +52,16 @@ export type WatermarkOverlay = {
   text: string | null;
 };
 
+/** An image too small for legible text gets a badge without any. */
+export type WatermarkLabel = 'text' | 'badge';
+
 export type WatermarkedImageBuffer = {
   buffer: Buffer;
   bytes: number;
   width: number;
   height: number;
   type: string | undefined;
+  label: WatermarkLabel;
 };
 
 /** Whether sharp can retain plain EXIF metadata when encoding `format`. */
@@ -346,5 +350,6 @@ export async function applyImageWatermark(
     width: outputMetadata.width ?? width,
     height: outputMetadata.height ?? height,
     type: resolveImageMimeType(outputMetadata),
+    label: overlay.text === null ? 'badge' : 'text',
   };
 }
