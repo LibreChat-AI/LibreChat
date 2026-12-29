@@ -1032,6 +1032,85 @@ describe('MCP Tool Authorization', () => {
       sourceAgentId = agent.id;
     });
 
+    describe('secret settings', () => {
+      const kept = { tool: 'mcp_authorizedServer', field: 'TOKEN', target: 'original' };
+      const dropped = { tool: 'mcp_forbiddenServer', field: 'TOKEN' };
+
+      beforeEach(async () => {
+        mockReq.params.id = sourceAgentId;
+        const source = { agentId: sourceAgentId, value: 'private', setBy: mockReq.user.id };
+        await mongoose.models.AgentSecret.insertMany([
+          { ...source, name: 'SHARED', uses: { coding: false, fields: [kept, dropped] } },
+          {
+            ...source,
+            name: 'REMOVED',
+            uses: { coding: false, fields: [{ ...dropped, field: 'OTHER' }] },
+          },
+        ]);
+        await Agent.updateOne({ id: sourceAgentId }, { secret_tools: [dropped.tool, 'stale'] });
+      });
+
+      afterEach(async () => {
+        jest.restoreAllMocks();
+        await mongoose.models.AgentSecret.deleteMany({});
+      });
+
+      test.each([true, false])(
+        'matches the settings actually copied with secrets enabled=%s',
+        async (enabled) => {
+          if (!enabled) {
+            mockReq.config = { endpoints: { agents: { capabilities: [] } } };
+          }
+          await duplicateAgentHandler(mockReq, mockRes);
+
+          expect(mockRes.status).toHaveBeenCalledWith(201);
+          const { agent } = mockRes.json.mock.calls[0][0];
+          const saved = await Agent.findOne({ id: agent.id });
+          const tools = enabled ? [kept.tool] : [];
+          expect(saved.versions[0]).not.toHaveProperty('secret_tools');
+          expect(saved.secret_tools ?? []).toEqual(tools);
+          expect(agent.secret_tools ?? []).toEqual(tools);
+          const rows = await db.listAgentSecrets([agent.id]);
+          expect(rows.map(({ name, uses }) => ({ name, uses }))).toEqual(
+            enabled ? [{ name: 'SHARED', uses: { coding: false, fields: [kept] } }] : [],
+          );
+        },
+      );
+
+      test('retains the saved server name when the registry is unavailable', async () => {
+        mockGetAllServerConfigs.mockRejectedValueOnce(new Error('offline'));
+        await Agent.updateOne(
+          { id: sourceAgentId },
+          { tools: [`read${d}My_Server`], mcpServerNames: ['My Server'] },
+        );
+        await mongoose.models.AgentSecret.updateOne(
+          { agentId: sourceAgentId, name: 'SHARED' },
+          { 'uses.fields': [{ ...kept, tool: 'mcp_My Server' }] },
+        );
+
+        await duplicateAgentHandler(mockReq, mockRes);
+
+        const { agent } = mockRes.json.mock.calls[0][0];
+        expect(agent.secret_tools).toEqual(['mcp_My Server']);
+        await expect(db.listAgentSecrets([agent.id])).resolves.toMatchObject([{ name: 'SHARED' }]);
+      });
+
+      test('reports a failed secret write and leaves no partial copy', async () => {
+        const secrets = mongoose.models.AgentSecret;
+        const insert = secrets.insertMany.bind(secrets);
+        jest.spyOn(secrets, 'insertMany').mockImplementationOnce(async (rows) => {
+          await insert(rows.slice(0, 1));
+          throw new Error('private database detail');
+        });
+        await duplicateAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(mockRes.json).toHaveBeenCalledWith({ error: 'Failed to duplicate agent' });
+        await expect(Agent.distinct('id')).resolves.toEqual([sourceAgentId]);
+        await expect(secrets.distinct('agentId')).resolves.toEqual([sourceAgentId]);
+      });
+    });
+
     test('should strip unauthorized MCP tools from duplicated agent', async () => {
       mockGetAllServerConfigs.mockResolvedValue({
         authorizedServer: { type: 'sse' },
