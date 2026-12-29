@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `cancelQueued` and `useCancelQueuedTurn` get `resend: true` when a queued message is taken back to be sent at once. A host that passes it on to the server keeps the messages behind it waiting for the reply. A host that ignores it works as before.
 - A decision, an answer or a tool's input sent while the server cannot run agents waits up to two minutes and is sent again. When that is over, the card says that nothing was sent instead of a general error, and the reader can try again.
 
 ## 0.1.0-next.24
