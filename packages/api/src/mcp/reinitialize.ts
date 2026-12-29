@@ -40,7 +40,11 @@ export async function resolveMCPReinitializeConfig(
   }
   const recovered = await registry.recoverServerConfig(serverName, serverConfig, userId);
   if (recovered) {
-    return { serverConfig: recovered };
+    return {
+      serverConfig: serverConfig.agentKey
+        ? { ...recovered, agentKey: serverConfig.agentKey }
+        : recovered,
+    };
   }
   return {
     result: {

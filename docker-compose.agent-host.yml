@@ -52,7 +52,7 @@ services:
       redis:
         condition: service_healthy
     # Not the default network: only the services that a run uses are here. No port is published.
-    networks: [agents]
+    networks: [agents, extraction]
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     # Not .env: this process gets only what is written in its own file.
@@ -72,6 +72,7 @@ services:
       REDIS_KEY_PREFIX: librechat
       MEILI_HOST: http://meilisearch:7700
       RAG_API_URL: http://rag_api:${RAG_PORT:-8000}
+      EXTRACTION_URL: ${EXTRACTION_URL-http://extraction:8000}
       # The web process has the same two values.
       AGENT_HOST_TOKEN: ${AGENT_HOST_TOKEN:?Set AGENT_HOST_TOKEN in .env}
       AGENT_SIGNING_KEY: ${AGENT_SIGNING_KEY:?Set AGENT_SIGNING_KEY in .env}
@@ -90,6 +91,7 @@ services:
       - ./uploads:/app/uploads
       - ./skill:/app/skill:ro
       - agent-host-data:/app/data
+      - extraction-token:/run/extraction:ro
     healthcheck:
       <<: *ready
       start_period: 60s

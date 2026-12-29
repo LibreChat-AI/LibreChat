@@ -21,11 +21,15 @@ import {
   createResponseReasoning,
   getPrivateResponseReasoning,
   ResponseReasoningError,
+  unlockResponseReasoning,
 } from './reasoning';
 import { loadForegroundResponseHistory, projectStoredResponseMessage } from './foreground';
 import { rememberOpenAITransport } from '~/endpoints/openai/transportIdentity';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { openSharedText } from '~/protection/private/keys.helper';
 import { initializeCustom } from '~/endpoints/custom/initialize';
+import { derivePurposeKey } from '~/protection/private/keys';
+import { createOwnerText } from '~/protection/private/owner';
 import { prepareResponseReasoningPrompt } from './prompt';
 import { formatResponseMessages } from './continuation';
 import { assembleSystemPrompt } from '../systemParts';
@@ -33,6 +37,7 @@ import { createResponseTracker } from './handlers';
 
 const owner = { userId: 'owner', tenantId: 'tenant' };
 const key = '6a'.repeat(32);
+const sharedText = openSharedText(key);
 const config = { id: 'agent', provider: 'openAI', model: 'gpt-fixture', endpoint: 'openAI' };
 const empty = () => ({ output: [] }) as unknown as ResponsesBody;
 const visible = (text: string) => {
@@ -46,7 +51,10 @@ const visible = (text: string) => {
 const formatReplay = (input: Parameters<typeof convertInputToMessages>[0]) =>
   formatResponseMessages(convertInputToMessages(input), new Set(), true, true).messages;
 const context = (agent = config, user = owner) =>
-  createResponseReasoning(user, agent, [agent], key, { includeEncrypted: true, store: false });
+  createResponseReasoning(user, agent, [agent], sharedText, {
+    includeEncrypted: true,
+    store: false,
+  });
 const openaiOutput = {
   id: 'resp_provider_1',
   object: 'response',
@@ -108,7 +116,7 @@ it.each([
         principal: owner,
         primaryConfig: agent,
         runAgents: [agent],
-        key,
+        text: sharedText,
         request: {
           input: question.content,
           store: true,
@@ -341,7 +349,7 @@ it('sends original signed and redacted Bedrock blocks through Converse', async (
 
 it('rejects conflicting duplicates and expiry of submitted items, and issues none for protected input', () => {
   const capture = (configOverrides: Record<string, unknown> = {}) =>
-    createResponseReasoning(owner, config, [config], key, {
+    createResponseReasoning(owner, config, [config], sharedText, {
       includeEncrypted: true,
       store: true,
       ...configOverrides,
@@ -396,7 +404,7 @@ describe('configured replay limits', () => {
         principal: owner,
         primaryConfig: config,
         runAgents: [config],
-        key,
+        text: sharedText,
         request: { input: 'question', include: ['reasoning.encrypted_content'] },
         previousMessages: [],
         appConfig: { endpoints: { agents: { remoteApi: { reasoning } } } },
@@ -447,7 +455,7 @@ describe('configured replay limits', () => {
   });
 
   it('fills in the limits an override leaves out', () => {
-    const state = createResponseReasoning(owner, config, [config], key, {
+    const state = createResponseReasoning(owner, config, [config], sharedText, {
       includeEncrypted: true,
       store: false,
       limits: { maxReplayItems: 4 },
@@ -467,7 +475,7 @@ describe('reasoning that can no longer be used', () => {
     change: {
       user?: typeof owner;
       agents?: Parameters<typeof createResponseReasoning>[2];
-      secret?: string;
+      text?: typeof sharedText;
       policy?: Partial<Parameters<typeof createResponseReasoning>[4]>;
     } = {},
   ) =>
@@ -475,7 +483,7 @@ describe('reasoning that can no longer be used', () => {
       change.user ?? owner,
       agent,
       change.agents ?? [agent],
-      'secret' in change ? change.secret : key,
+      'text' in change ? change.text : sharedText,
       { ...policy, ...change.policy },
     );
   const issue = () => {
@@ -508,13 +516,13 @@ describe('reasoning that can no longer be used', () => {
       'unreadable',
       'answer',
     ],
-    ['CREDS_KEY was rotated', session(config, { secret: '7b'.repeat(32) }), 'unreadable', 'answer'],
     [
-      'CREDS_KEY is missing',
-      session(config, { secret: undefined }),
-      'agent_cannot_replay',
+      'CREDS_KEY was rotated',
+      session(config, { text: openSharedText('7b'.repeat(32)) }),
+      'unreadable',
       'answer',
     ],
+    ['CREDS_KEY is missing', session(config, { text: undefined }), 'agent_cannot_replay', 'answer'],
     ['the agent is another', session({ ...config, id: 'other' }), 'unreadable', 'answer'],
     [
       'the user is another',
@@ -744,7 +752,7 @@ describe.each(['anthropic', 'bedrock'])('readable reasoning of a %s run', (provi
   ])('reaches the caller with include %s and store %s', (includeEncrypted, store) => {
     const body = { responseId: 'resp_saved', model: agent.id, createdAt: 1 };
     const state = () =>
-      createResponseReasoning(owner, agent, [agent], key, { includeEncrypted, store });
+      createResponseReasoning(owner, agent, [agent], sharedText, { includeEncrypted, store });
     const run = (handlers: ReturnType<typeof createAggregatorEventHandlers>, session = state()) => {
       const { on_chat_model_end: end } = handlers;
       const wrapped = session.wrapHandlers({
@@ -1002,7 +1010,7 @@ it('captures only primary model completions with isolated children and excludes 
     content: 'answer',
     response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
   };
-  const isolated = createResponseReasoning(owner, primary, [primary], key, {
+  const isolated = createResponseReasoning(owner, primary, [primary], sharedText, {
     includeEncrypted: true,
     store: true,
   });
@@ -1020,7 +1028,7 @@ it('captures only primary model completions with isolated children and excludes 
   const primaryTurn = formatReplay(response.output);
   isolated.restore(primaryTurn, [], response.output);
   expect(primaryTurn[0].additional_kwargs.reasoning).toMatchObject({ id: 'rs_native' });
-  const shared = createResponseReasoning(owner, primary, [primary, child], key, {
+  const shared = createResponseReasoning(owner, primary, [primary, child], sharedText, {
     includeEncrypted: true,
     store: true,
   });
@@ -1043,10 +1051,10 @@ it('keeps private replay out of shared fallback and alternate summarization hist
       owner,
       { ...config, model_parameters: { fallbacks: [{ provider: 'other' }] } },
       [config],
-      key,
+      sharedText,
       { includeEncrypted: true, store: true },
     ),
-    createResponseReasoning(owner, config, [config], key, {
+    createResponseReasoning(owner, config, [config], sharedText, {
       includeEncrypted: true,
       store: true,
       summarization: { enabled: true, provider: 'other' },
@@ -1093,7 +1101,7 @@ it('binds resolved routing, authentication headers, query and credentials and de
   };
   const configured = (model_parameters: Record<string, unknown>) => {
     const agent = { ...config, model_parameters };
-    return createResponseReasoning(owner, agent, [agent], key, {
+    return createResponseReasoning(owner, agent, [agent], sharedText, {
       includeEncrypted: true,
       store: true,
     });
@@ -1175,7 +1183,10 @@ it('accepts a host-built fixed transport only while its actual functions and dis
   });
   const agent = { ...config, model_parameters: { configuration: configOptions } };
   const session = () =>
-    createResponseReasoning(owner, agent, [agent], key, { includeEncrypted: true, store: false });
+    createResponseReasoning(owner, agent, [agent], sharedText, {
+      includeEncrypted: true,
+      store: false,
+    });
   const turn = session();
   turn.capture(
     {
@@ -1233,7 +1244,7 @@ it.each<[string, Record<string, unknown>]>([
         endpoint: 'Gateway',
         model_parameters: { ...llmConfig, ...(configOptions && { configuration: configOptions }) },
       };
-      return createResponseReasoning(owner, agent, [agent], key, {
+      return createResponseReasoning(owner, agent, [agent], sharedText, {
         includeEncrypted: true,
         store: false,
       });
@@ -1257,7 +1268,7 @@ it.each<[string, Record<string, unknown>]>([
 
 it('preserves signed model turns across JSON server tool execution and stored replay', async () => {
   const agent = { ...config, provider: 'anthropic', model: 'claude', endpoint: 'anthropic' };
-  const state = createResponseReasoning(owner, agent, [agent], key, {
+  const state = createResponseReasoning(owner, agent, [agent], sharedText, {
     includeEncrypted: false,
     store: true,
   });
@@ -1375,7 +1386,7 @@ it.each([
   'retains visible output and drops all optional carriers after %s',
   (_kind, count, size) => {
     for (const includeEncrypted of [false, true]) {
-      const session = createResponseReasoning(owner, config, [config], key, {
+      const session = createResponseReasoning(owner, config, [config], sharedText, {
         includeEncrypted,
         store: true,
       });
@@ -1503,4 +1514,109 @@ it('binds equal stateless answers to their issued public items across distinct u
   });
   context().restore([stored], [{ messageId: 'resp_old', responseReasoning: [legacy] }], []);
   expect(stored.additional_kwargs.reasoning).toMatchObject({ id: 'rs_legacy' });
+});
+
+describe('stored reasoning', () => {
+  const id = 'rs_' + '0'.repeat(32);
+  /** Tokens as servers issue them, valid until 2100. Each has to open while one may be in use. */
+  const issued = {
+    v1: 'v1:BQUFBQUFBQUFBQUF:p5Jj9aNXE3diHONZyLJyGA==:SiW6Dt1umPNy53kZxlEjHjoEqJ3LRLoWgE22G82Wuc8OwjtY4ouLc8RXawtP1JC4hHWfdGdKFc9+d2OoBuxvrsexaytMRqv1sg/OL+AMdZ74v5VnKb2BszoVtRaBz6xTsbVdi0HdobFc+TVGHlqSAtkKtdRWJuKkLICzfZFQD6jX30BLZhwN618fa53C1+oWPGfE37zADx5tpf79BwuUaiPHnSnD2qRe03SMmsRyGnXwu1e4nels',
+    v2: 'v2:BgYGBgYGBgYGBgYG:yFDoTk+Nv8QdbTC0mYexig==:thx8r+ZKtLWqPjrYtI5cGNEEfn1K7hG4XEBcgym06iZP4oqWI4+q5DfPYGQ33nczicvXZ086eCyB49qoYMO5aKnz9EKE7O8L5EQ1S01dIVv2tBqKQw4gdGcOobQKtCMgM5NlUQMWjE2qaeyuQOZtZaMrSXSGOeAr4VItsgDvPpJCDJB32csVl0hlj8gju2JOay3TT0xHuAnFA4XspD9uQw9xHlZwNKorgSetM38sWDOeCk4XBTiU',
+  };
+  const ownKey = (byte = 0x5c) => derivePurposeKey(Buffer.alloc(32, byte), 'responses');
+  const textWith = (findKey: () => Promise<Buffer | undefined>) => {
+    const text = createOwnerText(key, findKey);
+    if (!text) throw new Error('Expected a usable key');
+    return text;
+  };
+  const token = (version: keyof typeof issued) => ({
+    type: 'reasoning' as const,
+    id,
+    encrypted_content: 'lc_reason_1.' + issued[version],
+  });
+  const answer = () =>
+    new AIMessage({ content: '2', additional_kwargs: { sourceMessageId: 'resp_old' } });
+  const open = async (
+    findKey: () => Promise<Buffer | undefined>,
+    history: Parameters<typeof unlockResponseReasoning>[1],
+    input: Parameters<typeof unlockResponseReasoning>[2] = [],
+    agent = config,
+  ) => {
+    const text = await unlockResponseReasoning(textWith(findKey), history, input);
+    const message = answer();
+    const policy = { includeEncrypted: true, store: false };
+    createResponseReasoning(owner, agent, [agent], text, policy).restore(
+      [message],
+      history,
+      input ?? [],
+    );
+    return message.additional_kwargs.reasoning;
+  };
+  const row = (version: keyof typeof issued) => [
+    { messageId: 'resp_old', responseReasoning: [token(version)] },
+  ];
+
+  it.each([
+    ['v1', 0],
+    ['v2', 1],
+  ] as const)('opens in %s, with %i reads of the own key', async (version, reads) => {
+    const findKey = jest.fn(async () => ownKey());
+    await expect(open(findKey, row(version))).resolves.toMatchObject({ id: 'rs_fixed' });
+    expect(findKey).toHaveBeenCalledTimes(reads);
+    await expect(
+      open(findKey, row(version), [], { ...config, id: 'other' }),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each(['v1', 'v2'] as const)('opens in %s where the caller brings it back', async (version) => {
+    const input = [
+      {
+        type: 'message' as const,
+        role: 'assistant' as const,
+        content: [{ type: 'output_text' as const, text: '2', annotations: [], logprobs: [] }],
+      },
+      token(version),
+    ];
+    const text = await unlockResponseReasoning(
+      textWith(async () => ownKey()),
+      [],
+      input,
+    );
+    const history = formatReplay(input);
+    createResponseReasoning(owner, config, [config], text, {
+      includeEncrypted: true,
+      store: false,
+    }).restore(history, [], input);
+    expect(history[0].additional_kwargs.reasoning).toMatchObject({ id: 'rs_fixed' });
+  });
+
+  it('leaves out what the key of another person, or none, does not open', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation();
+    await expect(open(async () => ownKey(0x11), row('v2'))).resolves.toBeUndefined();
+    await expect(open(async () => undefined, row('v2'))).resolves.toBeUndefined();
+    warn.mockRestore();
+  });
+
+  it('is not given up where the key cannot be read now', async () => {
+    const away = () => Promise.reject(new Error('database away'));
+    await expect(open(away, row('v2'))).rejects.toThrow('database away');
+  });
+
+  it('is issued as v1', async () => {
+    const text = await textWith(async () => ownKey()).unlock([issued.v2]);
+    const state = createResponseReasoning(owner, config, [config], text, {
+      includeEncrypted: true,
+      store: true,
+    });
+    state.capture(
+      {
+        content: 'answer',
+        response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+      },
+      { langgraph_node: 'agent=agent' },
+    );
+    const response = visible('answer');
+    state.append(response);
+    expect(JSON.stringify(response.output)).toContain('"lc_reason_1.v1:');
+  });
 });

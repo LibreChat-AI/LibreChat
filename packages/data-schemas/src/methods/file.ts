@@ -33,9 +33,9 @@ import type {
 import type { IChatProject, IChatProjectDocument, ProjectFileRef } from '~/types';
 import type { ReleaseResult } from './retentionFiles';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
+import { findChatFileIds, findReusedFiles, findUsedFileIds } from './usedFiles';
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { fileContentUpdate, writesFileContent } from './fileContent';
-import { findChatFileIds, findUsedFileIds } from './usedFiles';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { escapeRegExp, matchStoredURL } from '~/utils/string';
 import { readResponseArtifactCatalog } from './artifacts';
@@ -2417,6 +2417,9 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
         return {
           file_id: id,
           deletionToken: file.deletionToken,
+          // Text-only files skip the storage claim.
+          ...(file.source === FileSources.text &&
+            file.purgeClaim && { purgeClaim: file.purgeClaim }),
           userId: file.user?.toString() ?? options.userId,
           tenantId: file.tenantId,
           updatedAt: file.updatedAt,
@@ -2430,11 +2433,25 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
         $or: scopes.map((scope) => ({
           ...fileStorageCleanupFilter(scope),
           'storageOperations.deletionReceipt': scope.deletionToken ?? null,
+          ...(scope.purgeClaim && {
+            purgeStartedAt: scope.purgeClaim.startedAt,
+            usage: scope.purgeClaim.usage,
+          }),
         })),
       };
       const candidates = await File.find(deleteQuery)
-        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1, trashedAt: 1 })
-        .lean<Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId' | 'trashedAt'>[]>();
+        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1, trashedAt: 1, trashUsage: 1 })
+        .lean<
+          Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId' | 'trashedAt' | 'trashUsage'>[]
+        >();
+      for (const file of candidates) {
+        const snapshot = snapshots.get(file.file_id);
+        if (!snapshot?.purgeClaim || snapshot.source !== FileSources.text) continue;
+        const candidate = { ...file, user: file.user.toString() };
+        if ((await findReusedFiles(mongoose, [candidate], file.tenantId ?? null)).has(candidate)) {
+          return { deletedCount: 0, deletedFileIds: [], failedFileIds: [...ids] };
+        }
+      }
       for (const file of candidates) {
         if (file.trashedAt) await detachPurgedMessageFile(mongoose, file);
       }

@@ -3,6 +3,7 @@ import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { ResumeSubscription, ResumeState } from '~/types/stream';
 import type { FixedPauseTarget, FixedStopTarget } from './reference';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ServerSentEvent } from '~/types/events';
 import type { ServerRequest } from '~/types/http';
 import { TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream/GenerationJobManager';
@@ -91,7 +92,7 @@ function projectSync(state: ResumeState | null, conversationId: string): object 
 }
 
 export function createFixedStreamHandler(deps: {
-  getKey: () => string | undefined;
+  getOwnerText: OwnerTextFactory;
   reattach?: {
     find: ScheduleMethods['findFixedScheduleOccurrence'];
     canAccess: (target: FixedStopTarget) => Promise<boolean>;
@@ -109,7 +110,7 @@ export function createFixedStreamHandler(deps: {
     const { runId } = req.params;
     const user = request.user;
     const reattach = deps.reattach;
-    const key = reattach ? undefined : deps.getKey();
+    const text = reattach || !user?.id ? undefined : deps.getOwnerText(user.id);
     const schedules = request.config?.interfaceConfig?.schedules;
     if (
       !user?.id ||
@@ -119,7 +120,7 @@ export function createFixedStreamHandler(deps: {
           schedules?.use === false ||
           schedules?.fixed !== true ||
           schedules?.fixedDispatch !== true
-        : typeof reference !== 'string' || !key)
+        : typeof reference !== 'string' || !text)
     )
       return notFound(res);
 
@@ -151,13 +152,13 @@ export function createFixedStreamHandler(deps: {
         }
         const { conversationId } = req.params;
         if (
-          !key ||
+          !text ||
           typeof conversationId !== 'string' ||
           !conversationId ||
           isPrivateScheduleStream(conversationId)
         )
           return null;
-        const refs = createFixedPauseReferences({ key, registry: deps.registry, store });
+        const refs = createFixedPauseReferences({ text, registry: deps.registry, store });
         const resolved = await refs.resolve('stream', { ...owner, conversationId }, reference);
         if (!resolved || !(await deps.canAccess(resolved.target))) return null;
         return {

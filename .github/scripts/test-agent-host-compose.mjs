@@ -75,7 +75,7 @@ const [, copy] = readFileSync(join(root, 'Dockerfile'), 'utf8').match(/-m 0111 .
 assert.deepEqual(host.command, [copy, '/app/api/server/agent-host.js']);
 assert.equal(host.healthcheck.test[1], copy);
 assert.equal(host.ports, undefined);
-assert.deepEqual(Object.keys(host.networks), ['agents']);
+assert.deepEqual(Object.keys(host.networks), ['agents', 'extraction']);
 const reachable = Object.entries(services).filter(([, { networks }]) => networks?.agents === null);
 assert.deepEqual(reachable.map(([name]) => name).sort(), [
   'agent-host',

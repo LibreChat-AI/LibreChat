@@ -1,16 +1,11 @@
-import type { PrivateTextCipher } from '~/protection/private/crypto';
+import type { OwnerText, OwnerTextFactory } from '~/protection/private/owner';
 import { FileInputError } from './documentUrl';
 
-export type ResponseFileCipherFactory = () => PrivateTextCipher;
-
-export function requireResponseFileCipher(factory?: ResponseFileCipherFactory): PrivateTextCipher {
-  try {
-    if (factory) return factory();
-    throw new Error();
-  } catch {
-    throw new FileInputError(
-      'Stored file inputs require a configured deployment credential key. Use store:false for an unstored run.',
-      503,
-    );
-  }
+export function requireFileText(userId: string, getOwnerText?: OwnerTextFactory): OwnerText {
+  const text = getOwnerText?.(userId);
+  if (text) return text;
+  throw new FileInputError(
+    'Stored file inputs require a configured deployment credential key. Use store:false for an unstored run.',
+    503,
+  );
 }

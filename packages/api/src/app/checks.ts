@@ -19,6 +19,7 @@ import {
   getLegacyCredentialNames,
 } from '~/credentials';
 import { checkFilterActions, checkMessageFilterNames } from '~/protection/startup';
+import { checkDocumentService } from '~/files/documents/service';
 import { configureImageCredentials } from '~/files/credentials';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
 import { checkRangeSettings } from '../middleware/range';
@@ -394,6 +395,8 @@ export async function performStartupChecks(appConfig?: AppConfig): Promise<void>
   checkRangeSettings(process.env);
   configureHashPool(appConfig?.config?.passwordHashing);
   await configureImageCredentials(appConfig?.fileConfig?.imageGeneration?.contentCredentials);
+  /* Not awaited: the service may start after LibreChat, which works without it. */
+  void checkDocumentService();
   await checkHealth();
 }
 

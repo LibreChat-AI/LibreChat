@@ -7,6 +7,7 @@ export interface IPreset extends Document {
   title: string;
   user: string | null;
   defaultPreset?: boolean;
+  promotedAt?: Date;
   order?: number;
   // Additional fields from conversationPreset and others will be available via an index signature.
   endpoint?: string;
@@ -78,6 +79,7 @@ const presetSchema: Schema<IPreset> = new Schema(
     defaultPreset: {
       type: Boolean,
     },
+    promotedAt: { type: Date, select: false },
     order: {
       type: Number,
     },

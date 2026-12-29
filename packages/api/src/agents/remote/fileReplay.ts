@@ -5,12 +5,12 @@ import type {
 } from '../responses/service';
 import type { AdmittedFileSize, FileInputHost, ResolvedInputMediaBlock } from './documents';
 import type { InputFileContent, InputImageContent, InputItem } from '../responses/types';
-import type { ResponseFileCipherFactory } from './fileCipher';
+import type { TextBinding, UnlockedText } from '~/protection/private/owner';
 import { FileInputError, hasNonPersistableDocumentUrl } from './documentUrl';
 import { assertInspectableFileInput } from '~/middleware/modelBoundContent';
 import { convertInputToMessages, toToolOutput } from '../responses/service';
-import { requireResponseFileCipher } from './fileCipher';
 import { resolveRemoteInputFiles } from './documents';
+import { requireFileText } from './fileCipher';
 
 type StoredMediaPart = InputFileContent | (InputImageContent & { file_id: string });
 /** `output` is the place inside the tool output that the part carries. */
@@ -18,14 +18,17 @@ type Position = { part: number; output?: number; file: StoredMediaPart; digest?:
 type Row = InternalMessage & { messageId: string; responseFileReplay?: string };
 type Principal = FileInputHost['principal'];
 
-function binding(owner: Principal, conversationId: string, messageId: string) {
-  return [
-    'responses-file-input-v1',
-    owner.userId,
-    JSON.stringify(owner.tenantId ?? null),
-    conversationId,
-    messageId,
-  ];
+function binding(owner: Principal, conversationId: string, messageId: string): TextBinding {
+  return (version) =>
+    version === 'v1'
+      ? [
+          'responses-file-input-v1',
+          owner.userId,
+          JSON.stringify(owner.tenantId ?? null),
+          conversationId,
+          messageId,
+        ]
+      : ['responses-file-input', conversationId, messageId];
 }
 
 function toolOutput(
@@ -114,13 +117,12 @@ function readPositions(
   row: Row,
   owner: Principal,
   conversationId: string,
-  getFileCipher?: ResponseFileCipherFactory,
+  stored: UnlockedText,
 ): Position[] {
   if (!row.responseFileReplay) return [];
-  const codec = requireResponseFileCipher(getFileCipher);
   try {
     const decoded = JSON.parse(
-      codec.open(row.responseFileReplay, binding(owner, conversationId, row.messageId)),
+      stored.open(row.responseFileReplay, binding(owner, conversationId, row.messageId)),
     );
     if (!Array.isArray(decoded) || !Array.isArray(row.content)) throw Error();
     for (const entry of decoded) {
@@ -204,8 +206,13 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
   files: AdmittedFileSize[];
 }> {
   const { input, submitted, chain, history, host, conversationId } = params;
-  const replay = history.some((row) => row.responseFileReplay)
-    ? history.map((row) => readPositions(row, host.principal, conversationId, host.getFileCipher))
+  const { principal, getOwnerText } = host;
+  const sealed = history.flatMap((row) => row.responseFileReplay || []);
+  const stored = sealed.length
+    ? await requireFileText(principal.userId, getOwnerText).unlock(sealed)
+    : undefined;
+  const replay = stored
+    ? history.map((row) => readPositions(row, principal, conversationId, stored))
     : [];
   const prior = replay.flat();
   const priorFiles = prior.map(({ file }) => file);
@@ -235,8 +242,8 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
     : submitted;
   const positions =
     params.store && resolved ? filePositions(input, resolved, digests, leftOut) : undefined;
-  const codec = positions?.some((parts) => parts.length)
-    ? requireResponseFileCipher(host.getFileCipher)
+  const text = positions?.some((parts) => parts.length)
+    ? requireFileText(principal.userId, getOwnerText)
     : undefined;
   return {
     files,
@@ -248,14 +255,14 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
         })
       : history,
     messages:
-      positions && codec
+      positions && text
         ? chain.map((row, i) =>
             positions[i]?.length
               ? {
                   ...row,
-                  responseFileReplay: codec.seal(
+                  responseFileReplay: text.seal(
                     JSON.stringify(positions[i]),
-                    binding(host.principal, conversationId, row.messageId),
+                    binding(principal, conversationId, row.messageId),
                   ),
                 }
               : row,

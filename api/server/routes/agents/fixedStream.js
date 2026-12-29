@@ -1,10 +1,14 @@
-const { GenerationJobManager, createFixedStreamHandler } = require('@librechat/api');
+const {
+  GenerationJobManager,
+  createOwnerTextFactory,
+  createFixedStreamHandler,
+} = require('@librechat/api');
 const { loadStreamKeepaliveMs } = require('~/server/middleware');
 const { negotiateExistingGenerationProtocol } = require('~/server/controllers/agents/protocol');
-const { getFixedScheduleJob } = require('~/models');
+const { getFixedScheduleJob, getUserTextKey, addUserTextKey } = require('~/models');
 
 module.exports = createFixedStreamHandler({
-  getKey: () => process.env.CREDS_KEY,
+  getOwnerText: createOwnerTextFactory('schedules', { getUserTextKey, addUserTextKey }),
   registry: { getFixedScheduleJob },
   canAccess: require('~/server/services/Schedules/pause'),
   jobs: GenerationJobManager,

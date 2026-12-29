@@ -31,7 +31,6 @@ import {
   extractAgentContent,
   extractMessageContent,
   SAFE_CONVERSATION_TITLE,
-  createPrivateTextCipher,
   resolveConversationTitle,
   getBlockedOpaqueFileField,
   extractToolArgumentContent,
@@ -105,6 +104,7 @@ import { resolveA2ARequestTurn, toA2ARequestMessages } from '../a2a';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
+import { unlockResponseReasoning } from '../responses/reasoning';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { keepStartNotes, startStored } from '../hooks/start';
@@ -762,7 +762,8 @@ export async function runRemoteResponse(
 
       sdkFiles = services.openSdkFiles(agent);
       runFileTurn = services.openRunFiles(agent);
-      const prompt = await prepareRemoteResponsePrompt(
+      const ownerText = deps.getOwnerText(principal.userId);
+      const preparing = prepareRemoteResponsePrompt(
         {
           onSkillPrimed: setup.turnUsage?.skill,
           primaryConfig,
@@ -793,7 +794,7 @@ export async function runRemoteResponse(
               recipients: runAgents,
               getOwnedFiles: runFileTurn?.getOwnedFiles ?? deps.db.getOwnedFiles,
               getStrategyFunctions: deps.getStrategyFunctions,
-              getFileCipher: () => createPrivateTextCipher(deps.getTextKey() ?? ''),
+              getOwnerText: () => ownerText,
               selectSdkFiles: sdkFiles?.selectFiles,
               selectRunFiles: runFileTurn?.selectFiles,
             }),
@@ -809,6 +810,10 @@ export async function runRemoteResponse(
           reportLocatorTraversalFailure,
         },
       );
+      const [prompt, text] = await Promise.all([
+        preparing,
+        ownerText && unlockResponseReasoning(ownerText, previousMessages, request.input),
+      ]);
       hasVideo = prompt.hasVideo;
 
       const {
@@ -825,7 +830,7 @@ export async function runRemoteResponse(
         principal,
         primaryConfig,
         runAgents,
-        key: deps.getTextKey(),
+        text,
         request,
         previousMessages,
         appConfig: { ...filterConfig, endpoints: appConfig?.endpoints },

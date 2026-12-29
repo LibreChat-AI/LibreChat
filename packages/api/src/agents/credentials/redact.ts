@@ -19,14 +19,23 @@ function getBase64Forms(value: string): string[] {
 /** Every form in which a service may echo a value, the longest first. */
 function getForms(values: readonly string[]): string[] {
   const forms = values
+    .flatMap((value) => {
+      const trimmed = value.trim();
+      return trimmed === value ? [value] : [value, trimmed];
+    })
     .filter((value) => value.length >= MIN_LENGTH)
-    .flatMap((value) => [
-      value,
-      JSON.stringify(value).slice(1, -1),
-      encodeURIComponent(value),
-      new URLSearchParams([['', value]]).toString().slice(1),
-      ...getBase64Forms(value),
-    ]);
+    .flatMap((value) => {
+      const json = JSON.stringify(value).slice(1, -1);
+      return [
+        value,
+        json,
+        json.replace(/[<>&]/g, (ch) => `\\u00${ch.charCodeAt(0).toString(16)}`),
+        encodeURI(value),
+        encodeURIComponent(value),
+        new URLSearchParams([['', value]]).toString().slice(1),
+        ...getBase64Forms(value),
+      ];
+    });
   return [...new Set(forms)]
     .filter((form) => form.length >= MIN_LENGTH)
     .sort((left, right) => right.length - left.length);

@@ -6,6 +6,8 @@ import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
+    // Set on insertion only. Rewriting an old row must preserve evidence of legacy use.
+    trashAware: { type: Boolean, default: true, select: false },
     generationWriteEpoch: { type: Number, select: false },
     messageId: {
       type: String,

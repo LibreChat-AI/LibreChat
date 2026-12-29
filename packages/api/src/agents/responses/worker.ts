@@ -9,7 +9,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { ResumedAgentExecutionIdentity } from '../remote/lifecycle';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponseResumeAdmissionResult } from './types';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { ServerRequest } from '~/types/http';
@@ -90,7 +90,7 @@ function verifyWorkerToken(token: string, secret: string): WorkerTokenResult {
 }
 
 interface WorkerAdmission {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   record: StoredResponseRecord;
   storage: ResponseStorage;
   interactive: boolean;
@@ -106,7 +106,7 @@ interface WorkerAdmission {
 const admitted = new WeakMap<object, WorkerAdmission>();
 
 export interface BackgroundResponseWorkerDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   storage: ResponseStorage;
   findUser: (userId: string) => Promise<IUser | null>;
   /** Check original key existence/expiry, current principal, and resolved auth/Agent policy. */
@@ -326,14 +326,14 @@ export function createBackgroundResponseWorkerAdmission(
         request.user = Object.assign({}, user, { id: record.userId, tenantId: claims.tenantId });
         request.tenantId = claims.tenantId;
         // Caller body/headers cannot replace the persisted, already validated request.
-        request.body = readBackgroundFileRequest(record, deps.getFileCipher);
+        request.body = await readBackgroundFileRequest(record, deps.getOwnerText);
         if (record.expiredAt)
           updateChatTurnState(request, {
             retention: { expiredAt: record.expiredAt, isTemporary: record.isTemporary },
           });
         admitted.set(req, {
           record,
-          getFileCipher: deps.getFileCipher,
+          getOwnerText: deps.getOwnerText,
           storage: deps.storage,
           interactive: deps.admitResume != null,
           sourceKeyBound: record.sourceKeyBound === true && claims.sourceKeyBound === true,

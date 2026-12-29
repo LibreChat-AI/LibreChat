@@ -1412,7 +1412,7 @@ endpoints:
   #   modelResponseBodyTimeoutMs: 900000
   #   # Maximum wait for provider response headers. Defaults to 5 minutes; 0 disables.
   #   modelResponseHeadersTimeoutMs: 300000
-  #   # Interval between keepalive comments on a chat stream that is quiet (for example while a
+  #   # Interval between keepalive comments on a chat or agents API stream (for example while a
   #   # long tool runs), so proxies with an idle timeout (Cloudflare 100 s, nginx 60 s) keep it
   #   # open. Defaults to 25000 ms; 0 disables.
   #   streamKeepaliveIntervalMs: 25000
@@ -2587,6 +2587,14 @@ endpoints:
 #     maxStartupMs: 10000
 #     maxIdleWorkers: 1
 #     idleWorkerMs: 30000
+#   # Operator-only: read uploaded documents (PDF, Office, OpenDocument, spreadsheets) and render their
+#   # previews in the extraction service instead of in the LibreChat server. The default Compose files
+#   # start that service and select it through EXTRACTION_URL, so they need nothing here. Values here
+#   # win over the environment. LibreChat never reads a document itself once a service is selected.
+#   extractionService:
+#     url: http://extraction:8000
+#     tokenFile: /run/extraction/token   # the file with the token of the service
+#     deadlineMs: 95000                  # longest wait for one document, 1000–600000
 #   # Operator-only limits for counting PDF pages before forwarding to Anthropic.
 #   # Linux checks child RSS and Node limits its V8 heap to half this memory limit.
 #   pdfPageCount:

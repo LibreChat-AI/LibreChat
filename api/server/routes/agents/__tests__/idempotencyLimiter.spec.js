@@ -34,6 +34,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createOwnerTextFactory: () => () => undefined,
   keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
   createTurnSteps: jest.requireActual('@librechat/api').createTurnSteps,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,

@@ -18,7 +18,7 @@ import type { ResumeContentProtectionDependencies } from '../hitl/protection';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { Response, ResponseResumeAdmissionResult } from './types';
 import type { JobMetadataPatch } from '~/stream/interfaces/IJobStore';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponseDecisionDependencies } from './decision';
 import type { ToolInputResumeValue } from '../hitl/input';
 import type { ProjectGrantDeps } from '~/projects/access';
@@ -46,7 +46,7 @@ import { readBackgroundFileRequest } from './fileRequest';
 import { canonicalResponseJSON } from './background';
 
 export interface ResponseResumeValidationDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   findUser: (userId: string) => Promise<IUser | null>;
   getConfig: (user: IUser) => Promise<AppConfig>;
   content: ResumeContentProtectionDependencies;
@@ -82,7 +82,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       return;
     }
     if (!retained.success) return;
-    const originalRequest = readBackgroundFileRequest(record, deps.getFileCipher);
+    const originalRequest = await readBackgroundFileRequest(record, deps.getOwnerText);
     if (
       !action.requestFingerprint ||
       !action.requestFingerprintV2 ||

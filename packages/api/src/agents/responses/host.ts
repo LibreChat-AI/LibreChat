@@ -26,7 +26,7 @@ import type { ResponseDecisionDependencies, ResponseDecisionSubmission } from '.
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
 import type { AgentRunConcurrency } from '../limits/runs';
@@ -73,7 +73,7 @@ const LOST_PAGE = 100;
 
 export interface BackgroundResponsesHostDependencies
   extends BackgroundResponseAuthorityDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   storage: ResponseStorage;
   enqueue: AgentTriggerService['enqueue'];
   /** Reuse the queue owner’s live producer capability; listener binding alone is insufficient. */
@@ -171,7 +171,7 @@ export function createBackgroundResponsesHost(
   const authorize = async (...args: Parameters<typeof resolveAuthority>) =>
     Boolean(await resolveAuthority(...args));
   const worker: BackgroundResponseWorkerDependencies = {
-    getFileCipher: deps.getFileCipher,
+    getOwnerText: deps.getOwnerText,
     storage: deps.storage,
     findUser: deps.findUser,
     onError: deps.onError,
@@ -186,7 +186,7 @@ export function createBackgroundResponsesHost(
     !deps.jobs.isRedis && deps.presence != null && (await deps.presence.isGone(processId));
   const confirmExecution = createResponseExecutionConfirmation(deps.jobs);
   const completion = createResponseCompletion({
-    getFileCipher: deps.getFileCipher,
+    getOwnerText: deps.getOwnerText,
     storage: deps.storage,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     releaseExecution: createResponseExecutionRelease(deps.jobs),
@@ -387,7 +387,7 @@ export function createBackgroundResponsesHost(
     const limited = req && getLimitedKeyId(req);
     const runs = deps.runs;
     return createBackgroundResponseService({
-      getFileCipher: deps.getFileCipher,
+      getOwnerText: deps.getOwnerText,
       storage: deps.storage,
       enqueue: queue.enqueue,
       onDispatchError: deps.onError,
