@@ -3945,6 +3945,7 @@
   "com_ui_mcp_unintent_all": "Disable intent labels for all",
   "com_ui_mcp_unprogrammatic_all": "Unmark all as programmatic",
   "com_ui_mcp_url": "MCP server URL",
+  "com_ui_mcp_url_no_variables": "Enter the server address without environment variables.",
   "com_ui_mcp_var_removed_on_save": "Removed when you save",
   "com_ui_medium": "Medium",
   "com_ui_memories": "Memories",
