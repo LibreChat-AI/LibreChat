@@ -138,6 +138,9 @@ export type ProvisionState = {
   codeEnvDestinations?: Map<string, string>;
   /** Files that need embedding into the vector DB for file_search */
   vectorDBFiles: TFile[];
+  /** Files the RAG API turned down this turn. Searches run without them and say so; the next
+   *  turn queues them again. */
+  refusedVectorFiles?: Array<{ file: TFile; reason: unknown }>;
   /** Set of file_ids confirmed alive in code env (from staleness check) */
   aliveFileIds: Set<string>;
   /** The active agent's own resource files, which are the only ones provisioned under its
