@@ -11,31 +11,47 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { GitHubSkillChoices } from 'librechat-data-provider';
-import type { TranslationKeys } from '~/hooks';
 import { getImportFailure, failureMessageKey } from './importFailure';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useImportGitHubSkillMutation } from '~/data-provider';
 import { skillHref } from '../utils/links';
 import { useLocalize } from '~/hooks';
 
-function errorKey(error: unknown): TranslationKeys {
-  if (isAxiosError(error)) {
+function errorMessage(error: unknown, localize: ReturnType<typeof useLocalize>) {
+  if (isAxiosError<{ error?: string; retryAt?: number }>(error)) {
     switch (error.response?.data?.error) {
       case 'invalid_skill_source':
-        return 'com_ui_skill_github_invalid';
+        return localize('com_ui_skill_github_invalid');
       case 'skill_not_found':
-        return 'com_ui_skill_github_empty';
+        return localize('com_ui_skill_github_empty');
+      case 'skill_repository_not_found':
+        return localize('com_ui_skill_github_missing');
+      case 'skill_repository_too_large':
+        return localize('com_ui_skill_github_large');
+      case 'github_unavailable':
+        return localize('com_ui_events_error_connection_unavailable');
+      case 'github_timeout':
+        return localize('com_ui_skill_github_timeout');
+      case 'github_rate_limited': {
+        const retryAt = error.response?.data.retryAt;
+        if (typeof retryAt === 'number' && Number.isFinite(new Date(retryAt).getTime())) {
+          return localize('com_ui_skill_github_retry', {
+            0: new Date(retryAt).toLocaleTimeString(),
+          });
+        }
+        return localize('com_ui_skill_github_limited');
+      }
       case 'skill_download_failed':
-        return 'com_ui_skill_github_download';
+        return localize('com_ui_skill_github_download');
     }
     if (error.response?.status === 429) {
-      return 'com_ui_skill_github_busy';
+      return localize('com_ui_skill_github_busy');
     }
     if (error.response?.status === 409) {
-      return 'com_ui_skill_github_duplicate';
+      return localize('com_ui_skill_github_duplicate');
     }
   }
-  return 'com_ui_skill_github_failed';
+  return localize('com_ui_skill_github_failed');
 }
 
 export default function GitHubSkillDialog({
@@ -128,7 +144,7 @@ export default function GitHubSkillDialog({
               <p role="alert" className="text-text-destructive text-sm">
                 {failure
                   ? localize(failureMessageKey(failure.code), { 0: String(failure.files.length) })
-                  : localize(errorKey(mutation.error))}
+                  : errorMessage(mutation.error, localize)}
               </p>
             )}
           </form>
