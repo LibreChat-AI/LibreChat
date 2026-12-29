@@ -22,13 +22,15 @@ jest.mock('librechat-data-provider', () => {
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, unknown>) => {
-    if (key === 'com_ui_code_workspace_required_for')
-      return `Choose a workspace for ${values?.[0]} on ${values?.[1]}.`;
-    if (key === 'com_ui_code_workspace_graph_requirement')
-      return 'Every coding agent in this chat needs a workspace, including subagents.';
-    if (key === 'com_ui_code_workspace_used_by') return `Used by ${values?.[0]}`;
-    if (key === 'com_ui_code_workspace_agent_status')
-      return `${values?.[0]} needs ${values?.[1]}: ${values?.[2]}`;
+    if (
+      key === 'com_ui_code_workspace_required_for' ||
+      key === 'com_ui_code_workspace_graph_requirement' ||
+      key === 'com_ui_code_workspace_agent_status' ||
+      key === 'com_ui_code_workspace_used_by'
+    ) {
+      const i18n = jest.requireActual<typeof import('~/locales/i18n')>('~/locales/i18n').default;
+      return i18n.t(key, values);
+    }
     return key;
   },
 }));
@@ -902,7 +904,7 @@ describe('CodeWorkspaceMenu', () => {
       rerenderMenu(
         <CodeWorkspaceMenu setConversation={setter} workspace={graph} disabled={false} />,
       );
-      expect(screen.queryByText(/Every coding agent/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Coding agents, including subagents/)).not.toBeInTheDocument();
       expect(setter).not.toHaveBeenCalled();
     },
   );
@@ -974,7 +976,7 @@ describe('CodeWorkspaceMenu', () => {
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip).toHaveTextContent('com_ui_code_workspace_detach_info');
     expect(tooltip).toHaveTextContent(
-      'PR Reviewer needs Personal VM: com_ui_code_workspace_unavailable',
+      'PR Reviewer on Personal VM (com_ui_code_workspace_unavailable)',
     );
   });
 
@@ -987,6 +989,7 @@ describe('CodeWorkspaceMenu', () => {
       requiredBy: [
         { id: 'lia', name: 'Lia' },
         { id: 'reviewer', name: 'PR Reviewer' },
+        { id: 'tester', name: 'Developer Experience Tester' },
       ],
     };
     renderMenu(
@@ -994,7 +997,10 @@ describe('CodeWorkspaceMenu', () => {
     );
     await userEvent.click(screen.getByTestId('code-workspace'));
     const detail = within(screen.getByRole('menu')).getByText(
-      'Every coding agent in this chat needs a workspace, including subagents.',
+      'Coding agents, including subagents, need a workspace to use files or run commands on an attached machine.',
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Lia, PR Reviewer, Developer Experience Tester on Personal VM (com_ui_code_workspace_loading)',
     );
     expect(detail).toBeVisible();
     expect(detail.parentElement).not.toHaveClass('sr-only');
@@ -1039,7 +1045,7 @@ describe('CodeWorkspaceMenu', () => {
       'Choose a workspace for PR Reviewer on Danny Skynet Trusted VM.',
     );
     expect(screen.getByRole('status')).toHaveTextContent(
-      'Every coding agent in this chat needs a workspace, including subagents.',
+      'Coding agents, including subagents, need a workspace to use files or run commands on an attached machine.',
     );
     expect(screen.getByRole('status')).not.toHaveTextContent('for Lia');
     await userEvent.click(screen.getByTestId('code-workspace'));
@@ -1059,7 +1065,7 @@ describe('CodeWorkspaceMenu', () => {
       <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
     );
     expect(screen.getByRole('status')).toHaveTextContent(
-      'PR Reviewer needs Personal VM: com_ui_code_workspace_unavailable',
+      'PR Reviewer on Personal VM (com_ui_code_workspace_unavailable)',
     );
     expect(screen.getByRole('status')).not.toHaveTextContent('Choose a workspace');
   });
