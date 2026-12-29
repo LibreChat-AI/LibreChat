@@ -4661,6 +4661,45 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(headers.get('api-key')).toBe('summary-value');
     });
 
+    const azureServer = {
+      AZURE_API_KEY: 'server-key',
+      AZURE_OPENAI_API_INSTANCE_NAME: 'server-instance',
+      AZURE_OPENAI_API_DEPLOYMENT_NAME: 'west',
+      AZURE_OPENAI_API_VERSION: '2024-10-21',
+    };
+    const deployments = `${GATEWAY}/openai/deployments`;
+
+    it.each<[string, Record<string, string>, Record<string, string>, string]>([
+      ['a fixed URL', { baseURL: `${deployments}/west` }, {}, deployments],
+      [
+        'a URL with reserved templates',
+        {
+          baseURL:
+            'https://${INSTANCE_NAME}.openai.azure.com/openai/deployments/${DEPLOYMENT_NAME}',
+        },
+        {},
+        'https://server-instance.openai.azure.com/openai/deployments',
+      ],
+      ['a base path', { azureOpenAIBasePath: deployments }, {}, deployments],
+      ["the SDK's base path variable", {}, { AZURE_OPENAI_BASE_PATH: deployments }, deployments],
+    ])('ignores an unset Azure instance name beside %s', async (_label, address, env, expected) => {
+      const { requests } = await send('azureOpenAI', { ...azureServer, ...env }, endpoints, {
+        ...address,
+        azureOpenAIApiInstanceName: '${UNUSED}',
+      });
+      expect(requests.map(({ origin, pathname }) => `${origin}${pathname}`)).toEqual([
+        `${expected}/west/chat/completions`,
+      ]);
+    });
+
+    it('disables Azure summaries when the unset instance name is the address', async () => {
+      const { input, requests } = await send('azureOpenAI', azureServer, endpoints, {
+        azureOpenAIApiInstanceName: '${UNUSED}',
+      });
+      expect(input.summarizationEnabled).toBe(false);
+      expect(requests).toEqual([]);
+    });
+
     it.each([
       ['openAI', 'apiKey', '${MISSING}'],
       ['Gateway', 'apiKey', 'user_provided'],
@@ -4923,6 +4962,13 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         expect(sent).toEqual([[expect.any(String), 'summary-value']]);
       },
     );
+
+    it("ignores an unset instance name beside the base path of the agent's own client", async () => {
+      const { sent } = await send(perUserAddress, { azureOpenAIApiInstanceName: '${UNUSED}' });
+      expect(sent).toEqual([
+        [`${USER_GATEWAY}/openai/deployments/user-deployment/chat/completions`, 'user-key'],
+      ]);
+    });
 
     const baseURL = `${SUMMARY}/${DEPLOYMENTS}`;
 

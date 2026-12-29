@@ -1221,12 +1221,12 @@ function hasUnresolvedAzureURL(url: string): boolean {
 const SUMMARY_OPTIONS = ['apiKey', 'baseURL'];
 const KEY_OPTIONS = ['apiKey'];
 const URL_OPTIONS = ['baseURL'];
-const AZURE_CLIENT_OPTIONS = [
-  'azureOpenAIApiInstanceName',
+const AZURE_PATH_OPTIONS = [
   'azureOpenAIApiDeploymentName',
   'azureOpenAIApiVersion',
   'azureOpenAIBasePath',
 ];
+const AZURE_CLIENT_OPTIONS = [...AZURE_PATH_OPTIONS, 'azureOpenAIApiInstanceName'];
 const AZURE_KEY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
 const AZURE_SUMMARY_OPTIONS = [...AZURE_KEY_OPTIONS, ...AZURE_CLIENT_OPTIONS];
 const BEDROCK_SUMMARY_OPTIONS = [
@@ -1506,6 +1506,21 @@ function resolveAnthropicSummarization(
 
 function isSameAddress(left: string, right: string | undefined): boolean {
   return left.replace(/\/+$/, '') === right?.replace(/\/+$/, '');
+}
+
+/** The Azure SDK uses a resolved base path and deployment before consulting the instance name. */
+function azureClientOptions(
+  env: Environment,
+  parameters: SummarizationConfig['parameters'],
+  client?: Record<string, unknown>,
+): string[] {
+  const path =
+    parameters?.azureOpenAIBasePath ?? client?.azureOpenAIBasePath ?? env.AZURE_OPENAI_BASE_PATH;
+  const deployment =
+    parameters?.azureOpenAIApiDeploymentName ??
+    client?.azureOpenAIApiDeploymentName ??
+    env.AZURE_OPENAI_API_DEPLOYMENT_NAME;
+  return path && deployment ? AZURE_PATH_OPTIONS : AZURE_CLIENT_OPTIONS;
 }
 
 /** Why nothing is sent to an address the parameters name without a key that may go there. */
@@ -2640,7 +2655,12 @@ function shapeSummarizationConfig(
   /** A custom endpoint's name alone doesn't say whether its client reads baseURL. */
   let clientOptions: string[] | undefined;
   if (targetsAzure && selectedTarget.provider === Providers.AZURE) {
-    clientOptions = AZURE_CLIENT_OPTIONS;
+    /** Without overrides of its own, a self-summary runs on the agent's client options. */
+    clientOptions = azureClientOptions(
+      process.env,
+      userParameters,
+      selectedTarget.clientOverrides ?? agent?.model_parameters,
+    );
   } else if (!targetsAzure && isOpenAILikeProvider(selectedTarget.provider)) {
     clientOptions = URL_OPTIONS;
   }
