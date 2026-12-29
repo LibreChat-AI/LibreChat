@@ -64,6 +64,7 @@ services:
       - API_SERVER_URL=http://api:3080
       - VITE_API_BASE_URL=${DOMAIN_CLIENT:-http://localhost}
       - SESSION_COOKIE_SECURE=${ADMIN_PANEL_SESSION_COOKIE_SECURE:-false}
+      - ADMIN_PANEL_TRUST_PROXY=${ADMIN_PANEL_TRUST_PROXY-1}
 
   client:
     image: docker.io/library/nginx:1.31.9-alpine

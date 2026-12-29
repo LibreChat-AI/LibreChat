@@ -61,6 +61,7 @@ services:
       - API_SERVER_URL=http://api:${PORT:-3080}
       - VITE_API_BASE_URL=${DOMAIN_CLIENT:-http://localhost:3080}
       - SESSION_COOKIE_SECURE=${ADMIN_PANEL_SESSION_COOKIE_SECURE:-false}
+      - ADMIN_PANEL_TRUST_PROXY=${ADMIN_PANEL_TRUST_PROXY-}
   mongodb:
     container_name: chat-mongodb
     image: docker.io/library/mongo:8.0.20
