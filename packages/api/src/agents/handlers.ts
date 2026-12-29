@@ -5631,8 +5631,9 @@ async function handleSkillToolCall(
   }
 
   let body = skill.body;
-  if (args.args) {
-    body = body.replace(/\$ARGUMENTS/g, args.args);
+  const input = args.args;
+  if (input) {
+    body = body.replace(/\$ARGUMENTS/g, () => input);
   }
   const filtered = filteredSkillResult(tc, req, {
     name: skill.name,
