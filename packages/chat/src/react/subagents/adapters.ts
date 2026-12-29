@@ -105,6 +105,18 @@ type ContentToolCall = {
   inputs?: Agents.ToolCall['inputs'];
 };
 
+/** What tools asked and were told. An open question is not part of a transcript: it is drawn from
+ *  the pause itself (`NestedInputs`), so that it shows once. */
+const getAnsweredInputs = (
+  { inputs }: Pick<ContentToolCall, 'inputs'>,
+  approvalVisibility: 'visible' | 'hidden',
+): Agents.ToolCall['inputs'] => {
+  if (inputs == null || approvalVisibility === 'hidden') return undefined;
+  const answered = inputs.filter(({ answer }) => answer != null);
+  if (answered.length === inputs.length) return inputs;
+  return answered.length > 0 ? answered : undefined;
+};
+
 const contentPartsToActivity = (
   parts: TMessageContentParts[],
   approvalVisibility: 'visible' | 'hidden',
@@ -186,6 +198,7 @@ const contentPartsToActivity = (
       tool.runStepStatus;
     const waitingForApproval =
       getCallPause(tool) != null && (tool.progress ?? 0) < 1 && runStepStatus == null;
+    const inputs = getAnsweredInputs(tool, approvalVisibility);
     const completed = !waitingForApproval && ((tool.progress ?? 0) >= 1 || tool.output != null);
     return [
       {
@@ -209,7 +222,7 @@ const contentPartsToActivity = (
         ...(tool.approval == null || approvalVisibility === 'hidden'
           ? {}
           : { approval: tool.approval }),
-        ...(tool.inputs == null || approvalVisibility === 'hidden' ? {} : { inputs: tool.inputs }),
+        ...(inputs == null ? {} : { inputs }),
       },
     ];
   });
@@ -314,7 +327,7 @@ const liveStatus = ({
 };
 
 /** Keep standard metadata and sharing; public nested transcripts must not expose approvals or
- *  what tools asked and were answered. */
+ *  what tools asked and were answered. No transcript has the open question of a tool. */
 export const standardContent = (
   content: TMessageContentParts[],
   approvalVisibility: 'visible' | 'hidden',
@@ -355,12 +368,19 @@ export const standardContent = (
       replace(frame, index, { ...part, think: '', reasoning_unavailable: true });
       continue;
     }
-    if (part.type !== ContentTypes.TOOL_CALL || approvalVisibility !== 'hidden') continue;
+    if (part.type !== ContentTypes.TOOL_CALL) continue;
     const tool = part.tool_call as FullToolCall;
     if (tool == null) continue;
-    if (tool.approval != null || tool.inputs != null) {
-      const { approval: _approval, inputs: _inputs, ...visibleTool } = tool;
-      replace(frame, index, { ...part, tool_call: visibleTool } as TMessageContentParts);
+    const answered = getAnsweredInputs(tool, approvalVisibility);
+    const dropsApproval = approvalVisibility === 'hidden' && tool.approval != null;
+    if (dropsApproval || tool.inputs !== answered) {
+      const { approval, inputs: _inputs, ...visibleTool } = tool;
+      const shown = {
+        ...visibleTool,
+        ...(approval == null || dropsApproval ? {} : { approval }),
+        ...(answered == null ? {} : { inputs: answered }),
+      };
+      replace(frame, index, { ...part, tool_call: shown } as TMessageContentParts);
     }
     if (tool.subagent_content != null) {
       stack.push({ source: tool.subagent_content, result: tool.subagent_content, index: 0 });

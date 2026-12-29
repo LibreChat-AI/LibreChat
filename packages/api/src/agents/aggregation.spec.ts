@@ -1,10 +1,11 @@
 import { createContentAggregator } from '@librechat/agents';
 import { Constants, ContentTypes } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { TMessageContentParts, Agents } from 'librechat-data-provider';
 import type { SubagentActivityUpdateEvent } from './subagentActivity';
 import type { SubagentBuffer } from './aggregation';
 import {
   stampSkillId,
+  locateToolInputs,
   attachSubagentContent,
   feedSubagentAggregator,
   restoreSubagentContent,
@@ -282,6 +283,51 @@ describe('restoreSubagentContent', () => {
       subagentIdentity: { subagentAgentId: 'agent_one' },
       subagent_content: [text('before'), text('after')],
     });
+  });
+});
+
+describe('locateToolInputs', () => {
+  const asking = (parent_tool_call_id?: string): Agents.ToolInputInterruptPayload => ({
+    type: 'tool_input',
+    id: 'pause',
+    requests: [],
+    ...(parent_tool_call_id && { subagent: { agent_id: 'agent', parent_tool_call_id } }),
+  });
+  const rootOf = (...args: Parameters<typeof locateToolInputs>) =>
+    (locateToolInputs(...args) as Agents.ToolInputInterruptPayload).subagent?.root_tool_call_id;
+  const saved = (id: string, ...parts: TMessageContentParts[]) => {
+    const part = call(id);
+    callOf(part).subagent_content = parts;
+    return part;
+  };
+
+  it('finds the row of the reply, whether the calls between are saved or still held apart', () => {
+    const live = new Map([
+      ['outer', buffer([call('middle')])],
+      ['middle', buffer([undefined, call('inner')])],
+    ]);
+    expect(rootOf(asking('outer'), [call('outer')], live)).toBe('outer');
+    expect(rootOf(asking('inner'), [call('other'), call('outer')], live)).toBe('outer');
+    const content = [saved('outer', saved('middle', call('inner')))];
+    expect(rootOf(asking('inner'), content)).toBe('outer');
+    const deeper = new Map([['inner', buffer([call('deepest')])]]);
+    expect(rootOf(asking('deepest'), content, deeper)).toBe('outer');
+  });
+
+  it('keeps the call itself when nothing holds it, also when calls name each other', () => {
+    expect(rootOf(asking('lost'), [call('outer')])).toBe('lost');
+    const circle = new Map([
+      ['one', buffer([call('two')])],
+      ['two', buffer([call('one')])],
+    ]);
+    expect(['one', 'two']).toContain(rootOf(asking('one'), [], circle));
+  });
+
+  it('leaves the questions of the reply itself and other pauses alone', () => {
+    const own = asking();
+    expect(locateToolInputs(own, [call('outer')])).toBe(own);
+    const approval = { type: 'tool_approval' } as Agents.HumanInterruptPayload;
+    expect(locateToolInputs(approval, [])).toBe(approval);
   });
 });
 

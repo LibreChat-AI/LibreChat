@@ -602,7 +602,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       const callbacks = {
         onSuccess: () => {
           setAskStatus(actionId, 'submitted');
-          keepSentToolInputs(jotaiStore, actionId, inputs);
+          keepSentToolInputs(jotaiStore, actionId, payload, inputs);
           releaseToolInputs(jotaiStore, actionId);
           if (pendingAtom && jotaiStore.get(pendingAtom)?.actionId === actionId) {
             jotaiStore.set(pendingAtom, null);

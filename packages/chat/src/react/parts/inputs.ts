@@ -71,17 +71,31 @@ export function collectToolInputs(
   return Object.fromEntries(answers);
 }
 
-/** The answers sent from here, by action and call. */
-const sentToolInputsAtom: PrimitiveAtom<Record<string, Record<string, ToolInputAnswer>>> = atom<
-  Record<string, Record<string, ToolInputAnswer>>
->({});
+type SentToolInputs = Record<string, Record<string, Agents.ToolInputRecord>>;
+
+/** The questions answered from here, by action and call. */
+const sentToolInputsAtom: PrimitiveAtom<SentToolInputs> = atom<SentToolInputs>({});
 
 export function keepSentToolInputs(
   store: ReturnType<typeof useStore>,
   actionId: string,
+  { requests }: Agents.ToolInputInterruptPayload,
   answers: Record<string, ToolInputAnswer>,
 ): void {
-  store.set(sentToolInputsAtom, (sent) => ({ ...sent, [actionId]: answers }));
+  const records = requests.map(({ tool_call_id, request }) => [
+    tool_call_id,
+    { actionId, form: request, answer: answers[tool_call_id] },
+  ]);
+  store.set(sentToolInputsAtom, (sent) => ({ ...sent, [actionId]: Object.fromEntries(records) }));
+}
+
+/** The questions of a call that were answered from here, the oldest first. */
+export function useSentToolInputs(): (toolCallId: string) => Agents.ToolInputRecord[] {
+  const sent = useAtomValue(sentToolInputsAtom);
+  return useCallback(
+    (toolCallId) => Object.values(sent).flatMap((records) => records[toolCallId] ?? []),
+    [sent],
+  );
 }
 
 /** Why the server did not take an answer, by action: what its content protection found. */
@@ -126,7 +140,7 @@ export function useToolInputs(
   return useMemo(
     () =>
       inputs?.map((input) => {
-        const answer = input.answer ?? sent[input.actionId]?.[toolCallId];
+        const answer = input.answer ?? sent[input.actionId]?.[toolCallId]?.answer;
         return answer === input.answer ? input : { ...input, answer };
       }),
     [inputs, sent, toolCallId],

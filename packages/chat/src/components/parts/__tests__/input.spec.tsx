@@ -7,10 +7,13 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { Agents, ToolInputForm } from 'librechat-data-provider';
 import type { ApprovalResumeCallbacks, ApprovalResumeHost } from '../../../react/approval';
 import { ApprovalResumeHostProvider, pendingApprovalActionFamily } from '../../../react/approval';
+import { createMessagesHost } from '../../../__fixtures__/messagesHost';
+import { MessagesHostProvider } from '../../../react/messages/host';
 import { toolInputDraftsAtom } from '../../../react/parts/inputs';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { HostedToolInput } from '../../approval/hosted';
 import AnsweredInputs from '../input/Answers';
+import NestedInputs from '../input/Nested';
 
 beforeAll(initEnglish);
 
@@ -260,6 +263,99 @@ describe('the question of a tool', () => {
     expect(screen.getByText(/Only the person who started this answer/)).toBeInTheDocument();
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});
+
+describe('the question of a tool that a subagent runs', () => {
+  const ask = (
+    actionId: string,
+    subagent: Agents.ToolInputInterruptPayload['subagent'],
+    request = event,
+  ) =>
+    ({
+      actionId,
+      payload: {
+        type: 'tool_input',
+        id: actionId,
+        ...(subagent && { subagent }),
+        requests: [{ tool_call_id: 'deep', name: 'book', arguments: {}, request, round: 1 }],
+      },
+    }) as unknown as Agents.PendingAction;
+
+  /** Draws the rows of two subagents, and gives back how to change what the run waits for. */
+  const showRows = (first: Agents.PendingAction) => {
+    const store = createStore();
+    const pending = pendingApprovalActionFamily('chat');
+    store.set(pending, first);
+    send = jest.fn();
+    const host: ApprovalResumeHost = {
+      readFields: () => ({ conversationId: 'chat' }),
+      submitToolApproval: jest.fn(),
+      submitAskAnswer: jest.fn(),
+      submitToolInputs: send,
+      readMessages: () => null,
+    };
+    const agents = { finder: { id: 'finder', name: 'Room finder' } };
+    const messages = createMessagesHost({ useAgentsMap: () => agents as never });
+    render(
+      <Provider store={store}>
+        <MessagesHostProvider host={messages}>
+          <ApprovalResumeHostProvider host={host}>
+            {['one', 'two'].map((id) => (
+              <div key={id} data-testid={id}>
+                <NestedInputs conversationId="chat" toolCallId={id} />
+              </div>
+            ))}
+          </ApprovalResumeHostProvider>
+        </MessagesHostProvider>
+      </Provider>,
+    );
+    return (next: Agents.PendingAction) => act(() => store.set(pending, next));
+  };
+
+  it('is shown at the row of that subagent, names it, and is answered there', async () => {
+    showRows(ask('a', { agent_id: 'finder', parent_tool_call_id: 'two' }));
+    expect(screen.getByTestId('one')).toBeEmptyDOMElement();
+    expect(
+      within(screen.getByTestId('two')).getByRole('form', {
+        name: /^Room finder: Calendar is asking/,
+      }),
+    ).toBeInTheDocument();
+    await press('Decline');
+    expect(send.mock.calls[0][0]).toMatchObject({
+      actionId: 'a',
+      inputs: { deep: { replies: { event: { action: 'decline' } } } },
+    });
+    settle(({ onSuccess }) => onSuccess());
+    expect(screen.queryByRole('form')).toBeNull();
+  });
+
+  it('is shown at the row of the reply when a subagent of a subagent asks', () => {
+    showRows(
+      ask('a', { agent_id: 'gone', parent_tool_call_id: 'below', root_tool_call_id: 'one' }),
+    );
+    const card = within(screen.getByTestId('one')).getByRole('form', {
+      name: /^Calendar is asking/,
+    });
+    expect(card).toBeInTheDocument();
+    expect(screen.getByTestId('two')).toBeEmptyDOMElement();
+  });
+
+  it('is left to the call itself when no subagent asks', () => {
+    showRows(ask('a', undefined));
+    expect(screen.queryByRole('form')).toBeNull();
+  });
+
+  it('knows that the reader was on the page when the tool asks for it again', async () => {
+    const open = jest.spyOn(window, 'open').mockReturnValue(null);
+    const subagent = { agent_id: 'finder', parent_tool_call_id: 'one' };
+    const askNext = showRows(ask('a', subagent, pay));
+    await press('Open page');
+    await press('I’m done');
+    settle(({ onSuccess }) => onSuccess());
+    askNext(ask('b', subagent, pay));
+    expect(screen.getByText(/Invoices still waits for you/)).toBeInTheDocument();
+    open.mockRestore();
   });
 });
 

@@ -2,6 +2,7 @@ import { useContext, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import type { ReactNode } from 'react';
 import { pendingApprovalActionFamily } from '../../../react/approval';
+import { useSentToolInputs } from '../../../react/parts/inputs';
 import { useMessagesHost } from '../../../react/messages/host';
 import { ChatContext } from '../../../react/chat/context';
 import { HostedToolInput } from '../../approval/hosted';
@@ -25,15 +26,19 @@ export default function NestedInputs({
   const payload = action?.payload.type === 'tool_input' ? action.payload : undefined;
   const subagent = payload?.subagent;
   const actionId = action?.actionId;
+  const getSent = useSentToolInputs();
   const waiting = useMemo(
     () =>
       actionId == null
         ? []
         : (payload?.requests ?? []).map(({ tool_call_id, request }) => ({
             id: tool_call_id,
-            inputs: [{ actionId, form: request }],
+            inputs: [
+              ...getSent(tool_call_id).filter((sent) => sent.actionId !== actionId),
+              { actionId, form: request },
+            ],
           })),
-    [actionId, payload],
+    [actionId, getSent, payload],
   );
   if (!subagent || (subagent.root_tool_call_id ?? subagent.parent_tool_call_id) !== toolCallId) {
     return null;
