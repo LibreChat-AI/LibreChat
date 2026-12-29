@@ -1219,14 +1219,14 @@ function hasUnresolvedAzureURL(url: string): boolean {
 }
 
 const SUMMARY_OPTIONS = ['apiKey', 'baseURL'];
-const AZURE_SUMMARY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
 const AZURE_CLIENT_OPTIONS = [
-  ...AZURE_SUMMARY_OPTIONS,
   'azureOpenAIApiInstanceName',
   'azureOpenAIApiDeploymentName',
   'azureOpenAIApiVersion',
   'azureOpenAIBasePath',
 ];
+const AZURE_KEY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
+const AZURE_SUMMARY_OPTIONS = [...AZURE_KEY_OPTIONS, ...AZURE_CLIENT_OPTIONS];
 const BEDROCK_SUMMARY_OPTIONS = [
   'bedrockApiKey',
   'bedrockApiSecret',
@@ -1245,8 +1245,7 @@ function expandSummarizationTransport(
   parameters: SummarizationConfig['parameters'],
   options: readonly string[],
   targetsAzure: boolean,
-  tenantId?: string,
-): SummarizationConfig['parameters'] | null {
+): SummarizationConfig['parameters'] {
   if (!isPlainObject(parameters)) {
     return parameters;
   }
@@ -1264,20 +1263,8 @@ function expandSummarizationTransport(
     if (typeof value !== 'string') {
       continue;
     }
-    const azureTemplate = targetsAzure && key === 'baseURL';
-    const resolved = azureTemplate ? expandTransportURL(value, true) : extractEnvVariable(value);
-    const unresolved = azureTemplate
-      ? hasUnresolvedAzureURL(resolved)
-      : hasUnresolvedPlaceholder(resolved);
-    if (unresolved || isUserProvided(resolved) || !isNonEmptyString(resolved)) {
-      const variable = value.trim().match(/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/)?.[0];
-      warnUnresolvedSummarization(
-        `Summarization is disabled: "summarization.parameters.${key}"${variable ? ` (${variable})` : ''} needs a value set on the server.`,
-        tenantId,
-      );
-      return null;
-    }
-    expanded[key] = resolved;
+    expanded[key] =
+      key === 'baseURL' ? expandTransportURL(value, targetsAzure) : extractEnvVariable(value);
   }
   if (isPlainObject(params.configuration) && typeof params.configuration.baseURL === 'string') {
     expanded.configuration = {
@@ -1286,6 +1273,40 @@ function expandSummarizationTransport(
     };
   }
   return expanded as SummarizationConfig['parameters'];
+}
+
+/** Validate only the settings read by the selected client, including model-selected Responses. */
+function hasUnavailableSummaryOption(
+  options: readonly string[],
+  parameters: SummarizationConfig['parameters'],
+  original: SummarizationConfig['parameters'],
+  targetsAzure: boolean,
+  tenantId?: string,
+): boolean {
+  if (!parameters) {
+    return false;
+  }
+  for (const key of options) {
+    const value = parameters[key];
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const unresolved =
+      targetsAzure && key === 'baseURL'
+        ? hasUnresolvedAzureURL(value)
+        : hasUnresolvedPlaceholder(value);
+    if (unresolved || isUserProvided(value) || !isNonEmptyString(value)) {
+      const raw = original?.[key];
+      const variable =
+        typeof raw === 'string' && raw.trim().match(/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/)?.[0];
+      warnUnresolvedSummarization(
+        `Summarization is disabled: "summarization.parameters.${key}"${variable ? ` (${variable})` : ''} needs a value set on the server.`,
+        tenantId,
+      );
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -2506,16 +2527,7 @@ function shapeSummarizationConfig(
   const providerName = rawProvider?.toLowerCase();
   let options = SUMMARY_OPTIONS;
   if (targetsAzure) {
-    const azure = appConfig?.endpoints?.azureOpenAI;
-    const name = !selfAzureModel && model && azure?.modelGroupMap[model]?.group;
-    const group = name ? azure?.groupMap[name] : undefined;
-    const serverless = selfAzureModel ? agent?.useLegacyContent : group?.serverless;
-    const usesResponses =
-      typeof named?.useResponsesApi === 'boolean' || selfAzureModel
-        ? usesAzureResponses(named, agent)
-        : group?.addParams?.useResponsesApi === true &&
-          !group.dropParams?.includes('useResponsesApi');
-    options = serverless || usesResponses ? AZURE_SUMMARY_OPTIONS : AZURE_CLIENT_OPTIONS;
+    options = AZURE_SUMMARY_OPTIONS;
   } else if (providerName === Providers.BEDROCK) {
     options = BEDROCK_SUMMARY_OPTIONS;
   } else if (providerName === Providers.ANTHROPIC || providerName === Providers.GOOGLE) {
@@ -2525,9 +2537,16 @@ function shapeSummarizationConfig(
     config?.enabled === false ? undefined : named,
     options,
     targetsAzure,
-    headerContext.tenantId,
   );
-  if (userParameters === null) {
+  if (
+    hasUnavailableSummaryOption(
+      targetsAzure ? AZURE_KEY_OPTIONS : options,
+      userParameters,
+      named,
+      targetsAzure,
+      headerContext.tenantId,
+    )
+  ) {
     return {
       enabled: false,
       config: {
@@ -2618,6 +2637,17 @@ function shapeSummarizationConfig(
           leavesAgentClient,
           isWithheld: needsOwnKey,
         }));
+  const invalidAzureOptions =
+    targetsAzure &&
+    !transportUnavailable &&
+    selectedTarget.provider === Providers.AZURE &&
+    hasUnavailableSummaryOption(
+      AZURE_CLIENT_OPTIONS,
+      userParameters,
+      named,
+      false,
+      headerContext.tenantId,
+    );
   /** The endpoint whose client the summary uses, unless it has one of its own. */
   let source: string | undefined;
   if (targetsAzure) {
@@ -2635,6 +2665,7 @@ function shapeSummarizationConfig(
     config?.enabled !== false &&
     isNonEmptyString(model) &&
     !transportUnavailable &&
+    !invalidAzureOptions &&
     selectedTarget.unavailable !== true &&
     !setsSummarizationAddress(selectedTarget.provider, targetsAzure, userParameters)
       ? getWithheldCredential({
@@ -2696,7 +2727,10 @@ function shapeSummarizationConfig(
     }
   }
   const targetUnavailable =
-    transportUnavailable || isWithheld || selectedTarget.unavailable === true;
+    transportUnavailable ||
+    invalidAzureOptions ||
+    isWithheld ||
+    selectedTarget.unavailable === true;
   const trigger =
     config?.trigger?.type && typeof config?.trigger?.value === 'number'
       ? { type: config.trigger.type, value: config.trigger.value }
@@ -3056,7 +3090,10 @@ function shapeSummarizationConfig(
       provider,
       model: selectedTarget.model ?? model,
       parameters:
-        isWithheld || selectedTarget.unavailable === true || guardedParameters == null
+        invalidAzureOptions ||
+        isWithheld ||
+        selectedTarget.unavailable === true ||
+        guardedParameters == null
           ? undefined
           : toSendableParameters(guardedParameters),
       prompt: config?.prompt,

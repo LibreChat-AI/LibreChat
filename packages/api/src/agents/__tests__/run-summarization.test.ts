@@ -4607,6 +4607,25 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(handle.mock.calls[0][0].headers['x-amz-security-token']).toBe('summary-session');
     });
 
+    it('ignores an unset Azure client path when the model selects Responses', async () => {
+      const { requests } = await summarize({
+        ...none,
+        env: {
+          AZURE_API_KEY: 'server-key',
+          AZURE_OPENAI_API_INSTANCE_NAME: 'server-instance',
+          AZURE_OPENAI_API_DEPLOYMENT_NAME: 'server-deployment',
+          AZURE_OPENAI_API_VERSION: '2024-10-21',
+        },
+        agent: onGateway('anthropic', 'anthropic'),
+        summarization: {
+          provider: 'azureOpenAI',
+          model: 'gpt-6-astra',
+          parameters: { streaming: false, azureOpenAIBasePath: '${UNUSED}' },
+        },
+      });
+      expect(requests.map(({ pathname }) => pathname)).toEqual(['/openai/v1/responses']);
+    });
+
     it('uses the Azure summary variables for the request address, version and key', async () => {
       const env = {
         AZURE_API_KEY: 'server-key',
