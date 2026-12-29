@@ -1178,6 +1178,50 @@ describe('agent queued turn methods', () => {
     });
   });
 
+  it('holds a turn whose predecessor is claimed and fails while it looks for the head', async () => {
+    const first = await methods.enqueueAgentQueuedTurn(enqueueInput());
+    const second = await methods.enqueueAgentQueuedTurn(
+      enqueueInput({ clientRequestId: 'client-2' }),
+    );
+    const firstClaim = claimInput(first.turn.queuedTurnId);
+    const failFirst = () =>
+      methods.releaseAgentQueuedTurn({
+        ...firstClaim,
+        disposition: 'dead',
+        settledAt: START,
+        failure: { code: 'PREDECESSOR_FAILED', message: 'The preceding generation failed.' },
+      });
+    const findOne = Turn.findOne.bind(Turn);
+    const spy = jest.spyOn(Turn, 'findOne').mockImplementation((...args) => {
+      const query = findOne(...args);
+      if (!JSON.stringify(args[0]).includes('"$in"')) {
+        return query;
+      }
+      /** The predecessor is claimed as the head is read, and has failed once it was. */
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        spy.mockRestore();
+        await methods.claimNextAgentQueuedTurn(firstClaim);
+        const head = await exec();
+        await failFirst();
+        return head;
+      };
+      return query;
+    });
+
+    await expect(
+      methods.claimNextAgentQueuedTurn(
+        claimInput(second.turn.queuedTurnId, { claimId: 'claim-2' }),
+      ),
+    ).resolves.toEqual({ outcome: 'blocked', claim: null });
+    await expect(Turn.findById(first.turn.queuedTurnId).lean()).resolves.toMatchObject({
+      status: 'dead',
+    });
+    await expect(Turn.findById(second.turn.queuedTurnId).lean()).resolves.toMatchObject({
+      status: 'queued',
+    });
+  });
+
   it('cancels claimed work until its admission fence starts', async () => {
     const cancellable = await methods.enqueueAgentQueuedTurn(enqueueInput());
     const cancelled = await methods.cancelAgentQueuedTurn({

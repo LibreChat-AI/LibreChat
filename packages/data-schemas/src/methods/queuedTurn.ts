@@ -2140,7 +2140,8 @@ export function createAgentQueuedTurnMethods(
         : await Turn()
             .findOne({
               ...laneScope,
-              status: { $in: ['queued', 'dead'] },
+              /** A claimed turn is still the head: it can fail between this read and the claim. */
+              status: { $in: ['queued', 'claimed', 'dead'] },
               ...(afterStop && { $nor: [HELD_BY_STOP] }),
             })
             .sort({ priority: -1, sequence: 1 })
