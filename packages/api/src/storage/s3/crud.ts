@@ -912,6 +912,34 @@ export async function uploadFileToS3({
   }
 }
 
+export async function hasS3File(
+  req: TurnCaller,
+  file: Pick<TFile, 'filepath' | 'storageKey' | 'user' | 'tenantId'>,
+): Promise<boolean> {
+  const ownerId = file.user?.toString?.() ?? req.user?.id;
+  const fileTenantId = file.tenantId?.toString?.() ?? req.user?.tenantId ?? null;
+  if (!ownerId || !file.filepath) return false;
+  const key = resolveStoredS3Key(file);
+  const parsedKey = parseS3Key(key);
+  if (!parsedKey || parsedKey.userId !== ownerId || (parsedKey.tenantId ?? null) !== fileTenantId) {
+    return false;
+  }
+  const s3 = initializeS3();
+  if (!s3) return false;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  try {
+    await s3.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }), {
+      abortSignal: controller.signal,
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function getS3FileStream(
   _req: TurnCaller,
   filePath: string,

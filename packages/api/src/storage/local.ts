@@ -1,7 +1,7 @@
 import path from 'path';
 import crypto from 'node:crypto';
 import { EModelEndpoint } from 'librechat-data-provider';
-import { mkdir, access, copyFile, rename, unlink, writeFile } from 'fs/promises';
+import { mkdir, access, copyFile, rename, stat, unlink, writeFile } from 'fs/promises';
 import type { TFileConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import { stripCacheBust, toLocalUrlPath, fromLocalUrlPath } from './path';
@@ -112,6 +112,35 @@ export function createLocalFileDeleter({
 function isStrictlyWithin(directory: string, filePath: string): boolean {
   const rel = path.relative(path.resolve(directory), path.resolve(filePath));
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.includes(`..${path.sep}`);
+}
+
+/** Whether the owner's local file exists on disk as a regular file inside its allowed root. */
+export async function hasLocalFile(
+  req: { user?: { id?: string }; config?: { paths?: LocalStoragePaths } },
+  file: { filepath?: string },
+): Promise<boolean> {
+  const ownerId = req.user?.id;
+  const paths = req.config?.paths;
+  if (!ownerId || !paths || !file.filepath) return false;
+  try {
+    const clean = stripCacheBust(file.filepath);
+    const prefix = `/uploads/${ownerId}/`;
+    let root: string;
+    let filePath: string;
+    if (clean.startsWith(prefix)) {
+      root = path.join(paths.uploads, ownerId);
+      filePath = await resolveLocalFile(root, clean.slice(prefix.length));
+    } else {
+      const sep = clean.startsWith('/images/') && !clean.includes('\\') ? '/' : path.sep;
+      const [, subfolder] = clean.split(sep, 2);
+      if (!subfolder) return false;
+      root = path.join(paths.publicPath, subfolder, ownerId);
+      filePath = await resolveLocalFile(paths.publicPath, clean);
+    }
+    return isStrictlyWithin(root, filePath) && (await stat(filePath)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 const exists = (filePath: string): Promise<boolean> =>

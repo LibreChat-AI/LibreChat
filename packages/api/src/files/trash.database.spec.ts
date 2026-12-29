@@ -11,6 +11,7 @@ import type { TrashPage } from 'librechat-data-provider';
 import type { AxiosInstance } from 'axios';
 import { createDeleteFileWithSecondaryStorage } from './storage';
 import { createTrashHandlers, startTrashPurge } from './trash';
+import { createStoredFileChecker } from '~/storage/presence';
 import { createFileProvisionRecovery } from './operations';
 import { createLocalFileDeleter } from '~/storage/local';
 import { finalizeFileDeletion } from './finalize';
@@ -54,6 +55,7 @@ beforeEach(async () => {
   codeRefuses = false;
   codeCopies = 1;
   await File.deleteMany({});
+  await mongoose.models.Message.deleteMany({});
   await mkdir(path.join(directory, userId), { recursive: true });
   await writeFile(bytes(), 'notes');
 });
@@ -159,6 +161,7 @@ function app(switchedOn: Setup, ragEnabled = true) {
   const handlers = createTrashHandlers({
     ...methods,
     processDeleteRequest: deleter(switchedOn, ragEnabled),
+    hasStoredFile: createStoredFileChecker(),
   });
   server.get('/trash', handlers.list);
   server.post('/trash/:fileId', handlers.trash);
@@ -414,4 +417,114 @@ it.each([
   expect(body).toEqual({ code: 'FILE_CLEANUP_BLOCKED' });
   expect(codeCopies).toBe(1);
   await request(server).post('/trash/notes/restore').expect(204);
+});
+
+it('extends Trash instead of auto-restoring on an unmarked follow-up turn, while permitting manual actions', async () => {
+  const server = app(true);
+  const now = Date.now();
+  const trashedAt = new Date(now - 31 * day);
+  const turnAt = new Date(now - 5 * day);
+  const chat = { user: userId, conversationId: 'chat-side-c' };
+  await addFile({
+    embedded: false,
+    trashedAt,
+    purgeAfter: new Date(now - 1000),
+    trashUsage: 1,
+    usage: 1,
+  });
+  const before = new Date(trashedAt.getTime() - day);
+  await mongoose.models.Message.collection.insertMany([
+    {
+      ...chat,
+      _id: mongoose.Types.ObjectId.createFromTime(Math.floor(before.getTime() / 1000)),
+      messageId: 'm1',
+      files: [{ file_id: 'notes' }],
+      createdAt: before,
+    },
+    {
+      ...chat,
+      messageId: 'm2',
+      createdAt: turnAt,
+    },
+  ]);
+
+  const sweep = startTrashPurge(
+    { appConfig: config(true) },
+    { ...methods, processDeleteRequest: deleter(true), runAsSystem },
+  );
+  await sweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  const [item] = await listed(server);
+  expect(item).toMatchObject({
+    file_id: 'notes',
+    purgeAfter: new Date(turnAt.getTime() + 30 * day).toISOString(),
+  });
+  expect(item.deletion).toBeUndefined();
+  await request(server).delete('/trash/notes').expect(204);
+  expect(await listed(server)).toEqual([]);
+});
+
+it('recovers a legacy refused file when reused and its bytes exist, but rejects restore when bytes are missing', async () => {
+  const server = app(false);
+  const now = Date.now();
+  const trashedAt = new Date(now - 31 * day);
+  await addFile({
+    ...codeCopy,
+    embedded: false,
+    trashedAt,
+    purgeAfter: new Date(now - day),
+    purgeStartedAt: new Date(now - 2 * day),
+    purgeRetryable: true,
+    usage: 2,
+  });
+  await mongoose.models.Message.collection.insertOne({
+    user: userId,
+    conversationId: 'chat-b15',
+    messageId: 'm-b15',
+    files: [{ file_id: 'notes' }],
+    createdAt: new Date(now - 1000),
+  });
+
+  // First verify missing bytes cannot be restored or claimed restorable (sweep or manual).
+  await rm(bytes());
+  const missingSweep = startTrashPurge(
+    { appConfig: config(false) },
+    {
+      ...methods,
+      processDeleteRequest: deleter(false),
+      hasStoredFile: createStoredFileChecker(),
+      runAsSystem,
+    },
+  );
+  await missingSweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await request(server).post('/trash/notes/restore').expect(404);
+  expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+
+  // When bytes are really present on disk, manual restore succeeds.
+  await writeFile(bytes(), 'notes');
+  await request(server).post('/trash/notes/restore').expect(204);
+  expect(await listed(server)).toEqual([]);
+});
+
+it('preserves purgeIntact when a manual purge is refused before removing anything', async () => {
+  await addFile({
+    ...codeCopy,
+    trashedAt: new Date(Date.now() - 31 * day),
+    purgeAfter: new Date(Date.now() - day),
+    purgeStartedAt: new Date(Date.now() - 2 * day),
+    purgeRetryable: true,
+    purgeIntact: true,
+  });
+
+  // Refused before storage acquisition (retainedFileCleanup off).
+  await request(app(false)).delete('/trash/notes').expect(503, { code: 'FILE_CLEANUP_BLOCKED' });
+  expect((await File.findOne({ file_id: 'notes' }).lean())?.purgeIntact).toBe(true);
+
+  // Refused after storage acquisition (missing vectorOwnershipTrackingStart).
+  await request(app('cleanup'))
+    .delete('/trash/notes')
+    .expect(503, { code: 'FILE_CLEANUP_BLOCKED' });
+  expect((await File.findOne({ file_id: 'notes' }).lean())?.purgeIntact).toBe(true);
 });

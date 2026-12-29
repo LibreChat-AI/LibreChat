@@ -24,6 +24,7 @@ import {
   uploadFileToS3,
   deleteFileFromS3,
   getS3FileStream,
+  hasS3File,
   resolveStoredS3Key,
 } from '~/storage/s3/crud';
 import {
@@ -289,6 +290,38 @@ export async function deleteFileFromCloudFront(
 /** The region whose bucket this server reads, writes and deletes in. */
 export function getLocalStorageRegion(): string | undefined {
   return getCloudFrontConfig()?.storageRegion ?? s3Config.AWS_REGION;
+}
+
+/** Checks whether a CloudFront-backed file exists in its owning S3 region or remote origin. */
+export async function hasCloudFrontFile(
+  req: TurnCaller,
+  file: Pick<TFile, 'filepath' | 'storageKey' | 'user' | 'tenantId'>,
+): Promise<boolean> {
+  const ownerId = file.user?.toString?.() ?? req.user?.id;
+  const fileTenantId = file.tenantId?.toString?.() ?? req.user?.tenantId ?? null;
+  if (!ownerId || !file.filepath) return false;
+  const key = resolveStoredS3Key(file);
+  const parsedKey = parseS3Key(key);
+  if (!parsedKey || parsedKey.userId !== ownerId || (parsedKey.tenantId ?? null) !== fileTenantId) {
+    return false;
+  }
+  if (!parsedKey.storageRegion || parsedKey.storageRegion === getLocalStorageRegion()) {
+    return hasS3File(req, file);
+  }
+  const unsignedUrl = buildCloudFrontUrl(key);
+  const config = getCloudFrontConfig();
+  const url = config?.privateKey && config.keyPairId ? signUrl(unsignedUrl) : unsignedUrl;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), getRemoteFileFetchTimeoutMs());
+  try {
+    const response = await fetch(url, { method: 'HEAD', signal: controller.signal });
+    await response.body?.cancel().catch(() => undefined);
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /** Get a file stream from its owning regional origin. */

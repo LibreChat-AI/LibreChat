@@ -42,7 +42,7 @@ export type FileProvisionCommit = {
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
   /** A scheduled purge must still own the lease and see the same usage count. */
-  purgeClaim?: { startedAt: Date; usage: number | null };
+  purgeClaim?: { startedAt: Date; usage: number | null; retentionMs?: number };
   /** The caller can still hold a sandbox pointer the original delete has already cleared. */
   unverifiedCodeRef?: true;
   updatedAt?: Date | string;

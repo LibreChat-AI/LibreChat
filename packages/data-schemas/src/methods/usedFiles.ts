@@ -105,6 +105,41 @@ type Holder = Pick<IMongoFile, '_id'> & {
   trashAware?: boolean;
 };
 
+export const DEFAULT_TRASH_RETENTION_DAYS = 30;
+export const DAY_MS = 86_400_000;
+
+export type ReusedFiles<T> = {
+  /** Reuse that cannot come from a Trash-aware server (for example a new unmarked attachment). */
+  certain: Set<T>;
+  /** Newest unmarked turn in a conversation that already carried the file; may be v0.8.9 or v0.9.0. */
+  unmarkedTurnAt: Map<T, Date>;
+};
+
+/** Computes the extended Trash deadline for an unmarked conversation turn, bounded by file expiry. */
+export function getExtendedPurgeAfter(
+  file: { expiredAt?: Date | null; trashUploadExpiry?: Date | null },
+  turnAt: Date | undefined,
+  retentionMs: number = DEFAULT_TRASH_RETENTION_DAYS * DAY_MS,
+): Date | null {
+  if (!turnAt) return null;
+  return new Date(
+    Math.min(
+      turnAt.getTime() + retentionMs,
+      file.expiredAt?.getTime() ?? Infinity,
+      file.trashUploadExpiry?.getTime() ?? Infinity,
+    ),
+  );
+}
+
+/** Whether reuse should stop a scheduled purge at `now`: certain reuse or an unexpired turn grace. */
+export function isPurgeDeferredByReuse<
+  T extends Candidate & { expiredAt?: Date | null; trashUploadExpiry?: Date | null },
+>(file: T, reused: ReusedFiles<T>, now: Date, retentionMs?: number): boolean {
+  if (reused.certain.has(file)) return true;
+  const extended = getExtendedPurgeAfter(file, reused.unmarkedTurnAt.get(file), retentionMs);
+  return extended != null && extended > now;
+}
+
 /** A chat can carry another person's file. Only an explicit attachment owner
  * can rule out a same-id candidate in that tenant. */
 function references(row: Holder, model: string, path: string) {
@@ -120,13 +155,15 @@ function references(row: Holder, model: string, path: string) {
 }
 
 /** Servers that respect Trash can copy attachment ids without sending the file.
- * Only newly created, unmarked messages are evidence of reuse. Standing references
- * and edits to an old message do not undo a deliberate move to Trash. */
+ * Newly created unmarked messages carrying the file are certain reuse. Unmarked
+ * turns in an existing chat may come from v0.8.9 or v0.9.0, so callers extend
+ * Trash from the newest such turn rather than restoring automatically. Standing
+ * references and edits to an old message do not undo a deliberate move to Trash. */
 export async function findReusedFiles<T extends Candidate>(
   mongoose: typeof import('mongoose'),
   files: T[],
   tenantId: string | null,
-): Promise<Set<T>> {
+): Promise<ReusedFiles<T>> {
   const candidates = new Map<string, T[]>();
   for (const file of files) {
     const group = candidates.get(file.file_id) ?? [];
@@ -134,7 +171,8 @@ export async function findReusedFiles<T extends Candidate>(
     candidates.set(file.file_id, group);
   }
   const ids = [...candidates.keys()];
-  const used = new Set<T>();
+  const certain = new Set<T>();
+  const unmarkedTurnAt = new Map<T, Date>();
   const chats = new Map<string, Set<T>>();
   const now = new Date();
   await Promise.all(
@@ -176,7 +214,7 @@ export async function findReusedFiles<T extends Candidate>(
                 ((row.createdAt && row.createdAt >= file.trashedAt) ||
                   row._id.getTimestamp() > file.trashedAt)
               ) {
-                used.add(file);
+                certain.add(file);
               } else if (file.trashUsage != null && row.conversationId) {
                 const chat = chats.get(row.conversationId) ?? new Set<T>();
                 chat.add(file);
@@ -188,9 +226,11 @@ export async function findReusedFiles<T extends Candidate>(
       }
     }),
   );
-  // Continuing an old chat can resend its attachments without copying them to
-  // the new message or incrementing usage. Only moves with a usage baseline
-  // postdate the marker. Earlier unmarked replies may have respected Trash.
+  // Continuing an old chat on v0.8.9 can resend its attachments without copying them
+  // to the new message or incrementing usage, while v0.9.0 writes the same unmarked
+  // turn without reading trashed files. Record the newest unmarked turn timestamp so
+  // callers can keep the file restorable in Trash without restoring it automatically.
+  // Only moves with a usage baseline postdate the marker.
   if (chats.size) {
     const turns = mongoose.models.Message.find({
       tenantId,
@@ -202,13 +242,17 @@ export async function findReusedFiles<T extends Candidate>(
       .lean<Holder[]>()
       .cursor();
     for await (const turn of turns) {
-      if (!turn.conversationId) continue;
+      if (!turn.conversationId || !turn.createdAt) continue;
       for (const file of chats.get(turn.conversationId) ?? []) {
-        if (turn.createdAt && file.trashedAt && turn.createdAt >= file.trashedAt) used.add(file);
+        if (!file.trashedAt || turn.createdAt < file.trashedAt) continue;
+        const previous = unmarkedTurnAt.get(file);
+        if (!previous || turn.createdAt > previous) {
+          unmarkedTurnAt.set(file, turn.createdAt);
+        }
       }
     }
   }
-  return used;
+  return { certain, unmarkedTurnAt };
 }
 
 /**

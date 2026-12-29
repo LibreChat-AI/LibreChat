@@ -32,8 +32,13 @@ import type {
 } from '~/types/file';
 import type { IChatProject, IChatProjectDocument, ProjectFileRef } from '~/types';
 import type { ReleaseResult } from './retentionFiles';
+import {
+  findChatFileIds,
+  findReusedFiles,
+  findUsedFileIds,
+  isPurgeDeferredByReuse,
+} from './usedFiles';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
-import { findChatFileIds, findReusedFiles, findUsedFileIds } from './usedFiles';
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { fileContentUpdate, writesFileContent } from './fileContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
@@ -2440,15 +2445,21 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
         })),
       };
       const candidates = await File.find(deleteQuery)
-        .select({ _id: 1, file_id: 1, user: 1, tenantId: 1, trashedAt: 1, trashUsage: 1 })
-        .lean<
-          Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId' | 'trashedAt' | 'trashUsage'>[]
-        >();
+        .select('file_id user tenantId trashedAt trashUsage expiredAt trashUploadExpiry')
+        .lean<IMongoFile[]>();
       for (const file of candidates) {
         const snapshot = snapshots.get(file.file_id);
         if (!snapshot?.purgeClaim || snapshot.source !== FileSources.text) continue;
         const candidate = { ...file, user: file.user.toString() };
-        if ((await findReusedFiles(mongoose, [candidate], file.tenantId ?? null)).has(candidate)) {
+        const reused = await findReusedFiles(mongoose, [candidate], file.tenantId ?? null);
+        if (
+          isPurgeDeferredByReuse(
+            candidate,
+            reused,
+            snapshot.purgeClaim.startedAt,
+            snapshot.purgeClaim.retentionMs,
+          )
+        ) {
           return { deletedCount: 0, deletedFileIds: [], failedFileIds: [...ids] };
         }
       }

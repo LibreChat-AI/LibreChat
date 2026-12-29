@@ -34,8 +34,14 @@ type TrashRecord = {
   user: string;
   tenantId?: string;
   source?: string;
+  filepath?: string;
+  storageKey?: string;
+  storageRegion?: string;
+  metadata?: Record<string, unknown>;
   purgeStartedAt: Date;
 };
+
+type VerifyIntact = (file: TrashRecord) => Promise<boolean>;
 
 interface PurgeDependencies {
   retryTrashedFile: (file: TrashRecord, untouched?: boolean) => Promise<void>;
@@ -43,7 +49,12 @@ interface PurgeDependencies {
     now: Date,
     target?: Target,
     leaseHours?: number,
-    batch?: { limit: number; additional: TrashRecord[] },
+    batch?: {
+      limit: number;
+      additional: TrashRecord[];
+      retentionDays?: number;
+      verifyIntact?: VerifyIntact;
+    },
   ) => Promise<TrashRecord | null>;
   processDeleteRequest: (params: {
     req: ReturnType<typeof createExpiredFileSweepRequest>;
@@ -56,6 +67,10 @@ interface PurgeDependencies {
     /** Failed files this server is not set up to delete. */
     blockedFileIds?: string[];
   }>;
+  hasStoredFile?: (
+    req: ReturnType<typeof createExpiredFileSweepRequest> | TrashRequest,
+    file: TrashRecord,
+  ) => Promise<boolean>;
 }
 
 async function removeClaimedFile(
@@ -94,7 +109,11 @@ interface TrashDependencies extends PurgeDependencies {
     purgeAfter: Date,
     settledBefore?: Date,
   ) => Promise<boolean>;
-  restoreFile: (target: Target, now: Date) => Promise<boolean>;
+  restoreFile: (
+    target: Target,
+    now: Date,
+    options?: { leaseHours?: number; retentionDays?: number; verifyIntact?: VerifyIntact },
+  ) => Promise<boolean>;
   getClaimedFiles?: FileLockDeps['getClaimedFiles'];
 }
 
@@ -184,9 +203,18 @@ export function createTrashHandlers(
       try {
         const ids = [...new Set<string>(input)];
         const limit = createConcurrencyLimiter(req.config?.fileTrashWriteConcurrency ?? 4);
+        const restoreOptions = {
+          leaseHours: req.config?.fileTrashPurgeLeaseHours,
+          retentionDays: req.config?.fileTrashRetentionDays,
+          ...(deps.hasStoredFile && {
+            verifyIntact: (file: TrashRecord) => deps.hasStoredFile!(req, file),
+          }),
+        };
         const results = restore
           ? await Promise.allSettled(
-              ids.map((fileId) => limit(() => deps.restoreFile({ ...scope, fileId }, now))),
+              ids.map((fileId) =>
+                limit(() => deps.restoreFile({ ...scope, fileId }, now, restoreOptions)),
+              ),
             )
           : await trashFiles(deps.trashFile, scope, ids, req.config, now);
         for (const [index, result] of results.entries()) {
@@ -385,6 +413,20 @@ export function startTrashPurge(
               logger.error('[files/trash] Provider cleanup failed; retry on next purge');
             }
           };
+          const verifyIntact: VerifyIntact | undefined = deps.hasStoredFile
+            ? (file) =>
+                tenantStorage.run({ userId: file.user, tenantId: file.tenantId }, async () => {
+                  const config = await resolveExpiredFileSweepConfig({
+                    appConfig: options.appConfig,
+                    file,
+                    loadAppConfig: options.loadAppConfig,
+                  });
+                  return deps.hasStoredFile!(
+                    createExpiredFileSweepRequest({ appConfig: config, file, userId: file.user }),
+                    file,
+                  );
+                })
+            : undefined;
           for (;;) {
             if (stopped || isShuttingDown()) return;
             const additional: TrashRecord[] = [];
@@ -392,7 +434,12 @@ export function startTrashPurge(
               now,
               undefined,
               options.appConfig?.fileTrashPurgeLeaseHours,
-              { limit, additional },
+              {
+                limit,
+                additional,
+                retentionDays: options.appConfig?.fileTrashRetentionDays,
+                ...(verifyIntact && { verifyIntact }),
+              },
             );
             if (!file) return;
             await Promise.all([file, ...additional].map(remove));

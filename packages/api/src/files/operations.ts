@@ -81,6 +81,8 @@ type DeletionEntry = {
   phase: 'acquire' | 'operation' | 'release';
   active: boolean;
   retainDeletion: boolean;
+  wasIntact?: boolean;
+  restoreIntact?: boolean;
   resumed: boolean;
   primaryConfirmed: boolean;
   updatedAt?: Date;
@@ -355,6 +357,7 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
       !(await storage.releaseFileDeletion({
         ...entry.claim,
         retainDeletion: entry.retainDeletion,
+        ...(entry.restoreIntact && { restoreIntact: true }),
         ...(entry.hasResult && { finished: true }),
         ...(entry.complete && { complete: true }),
       }))
@@ -463,6 +466,7 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
       }
       entry.resumed = acquired.resumed;
       entry.retainDeletion = acquired.resumed;
+      entry.wasIntact = acquired.intact === true;
       entry.phase = 'operation';
       let value: T;
       try {
@@ -482,13 +486,15 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
         );
       } catch (error) {
         if (
-          entry.retainDeletion &&
           !entry.resumed &&
           !entry.primaryConfirmed &&
           !entry.uncertain &&
           isDefinitiveFileStorageFailure(error)
         ) {
           entry.retainDeletion = false;
+          if (entry.wasIntact && error instanceof FileCleanupRefusedError) {
+            entry.restoreIntact = true;
+          }
         }
         entry.phase = 'release';
         try {

@@ -56,6 +56,7 @@ const {
   resolveAgentUploadBasePath,
   shouldConvertAgentUploadImage,
   startFileSweeps,
+  createStoredFileChecker,
   deleteAgentWithFiles: deleteAgentWithFilesAndDeps,
   resolveToolRoleGrants,
   resolveAgentUploadRouting,
@@ -306,11 +307,18 @@ async function sweepExpiredFiles(options = {}) {
   });
 }
 
+const hasStoredFile = (req, file) =>
+  createStoredFileChecker({
+    ragBaseUrl: process.env.RAG_API_URL,
+    azureContainerName: process.env.AZURE_CONTAINER_NAME,
+  })(req, file);
+
 function startExpiredFileSweep(options = {}) {
   return startFileSweeps(options, {
     claimTrashedFile: db.claimTrashedFile,
     retryTrashedFile: db.retryTrashedFile,
     processDeleteRequest,
+    hasStoredFile,
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
@@ -1282,6 +1290,7 @@ module.exports = {
   sweepExpiredFiles,
   startExpiredFileSweep,
   processDeleteRequest,
+  hasStoredFile,
   deleteAgentWithFiles,
   processAgentFileUpload,
 };
