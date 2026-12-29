@@ -4,7 +4,7 @@ import { ContentTypes, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { FullToolCall, PartMetadata, TMessage } from 'librechat-data-provider';
 import type { ActiveSubagentPanel } from '@librechat/chat/react';
-import { useSessionSubagentSelection } from '../foreground';
+import { useForegroundRows, useSessionSubagentSelection } from '../foreground';
 
 const selection: ActiveSubagentPanel = {
   host: 'conversation',
@@ -75,3 +75,38 @@ it.each([undefined, 3])(
     );
   },
 );
+
+it.each([
+  ['approve', 'completed'],
+  ['reject', 'cancelled'],
+  ['respond', 'cancelled'],
+] as const)('lists a subagent call after %s as %s', (decision, status) => {
+  const queryClient = new QueryClient();
+  const message: TMessage = {
+    messageId: 'reply',
+    conversationId: 'chat',
+    parentMessageId: null,
+    isCreatedByUser: false,
+    text: '',
+    content: [
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          name: 'subagent',
+          id: 'call-1',
+          args: '{}',
+          output: 'text',
+          runStepStatus: 'completed',
+          approval: { actionId: 'a', allowed_decisions: ['approve', 'reject'], decision },
+        },
+      },
+    ],
+  };
+  queryClient.setQueryData([QueryKeys.messages, 'chat'], [message]);
+  const { result } = renderHook(() => useForegroundRows('chat', 'reply', false, true), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+  expect(result.current).toMatchObject([{ status }]);
+});

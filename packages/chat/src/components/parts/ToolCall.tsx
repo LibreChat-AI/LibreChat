@@ -75,6 +75,8 @@ export type ToolCallProps = {
   auth?: string;
   hideAttachments?: boolean;
   onExpand?: () => void;
+  /** The reviewer rejected the call or answered in its place, so the output is not the tool's. */
+  notRun?: boolean;
   runStepStatus?: PartMetadata['runStepStatus'];
   runStepDurationMs?: PartMetadata['runStepDurationMs'];
   toolPreparationStartedAt?: PartMetadata['toolPreparationStartedAt'];
@@ -105,6 +107,7 @@ export default function ToolCall({
   auth,
   hideAttachments = false,
   onExpand,
+  notRun = false,
   runStepStatus,
   runStepDurationMs,
   toolPreparationStartedAt,
@@ -237,7 +240,8 @@ export default function ToolCall({
     })();
   }, [isMCPToolCall, mcpServerName, actionId, bindMCPOAuth, bindActionOAuth]);
 
-  const hasError = (typeof output === 'string' && isError(output)) || runStepStatus === 'failed';
+  const hasError =
+    !notRun && ((typeof output === 'string' && isError(output)) || runStepStatus === 'failed');
   /**
    * The step's own terminal status wins when the run emitted one. The
    * `isSubmitting` heuristic below it is a whole-message inference: it cannot
@@ -544,6 +548,9 @@ export default function ToolCall({
       return failedSubject
         ? localize('com_ui_failed_subject', { 0: failedSubject })
         : localize('com_ui_failed');
+    }
+    if (notRun && phase === 'completed') {
+      return localize('com_ui_not_run_subject', { 0: subject || localize('com_ui_tool_call') });
     }
     if (phase === 'delegated') {
       return localize('com_ui_client_tool_requested', { 0: displayFunctionName });

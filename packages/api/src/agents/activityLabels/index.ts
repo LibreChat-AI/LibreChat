@@ -14,6 +14,8 @@ export type {
   ActivityLabelInvokeCallbacks,
   GenerateLabelPayload,
 } from './runtime';
+export { describeDecidedEntries } from './decisions';
+export type { ReviewedDecisions } from './decisions';
 export {
   captureActivityBlockContext,
   createActivityLabelWiring,

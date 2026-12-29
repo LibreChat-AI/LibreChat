@@ -46,6 +46,33 @@ async function flushDetached(): Promise<void> {
 }
 
 describe('createActivityPhaseWiring', () => {
+  it('tells the phase header which calls the reviewer kept from running', async () => {
+    const parts: Array<LooseContentPart | null | undefined> = [];
+    const payloads: GenerateActivityPhasePayload[] = [];
+    const wiring = createActivityPhaseWiring({
+      getContentParts: () => parts,
+      bumpIndexOffset: jest.fn(),
+      emitLabelEvent: jest.fn(async () => undefined),
+      trackPendingFill: jest.fn(),
+      decisions: [{ tool_call_id: 'tool-2', decision: 'respond' }],
+      generatePhase: async (payload) => {
+        payloads.push(payload);
+        return { label: 'Phase' };
+      },
+    });
+    for (const id of ['tool-1', 'tool-2']) {
+      parts.push({ type: ContentTypes.TOOL_CALL, tool_call: { id } });
+      await wiring.hook(batch(id), new AbortController().signal);
+    }
+    wiring.complete();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(payloads[0].activities.map(({ entries }) => entries?.[0].toolOutput)).toEqual([
+      'tool-1-result',
+      'NOT EXECUTED, nothing was done. The user answered instead: tool-2-result',
+    ]);
+  });
+
   it('claims one parent phase when text becomes substantial', async () => {
     const parts: LooseContentPart[] = [];
     const forwarded: unknown[] = [];

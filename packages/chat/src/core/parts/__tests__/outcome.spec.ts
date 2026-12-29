@@ -1,6 +1,6 @@
 import { Tools, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
-import { getToolMeta, getOutcomeStatus, summarizeSpan } from '../outcome';
+import type { Agents, PartMetadata, TMessageContentParts } from 'librechat-data-provider';
+import { getToolMeta, getOutcomeStatus, isNotRun, summarizeSpan } from '../outcome';
 
 const bashPart = (
   id: string,
@@ -73,6 +73,53 @@ describe('summarizeSpan command exit status', () => {
   it('does not read exit trailers on tools other than bash', () => {
     const summary = summarizeSpan([bashPart('a', 'stdout:\nx\n\n[exit code: 1]', 'fetch_image')]);
     expect(summary.failed).toBe(0);
+  });
+});
+
+describe('a call the reviewer kept from running', () => {
+  const decided = (
+    decision: Agents.ToolApprovalDecisionType | undefined,
+    call: Partial<Agents.ToolCall & PartMetadata> = {},
+  ): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id: 'call-1',
+      name: 'lookup',
+      args: '{}',
+      output: 'Blocked: no',
+      runStepStatus: 'completed',
+      approval: { actionId: 'a', allowed_decisions: ['approve', 'reject'], decision },
+      ...call,
+    },
+  });
+
+  it.each([
+    ['reject', true],
+    ['respond', true],
+    ['approve', undefined],
+    ['edit', undefined],
+    [undefined, undefined],
+  ] as const)('reads the decision %s as notRun %s', (decision, notRun) => {
+    expect(getToolMeta(decided(decision))?.notRun).toBe(notRun);
+  });
+
+  it('counts it apart from the failed calls, whatever its output reads like', () => {
+    const summary = summarizeSpan([
+      decided('respond', { output: 'Error: use the other tool' }),
+      decided('reject', { name: Tools.bash_tool, cause: 'unstarted' }),
+      decided('approve', { output: 'rows' }),
+    ]);
+    expect(summary).toMatchObject({ total: 3, notRun: 2, failed: 0, cancelled: 0 });
+  });
+
+  it('waits for the call to end, and leaves a stopped or failed one to its status', () => {
+    const approval = { actionId: 'a', allowed_decisions: [], decision: 'reject' as const };
+    expect(isNotRun({ approval, output: '' })).toBe(false);
+    expect(isNotRun({ approval, output: 'Blocked: no' })).toBe(true);
+    expect(isNotRun({ approval, output: '', runStepStatus: 'completed' })).toBe(true);
+    expect(isNotRun({ approval, output: '', runStepStatus: 'cancelled' })).toBe(false);
+    expect(isNotRun({ approval, output: 'x', runStepStatus: 'failed' })).toBe(false);
   });
 });
 
