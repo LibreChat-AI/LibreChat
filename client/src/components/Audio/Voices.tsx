@@ -1,6 +1,6 @@
 import React from 'react';
 import { useRecoilState } from 'recoil';
-import { Dropdown } from '@librechat/client';
+import { Button, Dropdown } from '@librechat/client';
 import type { Option } from '~/common';
 import { useLocalize, useTTSBrowser, useTTSExternal } from '~/hooks';
 import Row from '~/components/Nav/Settings/Row';
@@ -59,6 +59,32 @@ export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean 
 }
 
 export function ExternalVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
-  const { voices = [], voicesLoading } = useTTSExternal();
-  return <VoiceRow kind="External" voices={voices} isLoading={voicesLoading} disabled={disabled} />;
+  const localize = useLocalize();
+  const { voices, voicesQuery } = useTTSExternal();
+  if (voices.length === 0 && voicesQuery.isError) {
+    return (
+      <Row
+        label={localize('com_nav_voice_select')}
+        description={localize('com_nav_voice_load_error')}
+      >
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled || voicesQuery.isFetching}
+          onClick={() => void voicesQuery.refetch()}
+        >
+          {localize('com_ui_retry')}
+        </Button>
+      </Row>
+    );
+  }
+  return (
+    <VoiceRow
+      kind="External"
+      voices={voices}
+      isLoading={voicesQuery.isLoading}
+      disabled={disabled}
+    />
+  );
 }

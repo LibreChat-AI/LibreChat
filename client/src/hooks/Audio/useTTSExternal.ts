@@ -34,7 +34,7 @@ const useTTSExternal = (props?: TUseTextToSpeech) => {
     generateSpeechExternal: generateSpeech,
     isLoading,
     voices,
-    voicesLoading,
+    voicesQuery,
   } = useTextToSpeechExternal({
     setIsSpeaking,
     audioRef,
@@ -98,7 +98,7 @@ const useTTSExternal = (props?: TUseTextToSpeech) => {
     isLoading,
     audioRef,
     voices,
-    voicesLoading,
+    voicesQuery,
   };
 };
 

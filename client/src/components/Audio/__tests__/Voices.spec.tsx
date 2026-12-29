@@ -32,14 +32,22 @@ describe('voice setting', () => {
   });
 
   it('does not say so while the voices are still loading', () => {
-    mockExternal.mockReturnValue({ voices: [], voicesLoading: true });
+    mockExternal.mockReturnValue({ voices: [], voicesQuery: { isLoading: true } });
     show(<ExternalVoiceDropdown />);
 
     expect(screen.getByTestId('ExternalVoiceDropdown')).toHaveTextContent('com_ui_loading');
   });
 
+  it('offers retry after a failed request instead of reporting an empty list', () => {
+    mockExternal.mockReturnValue({ voices: [], voicesQuery: { isError: true } });
+    show(<ExternalVoiceDropdown />);
+
+    expect(screen.getByText('com_nav_voice_load_error')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeEnabled();
+  });
+
   it('keeps external voices disabled when speech is off', () => {
-    mockExternal.mockReturnValue({ voices: ['Anna'] });
+    mockExternal.mockReturnValue({ voices: ['Anna'], voicesQuery: { isLoading: false } });
     show(<ExternalVoiceDropdown disabled />);
     expect(screen.getByTestId('ExternalVoiceDropdown')).toBeDisabled();
   });
