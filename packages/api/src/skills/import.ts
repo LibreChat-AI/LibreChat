@@ -348,7 +348,7 @@ export function createImportHandler(deps: ImportSkillDeps) {
             options?.githubImportTimeoutMs,
           );
           if ('error' in result) {
-            return res.status(result.status).json({ error: result.error });
+            return res.status(result.status).json({ error: result.error, retryAt: result.retryAt });
           }
           if ('choices' in result) {
             return res.json(result);
