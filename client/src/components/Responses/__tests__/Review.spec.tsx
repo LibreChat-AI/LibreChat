@@ -126,6 +126,7 @@ beforeEach(() => {
   chatRequest = jest
     .spyOn(request, 'authenticatedFetch')
     .mockRejectedValue(new Error('Unexpected chat request'));
+  jest.spyOn(request, 'get').mockResolvedValue({ calendar: { title: 'Team calendar' } });
   post = jest.spyOn(request, 'post').mockResolvedValue({
     responseId: 'resp_review',
     actionId,
@@ -167,6 +168,7 @@ it('submits a single question through Responses and blocks a duplicate click', a
 
 it('sends the answers to what several tools ask in one decision', async () => {
   mount(toolInput());
+  expect(await screen.findAllByText(/Team calendar is asking/)).toHaveLength(2);
   const [day, room] = screen.getAllByTestId('tool-input');
   await userEvent.type(within(day).getByRole('textbox'), 'Monday');
   await userEvent.click(

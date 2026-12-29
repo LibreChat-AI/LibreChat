@@ -10,13 +10,14 @@ import {
   ToolInputCard,
   AnsweredInputs,
 } from '@librechat/chat/components';
-import type { ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
+import type { Agents, ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
 import type { ResumeSubmitTransport } from '~/components/Chat/Messages/Content/ApprovalContext';
 import ApprovalProvider, {
   ResumeSubmitContext,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
 import AskUserQuestion from '~/components/Chat/Messages/Content/AskUserQuestion';
 import { useResponseReviewDecision } from '~/data-provider/Responses';
+import { useMCPServersQuery } from '~/data-provider';
 import { useResponseInteraction } from './Controls';
 import useDeadline from './useDeadline';
 import { useLocalize } from '~/hooks';
@@ -204,13 +205,7 @@ function Saved({ decision, action }: { decision: ResponseReviewDecision; action?
   if (inputs && action?.actionId === actionId && action.payload.type === 'tool_input') {
     return (
       <div className="border-border-light bg-surface-secondary rounded-lg border">
-        {action.payload.requests.map(({ tool_call_id: id, request: form }) => (
-          <AnsweredInputs
-            key={id}
-            server={form.server}
-            inputs={[{ actionId, form, answer: inputs[id] }]}
-          />
-        ))}
+        <ToolInputs payload={action.payload} actionId={actionId} answers={inputs} />
       </div>
     );
   }
@@ -222,6 +217,28 @@ function Saved({ decision, action }: { decision: ResponseReviewDecision; action?
       {JSON.stringify(decision, null, 2)}
     </pre>
   );
+}
+
+/** What tools ask, each under the name its server has in the chat, or what was answered. */
+function ToolInputs({
+  payload,
+  actionId,
+  answers,
+}: {
+  payload: Agents.ToolInputInterruptPayload;
+  actionId: string;
+  answers?: ResponseReviewDecision['inputs'];
+}) {
+  const { data: servers } = useMCPServersQuery();
+  return payload.requests.map(({ tool_call_id: id, request }) => {
+    const server = servers?.[request.server]?.title?.trim() || request.server;
+    const form = { ...request, server };
+    return answers ? (
+      <AnsweredInputs key={id} server={server} inputs={[{ actionId, form, answer: answers[id] }]} />
+    ) : (
+      <ToolInputCard key={id} toolCallId={id} inputs={[{ actionId, form }]} />
+    );
+  });
 }
 
 function Requests({ action }: { action: PendingAction }) {
@@ -237,9 +254,7 @@ function Requests({ action }: { action: PendingAction }) {
     );
   }
   if (payload.type === 'tool_input') {
-    return payload.requests.map(({ tool_call_id: id, request: form }) => (
-      <ToolInputCard key={id} toolCallId={id} inputs={[{ actionId: action.actionId, form }]} />
-    ));
+    return <ToolInputs payload={payload} actionId={action.actionId} />;
   }
   const configs = new Map(payload.review_configs.map((config) => [config.tool_call_id, config]));
   if (
