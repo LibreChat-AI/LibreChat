@@ -509,9 +509,18 @@ describe('createMCPAppsController', () => {
   });
 
   /** An App calls a tool that the real rules decide about. */
-  const callUnderRules = async (rules: Record<string, unknown>) => {
+  const callUnderRules = async (
+    rules: Record<string, unknown>,
+    toolName = 'remove',
+    catalog = [toolName],
+  ) => {
     const manager = makeManager();
-    manager.appToolCall.mockResolvedValue({ content: [] });
+    const sent = jest.fn();
+    manager.appToolCall.mockImplementation(async ({ confirmTool }) => {
+      await confirmTool?.(catalog);
+      sent();
+      return { content: [] };
+    });
     const base = await AppService({ config: {} });
     const agents = agentsEndpointSchema.parse({ toolApproval: { enabled: true, ...rules } });
     const config = { ...base, endpoints: { ...base.endpoints, agents } };
@@ -522,13 +531,36 @@ describe('createMCPAppsController', () => {
       checkTool: (_request, call, signal) => checkTool(caller, call, signal),
     });
     const request = makeRequest({
-      body: { serverName: 'srv', serverBinding: 'binding', toolName: 'remove' },
+      body: { serverName: 'srv', serverBinding: 'binding', toolName },
       config: { mcpSettings: { apps: true } },
     });
     const response = makeResponse();
     await controller.appToolCall(asHandlerRequest(request), asHandlerResponse(response), jest.fn());
-    return { manager, response };
+    return { manager, response, sent };
   };
+
+  it.each<[string, string, string[], boolean]>([
+    ['calls a tool', 'allow the name under which a chat shows it', ['srv_remove'], true],
+    ['refuses a tool', 'allow another tool of the server', ['srv_remove', 'remove'], false],
+    ['refuses a tool', 'allow only a short name, without it in the list', [], false],
+  ])('%s when the rules %s', async (_what, _rules, catalog, runs) => {
+    const rules = { mode: 'dontAsk', allow: ['remove_mcp_srv'] };
+    const { response, sent } = await callUnderRules(rules, 'srv_remove', catalog);
+    expect(sent).toHaveBeenCalledTimes(runs ? 1 : 0);
+    if (!runs) {
+      expect(response.status).toHaveBeenCalledWith(403);
+    }
+    const exact = { mode: 'dontAsk', allow: ['srv_remove_mcp_srv'] };
+    expect((await callUnderRules(exact, 'srv_remove', catalog)).sent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['remove_mcp_srv', 'srv_remove_mcp_srv'])(
+    'refuses a tool that the rules deny as %s, before the server is used',
+    async (name) => {
+      const { manager } = await callUnderRules({ mode: 'bypass', deny: [name] }, 'srv_remove');
+      expect(manager.appToolCall).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['refuses a tool the policy denies', { mode: 'bypass', deny: ['remove_mcp_srv'] }, false],
