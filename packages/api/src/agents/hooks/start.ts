@@ -1,8 +1,10 @@
 import { logger } from '@librechat/data-schemas';
 import type { ConversationMethods } from '@librechat/data-schemas';
 import type { PluginNote } from 'librechat-data-provider';
+import type { ContextUpdateMessage } from '../contextUpdates';
 import type { NoteFilters } from './submission';
 import type { SessionStart } from './source';
+import { findSummaryBoundaryIndex } from '../contextUpdates';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { filterPluginNotes } from './submission';
 import { getPluginHookSource } from './source';
@@ -38,7 +40,7 @@ export async function startSession(
   return notes;
 }
 
-interface NotedMessage {
+export interface NotedMessage extends ContextUpdateMessage {
   pluginContext?: readonly PluginNote[] | null;
 }
 
@@ -47,7 +49,7 @@ const hasStart = (notes: NotedMessage['pluginContext']): boolean =>
 
 /**
  * Adds what plugins said as the chat started to the notes of a turn whose history does not have it,
- * because the first message was changed, its answer is asked for again, or the chat was shortened.
+ * because the first message was changed, its answer is asked for again, or a summary covers it.
  */
 export async function keepStartNotes(
   notes: PluginNote[],
@@ -58,7 +60,11 @@ export async function keepStartNotes(
   if (getPluginHookSource()?.startsSessions?.() !== true) {
     return notes;
   }
-  if (hasStart(notes) || history.some((message) => hasStart(message.pluginContext))) {
+  if (hasStart(notes)) {
+    return notes;
+  }
+  const seen = history.slice(findSummaryBoundaryIndex(history));
+  if (seen.some((message) => hasStart(message.pluginContext))) {
     return notes;
   }
   return [...filterPluginNotes(await find(), config), ...notes];
