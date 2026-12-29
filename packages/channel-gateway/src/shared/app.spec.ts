@@ -913,6 +913,16 @@ describe('callback addresses that name no app', () => {
     expect(current.calls).toHaveLength(0);
   });
 
+  it('refuses an over-wide form before looking up a workspace or app', async () => {
+    const form = new URLSearchParams({ api_app_id: 'A1', command: '/agent' });
+    for (let i = 0; i < 128; i++) form.append('extra', 'ignored');
+    const result = await send('/slack/commands/org.a', form.toString());
+
+    expect(result.status).toBe(400);
+    expect(await result.json()).toEqual({ error: 'invalid_payload' });
+    expect(current.calls).toHaveLength(0);
+  });
+
   it('reports the check of an app address, and answers Slack when it cannot be recorded', async () => {
     const unrecorded = await send('/slack/events/org.a/A1', check);
     expect(await unrecorded.json()).toEqual({ challenge: 'the-challenge' });
