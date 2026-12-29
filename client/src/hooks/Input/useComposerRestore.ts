@@ -12,6 +12,7 @@ import type { QueuedMessageContext } from '@librechat/chat';
 import type { TMessage } from 'librechat-data-provider';
 import type { ExtendedFile, FileSetter } from '~/common';
 import type { useChatFormContext } from '~/Providers';
+import { forceResize, getConversationDraftId, setComposerContextDraft } from '~/utils';
 
 export interface CanRestoreMatch {
   text?: string;
@@ -67,6 +68,8 @@ interface UseComposerRestoreParams {
   textAreaRef: React.RefObject<HTMLTextAreaElement>;
   /** A paused `ask_user_question` owns the composer; see `restoreReclaimedSteer`. */
   answerModeActive: boolean;
+  settleText?: (text: string, targetConversationId?: string | null) => void;
+  persistRestoredContext?: boolean;
 }
 
 /**
@@ -86,6 +89,8 @@ export default function useComposerRestore({
   setFiles,
   textAreaRef,
   answerModeActive,
+  settleText,
+  persistRestoredContext = false,
 }: UseComposerRestoreParams): ComposerRestore {
   const reasoningStore = useStore();
   const reasoningStateKey = getReasoningStateKey(conversationId, index);
@@ -250,9 +255,39 @@ export default function useComposerRestore({
       /** `editToComposer` repeats the answer-mode refusal: a question can pause
        *  the run mid-reclaim, and restoring into the answer box would turn the
        *  steer into the tool's answer on the next Enter. */
-      return editToComposer(text, steerFiles, context);
+      if (!editToComposer(text, steerFiles, context)) {
+        return false;
+      }
+      settleText?.(text, originConversationId);
+      if (textAreaRef.current?.style) {
+        forceResize(textAreaRef.current);
+      }
+      if (
+        persistRestoredContext &&
+        ((context.quotes?.length ?? 0) > 0 ||
+          (context.manualSkills?.length ?? 0) > 0 ||
+          context.reasoningOverride != null)
+      ) {
+        const draftId = getConversationDraftId(index, originConversationId);
+        setComposerContextDraft(draftId, {
+          quotes: reasoningStore.get(pendingQuotesByConvoId(originConversationId)),
+          manualSkills: reasoningStore.get(pendingManualSkillsByConvoId(originConversationId)),
+          reasoningOverride: reasoningStore.get(
+            pendingReasoningOverrideFamily(getReasoningStateKey(originConversationId, index)),
+          ),
+        });
+      }
+      return true;
     },
-    [canRestoreToComposer, editToComposer],
+    [
+      index,
+      settleText,
+      textAreaRef,
+      reasoningStore,
+      editToComposer,
+      canRestoreToComposer,
+      persistRestoredContext,
+    ],
   );
 
   return { editToComposer, restoreReclaimedSteer, canRestoreToComposer };

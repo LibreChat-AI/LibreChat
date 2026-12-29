@@ -71,6 +71,11 @@ export default function useReturnedDraft({
   const manualSkills = useAtomValue(pendingManualSkillsByConvoId(conversationId));
   const reasoningOverride = useAtomValue(pendingReasoningOverrideFamily(stateKey));
   const hydratedRef = useRef<string | null>(null);
+  const parkedHydratedRef = useRef<string | null>(null);
+  const seenParkedRef = useRef<{ draftId: string; ids: Set<string> }>({
+    draftId: '',
+    ids: new Set(),
+  });
   const trackingRef = useRef<string | null>(null);
   const prevSubmittingRef = useRef(isSubmitting);
 
@@ -190,12 +195,11 @@ export default function useReturnedDraft({
   ]);
 
   useEffect(() => {
-    if (isSubmitting || !saveDrafts || temporary || hydratedRef.current === draftId) {
+    if (index !== 0 || !saveDrafts || temporary || parkedHydratedRef.current === draftId) {
       return;
     }
-    const stored = getComposerContextDraft(draftId);
-    const parked = index === 0 ? getParkedDrafts(draftId) : [];
-    hydratedRef.current = draftId;
+    const parked = getParkedDrafts(draftId);
+    parkedHydratedRef.current = draftId;
     if (parked.length > 0) {
       store.set(queuedMessagesByConvoId(conversationId), (prev) => {
         const existingIds = new Set(prev.map((row) => row.id));
@@ -203,6 +207,14 @@ export default function useReturnedDraft({
         return additions.length > 0 ? [...prev, ...additions] : prev;
       });
     }
+  }, [index, draftId, conversationId, saveDrafts, temporary, store]);
+
+  useEffect(() => {
+    if (isSubmitting || !saveDrafts || temporary || hydratedRef.current === draftId) {
+      return;
+    }
+    const stored = getComposerContextDraft(draftId);
+    hydratedRef.current = draftId;
     if (stored == null) {
       return;
     }
@@ -223,18 +235,40 @@ export default function useReturnedDraft({
         (current) => current ?? stored.reasoningOverride,
       );
     }
-  }, [index, draftId, conversationId, stateKey, isSubmitting, saveDrafts, temporary, store]);
+  }, [draftId, conversationId, stateKey, isSubmitting, saveDrafts, temporary, store]);
 
   useEffect(() => {
-    if (index !== 0 || !saveDrafts || temporary || hydratedRef.current !== draftId) {
+    if (index !== 0) {
       return;
     }
     const liveQueued = store.get(queuedMessagesByConvoId(conversationId));
-    if (
-      liveQueued.some((row) => row.id.startsWith('returned-')) ||
-      getParkedDrafts(draftId).length > 0
-    ) {
-      setParkedDrafts(draftId, liveQueued);
+    const liveIds = new Set(
+      liveQueued.filter((row) => row.id.startsWith('returned-')).map((row) => row.id),
+    );
+    if (seenParkedRef.current.draftId !== draftId) {
+      seenParkedRef.current = { draftId, ids: new Set(liveIds) };
+    }
+    const removedIds = Array.from(seenParkedRef.current.ids).filter((id) => !liveIds.has(id));
+    seenParkedRef.current = { draftId, ids: liveIds };
+
+    if (saveDrafts && !temporary) {
+      if (parkedHydratedRef.current !== draftId) {
+        return;
+      }
+      if (liveIds.size > 0 || getParkedDrafts(draftId).length > 0) {
+        setParkedDrafts(draftId, liveQueued);
+      }
+      return;
+    }
+    if (removedIds.length > 0) {
+      const stored = getParkedDrafts(draftId);
+      if (stored.length > 0) {
+        const removed = new Set(removedIds);
+        setParkedDrafts(
+          draftId,
+          stored.filter((row) => !removed.has(row.id)),
+        );
+      }
     }
   }, [index, store, draftId, conversationId, saveDrafts, temporary, queued]);
 

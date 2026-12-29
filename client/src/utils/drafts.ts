@@ -1434,9 +1434,6 @@ export const collectDraftedAttachmentIds = (excludeIds: string[] = []): Set<stri
         continue;
       }
       const draftId = key.slice(PARKED_DRAFTS_PREFIX.length);
-      if (excluded.has(draftId)) {
-        continue;
-      }
       for (const row of getParkedDrafts(draftId)) {
         for (const file of row.files ?? []) {
           if (file.file_id) ids.add(file.file_id);
