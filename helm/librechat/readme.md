@@ -267,7 +267,7 @@ extraction:
   image:
     registry: ghcr.io
     repository: librechat-ai/code-interpreter-extraction
-    tag: "1.362" # keep the quotes
+    tag: "1.382" # keep the quotes
   concurrency: 1
   resources:
     requests: { cpu: 50m, memory: 256Mi }
