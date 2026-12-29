@@ -104,6 +104,19 @@ export interface ParsedToolName {
   friendlyKey?: ToolFriendlyNameKey;
 }
 
+/** The host's words for one tool, in the reader's language. */
+export type ToolLabel = {
+  /** What the tool is about, as in "Preparing …" or "Failed: …". */
+  name: string;
+  /** Said while the call runs, such as "Reading the forecast". */
+  running: string;
+  /** Said once it has run, such as "Read the forecast". */
+  completed: string;
+};
+
+/** Finds the host's words for a tool by its full id, `<tool>_mcp_<server>`. */
+export type FindToolLabel = (rawName: string) => ToolLabel | undefined;
+
 /**
  * Split an incoming tool id into its constituent parts:
  *

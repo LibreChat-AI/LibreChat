@@ -54,6 +54,7 @@ export type {
   AgentBuilderAccess,
   MessagePartsBalanceDisplay,
 } from './react/host';
+export type { ToolLabel } from './core/parts/toolLabels';
 export { emptyToolCallChrome } from './react/host';
 export {
   useOnline,
