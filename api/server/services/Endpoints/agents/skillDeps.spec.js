@@ -101,6 +101,10 @@ const mockDb = {
 
 jest.mock('~/models', () => mockDb);
 
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
+
+jest.mock('@librechat/data-schemas', () => ({ logger: {} }));
+
 const { getSkillToolDeps, getSkillManagementFileSaver } = require('./skillDeps');
 
 describe('skillDeps saveSkillFileContent', () => {

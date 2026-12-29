@@ -251,7 +251,9 @@ describe('the skills of the plugins a person has', () => {
     mayUse = false;
     expect(await count(other)).toBe(0);
     mayUse = true;
-    await mongoose.models.AclEntry.deleteMany({ principalId: other.user.id });
+    await mongoose.models.AclEntry.deleteMany({
+      principalId: new mongoose.Types.ObjectId(other.user.id),
+    });
     expect(await count(other)).toBe(0);
     expect(await count(owner)).toBe(1);
     await service().remove(owner, pluginId);
@@ -443,7 +445,8 @@ describe('the skills of the plugins a person has', () => {
       mayUse = false;
       expect(await count()).toBe(0);
       mayUse = true;
-      expect(await count()).toBe(1);
+      await count();
+      expect(queries).toEqual(READS.slice(0, 1));
       await add(who);
       const one = await count();
       for (let number = 1; number < 10; number++) {

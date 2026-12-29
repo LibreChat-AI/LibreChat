@@ -31,6 +31,9 @@ export interface PackageCache<T> {
   open: (filepath: string) => Promise<NodeJS.ReadableStream>;
 }
 
+export const hasCode = (error: unknown, code: string | number): boolean =>
+  typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+
 /** A file that was listed can still be read for this long after its package was dropped. */
 const GRACE_MS = 10 * 60_000;
 /** A package that no run used for this long is dropped. */
@@ -154,7 +157,7 @@ export function createPackageCache<T>({
       await handle.close();
       return null;
     } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      if (hasCode(error, 'ENOENT')) {
         return null;
       }
       throw error;

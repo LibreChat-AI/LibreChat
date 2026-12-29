@@ -12,10 +12,10 @@ import type { DeploymentSkillBaseMethods, DeploymentSkill, SkillLayer } from '~/
 import type { StoredPackage, PackageContent, PackageCacheDeps } from './packages';
 import type { CheckAccessParams } from '~/middleware/access';
 import { DeploymentSkillRegistry, layerSkillMethods } from '~/skills/deployment';
+import { createPackageCache, hasCode } from './packages';
 import { isPluginSkillId, pluginSkillId } from './ids';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
-import { createPackageCache } from './packages';
 import { loadPluginSkills } from '../skills';
 
 export const PLUGIN_SKILL_SOURCE = 'plugin';
@@ -92,8 +92,7 @@ export function namePluginSkills(names: readonly string[], plugin: string): Map<
 const COLLECTIONS = ['plugins', 'pluginversions', 'plugininstalls'] as const;
 
 /** MongoDB's answer to a login that may not read a collection, as before its rights are renewed. */
-const isRefused = (error: unknown): boolean =>
-  error instanceof Error && 'code' in error && error.code === 13;
+const isRefused = (error: unknown): boolean => hasCode(error, 13);
 
 export function createPluginSkills(deps: PluginSkillsDeps): PluginSkills {
   const { db, logger } = deps;
