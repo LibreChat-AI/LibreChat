@@ -180,6 +180,14 @@ const escapeBelongsToPopup = (ownerDocument: Document): boolean => {
   return false;
 };
 
+/** Keep an outer layer open for the popup that will dismiss itself on Escape. */
+export function holdPopupEscape(event: KeyboardEvent, ownerDocument: Document = document): boolean {
+  if (!escapeBelongsToPopup(ownerDocument)) return false;
+  event.preventDefault();
+  heldEscapes.add(event);
+  return true;
+}
+
 /** Escapes a dialog marked handled only so that it stays open for the popup that owns focus. */
 const heldEscapes = new WeakSet<Event>();
 
@@ -351,9 +359,7 @@ export function useDialogEscape<T extends HTMLElement = HTMLDivElement>({
       }
       const content = contentRef.current;
       const ownerDocument = content?.ownerDocument ?? document;
-      if (escapeBelongsToPopup(ownerDocument)) {
-        event.preventDefault();
-        heldEscapes.add(event);
+      if (holdPopupEscape(event, ownerDocument)) {
         return;
       }
 

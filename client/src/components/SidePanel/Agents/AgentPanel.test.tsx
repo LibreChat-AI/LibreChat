@@ -266,12 +266,14 @@ jest.mock('./Page/Form', () => ({
     channels?: React.ReactNode;
     automations?: React.ReactNode;
     history?: { open: boolean; onToggle: () => void };
+    modelPanel: React.ReactNode;
   }) => (
     <div>
       {`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}
       {props.channels}
       {props.automations}
       {props.history && <button type="button" onClick={props.history.onToggle}>{`History`}</button>}
+      {mockAgentPanelContext.activePanel === 'model' && props.modelPanel}
     </div>
   ),
 }));
@@ -2329,12 +2331,12 @@ describe('AgentPanel - full page', () => {
     },
   );
 
-  it('opens the model step over the form instead of replacing it', () => {
+  it('supplies the model settings to the page without replacing the form', () => {
     mockAgentPanelContext.activePanel = 'model';
     render(<AgentPanel />, { wrapper: createPageWrapper() });
 
     expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toHaveTextContent('Model Panel');
+    expect(screen.getByText('Model Panel')).toBeInTheDocument();
   });
 
   it.each([

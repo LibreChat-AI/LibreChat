@@ -3,6 +3,7 @@ import { Label, Radio, Dropdown } from '@librechat/client';
 import { ComponentTypes, OptionTypes } from 'librechat-data-provider';
 import type { DynamicSettingProps } from 'librechat-data-provider';
 import { TranslationKeys, useLocalize, useParameterEffects } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useChatContext } from '~/Providers';
 import { isSegmentedChoice } from './groups';
 import ParamInfo from './ParamInfo';
@@ -33,6 +34,7 @@ function DynamicDropdown({
   conversation,
 }: DynamicSettingProps) {
   const localize = useLocalize();
+  const page = useWorkspace();
   const labelId = useId();
   const { preset } = useChatContext();
   const [inputValue, setInputValue] = useState<string | null>(null);
@@ -125,6 +127,8 @@ function DynamicDropdown({
         )}
         {segmented ? (
           <Radio
+            tone={page ? 'raised' : 'default'}
+            wrap={page}
             aria-labelledby={labelId}
             fullWidth={true}
             disabled={readonly}

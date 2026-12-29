@@ -4,14 +4,7 @@ import isEqual from 'lodash/isEqual';
 import { useNavigate } from 'react-router-dom';
 import { LockKeyhole, Plus } from 'lucide-react';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
-import {
-  Button,
-  OGDialog,
-  EmptyState,
-  OGDialogTitle,
-  OGDialogContent,
-  useToastContext,
-} from '@librechat/client';
+import { Button, EmptyState, useToastContext } from '@librechat/client';
 import {
   MemoryScope,
   MemoryAccess,
@@ -1554,6 +1547,7 @@ function AgentPanelBody({
               )}
               {editable && (
                 <PageForm
+                  modelPanel={modelPanel}
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
@@ -1610,25 +1604,6 @@ function AgentPanelBody({
             )}
           </div>
         </div>
-        {/* The model and its parameters are one step inside the editor, so on a page they
-          open over it instead of replacing it. */}
-        <OGDialog
-          open={editable && activePanel === Panel.model}
-          onOpenChange={(open) => {
-            if (!open) {
-              setActivePanel(Panel.builder);
-            }
-          }}
-        >
-          {/* The view's own title line carries the way out, level with its title. */}
-          <OGDialogContent
-            showCloseButton={false}
-            className="max-h-[85dvh] w-11/12 max-w-5xl overflow-y-auto"
-          >
-            <OGDialogTitle className="sr-only">{localize('com_ui_model_parameters')}</OGDialogTitle>
-            {modelPanel}
-          </OGDialogContent>
-        </OGDialog>
       </FormProvider>
     );
   }

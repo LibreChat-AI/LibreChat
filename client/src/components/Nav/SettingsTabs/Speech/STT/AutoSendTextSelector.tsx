@@ -41,8 +41,8 @@ export default function AutoSendTextSelector() {
   };
 
   const handleInputChange = (value: string | number | null) => {
-    const parsed = typeof value === 'number' ? value : parseInt(String(value ?? ''), 10);
-    const newValue = Number.isNaN(parsed) ? 3 : parsed;
+    if (value == null) return;
+    const newValue = Number(value);
     setDelayValue(newValue);
     setAutoSendText(newValue);
   };
@@ -83,14 +83,14 @@ export default function AutoSendTextSelector() {
           }
         >
           <InputNumber
-            value={`${delayValue} s`}
+            value={delayValue}
+            unit={localize('com_ui_seconds_short')}
             disabled={!speechToText}
             onChange={handleInputChange}
             min={0}
             max={60}
             aria-labelledby="auto-send-delay-label"
             variant="option"
-            className="w-12"
           />
         </Row>
       )}
