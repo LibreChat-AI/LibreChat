@@ -301,6 +301,9 @@ export class MCPConnectionFactory {
       const prepared = await this.prepareBasicConnectionOptions(
         {
           ...candidate,
+          // Discovery always disposes its probe. It must neither spend nor return
+          // cycles belonging to the persistent connection's reconnect budget.
+          ephemeralConnection: true,
           /** Applied to every discovery attempt, not just the first: a config
            *  refreshed for direct-bearer recovery comes from the untouched
            *  definition and would otherwise carry the chat-only map back in. */
@@ -556,7 +559,6 @@ export class MCPConnectionFactory {
           await this.disposeQuietly(connection);
           throw error;
         }
-        this.releaseCycle();
         logger.debug(
           `${this.logPrefix} [Discovery] Connection failed, attempting unauthenticated tool listing`,
         );
@@ -595,23 +597,12 @@ export class MCPConnectionFactory {
         );
         return { tools, connection: null, oauthRequired, oauthUrl };
       }
-      this.releaseCycle();
     } catch (error) {
       if (isMCPInitializationError(error)) throw error;
-      this.releaseCycle();
       logger.debug(`${this.logPrefix} [Discovery] Unauthenticated tool listing failed`);
     }
 
     return { tools: null, connection: null, oauthRequired, oauthUrl };
-  }
-
-  /** Gives back the cycle of a failed discovery attempt, which says nothing about a loop. */
-  private releaseCycle(): void {
-    if (this.cycles) {
-      this.cycles.release();
-      return;
-    }
-    MCPConnection.decrementCycleCount(this.serverName);
   }
 
   /** Clamps a single `connect()` to whatever remains of the caller's overall discovery budget. */
