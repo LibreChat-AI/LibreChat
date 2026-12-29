@@ -68,6 +68,8 @@ async function reloadChat(page: Page) {
     'placeholder',
     /\S/,
   );
+  /* The colour of the page is only for the load: the next page may be drawn on another one. */
+  await expect(page.locator('html')).not.toHaveAttribute('data-chat-boot');
 }
 
 const canvases: Record<Mode, { standard: string; themed: string }> = {

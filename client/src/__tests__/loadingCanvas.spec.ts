@@ -79,7 +79,7 @@ describe('loading canvas', () => {
   /** The chat is drawn on `--surface-canvas`, the sign-in page on `--surface-primary`. An
    *  address of the chat leads to either, and the session hint says which. */
   describe('on the way to the chat', () => {
-    const PAGE = 'html:not(.high-contrast) body { background-color: rgb(var(--surface-canvas)); }';
+    const paintsPage = () => document.documentElement.hasAttribute('data-chat-boot');
     const signIn = (expires: number) => {
       document.cookie = `session_hint=${encodeURIComponent(formatSessionHint({ expires, owner: 'user-1' }))}; path=/`;
     };
@@ -97,7 +97,7 @@ describe('loading canvas', () => {
         window.history.replaceState(null, '', path);
         expect(canvasFor('dark', [])).toBe('#171717');
         expect(canvasFor('light', [])).toBe('#f7f7f8');
-        expect(shellStyle('light', [])).toContain(PAGE);
+        expect(paintsPage()).toBe(true);
       },
     );
 
@@ -107,7 +107,7 @@ describe('loading canvas', () => {
         window.history.replaceState(null, '', path);
         expect(canvasFor('dark', [])).toBe('#0d0d0d');
         expect(canvasFor('light', [])).toBe('#ffffff');
-        expect(shellStyle('light', [])).not.toContain('body');
+        expect(paintsPage()).toBe(false);
       },
     );
 
@@ -115,14 +115,14 @@ describe('loading canvas', () => {
       window.history.replaceState(null, '', '/c/new');
       signIn(Date.now() - 1);
       expect(canvasFor('dark', [])).toBe('#0d0d0d');
-      expect(shellStyle('light', [])).not.toContain('body');
+      expect(paintsPage()).toBe(false);
     });
 
     it('keeps the contrast canvas', () => {
       window.history.replaceState(null, '', '/c/new');
       expect(canvasFor('high-contrast-dark', [])).toBe('#000000');
       expect(canvasFor('high-contrast-light', [])).toBe('#ffffff');
-      expect(shellStyle('high-contrast-light', [])).not.toContain('body');
+      expect(paintsPage()).toBe(false);
     });
 
     /** The script cannot read the palette, so its copy of the two colours is held to it here. */

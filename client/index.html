@@ -201,6 +201,8 @@
         if (chat) {
           backgroundColor = dark ? '#171717' : '#f7f7f8';
         }
+        /* The chat removes this once it is drawn, so no later page gets its canvas. */
+        document.documentElement.toggleAttribute('data-chat-boot', chat);
         const mode = dark ? 'dark' : 'light';
         let boot = null;
         if (!contrast && !publicRoute) {
@@ -289,11 +291,9 @@
              * fallback is the default palette's value, for a stylesheet that has not loaded. */
             color: rgb(var(--text-primary, ${dark ? '236 236 236' : '33 33 33'}));
           }
-          ${
-            /* Between the loading screen and the chat only the page itself is on screen. */
-            chat
-              ? 'html:not(.high-contrast) body { background-color: rgb(var(--surface-canvas)); }'
-              : ''
+          /* Between the loading screen and the chat only the page itself is on screen. */
+          html[data-chat-boot]:not(.high-contrast) body {
+            background-color: rgb(var(--surface-canvas));
           }
         `;
         document.head.appendChild(loadingContainerStyle);
