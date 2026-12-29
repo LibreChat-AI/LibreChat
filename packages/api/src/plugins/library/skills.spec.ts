@@ -82,9 +82,15 @@ const getRoleByName = async () =>
 const principalsOf = (userId: string) => db.getUserPrincipals({ userId, role: 'USER' });
 const findAccessibleResources: PluginSkillsDeps['findAccessibleResources'] = async ({
   userId,
+  idOnTheSource,
   resourceType,
   requiredPermissions,
-}) => db.findAccessibleResources(await principalsOf(userId), resourceType, requiredPermissions);
+}) =>
+  db.findAccessibleResources(
+    await db.getUserPrincipals({ userId, role: 'USER', idOnTheSource }),
+    resourceType,
+    requiredPermissions,
+  );
 
 const service = () =>
   createPluginService({
@@ -155,7 +161,7 @@ const READS = [
   'plugininstalls.find',
   'plugins.find',
   'groups.find',
-  'aclentries.find',
+  'aclentries.distinct',
   'pluginversions.find',
 ];
 const listed = { on: [] as string[], off: [] as string[], allOn: false };
@@ -400,6 +406,24 @@ describe('the skills of the plugins a person has', () => {
     expect(next.filepath).not.toBe(filepath);
   });
 
+  it('need no folder but the temporary one', async () => {
+    const who = caller();
+    await add(who);
+    const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'only-')));
+    const temporary = jest.spyOn(os, 'tmpdir').mockReturnValue(folder);
+    try {
+      const { findSkillIds, methods } = start();
+      const [id] = await findSkillIds(userOf(who));
+      const files = await methods.listSkillFiles(id);
+      expect(files).toHaveLength(1);
+      expect(files[0].filepath.startsWith(folder + path.sep)).toBe(true);
+      expect(await fs.readdir(folder)).toEqual([expect.stringMatching(/^librechat-plugins-/)]);
+    } finally {
+      temporary.mockRestore();
+      await fs.rm(folder, { recursive: true });
+    }
+  });
+
   it('are unpacked once for all who ask at the same time', async () => {
     const who = caller();
     await add(who);
@@ -440,7 +464,12 @@ describe('the skills of the plugins a person has', () => {
       await start().findSkillIds(userOf(who));
       return queries.length;
     };
-    mongoose.set('debug', (name: string, method: string) => queries.push(`${name}.${method}`));
+    mongoose.set('debug', (name: string, method: string) => {
+      /** The models of this test still build their indexes. */
+      if (method !== 'createIndex') {
+        queries.push(`${name}.${method}`);
+      }
+    });
     try {
       mayUse = false;
       expect(await count()).toBe(0);

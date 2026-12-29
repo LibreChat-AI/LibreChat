@@ -178,13 +178,18 @@ export function createPackageCache<T>({
         return found;
       }
       const { stored } = folder;
+      const rest = filepath.slice(root.length);
+      const current = await load(stored);
+      const other = current.root === root ? null : await openWhole(current.root + rest, size);
+      if (other) {
+        return other;
+      }
       const key = keyOf(stored);
       const entry = entries.get(key);
-      if (entry?.root === root) {
+      if (entry?.root === current.root) {
         drop(key, entry);
       }
-      const fresh = await load(stored);
-      const again = await openWhole(fresh.root + filepath.slice(root.length), size);
+      const again = await openWhole((await load(stored)).root + rest, size);
       if (!again) {
         throw new Error('[plugins] A file of a plugin is missing');
       }
