@@ -21,6 +21,7 @@ import {
   findLiveAskUserQuestion,
   isAnsweredAskUserQuestionPart,
 } from '../../ask';
+import { updateContent } from '../../steps/content';
 
 const toolCallPart = (id: string, extra: Record<string, unknown> = {}): TMessageContentParts =>
   ({
@@ -463,6 +464,11 @@ describe('resolveAskUserQuestionPart', () => {
     const paused = withCardAndToolCall();
     resolveAskUserQuestionPart(paused, 'a1', 'purple');
     expect(getSubmittedAskAnswer(paused.content?.[1])).toBe('purple');
+    const replay = updateContent(paused, 1, {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id: 'tc1', name: 'ask_user_question', stepId: 'resumed', args: '' },
+    });
+    expect(replay.content?.[1]).toMatchObject({ tool_call: { output: 'purple' } });
     expect(getSubmittedAskAnswer(withCardAndToolCall().content?.[1])).toBeUndefined();
     expect(getSubmittedAskAnswer(undefined)).toBeUndefined();
   });
