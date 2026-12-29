@@ -73,7 +73,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function open(serverName = 'docs') {
+function open(serverName = 'docs', saveAgent?: () => void) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -82,7 +82,9 @@ function open(serverName = 'docs') {
     <RecoilRoot>
       <Provider>
         <QueryClientProvider client={client}>
-          <MCPConfigDialog serverName={name} isOpen={isOpen} onOpenChange={jest.fn()} />
+          <form onSubmit={saveAgent}>
+            <MCPConfigDialog serverName={name} isOpen={isOpen} onOpenChange={jest.fn()} />
+          </form>
         </QueryClientProvider>
       </Provider>
     </RecoilRoot>
@@ -157,13 +159,15 @@ describe('MCPConfigDialog', () => {
     expect(mockConnect).toHaveBeenCalledWith('other');
   });
 
-  it('saves the typed values and connects with one press', async () => {
-    open();
+  it('saves the typed values and connects without submitting the enclosing agent draft', async () => {
+    const saveAgent = jest.fn();
+    open('docs', saveAgent);
     await userEvent.type(await screen.findByLabelText('API key'), 'secret-1');
     await userEvent.click(await button('Connect'));
 
     expect(await button('Reconnect')).toBeEnabled();
     expect(changes()).toEqual([{ KEY: 'secret-1' }]);
+    expect(saveAgent).not.toHaveBeenCalled();
     expect(screen.getByRole('status')).toHaveTextContent('Connected');
     expect(screen.queryByDisplayValue('secret-1')).not.toBeInTheDocument();
     expect(mockShowToast).not.toHaveBeenCalled();
