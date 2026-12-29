@@ -157,7 +157,6 @@ async function convertImagesToInlineData({
     );
 
     for (const file of fetchedFiles) {
-      requestFilesMap[file.file_id] = file;
       orderedFiles[indexOfMissing[file.file_id]] = file;
     }
   }

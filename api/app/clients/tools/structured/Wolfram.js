@@ -76,7 +76,6 @@ class WolframAlphaAPI extends Tool {
   }
 
   createWolframAlphaURL(query) {
-    // Clean up query
     const formattedQuery = query.replaceAll(/`/g, '').replaceAll(/\n/g, ' ');
     const baseURL = 'https://www.wolframalpha.com/api/v1/llm-api';
     const encodedQuery = encodeURIComponent(formattedQuery);
