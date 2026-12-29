@@ -22,6 +22,7 @@ describe('initializeS3', () => {
     jest.resetModules();
     jest.clearAllMocks();
     Object.assign(process.env, REQUIRED_ENV);
+    delete process.env.AWS_SESSION_TOKEN;
     delete process.env.AWS_ENDPOINT_URL;
     delete process.env.AWS_FORCE_PATH_STYLE;
   });
@@ -30,6 +31,7 @@ describe('initializeS3', () => {
     for (const key of Object.keys(REQUIRED_ENV)) {
       delete process.env[key];
     }
+    delete process.env.AWS_SESSION_TOKEN;
     delete process.env.AWS_ENDPOINT_URL;
     delete process.env.AWS_FORCE_PATH_STYLE;
   });
@@ -42,7 +44,8 @@ describe('initializeS3', () => {
     return { MockS3Client, initializeS3 };
   }
 
-  it('should initialize with region and credentials', async () => {
+  it.each([undefined, ''])('uses just the key pair when the token is %p', async (token) => {
+    if (token !== undefined) process.env.AWS_SESSION_TOKEN = token;
     const { MockS3Client, initializeS3 } = await load();
     initializeS3();
     expect(MockS3Client).toHaveBeenCalledWith(
@@ -51,6 +54,21 @@ describe('initializeS3', () => {
         credentials: { accessKeyId: 'test-key-id', secretAccessKey: 'test-secret' },
       }),
     );
+  });
+
+  it('includes the session token with temporary keys on a custom endpoint', async () => {
+    process.env.AWS_SESSION_TOKEN = 'test-session';
+    process.env.AWS_ENDPOINT_URL = 'http://127.0.0.1:9000';
+    const { MockS3Client, initializeS3 } = await load();
+    initializeS3();
+    expect(MockS3Client.mock.calls[0][0]).toMatchObject({
+      endpoint: process.env.AWS_ENDPOINT_URL,
+      credentials: {
+        accessKeyId: REQUIRED_ENV.AWS_ACCESS_KEY_ID,
+        secretAccessKey: REQUIRED_ENV.AWS_SECRET_ACCESS_KEY,
+        sessionToken: process.env.AWS_SESSION_TOKEN,
+      },
+    });
   });
 
   it('should include endpoint when AWS_ENDPOINT_URL is set', async () => {
@@ -126,6 +144,7 @@ describe('initializeS3', () => {
   });
 
   it('should use default credentials chain when keys are not provided', async () => {
+    process.env.AWS_SESSION_TOKEN = 'unrelated';
     delete process.env.AWS_ACCESS_KEY_ID;
     delete process.env.AWS_SECRET_ACCESS_KEY;
     const { MockS3Client, initializeS3 } = await load();
