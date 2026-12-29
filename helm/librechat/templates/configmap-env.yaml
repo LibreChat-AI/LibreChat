@@ -9,7 +9,7 @@ data:
   {{- if (index .Values "librechat-rag-api" "enabled") }}
   RAG_API_URL: http://{{ include "rag.fullname" (index .Subcharts "librechat-rag-api") | lower }}.{{ .Release.Namespace | lower }}.svc.cluster.local:8000 
   {{- end }}
-  {{- if .Values.extraction.enabled }}
+  {{- if include "librechat.extraction.enabled" . }}
   {{- if not (hasKey $configEnv "EXTRACTION_URL") }}
   EXTRACTION_URL: http://127.0.0.1:{{ include "librechat.extraction.port" . }}
   {{- end }}

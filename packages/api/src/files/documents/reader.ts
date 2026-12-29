@@ -45,13 +45,15 @@ export async function parseDocument({
     return parseInProcess(params);
   }
   const read = async ({ path, mimetype }: DocumentFile): Promise<string> => {
+    /* As in `./crud`: a type may come in capitals or with parameters. */
+    const type = mimetype.split(';', 1)[0].trim().toLowerCase();
     try {
-      return await client.text(await readFile(path), mimetype, signal);
+      return await client.text(await readFile(path), type, signal);
     } catch (error) {
       if (error instanceof ExtractionError && error.code === 'EMPTY_OUTPUT') {
         return '';
       }
-      throw toReadError(error, mimetype);
+      throw toReadError(error, type);
     }
   };
   return parseInProcess({ ...params, read });

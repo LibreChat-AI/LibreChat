@@ -299,13 +299,57 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $title -}}
 {{- end }}
 
+{{/* --reuse-values can predate the grace period. Explicit null requests the Kubernetes default. */}}
+{{- define "librechat.shutdownGrace" -}}
+{{- if not (hasKey .Values "terminationGracePeriodSeconds") -}}
+75
+{{- else if not (kindIs "invalid" .Values.terminationGracePeriodSeconds) -}}
+{{- int64 .Values.terminationGracePeriodSeconds -}}
+{{- end -}}
+{{- end }}
+
+{{- define "librechat.servicePort" -}}
+{{- dig "port" 3080 (default dict .Values.service) -}}
+{{- end }}
+
+{{/*
+The settings of `extraction` in values.yaml. They live here, so that an upgrade with --reuse-values
+from a release without them gets them too, and with each chart the version of the service it names.
+*/}}
+{{- define "librechat.extraction.defaults" -}}
+enabled: true
+image:
+  registry: ghcr.io
+  repository: librechat-ai/code-interpreter-extraction
+  tag: "1.362"
+  pullPolicy: IfNotPresent
+port: 8000
+concurrency: 1
+env: []
+resources:
+  requests:
+    cpu: 50m
+    memory: 256Mi
+  limits:
+    memory: 2560Mi
+{{- end }}
+
+{{- define "librechat.extraction.settings" -}}
+{{- mustMergeOverwrite (include "librechat.extraction.defaults" . | fromYaml) (deepCopy (default dict .Values.extraction)) | toYaml -}}
+{{- end }}
+
+{{/* Not empty when the pods get the service. */}}
+{{- define "librechat.extraction.enabled" -}}
+{{- if (include "librechat.extraction.settings" . | fromYaml).enabled }}true{{ end -}}
+{{- end }}
+
 {{/*
 The service that reads uploaded documents, as a second container of a pod. The two talk over the
 pod's own loopback address, and the token between them is made when the pod starts, so there is
 no Secret to create. Used by the web process and by the agent host.
 */}}
 {{- define "librechat.extraction.image" -}}
-{{- $image := .Values.extraction.image -}}
+{{- $image := (include "librechat.extraction.settings" . | fromYaml).image -}}
 {{- if $image.registry }}{{ $image.registry }}/{{ end }}{{ $image.repository }}:{{ $image.tag }}
 {{- end }}
 
@@ -339,9 +383,10 @@ seccompProfile:
 {{- end }}
 
 {{- define "librechat.extraction.initContainer" -}}
+{{- $extraction := include "librechat.extraction.settings" . | fromYaml }}
 - name: extraction-init
   image: {{ include "librechat.extraction.image" . | quote }}
-  imagePullPolicy: {{ .Values.extraction.image.pullPolicy }}
+  imagePullPolicy: {{ $extraction.image.pullPolicy }}
   args: [node, dist/provision.js]
   env:
     - name: EXTRACTION_TOKEN_FILE
@@ -351,7 +396,7 @@ seccompProfile:
   securityContext:
     {{- include "librechat.extraction.securityContext" . | nindent 4 }}
   resources:
-    {{- toYaml .Values.extraction.resources | nindent 4 }}
+    {{- toYaml $extraction.resources | nindent 4 }}
   volumeMounts:
     - name: extraction-token
       mountPath: /run/extraction
@@ -362,9 +407,10 @@ seccompProfile:
 
 {{/* No readiness probe: LibreChat stays available while documents cannot be read. */}}
 {{- define "librechat.extraction.container" -}}
+{{- $extraction := include "librechat.extraction.settings" . | fromYaml }}
 - name: extraction
   image: {{ include "librechat.extraction.image" . | quote }}
-  imagePullPolicy: {{ .Values.extraction.image.pullPolicy }}
+  imagePullPolicy: {{ $extraction.image.pullPolicy }}
   env:
     - name: EXTRACTION_HOST
       value: 127.0.0.1
@@ -373,8 +419,8 @@ seccompProfile:
     - name: EXTRACTION_VERIFIER_FILE
       value: {{ include "librechat.extraction.verifierFile" . }}
     - name: EXTRACTION_CONCURRENCY
-      value: {{ int .Values.extraction.concurrency | quote }}
-    {{- with .Values.extraction.env }}
+      value: {{ int $extraction.concurrency | quote }}
+    {{- with $extraction.env }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
   securityContext:
@@ -387,7 +433,7 @@ seccompProfile:
     timeoutSeconds: 5
     failureThreshold: 4
   resources:
-    {{- toYaml .Values.extraction.resources | nindent 4 }}
+    {{- toYaml $extraction.resources | nindent 4 }}
   volumeMounts:
     - name: extraction-verifier
       mountPath: /run/extraction-verifier
@@ -398,7 +444,7 @@ seccompProfile:
 {{- end }}
 
 {{- define "librechat.extraction.port" -}}
-{{- int .Values.extraction.port -}}
+{{- int (include "librechat.extraction.settings" . | fromYaml).port -}}
 {{- end }}
 
 {{- define "librechat.extraction.tokenMount" -}}
@@ -423,17 +469,4 @@ seccompProfile:
 - name: extraction-empty
   emptyDir:
     sizeLimit: 1Mi
-{{- end }}
-
-{{/* --reuse-values can predate the grace period. Explicit null requests the Kubernetes default. */}}
-{{- define "librechat.shutdownGrace" -}}
-{{- if not (hasKey .Values "terminationGracePeriodSeconds") -}}
-75
-{{- else if not (kindIs "invalid" .Values.terminationGracePeriodSeconds) -}}
-{{- int64 .Values.terminationGracePeriodSeconds -}}
-{{- end -}}
-{{- end }}
-
-{{- define "librechat.servicePort" -}}
-{{- dig "port" 3080 (default dict .Values.service) -}}
 {{- end }}

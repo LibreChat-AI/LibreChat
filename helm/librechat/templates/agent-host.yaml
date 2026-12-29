@@ -83,7 +83,7 @@ spec:
       terminationGracePeriodSeconds: {{ int64 (dig "terminationGracePeriodSeconds" 75 $host) }}
       securityContext:
         {{- mergeOverwrite (dict "seccompProfile" (dict "type" "RuntimeDefault")) (deepCopy (default dict .Values.podSecurityContext)) | toYaml | nindent 8 }}
-      {{- if .Values.extraction.enabled }}
+      {{- if include "librechat.extraction.enabled" . }}
       initContainers:
         {{- include "librechat.extraction.initContainer" . | nindent 8 }}
       {{- end }}
@@ -119,7 +119,7 @@ spec:
             - name: image-volume
               mountPath: /app/client/public/images
             {{- end }}
-            {{- if .Values.extraction.enabled }}
+            {{- if include "librechat.extraction.enabled" . }}
             {{- include "librechat.extraction.tokenMount" . | nindent 12 }}
             {{- end }}
             {{- with $host.volumeMounts }}
@@ -148,7 +148,7 @@ spec:
             {{- with $host.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-        {{- if .Values.extraction.enabled }}
+        {{- if include "librechat.extraction.enabled" . }}
         {{- include "librechat.extraction.container" . | nindent 8 }}
         {{- end }}
       volumes:
@@ -160,7 +160,7 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "librechat.fullname" . }}-images
         {{- end }}
-        {{- if .Values.extraction.enabled }}
+        {{- if include "librechat.extraction.enabled" . }}
         {{- include "librechat.extraction.volumes" . | nindent 8 }}
         {{- end }}
         {{- with $host.volumes }}

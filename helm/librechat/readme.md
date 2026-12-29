@@ -267,13 +267,15 @@ extraction:
   image:
     registry: ghcr.io
     repository: librechat-ai/code-interpreter-extraction
-    tag: "1.335" # keep the quotes
+    tag: "1.362" # keep the quotes
   concurrency: 1
   resources:
     requests: { cpu: 50m, memory: 256Mi }
     limits: { memory: 2560Mi }
 ```
 
+- These are the defaults, also for an upgrade with `--reuse-values`. Set only what you change: without
+  a `tag` of your own you get the version that belongs to the chart.
 - One document may use up to 2 GiB, and Kubernetes ends the container at its limit. Add 2Gi to the
   limit for every further document that `concurrency` allows at the same time.
 - The container has no readiness probe. LibreChat stays available without it, and uploads say that a

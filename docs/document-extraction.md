@@ -14,7 +14,7 @@ inside LibreChat. Text and previews are the same either way.
 | ------------------------ | -------------------------------------------------------- | --------------------------------------------------------- |
 | `EXTRACTION_URL`         | `http://extraction:8000`                                 | Address of the service. Empty: LibreChat reads documents  |
 | `EXTRACTION_TOKEN_FILE`  | `/run/extraction/token`                                  | File with the token that LibreChat sends                  |
-| `EXTRACTION_IMAGE`       | `ghcr.io/librechat-ai/code-interpreter-extraction:1.335` | Image, for example from your own registry                 |
+| `EXTRACTION_IMAGE`       | `ghcr.io/librechat-ai/code-interpreter-extraction:1.362` | Image, for example from your own registry                 |
 | `EXTRACTION_CONCURRENCY` | `2`                                                      | Files read at the same time. Further ones wait up to 30 s |
 | `EXTRACTION_DEADLINE_MS` | `60000`                                                  | Time for one file                                         |
 

@@ -142,12 +142,13 @@ assert.equal(pinned.services['extraction-init'].image, 'registry.example.com/ext
 
 /* One version of the service everywhere, so that a release of LibreChat names it. */
 const image = /code-interpreter-extraction:([^\s}`]+)/g;
-const tag = /code-interpreter-extraction\n(?:\s+#.*\n)?\s+tag: (\S+)/g;
+const tag = /code-interpreter-extraction\n(?:# +#.*\n)*[ #]+tag: (\S+)/g;
 const places = [
   ['docker-compose.yml', image, 2],
   ['deploy-compose.yml', image, 2],
   ['.env.example', image, 1],
   ['docs/document-extraction.md', image, 1],
+  ['helm/librechat/templates/_helpers.tpl', tag, 1],
   ['helm/librechat/values.yaml', tag, 1],
   ['helm/librechat/readme.md', tag, 1],
 ];

@@ -148,6 +148,8 @@ describe('documents read by the extraction service', () => {
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       'pptx',
     ],
+    ['sample.docx', `${DOCX.toUpperCase()}; charset=binary`, 'docx'],
+    ['sample.xlsx', `${XLSX.toUpperCase()}; charset=binary`, 'xlsx'],
   ])('sends %s as %s', async (name, mimetype, format) => {
     answer = accept('document.extract-text', {
       segments: [{ kind: 'document', index: 1, text: 'text' }],
@@ -191,10 +193,13 @@ describe('documents read by the extraction service', () => {
 
   it('keeps the limit error of spreadsheets', async () => {
     answer = refuse(413, 'STRUCTURE_LIMIT');
-    await expect(parseDocument({ file: await upload('sample.xlsx', XLSX) })).rejects.toMatchObject({
-      code: 'SPREADSHEET_LIMIT',
-      userErrorStatusCode: 413,
-    });
+    for (const mimetype of [XLSX, `${XLSX.toUpperCase()}; charset=binary`]) {
+      const file = await upload('sample.xlsx', mimetype);
+      await expect(parseDocument({ file })).rejects.toMatchObject({
+        code: 'SPREADSHEET_LIMIT',
+        userErrorStatusCode: 413,
+      });
+    }
   });
 
   it('takes no answer that is not about this document', async () => {
