@@ -112,6 +112,15 @@ export async function resolveMCPConnectionStatus(
     }
   }
 
+  // A transport or flow error alone cannot distinguish expiry from a temporary failure.
+  if (authorizationState === 'error') {
+    const authorization = await dependencies.hasAuthorization(userId, serverName, config);
+    if (authorization?.signInEnded && !authorization.authorized) {
+      signInEnded = true;
+      authorizationState = 'needs_authorization';
+    }
+  }
+
   return {
     requiresOAuth,
     ...(requestScoped && { requestScoped: true }),

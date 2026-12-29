@@ -38,7 +38,7 @@ const TIMEOUT = 1000;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** A server whose tool works for `ms` and reports progress every `every` ms, if it is given. */
-async function openServer() {
+async function openServer(json = false) {
   const cancelled: string[] = [];
   let stopped = 0;
   const server = new Server({ name: 'slow', version: '1.0.0' }, { capabilities: { tools: {} } });
@@ -49,7 +49,8 @@ async function openServer() {
       await pause(Math.min(every ?? 50, end - Date.now()));
       const progressToken = params._meta?.progressToken;
       if (every == null || progressToken == null || signal.aborted) continue;
-      await extra.sendNotification({
+      const notify = json ? server.notification.bind(server) : extra.sendNotification;
+      await notify({
         method: 'notifications/progress',
         params: { progressToken, progress },
       });
@@ -57,7 +58,10 @@ async function openServer() {
     if (signal.aborted) stopped++;
     return { content: [{ type: 'text', text: 'finished' }] };
   });
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => 'session' });
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: () => 'session',
+    enableJsonResponse: json,
+  });
   await server.connect(transport);
   const receive = transport.onmessage;
   transport.onmessage = (message, extra) => {
@@ -141,6 +145,13 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
     const [text] = await call({ ms: 2 * TIMEOUT, every: 100 });
     expect(text).toBe('finished');
     expect(server.cancelled).toEqual([]);
+  });
+
+  it('waits for JSON while progress arrives on the separate GET stream', async () => {
+    await server.close();
+    server = await openServer(true);
+    const [text] = await call({ ms: 2 * TIMEOUT, every: 150 });
+    expect(text).toBe('finished');
   });
 
   it('passes on what the tool reports, and still waits for it', async () => {

@@ -86,11 +86,11 @@ import {
 } from './apps/budget';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
 import { hasApps, canAnswer, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
+import { RESULTS, NEW_RESULTS, isToolCall, normalizeToolInputs } from './requests';
 import { readHeaderParameters, toParameterHeaders } from './parameters';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
-import { RESULTS, NEW_RESULTS, isToolCall } from './requests';
 import { DispatchedWebSocketTransport } from './websocket';
 import { isOAuthServer, isToolAllowed } from './utils';
 import { DEFAULT_MAX_TOOL_TIMEOUT } from './deadline';
@@ -308,52 +308,25 @@ function getBodyText(body: unknown): string | null {
   return null;
 }
 
-function containsToolInvocation(body: unknown): boolean {
+function describeRequest(body: unknown) {
+  const requestIds: JSONRPCRequestId[] = [];
+  let tool = false;
   const text = getBodyText(body);
-  if (!text) return false;
-  try {
-    const value: unknown = JSON.parse(text);
-    const messages: unknown[] = Array.isArray(value) ? value : [value];
-    return messages.some(
-      (message) =>
-        message != null &&
-        typeof message === 'object' &&
-        'method' in message &&
-        message.method === 'tools/call',
-    );
-  } catch {
-    return false;
-  }
-}
-
-function getJSONRPCRequestIds(body: unknown): JSONRPCRequestId[] {
-  const bodyText = getBodyText(body);
-  if (!bodyText) {
-    return [];
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(bodyText);
-  } catch {
-    return [];
-  }
-
-  const messages = Array.isArray(parsed) ? parsed : [parsed];
-  return messages.flatMap((message) => {
-    if (!message || typeof message !== 'object') {
-      return [];
+  if (text) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (!message || typeof message.method !== 'string') continue;
+        if (message.method === 'tools/call') tool = true;
+        if (typeof message.id === 'string' || typeof message.id === 'number') {
+          requestIds.push(message.id);
+        }
+      }
+    } catch {
+      // Non-JSON bodies carry no JSON-RPC requests.
     }
-    const jsonrpcMessage = message as { id?: unknown; method?: unknown };
-    const { id } = jsonrpcMessage;
-    if (typeof jsonrpcMessage.method !== 'string') {
-      return [];
-    }
-    if (typeof id !== 'string' && typeof id !== 'number') {
-      return [];
-    }
-    return [id];
-  });
+  }
+  return { requestIds, tool };
 }
 
 function buildBlockedMCPResponseMessage(
@@ -1543,7 +1516,8 @@ export class MCPConnection extends EventEmitter {
    *
    * When `sseBodyTimeout` is provided, a second Agent is created with a much longer
    * body timeout for GET requests (the Streamable HTTP SSE stream). POST requests
-   * continue using the normal timeout so they fail fast on real errors.
+   * normally use the server timeout. Tool progress can arrive on GET before POST headers,
+   * so the SDK owns the idle timeout for those calls, bounded by the tool deadline.
    */
   private createFetchFunction(
     getHeaders: () => Record<string, string> | null | undefined,
@@ -1575,6 +1549,7 @@ export class MCPConnection extends EventEmitter {
     const effectiveTimeout = timeout || DEFAULT_TIMEOUT;
     /** The response to a call is silent while a person thinks. The clock of the call limits it. */
     const responseTimeout = canAnswer(this.capabilityProfile) ? 0 : effectiveTimeout;
+    const toolTimeout = this.maxTimeout;
     const requestDispatchers = new Map<string, ManagedDispatcher>();
     const ssrfConnects = new Map<string, ReturnType<typeof createSSRFSafeUndiciConnect>>();
 
@@ -1602,13 +1577,14 @@ export class MCPConnection extends EventEmitter {
      * cache dispatchers by the target URL's proxy decision and connect policy.
      */
     const getRequestDispatcher = (
-      isStreamRequest: boolean,
+      kind: 'stream' | 'tool' | 'request',
       targetUrlString: string,
       dispatcherAllowedAddresses: string[] | null | undefined,
       forceSafeDirectConnect = false,
     ): ManagedDispatcher => {
       const bodyTimeout =
-        isStreamRequest && sseBodyTimeout != null ? sseBodyTimeout : responseTimeout;
+        kind === 'stream' && sseBodyTimeout != null ? sseBodyTimeout : responseTimeout;
+      const headersTimeout = kind === 'tool' ? toolTimeout : effectiveTimeout;
       const proxyUrl = getProxyUrlForRequest(proxyConfig, targetUrlString);
       const targetPort = getUrlPort(targetUrlString);
       const needsSSRFConnect = !proxyUrl && (useSSRFProtection || forceSafeDirectConnect);
@@ -1618,6 +1594,7 @@ export class MCPConnection extends EventEmitter {
       const connectPolicy = needsSSRFConnect ? targetPort : 'open';
       const key = [
         bodyTimeout,
+        headersTimeout,
         proxyUrl ?? 'direct',
         checkedAddress ? 'checked' : connectPolicy,
         forceSafeDirectConnect ? 'redirect' : 'configured',
@@ -1632,7 +1609,7 @@ export class MCPConnection extends EventEmitter {
         : undefined;
       const agent = createMCPDispatcher({
         bodyTimeout,
-        headersTimeout: effectiveTimeout,
+        headersTimeout,
         proxyUrl,
         proxyConnect: getProxyConnect(proxyConfig, allowedAddresses),
         checkedAddress,
@@ -1645,9 +1622,9 @@ export class MCPConnection extends EventEmitter {
     };
 
     if (baseUrl) {
-      getRequestDispatcher(false, baseUrl, allowedAddresses);
+      getRequestDispatcher('request', baseUrl, allowedAddresses);
       if (sseBodyTimeout != null) {
-        getRequestDispatcher(true, baseUrl, allowedAddresses);
+        getRequestDispatcher('stream', baseUrl, allowedAddresses);
       }
     }
 
@@ -1669,6 +1646,10 @@ export class MCPConnection extends EventEmitter {
 
       const isGet = (resolvedInit?.method ?? 'GET').toUpperCase() === 'GET';
       const isStream = isGet || normalizeInitHeaders(resolvedInit)[METHOD_HEADER] === LISTEN_METHOD;
+      const { requestIds, tool } = describeRequest(resolvedInit?.body);
+      let kind: 'stream' | 'tool' | 'request' = 'request';
+      if (isStream) kind = 'stream';
+      else if (guardStreamableHTTPResponses && tool) kind = 'tool';
       const requestHeaders = getHeaders();
       const reauthorize =
         authorizeHeaders && (resolvedInit?.method ?? 'GET').toUpperCase() !== 'DELETE';
@@ -1693,7 +1674,7 @@ export class MCPConnection extends EventEmitter {
       let forceRedirectSSRFConnect = false;
       let currentInit = buildFetchInit(
         resolvedInit,
-        getRequestDispatcher(isStream, currentUrlString, currentAllowedAddresses),
+        getRequestDispatcher(kind, currentUrlString, currentAllowedAddresses),
         requestHeaders,
       );
       const originalOrigin = new URL(currentUrlString).origin;
@@ -1713,7 +1694,7 @@ export class MCPConnection extends EventEmitter {
             currentInit = buildFetchInit(
               currentInit,
               getRequestDispatcher(
-                isStream,
+                kind,
                 currentUrlString,
                 currentAllowedAddresses,
                 forceRedirectSSRFConnect,
@@ -1734,7 +1715,7 @@ export class MCPConnection extends EventEmitter {
           throw error;
         });
         // The SDK discards Retry-After and includes the response body in the thrown error.
-        if (response.status === 429 && containsToolInvocation(currentInit.body)) {
+        if (response.status === 429 && tool) {
           await response.body?.cancel().catch(() => undefined);
           throw new MCPToolRateLimitError(response.headers.get('retry-after'));
         }
@@ -1753,7 +1734,7 @@ export class MCPConnection extends EventEmitter {
           method: (currentInit?.method ?? 'GET').toUpperCase(),
           url: currentUrlString,
           isStream: isGet || (isStream && response.ok),
-          requestIds: getJSONRPCRequestIds(currentInit?.body),
+          requestIds,
           appProfile: thisAppProfile,
           operationLimits: appOperationLimits,
         };
@@ -1764,7 +1745,7 @@ export class MCPConnection extends EventEmitter {
           !location ||
           !isMethodPreservingRedirect ||
           redirects >= MAX_REDIRECTS ||
-          (reauthorize && containsToolInvocation(currentInit.body))
+          (reauthorize && tool)
         ) {
           const answer = await dropUnusedBody(response, responseContext);
           return guardStreamableHTTPResponses
@@ -1821,7 +1802,7 @@ export class MCPConnection extends EventEmitter {
           currentInit = {
             ...currentInit,
             dispatcher: getRequestDispatcher(
-              isStream,
+              kind,
               targetUrl.href,
               currentAllowedAddresses,
               forceRedirectSSRFConnect,
@@ -1831,7 +1812,7 @@ export class MCPConnection extends EventEmitter {
           currentInit = {
             ...currentInit,
             dispatcher: getRequestDispatcher(
-              isStream,
+              kind,
               targetUrl.href,
               currentAllowedAddresses,
               forceRedirectSSRFConnect,
@@ -2097,12 +2078,13 @@ export class MCPConnection extends EventEmitter {
                     this.allowedAddresses,
                   );
                   /** Merge headers: SSE defaults < init headers < user headers (user wins) */
-                  const fetchHeaders = Object.assign(
-                    {},
-                    SSE_REQUEST_HEADERS,
-                    resolvedInit?.headers,
-                    headers,
-                  );
+                  const fetchHeaders = new Headers(SSE_REQUEST_HEADERS);
+                  for (const [key, value] of Object.entries(normalizeInitHeaders(resolvedInit))) {
+                    fetchHeaders.set(key, value);
+                  }
+                  for (const [key, value] of Object.entries(headers)) {
+                    fetchHeaders.set(key, value);
+                  }
                   const admissionSignal = callerSignal
                     ? AbortSignal.any([
                         callerSignal,
@@ -2117,22 +2099,15 @@ export class MCPConnection extends EventEmitter {
                     : undefined;
                   if (authorized) liveHeaders = { ...this.getRequestHeaders(), ...authorized };
                   if (liveHeaders) {
-                    for (const key of Object.keys(fetchHeaders)) {
-                      const normalized = key.toLowerCase();
-                      if (
-                        sseConfiguredSecretHeaderKeys.has(normalized) &&
-                        liveHeaders[normalized] != null
-                      ) {
-                        delete fetchHeaders[key];
-                        fetchHeaders[normalized] = liveHeaders[normalized];
-                      }
+                    for (const key of sseConfiguredSecretHeaderKeys) {
+                      if (liveHeaders[key] != null) fetchHeaders.set(key, liveHeaders[key]);
                     }
                   }
                   const requestInit: UndiciRequestInit = {
                     ...resolvedInit,
                     redirect: 'manual',
                     dispatcher: getSSEDispatcher(urlString),
-                    headers: fetchHeaders,
+                    headers: Object.fromEntries(fetchHeaders),
                   };
                   if (this.resolveRequestHeaders) this.assertRequestDispatch(admissionSignal);
                   const response = await undiciFetch(urlString, requestInit);
@@ -2908,6 +2883,7 @@ export class MCPConnection extends EventEmitter {
       logger.debug(
         `${this.getLogPrefix()} Transport received: method=${method ?? 'response'} id=${id ?? 'none'}`,
       );
+      if (this.revision === 'new' && 'result' in msg) normalizeToolInputs(msg.result);
       sdkHandler(msg, extra);
     };
   }
