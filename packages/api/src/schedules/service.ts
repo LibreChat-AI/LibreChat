@@ -233,6 +233,8 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
   /** Returns true once process shutdown has started, refusing new fallback sweeps. */
   isShuttingDown?: () => boolean;
+  /** Leaves a deleted schedule to the sweep of another process when its last run ends here. */
+  isErasureDeferred?: () => boolean;
 }
 
 export interface SchedulesService extends ScheduleExecutionMethods {
@@ -656,6 +658,7 @@ export function createSchedulesService(
     return !store.hasScheduleCleanupObligation || (await store.hasScheduleCleanupObligation(scope));
   }
   async function eraseSettledSchedule(scheduleId: string): Promise<boolean> {
+    if (deps.isErasureDeferred?.()) return false;
     for (const pending of pendingBearerFailures.values()) {
       if (pending.identity?.scheduleId === scheduleId) return false;
     }
