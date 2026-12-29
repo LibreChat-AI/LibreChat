@@ -79,6 +79,7 @@ export interface ChatToolsRun<TToolContext extends ChatToolContext> {
 export interface ChatToolsDeps<TToolContext extends ChatToolContext> {
   createArtifactToolEnd: (queueGeneratedFile: GeneratedFileQueue) => ToolEndCallback;
   loadForExecution: (load: ChatToolLoad) => ReturnType<ToolBatchLoader>;
+  keptCalls: ToolExecuteOptions['keptCalls'];
   /** Narrows a loaded batch to what the executing agent may run (`skillDeps.js`). */
   enrichLoaded: (input: {
     result: Awaited<ReturnType<ToolBatchLoader>>;
@@ -114,6 +115,7 @@ export interface ChatToolsDeps<TToolContext extends ChatToolContext> {
       | 'ordinaryToolCancellation'
       | 'backgroundCompletionResultMaxChars'
       | 'loadTools'
+      | 'keptCalls'
       | 'toolEndCallback'
       | 'eventActorDetachedAction'
       | 'persistBackgroundCodeResult'
@@ -307,6 +309,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
        *  even if capability lookup somehow skips. */
       enrich: deps.enrichLoaded,
     }),
+    keptCalls: deps.keptCalls,
     toolEndCallback,
     /** Bound later by request.js once the authenticated Event Actor owner and
      * generation fence are known. Ordinary background calls remain unchanged. */

@@ -121,6 +121,7 @@ jest.mock('~/cache', () => ({
 jest.mock('~/config', () => ({
   ...jest.requireActual('~/config'),
   logger: require('@librechat/data-schemas').logger,
+  getFlowStateManager: jest.fn(),
 }));
 
 const { createInitializeClient, initializeClient } = require('./initialize');

@@ -1111,8 +1111,14 @@ actions:
 #   apps: true
 #   # A server with `protocol: auto` can ask the person in the chat for details, or to open a page,
 #   # while one of its tools runs. maxRounds is how often one call may ask; 0 refuses every question.
+#   # A server on an older revision of MCP keeps its call open meanwhile: maxOpenCalls is how many such
+#   # calls one person can have at a time (0 for none), maxResultBytes how large a result may be that
+#   # one LibreChat process hands to another, and maxWaitMs how long it waits for one answer.
 #   questions:
 #     maxRounds: 5
+#     maxOpenCalls: 5
+#     maxResultBytes: 33554432
+#     maxWaitMs: 600000
 #   # Opt-in transfer of standard embedded MCP binary resources (resource.blob) to file storage
 #   # and the code execution environment. Disabled by default. Individual servers can disable or
 #   # narrow allowedMimeTypes via mcpServers.<server>.fileTransfer.

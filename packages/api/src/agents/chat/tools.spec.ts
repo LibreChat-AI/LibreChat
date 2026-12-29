@@ -38,6 +38,7 @@ function setup() {
   const deps: ChatToolsDeps<ChatToolContext> = {
     createArtifactToolEnd: () => jest.fn(async () => undefined),
     loadForExecution: jest.fn(async () => loaded),
+    keptCalls: undefined,
     enrichLoaded: jest.fn(({ result }) => result),
     getActionObserver: () => state.observer,
     getDetachedActions: () => undefined,
