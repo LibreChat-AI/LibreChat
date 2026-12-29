@@ -4607,6 +4607,22 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(handle.mock.calls[0][0].headers['x-amz-security-token']).toBe('summary-session');
     });
 
+    it('requires a Bedrock profile variable only when using the default credential chain', async () => {
+      const handle = jest
+        .spyOn(NodeHttp2Handler.prototype, 'handle')
+        .mockRejectedValue(new Error('offline'));
+      const parameters = { profile: '${UNSET}' };
+      const env = {
+        ...awsDefaults,
+        BEDROCK_AWS_ACCESS_KEY_ID: 'server-id',
+        BEDROCK_AWS_SECRET_ACCESS_KEY: 'server-secret',
+      };
+      await send('bedrock', env, endpoints, parameters);
+      expect(handle.mock.calls[0][0].headers.authorization).toMatch(/Credential=server-id\//);
+      const { input } = await send('bedrock', awsDefaults, endpoints, parameters);
+      expect(input.summarizationEnabled).toBe(false);
+    });
+
     it('ignores an unset OpenAI URL for a native Anthropic custom endpoint', async () => {
       const { requests } = await send(
         'Gateway',

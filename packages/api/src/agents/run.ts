@@ -194,6 +194,13 @@ import {
   constructAzureResponsesURL,
 } from '~/utils/azure';
 import {
+  getSummaryKey,
+  usesBedrockProfile,
+  getBedrockSummaryAuth,
+  loadSummaryServiceKey,
+  resolveSummaryCredentials,
+} from './summarizer';
+import {
   sumTokenCounts,
   createOverflowSignal,
   createThresholdClaim,
@@ -222,12 +229,6 @@ import {
   createCalculatorProtection,
   protectCalculatorHandler,
 } from '~/protection/calculator';
-import {
-  getSummaryKey,
-  getBedrockSummaryAuth,
-  loadSummaryServiceKey,
-  resolveSummaryCredentials,
-} from './summarizer';
 import {
   getBuiltInBaseURL,
   hasFixedAzureOrigin,
@@ -1230,15 +1231,15 @@ const AZURE_PATH_OPTIONS = [
 const AZURE_CLIENT_OPTIONS = [...AZURE_PATH_OPTIONS, 'azureOpenAIApiInstanceName'];
 const AZURE_KEY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
 const AZURE_SUMMARY_OPTIONS = [...SUMMARY_OPTIONS, ...AZURE_CLIENT_OPTIONS];
-const BEDROCK_SUMMARY_OPTIONS = [
+const BEDROCK_OPTIONS = [
   'bedrockApiKey',
   'bedrockApiSecret',
   'bedrockApiSessionToken',
   'bedrockBearerToken',
   'endpointHost',
   'region',
-  'profile',
 ];
+const BEDROCK_SUMMARY_OPTIONS = [...BEDROCK_OPTIONS, 'profile'];
 
 /**
  * Admin-authored transport values may reference environment variables, as endpoint credentials
@@ -2555,8 +2556,22 @@ function shapeSummarizationConfig(
     targetsAzure,
   );
   /** Responses uses the native key only as a fallback. Chat also reads it on its own client. */
-  const azureKeys = isNonEmptyString(userParameters?.apiKey) ? SUMMARY_OPTIONS : AZURE_KEY_OPTIONS;
-  const required = targetsAzure ? azureKeys : options;
+  let required = options;
+  if (targetsAzure) {
+    required = isNonEmptyString(userParameters?.apiKey) ? SUMMARY_OPTIONS : AZURE_KEY_OPTIONS;
+  } else if (
+    providerName === Providers.BEDROCK &&
+    userParameters?.profile != null &&
+    !usesBedrockProfile(
+      process.env,
+      userParameters,
+      fallbackProvider === Providers.BEDROCK && !leavesAgentClient
+        ? agent?.model_parameters
+        : undefined,
+    )
+  ) {
+    required = BEDROCK_OPTIONS;
+  }
   if (
     hasUnavailableSummaryOption(
       required,
