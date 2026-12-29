@@ -76,7 +76,7 @@ jest.mock('@librechat/api', () => ({
   }),
   resolveAppConfigForUser: jest.fn(async (_getAppConfig, _user) => ({})),
   resolvePreAuthAppConfig: jest.requireActual('@librechat/api').resolvePreAuthAppConfig,
-  resolveSamlCallback: jest.requireActual('@librechat/api').resolveSamlCallback,
+  resolveOAuthCallbackUrl: jest.requireActual('@librechat/api').resolveOAuthCallbackUrl,
   resolveSamlSubject: jest.fn(jest.requireActual('@librechat/api').resolveSamlSubject),
   TRANSIENT_SAML_NAME_ID_FORMAT: 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient',
 }));
@@ -914,6 +914,7 @@ u7wlOSk+oFzDIO/UILIA
 
   it.each([
     ['/oauth/saml/callback', 'https://chat.example.com/team/oauth/saml/callback'],
+    ['', 'https://chat.example.com/team/oauth/saml/callback'],
     ['https://SSO.example.com/Return?q=%2F', 'https://SSO.example.com/Return?q=%2F'],
   ])('sends the full callback in the sign-in request for %s', async (callback, expected) => {
     const env = process.env;
@@ -924,8 +925,11 @@ u7wlOSk+oFzDIO/UILIA
     };
     try {
       await setupSaml();
-      const [[options]] = SamlStrategy.mock.calls.slice(-2);
+      const [[options], [adminOptions]] = SamlStrategy.mock.calls.slice(-2);
       expect(await signInRequest(options)).toContain(`AssertionConsumerServiceURL="${expected}"`);
+      expect(adminOptions.callbackUrl).toBe(
+        'https://chat.example.com/team/api/admin/oauth/saml/callback',
+      );
     } finally {
       process.env = env;
     }
