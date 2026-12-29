@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ChatPanel` shows a question of the `ask_user_question` tool once. It drew the question a second time above the card that takes the answer.
+
 ## 0.1.0-next.24
 
 - A command stopped at its time limit or for lack of memory counts as failed again, and its card says why. Commands whose run time or memory was measured read as successful.
