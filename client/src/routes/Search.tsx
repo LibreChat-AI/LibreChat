@@ -439,7 +439,7 @@ export default function Search() {
     return <SearchResults />;
   }
   return (
-    <div className="bg-surface-canvas flex h-full w-full flex-col">
+    <div className="bg-surface-canvas pt-safe-top flex h-full w-full flex-col">
       <div className="flex shrink-0 items-center gap-2 p-2">
         <OpenSidebar testId="search-open-sidebar-button" />
         {enabled === true && (
