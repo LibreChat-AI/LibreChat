@@ -268,6 +268,7 @@ export function registerDeploymentPluginHooks(
     plugins: getPortablePlugins(...PORTABLE_RUN_EVENTS),
     readEarlier: options.readEarlier,
     canContinue: options.canContinue,
+    clientToolNames: options.context?.clientToolNames,
     registry: options.registry,
     profiler: options.profiler,
     onGuardFailure,
