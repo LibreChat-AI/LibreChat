@@ -646,6 +646,8 @@ export namespace Agents {
     /** Identifies this pause to the SDK, which takes no answer to another one. */
     id: string;
     requests: ToolInputRequest[];
+    /** Set when the calls are those of a subagent, with the call that started it. */
+    subagent?: { parent_tool_call_id?: string };
   }
 
   /**

@@ -41,6 +41,7 @@ import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
 import { NestedContentContext } from '../nested';
 import { AttachmentGroup } from './Attachment';
+import NestedInputs from './input/Nested';
 import { FOLD_GLYPH_CLASS } from './rows';
 import PendingFace from './PendingFace';
 import { useToolNote } from './note';
@@ -69,6 +70,14 @@ export interface SubagentCallProps {
   subagentIdentity?: PartMetadata['subagentIdentity'];
   hideAttachments?: boolean;
 }
+
+/** Whether a subagent made this call, itself or through one it started. */
+const hasCall = (parts: readonly unknown[] | undefined, id: string): boolean =>
+  (parts as (TMessageContentParts | undefined)[] | undefined)?.some((part) => {
+    if (part?.type !== ContentTypes.TOOL_CALL) return false;
+    const call = part.tool_call as { id?: string; subagent_content?: TMessageContentParts[] };
+    return call?.id === id || hasCall(call?.subagent_content, id);
+  }) === true;
 
 /** Trailing-edge refresh window for the live preview once the ticker has
  *  enough text to fill the row. Keeps long streaming lines from repainting
@@ -426,6 +435,11 @@ export default function SubagentCall({
     toolCallId,
   ]);
 
+  const isOwner = useCallback(
+    (id: string) => id === toolCallId || hasCall(progress?.contentParts, id),
+    [progress?.contentParts, toolCallId],
+  );
+
   const openDetails = useCallback(() => {
     if (!canOpenDetails || openPanel == null) return;
     openPanel(panelSelection);
@@ -552,6 +566,9 @@ export default function SubagentCall({
           />
         ) : null}
       </div>
+      {running && !isSharedConvo && (
+        <NestedInputs conversationId={parentConversationId} isOwner={isOwner} />
+      )}
 
       {!hideAttachments &&
         attachments != null &&
