@@ -1857,6 +1857,19 @@ describe('what the status message says while the agent works', () => {
 });
 
 describe('streamed preview of the answer so far', () => {
+  /**
+   * Holds the clock that decides whether an update is due. The returned function, called once per
+   * poll, moves it on by a second. With the real clock, a timer that fires a millisecond early
+   * pushes the last update into the final stopStream call.
+   */
+  function holdClock() {
+    let now = Date.now();
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    return () => {
+      now += 1000;
+    };
+  }
+
   /** Each poll shows the next text while the run works; after the last one the answer is final. */
   function writes(f: ReturnType<typeof fixture>, texts: string[], final = 'Final answer') {
     f.bundle.delivery = {
@@ -1870,12 +1883,10 @@ describe('streamed preview of the answer so far', () => {
         statusIntervalMs: 10_000,
       },
     };
-    // Each advance represents one poll. A timer firing a millisecond early must
-    // not push the last append into the final stopStream call.
-    const start = Date.now();
+    const tick = holdClock();
     let poll = 0;
-    jest.spyOn(Date, 'now').mockImplementation(() => start + poll * 1000);
     f.hooks.advance = () => {
+      tick();
       const text = texts[poll++];
       if (text === undefined) {
         f.state.state = 'delivering';
@@ -2349,8 +2360,10 @@ describe('streamed preview of the answer so far', () => {
       startsPerMinute: 10,
       statusIntervalMs: 10_000,
     };
+    const tick = holdClock();
     let step = 0;
     f.hooks.advance = () => {
+      tick();
       step++;
       if (step === 1) {
         f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
@@ -2472,8 +2485,10 @@ describe('streamed preview of the answer so far', () => {
       startsPerMinute: 10,
       statusIntervalMs: 10_000,
     };
+    const tick = holdClock();
     let step = 0;
     f.hooks.advance = () => {
+      tick();
       step++;
       if (step === 1) {
         f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
@@ -2566,8 +2581,10 @@ describe('streamed preview of the answer so far', () => {
       startsPerMinute: 10,
       statusIntervalMs: 10_000,
     };
+    const tick = holdClock();
     let step = 0;
     f.hooks.advance = () => {
+      tick();
       step++;
       if (step === 1) {
         f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
@@ -2618,8 +2635,10 @@ describe('streamed preview of the answer so far', () => {
       startsPerMinute: 10,
       statusIntervalMs: 10_000,
     };
+    const tick = holdClock();
     let step = 0;
     f.hooks.advance = () => {
+      tick();
       step++;
       if (step === 1) {
         f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
