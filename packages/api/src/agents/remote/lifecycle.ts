@@ -151,6 +151,14 @@ export class AgentExecutionEnrollment {
     return write;
   }
 
+  /** Whether the response has ended, in whatever process. A pause is not an end. */
+  async isOver(): Promise<boolean> {
+    const job = await this.manager.getJob(this.runId);
+    return (
+      job?.createdAt !== this.createdAt || ['complete', 'error', 'aborted'].includes(job.status)
+    );
+  }
+
   /** Tells open pages that this run writes into its chat, once the chat can show its question. */
   async announceChat(): Promise<void> {
     await this.manager.updateMetadata(this.runId, { writesChat: true }, this.createdAt);

@@ -110,6 +110,7 @@ export function createConfig(
   },
   {
     approvalSeconds,
+    runEndMs,
     audited,
     limited,
     filtered,
@@ -358,6 +359,7 @@ export function createConfig(
         ...(stable && { promptCache: { stableContext: true } }),
         ...(timed && { promptMessageTimestamps: true }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
+        ...(runEndMs != null && { backgroundTasks: { runEndWaitMs: runEndMs } }),
         remoteApi: {
           background: { enabled: true },
           a2a: { enabled: true },

@@ -4,6 +4,7 @@ import { ask, Remote, ROUTES } from './remote.mts';
 import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
 import { Gate } from './timeline.mts';
+import { check } from './provider.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
@@ -174,8 +175,11 @@ for (const [entry, begin] of Object.entries(entries())) {
     const args = { value: 'one', run_in_background: true };
     run.script('main', { tools: [{ name: 'echo_mcp_plain', args }] }, { text: ['It runs'] });
     if (entry === 'chat') run.script('main', { text: ['It has finished'] });
-    /* The API offers no tool in the background, so its run waits for this one. */
-    if (entry !== 'chat') return put(agent, 'Use the tool');
+    /* A caller of the API gets no later turn, so its run reads the result and ends its answer. */
+    if (entry !== 'chat') {
+      run.script('main', { tools: [check(0)] }, { text: ['It said one'] });
+      return put(agent, 'Use the tool');
+    }
     const hold = new Gate();
     harness.mcp.holdTool = hold;
     const seen = await put(agent, 'Use the tool');
@@ -421,7 +425,7 @@ for (const route of ROUTES) {
     return { answer: await remote.post(route, ask(route, agent, 'Hand it over'), guest.key) };
   });
 
-  /* Its own agent and the deployment allow background calls; a run through the API offers none. */
+  /* The run goes on at its first agent, which can start nothing itself and still reads the result. */
   record(harness, `entries/handoff-with-a-background-tool-${route}`, async (run) => {
     const child = await run.agent('child', {
       model: 'child',
@@ -432,7 +436,8 @@ for (const route of ROUTES) {
     await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
     const args = { value: 'one', run_in_background: true };
     run.script('main', { tools: [{ name: `lc_transfer_to_${child}`, args: {} }] });
-    run.script('child', { tools: [{ name: 'echo_mcp_plain', args }] }, { text: ['It said one'] });
+    run.script('child', { tools: [{ name: 'echo_mcp_plain', args }] }, { text: ['It runs. '] });
+    run.script('main', { tools: [check(0)] }, { text: ['It said one'] });
     return { answer: await remote.post(route, ask(route, agent, 'Hand it over')) };
   });
 }

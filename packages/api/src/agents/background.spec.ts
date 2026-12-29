@@ -21,6 +21,7 @@ import {
   applyBackgroundToolCalls,
   synthesizeBackgroundToolOptions,
   registerBackgroundTaskTool,
+  letFirstAgentCollect,
   buildBackgroundCapacityContent,
   buildBackgroundHandleContent,
   runCheckBackgroundTask,
@@ -498,6 +499,34 @@ describe('registerBackgroundTaskTool', () => {
       /** OpenAI-compatible validators reject longer tool descriptions. */
       expect(description.length).toBeLessThan(1024);
     }
+  });
+});
+
+describe('letFirstAgentCollect', () => {
+  const starter = { backgroundToolNames: ['bash_tool'] };
+
+  it('gives the poll tool to a first agent whose handoffs alone start background tasks', () => {
+    const first = {
+      toolDefinitions: [{ name: 'mine' }] as LCTool[],
+      toolRegistry: new Map() as LCToolRegistry,
+      backgroundToolNames: undefined as string[] | undefined,
+    };
+    expect(letFirstAgentCollect(first, [{}, starter])).toBe(true);
+    expect(first.toolDefinitions.map(({ name }) => name)).toEqual([
+      'mine',
+      CHECK_BACKGROUND_TASK_NAME,
+    ]);
+    expect(first.toolRegistry.has(CHECK_BACKGROUND_TASK_NAME)).toBe(true);
+    expect(first.backgroundToolNames).toEqual([CHECK_BACKGROUND_TASK_NAME]);
+  });
+
+  it('leaves alone a first agent that has it, and a run that starts none', () => {
+    const own = { ...starter };
+    expect(letFirstAgentCollect(own, [starter])).toBe(false);
+    expect(own).toEqual(starter);
+    const plain = {};
+    expect(letFirstAgentCollect(plain, [{}])).toBe(false);
+    expect(plain).toEqual({});
   });
 });
 

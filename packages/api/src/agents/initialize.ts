@@ -1088,6 +1088,8 @@ export interface InitializeAgentParams {
    * tool is registered.
    */
   backgroundToolsAvailable?: boolean;
+  /** Nothing a tool does in the background outlasts the run: its caller gets no later turn. */
+  backgroundEndsWithRun?: boolean;
   /**
    * Whether the `tool_intents` capability is enabled for this run. When true,
    * tools opted in via `tool_options[name].describe_intent` (native host
@@ -2894,6 +2896,7 @@ export async function initializeAgent(
       toolRegistry,
       toolOptions: agent.tool_options,
       capabilityToolNames,
+      endsWithRun: params.backgroundEndsWithRun,
       /** Tools of ephemeral request-scoped MCP servers (runtime body
        *  placeholders) never get the param: their connection dies at request
        *  end, so the executor would only downgrade the call to foreground.

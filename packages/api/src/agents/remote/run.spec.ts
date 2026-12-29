@@ -57,6 +57,7 @@ function createStep(
     principal: { userId: 'user-1', tenantId: 'tenant-1' } as RemoteRunStep['principal'],
     execution: {
       signal,
+      isOver: async () => false,
       track: (write) => {
         tracked.push(write);
         return write;
@@ -83,8 +84,9 @@ async function startRun(
   processRun: () => Promise<undefined>,
   settleUsage: SettleUsage,
   options?: RemoteRunParams['options'],
+  getInterrupt: () => object | undefined = () => undefined,
 ) {
-  const graph = { processStream: processRun } as unknown as RemoteRun['run'];
+  const graph = { processStream: processRun, getInterrupt } as unknown as RemoteRun['run'];
   const createRun = jest.fn(async () => graph);
   const services = createServices();
   const run = await createRemoteRun(
@@ -128,6 +130,38 @@ describe('createRemoteRun', () => {
     expect(settleUsage.mock.calls).toEqual([[outcome, usage, undefined]]);
     expect(step.tracked).toEqual([settled]);
   });
+
+  it.each([
+    ['ends', undefined, undefined, 1, 0],
+    ['fails', undefined, new Error('provider down'), 1, 0],
+    ['pauses', { reason: 'approval' }, undefined, 0, 1],
+  ])(
+    'hands the run its background tasks, and settles them once it %s',
+    async (_, interrupt, error, cancelled, kept) => {
+      const tasks = {
+        hook: jest.fn(),
+        hookMs: 1_000,
+        isOpen: jest.fn(),
+        finish: jest.fn(),
+        cancel: jest.fn(),
+        keepUntil: jest.fn(),
+      };
+      const { run, createRun } = await startRun(
+        { ...createStep(), tasks },
+        async () => {
+          if (error) throw error;
+          return undefined;
+        },
+        async () => undefined,
+        undefined,
+        () => interrupt,
+      );
+      expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ runEnd: tasks }));
+      await run.execute().catch(() => undefined);
+      expect(tasks.cancel).toHaveBeenCalledTimes(cancelled);
+      expect(tasks.keepUntil).toHaveBeenCalledTimes(kept);
+    },
+  );
 
   it('reports whether the run thinks, uses tools or writes, and still passes reasoning on', async () => {
     const reasoned = jest.fn();
