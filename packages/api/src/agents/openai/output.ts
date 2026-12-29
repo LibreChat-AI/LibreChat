@@ -1,5 +1,6 @@
 import { nanoid } from 'nanoid';
 import { randomUUID } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type {
   ChatCompletionChoice,
@@ -9,6 +10,8 @@ import type {
   OpenAIResponseContext,
 } from './types';
 import type { OpenAIContentAggregator, OpenAIStreamTracker, OpenAIWriter } from './handlers';
+import type { StoredChat, StoredChatInput } from './stored';
+import type { QuestionExecution } from '../remote/question';
 import {
   createChatCompletionToolProjection,
   createOpenAIContentAggregator,
@@ -17,7 +20,8 @@ import {
   writeSSE,
 } from './handlers';
 import { buildNonStreamingResponse, createErrorResponse } from './service';
-import { saveStoredChatCompletion, ChatStorageError } from './stored';
+import { createStoredChat, ChatStorageError } from './stored';
+import { createEarlyQuestion } from '../remote/question';
 
 export function resolveChatConversationId(
   request: Pick<ChatCompletionRequest, 'conversation_id' | 'store'>,
@@ -25,33 +29,36 @@ export function resolveChatConversationId(
   return request.conversation_id ?? (request.store === true ? randomUUID() : nanoid());
 }
 
-type StorageArgs = Parameters<typeof saveStoredChatCompletion>;
+type Storage = Parameters<typeof createStoredChat>[0];
 
 interface CompletionOutput {
   tracker?: OpenAIStreamTracker;
   projection: ReturnType<typeof createChatCompletionToolProjection>;
   text(value: string): void;
   reasoning(value: string): void;
+  /** Stores the messages of the request beside the first call of the model. See
+   *  `EarlyQuestion.store`. Only a stored completion has it. */
+  ask?(execution: QuestionExecution, messages: StoredChatInput[]): void;
   complete(
     usage: CompletionUsage,
     finish: ChatCompletionChoice['finish_reason'],
     /** The context and the cost of the run, for a stored answer. */
-    record?: StorageArgs[7],
+    record?: Parameters<StoredChat['answer']>[0]['record'],
     /** The messages of the request with what plugins added, for a stored answer. */
-    messages?: StorageArgs[2],
+    messages?: StoredChatInput[],
   ): Promise<ChatCompletionResponse | undefined>;
 }
 
 /** Use one terminal projection for the JSON response and the durable copy of either wire mode. */
 export function createChatCompletionOutput(input: {
   request: ChatCompletionRequest;
-  req: StorageArgs[0];
+  req: Storage['req'];
   writer: OpenAIWriter;
   context: OpenAIResponseContext;
   conversationId: string;
   streaming: boolean;
   signal: AbortSignal;
-  storage: StorageArgs[4];
+  storage: Storage['deps'];
   /** The API key that receives the answer, kept with a stored one. */
   keyId?: string;
 }): CompletionOutput {
@@ -73,9 +80,25 @@ export function createChatCompletionOutput(input: {
     aggregator = createOpenAIContentAggregator();
     projection = createChatCompletionToolProjection({ ...options, streaming: false, aggregator });
   }
+  const chat =
+    request.store === true
+      ? createStoredChat({
+          req: input.req,
+          conversationId: input.conversationId,
+          model: context.model,
+          deps: input.storage,
+          keyId: input.keyId,
+        })
+      : undefined;
+  const question = chat && createEarlyQuestion({ logger, logPrefix: '[OpenAI API]' });
   return {
     tracker,
     projection,
+    ...(chat &&
+      question && {
+        ask: (execution: QuestionExecution, messages: StoredChatInput[]) =>
+          question.store(execution, () => chat.ask(messages)),
+      }),
     text(value) {
       if (!value) return;
       aggregator?.addText(value);
@@ -104,17 +127,9 @@ export function createChatCompletionOutput(input: {
         projection.response(),
         finish,
       );
-      if (request.store === true) {
-        await saveStoredChatCompletion(
-          input.req,
-          input.conversationId,
-          messages,
-          completion,
-          input.storage,
-          signal,
-          input.keyId,
-          record,
-        );
+      if (chat) {
+        await question?.stored();
+        await chat.answer({ messages, response: completion, signal, record });
       }
       return completion;
     },

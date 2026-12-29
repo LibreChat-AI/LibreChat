@@ -13,6 +13,8 @@ export interface ChatPublication {
   token: string;
   fresh: boolean;
   messageRefs: string[];
+  /** Set when it holds the messages of a request, and no answer to them. */
+  question?: true;
 }
 
 interface PendingChat {
@@ -26,8 +28,12 @@ interface PendingChat {
   repairOwner?: string;
   published?: boolean;
   messageRefs: string[];
+  question?: true;
 }
-type TerminalIdentity = Pick<PendingChat, '_id' | 'target' | 'messageRefs' | 'user' | 'tenantId'>;
+type TerminalIdentity = Pick<
+  PendingChat,
+  '_id' | 'target' | 'messageRefs' | 'user' | 'tenantId' | 'question'
+>;
 const REPAIR_AFTER_MS = 10 * 60 * 1000;
 
 export interface ChatPublicationMethods {
@@ -36,6 +42,8 @@ export interface ChatPublicationMethods {
     conversationId: string,
     existing: boolean,
     inputCount: number,
+    /** Reserves the rows of a question whose answer gets a publication of its own. */
+    question?: true,
   ): Promise<ChatPublication | null>;
   reconcileChatPublication(
     user: string,
@@ -91,7 +99,7 @@ export function createChatPublicationMethods(
       );
     }
   }
-  const parentIdentity = (ticket: PendingChat) => ({
+  const parentIdentity = (ticket: Pick<PendingChat, 'target' | 'user' | 'tenantId'>) => ({
     _id: new mongoose.Types.ObjectId(ticket.target),
     user: ticket.user,
     tenantId: ticket.tenantId,
@@ -109,9 +117,11 @@ export function createChatPublicationMethods(
   // native rename or deletion of that terminal at any point during housekeeping.
   async function finishPublished(ticket: PendingChat): Promise<void> {
     await pending().updateOne({ _id: ticket._id }, { $set: { published: true } });
-    await mongoose.connection
-      .collection('messages')
-      .updateOne(terminalIdentity(ticket), { $set: { 'chatCompletionReceipt.sealed': true } });
+    if (!ticket.question) {
+      await mongoose.connection
+        .collection('messages')
+        .updateOne(terminalIdentity(ticket), { $set: { 'chatCompletionReceipt.sealed': true } });
+    }
     await collection().updateOne(
       { ...parentIdentity(ticket), chatPublishedTickets: ticket._id },
       { $pull: { chatPublishedTickets: ticket._id } },
@@ -128,7 +138,18 @@ export function createChatPublicationMethods(
     );
   }
 
-  async function hasSealedTerminal(ticket: TerminalIdentity): Promise<boolean> {
+  /** Whether a ticket that is gone was published. Its rows left the conversation before it went if
+   *  it was not, and only an answer carries a receipt that says so. */
+  async function wasPublished(ticket: TerminalIdentity): Promise<boolean> {
+    if (ticket.question) {
+      const last = ticket.messageRefs[ticket.messageRefs.length - 1];
+      return Boolean(
+        await collection().findOne(
+          { ...parentIdentity(ticket), messages: new mongoose.Types.ObjectId(last) },
+          { projection: { _id: 1 } },
+        ),
+      );
+    }
     return Boolean(
       await mongoose.connection
         .collection('messages')
@@ -154,7 +175,7 @@ export function createChatPublicationMethods(
     // A concurrent acknowledger records its decision before removing the parent
     // proof. Once the journal disappears the winner already finished cleanup.
     const latest = published ? ticket : await pending().findOne({ _id: ticket._id });
-    if (!latest) return hasSealedTerminal(ticket);
+    if (!latest) return wasPublished(ticket);
     if (published || latest.published) {
       await finishPublished(ticket);
       return true;
@@ -208,6 +229,7 @@ export function createChatPublicationMethods(
       conversationId: string,
       existing: boolean,
       inputCount: number,
+      question?: true,
     ): Promise<ChatPublication | null> {
       const token = new mongoose.Types.ObjectId().toHexString();
       const tenantId = getTenantId() ?? null;
@@ -218,7 +240,7 @@ export function createChatPublicationMethods(
       if (existing && !parent) return null;
       const target = parent?._id ?? new mongoose.Types.ObjectId();
       const messageRefs = Array.from(
-        { length: inputCount + 1 },
+        { length: question ? inputCount : inputCount + 1 },
         () => new mongoose.Types.ObjectId(),
       );
       const publication = {
@@ -226,6 +248,7 @@ export function createChatPublicationMethods(
         token,
         fresh: !existing,
         messageRefs: messageRefs.map(String),
+        ...(question && { question }),
       };
       // Insert the recovery ticket before any native row can be staged. It stores
       // only identifiers and remains durable until completion or confirmed cleanup.
@@ -237,6 +260,7 @@ export function createChatPublicationMethods(
         tenantId,
         conversationId,
         messageRefs: publication.messageRefs,
+        ...(question && { question }),
         checkAfter: new Date(Date.now() + REPAIR_AFTER_MS),
       });
       if (existing) {
@@ -327,10 +351,11 @@ export function createChatPublicationMethods(
       });
       if (!ticket) {
         await revoke(user, publication, getTenantId() ?? null);
-        return hasSealedTerminal({
+        return wasPublished({
           _id: publication.token,
           target: publication.target,
           messageRefs: publication.messageRefs,
+          question: publication.question,
           user,
           tenantId: getTenantId() ?? null,
         });
