@@ -71,7 +71,7 @@ export default function EditContentParts({
   /** What was written here and refused before it started; this editor opened again for it. */
   const held =
     heldSend?.retry.kind === 'edit' && heldSend.retry.messageId === messageId ? heldSend : null;
-  const [returned] = useState(held?.retry.kind === 'edit' ? held.retry.draft.text : undefined);
+  const [returned] = useState(held?.retry.kind === 'edit' ? held.retry : undefined);
   const updateMessageContentMutation = useUpdateMessageContentMutation(
     conversation?.conversationId ?? '',
   );
@@ -96,16 +96,21 @@ export default function EditContentParts({
     return result;
   }, [content, contentIndexOffset]);
 
-  /** A message kept back comes home as one text, whatever parts it was written in: the first one
-   *  takes it, and the others stay empty. */
+  /** A user edit returns as joined text. An assistant rerun carries only the changed part. */
   const [drafts, setDrafts] = useState<Record<number, string>>(() => {
     const first = editableParts.find((part) => part.type === ContentTypes.TEXT);
     return Object.fromEntries(
       editableParts.map((part) => {
+        if (returned?.partIndex != null) {
+          return [
+            part.index,
+            part.index === returned.partIndex ? returned.draft.text : part.original,
+          ];
+        }
         if (returned == null || part.type !== ContentTypes.TEXT) {
           return [part.index, part.original];
         }
-        return [part.index, part === first ? returned : ''];
+        return [part.index, part === first ? returned.draft.text : ''];
       }),
     );
   });
@@ -133,7 +138,7 @@ export default function EditContentParts({
     [changedParts, drafts],
   );
   /** The parts that a returned text left empty are no accident, and a rerun joins them anyway. */
-  const blocksRerun = hasBlankEdit && returned == null;
+  const blocksRerun = hasBlankEdit && (returned == null || returned.partIndex != null);
   useReportLosses({ text: changedParts.length > 0 });
   const editedMessage = findMessageById(getMessages(), messageId);
   const isBusy = isSubmitting || isSaving;
@@ -353,6 +358,7 @@ export default function EditContentParts({
                 editedMessageId: messageId,
                 isRegenerate: true,
                 isEdited: true,
+                sendUnchecked,
                 overrideManualSkills: parentMessage.manualSkills ?? [],
                 overrideQuotes: parentMessage.quotes ?? [],
                 overrideReasoning: parentMessage.reasoningOverride ?? null,

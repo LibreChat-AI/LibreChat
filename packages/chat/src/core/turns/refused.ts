@@ -1,3 +1,4 @@
+import { ContentTypes } from 'librechat-data-provider';
 import type { TMessage, TSubmission, TConversation } from 'librechat-data-provider';
 import type { QueuedMessageContext } from '../steer/types';
 import type { PluginRefusal } from '../errors/plugin';
@@ -23,7 +24,7 @@ export type HeldRetry =
   /** Written in the box, which has its text again. */
   | { kind: 'send' }
   /** Written in the editor of an earlier message, which opens again. */
-  | { kind: 'edit'; messageId: string; draft: ReturnedDraft }
+  | { kind: 'edit'; messageId: string; draft: ReturnedDraft; partIndex?: number }
   /** A request for an area of a picture, which the box could not send again as it was. */
   | {
       kind: 'area';
@@ -58,12 +59,28 @@ export function undoRefusedTurn({
   userMessage,
   isRegenerate,
   manualSkills,
+  editedContent,
   initialResponse,
   regenerateMessages,
   queuedMessageOrigin,
 }: TSubmission): RefusedTurn {
   if (isRegenerate === true) {
     const before = regenerateMessages ?? messages;
+    // An assistant edit reruns the parent, but the unsent change belongs to
+    // one part of the original answer, whose id the submission keeps.
+    if (editedContent != null && initialResponse != null) {
+      const text =
+        editedContent.type === ContentTypes.THINK ? editedContent.think : editedContent.text;
+      return {
+        messages: before,
+        retry: {
+          kind: 'edit',
+          messageId: initialResponse.messageId,
+          partIndex: editedContent.index,
+          draft: { text },
+        },
+      };
+    }
     const answer = before.find(
       ({ messageId }) =>
         messageId === initialResponse?.messageId ||
