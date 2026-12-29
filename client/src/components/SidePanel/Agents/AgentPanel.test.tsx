@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 import * as React from 'react';
-import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import type { Agent, TAgentsEndpoint } from 'librechat-data-provider';
@@ -157,6 +157,13 @@ jest.mock('~/utils', () => ({
     provider: '',
     tools: [],
   })),
+}));
+
+const mockResetNewConvo = jest.fn();
+
+jest.mock('~/hooks/useResetNewConvo', () => ({
+  __esModule: true,
+  default: () => mockResetNewConvo,
 }));
 
 const mockSelectAgent = jest.fn();
@@ -1949,17 +1956,27 @@ describe('AgentPanel - Select Agent', () => {
 });
 
 describe('AgentPanel - full page', () => {
+  let address = '';
+  const Address = () => {
+    const { pathname, search } = useLocation();
+    address = `${pathname}${search}`;
+    return null;
+  };
   const createPageWrapper = () => {
     const Wrapper = createWrapper();
     return ({ children }: { children: React.ReactNode }) => (
       <WorkspaceContext.Provider value={true}>
-        <Wrapper>{children}</Wrapper>
+        <Wrapper>
+          {children}
+          <Address />
+        </Wrapper>
       </WorkspaceContext.Provider>
     );
   };
 
   beforeEach(() => {
     jest.clearAllMocks();
+    address = '';
     mockShowToast = jest.fn();
     mockFormSubmitHandler = null;
     capturedFormMethods = null;
@@ -2168,6 +2185,18 @@ describe('AgentPanel - full page', () => {
     });
   });
 
+  /* The chat route begins from its address. Without the agent there, it began with whatever
+     model or agent the browser used last. */
+  it('names the agent in the address of the chat it starts', () => {
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+    act(() => mockFooterProps?.onStartChat?.());
+    const start = mockRevealChat.mock.calls[0][0] as () => void;
+    act(() => start());
+    expect(mockResetNewConvo).toHaveBeenCalled();
+    expect(mockSelectAgent).not.toHaveBeenCalled();
+    expect(address).toBe('/c/new?endpoint=agents&agent_id=agent-123');
+  });
+
   it('shows a viewer that the agent is read only and still opens a chat', () => {
     mockHasPermission = false;
     render(<AgentPanel />, { wrapper: createPageWrapper() });
@@ -2179,8 +2208,9 @@ describe('AgentPanel - full page', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'com_agents_start_chat' }));
     const start = mockRevealChat.mock.calls[0][0] as () => void;
-    start();
-    expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
+    act(() => start());
+    expect(mockResetNewConvo).toHaveBeenCalled();
+    expect(address).toBe('/c/new?endpoint=agents&agent_id=agent-123');
   });
 
   /* Issue 19037: until the permissions request answers, no grant reads as no access, and the
