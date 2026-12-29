@@ -1128,6 +1128,30 @@ class GenerationJobManagerClass {
    * successor that never owned the departing SSE response. */
   private fencedSubscriberDetachments = new Set<string>();
 
+  private readonly publications = new Map<Promise<void>, { streamId: string; startedAt: Date }>();
+
+  /** External persistence continues after provider drain. Track it under the same shutdown deadline. */
+  beginTerminalPublication(streamId: string): () => void {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.publications.set(promise, { streamId, startedAt: new Date() });
+    return () => {
+      this.publications.delete(promise);
+      resolve();
+    };
+  }
+
+  /** Map iteration follows insertion order. No publication begun before this time is still open. */
+  publicationFloor(): Date {
+    return this.publications.values().next().value?.startedAt ?? new Date();
+  }
+
+  isPublishing(streamId: string): boolean {
+    for (const publication of this.publications.values()) {
+      if (publication.streamId === streamId) return true;
+    }
+    return false;
+  }
+
   /** Rejects new jobs once graceful shutdown has started. */
   private shuttingDown = false;
 
@@ -9544,12 +9568,13 @@ class GenerationJobManagerClass {
      *  one is being awaited — the controller registers its detached chain just before its
      *  initialization settlement resolves — and a one-time snapshot would return between
      *  the two, tearing down the store and transport under a still-running provider. */
-    while (this.openProviderExecutions.size > 0) {
+    while (this.openProviderExecutions.size > 0 || this.publications.size > 0) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         break;
       }
       const pending = [...this.openProviderExecutions.values()].map((entry) => entry.promise);
+      pending.push(...this.publications.keys());
       let timer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
@@ -9563,6 +9588,11 @@ class GenerationJobManagerClass {
           clearTimeout(timer);
         }
       }
+    }
+    if (this.publications.size > 0) {
+      logger.warn(
+        `[GenerationJobManager] ${this.publications.size} terminal publication(s) still pending at shutdown`,
+      );
     }
     const unsettled = this.openProviderExecutions.size;
     if (unsettled > 0) {
@@ -10165,6 +10195,7 @@ class GenerationJobManagerClass {
       entry.settle();
     }
     this.openProviderExecutions.clear();
+    this.publications.clear();
   }
 
   /** Positive owner receipt; a job flag alone also covers initialization and owner loss. */
