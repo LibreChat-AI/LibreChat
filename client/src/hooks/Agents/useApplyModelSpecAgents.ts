@@ -23,6 +23,9 @@ import { getModelSpec, applyModelSpecEphemeralAgent } from '~/utils';
  * transitions re-trigger its init effect. In-place switches (same conversation,
  * non-spec → non-spec) keep the ephemeral agent state (e.g. MCP selections),
  * since no refill would follow the reset.
+ *
+ * A spec name that no longer resolves (renamed or removed) takes the tool
+ * defaults of the hard default spec, else the soft default spec.
  */
 export function useApplyModelSpecEffects() {
   const updateEphemeralAgent = useUpdateEphemeralAgent();
@@ -53,10 +56,11 @@ export function useApplyModelSpecEffects() {
         return;
       }
 
-      const modelSpec = getModelSpec({
-        specName,
-        startupConfig,
-      });
+      const list = startupConfig?.modelSpecs?.list;
+      const modelSpec =
+        getModelSpec({ specName, startupConfig }) ??
+        list?.find((spec) => spec.default) ??
+        list?.find((spec) => spec.softDefault);
 
       applyModelSpecEphemeralAgent({
         convoId,
