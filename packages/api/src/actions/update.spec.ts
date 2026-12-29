@@ -329,7 +329,7 @@ describe('action tool ownership across delete, update, and add', () => {
       ['web_search'],
     ],
     [
-      'delete listed action keeps unlisted legacy HTTPS action tool on shared protocol key',
+      'delete listed action does not reactivate unlisted legacy HTTPS action tool on shared protocol key',
       [`a_action_${weather}`, `b_action_${legacyHttps}`],
       [
         {
@@ -347,10 +347,10 @@ describe('action tool ownership across delete, update, and add', () => {
         },
       ],
       { kind: 'delete', actionId: 'a1' },
-      [`b_action_${legacyHttps}`],
+      [],
     ],
     [
-      'delete listed action keeps unlisted legacy HTTP action tool sharing 10-char http prefix',
+      'delete listed action does not reactivate unlisted legacy HTTP action tool sharing 10-char http prefix',
       [`a_action_${apiLower}`, `b_action_${legacyHttp}`],
       [
         {
@@ -368,7 +368,28 @@ describe('action tool ownership across delete, update, and add', () => {
         },
       ],
       { kind: 'delete', actionId: 'a1' },
-      [`b_action_${legacyHttp}`],
+      [],
+    ],
+    [
+      'delete a legacy attachment removes a stale operation it never declared',
+      [`read_action_${legacyHttps}`, `write_action_${legacyHttps}`],
+      [
+        {
+          id: 'a1',
+          refDomain: legacyHttps,
+          domain: 'https://weather.example.com',
+          ops: ['read'],
+        },
+        {
+          id: 'b1',
+          refDomain: legacyHttps,
+          domain: 'https://news.example.org',
+          ops: ['write'],
+          listed: false,
+        },
+      ],
+      { kind: 'delete', actionId: 'a1' },
+      [],
     ],
     [
       'delete one of two different HTTPS hosts drops its new-form and exclusive legacy tools while keeping shared legacy op',
