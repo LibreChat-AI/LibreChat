@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.24
 
 - A command stopped at its time limit or for lack of memory counts as failed again, and its card says why. Commands whose run time or memory was measured read as successful.
 - `buildOptimisticConversation` dates a new chat whose pane holds a blank `createdAt`. The blank one was kept, so a chat started in the open tab had no creation date until a reload.
