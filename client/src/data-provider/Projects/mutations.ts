@@ -1,8 +1,10 @@
 import { useCallback } from 'react';
+import { useStore } from 'jotai';
 import { useRecoilCallback } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Constants, dataService, QueryKeys } from 'librechat-data-provider';
+import { getReasoningStateKey, heldSendFamily } from '@librechat/chat/react';
 import type {
   TChatProject,
   TConversation,
@@ -74,6 +76,7 @@ const useClearActiveProject = (): ((projectId: string) => Promise<string | null>
 export const useLostProject = (): ((projectId: string) => void) => {
   const localize = useLocalize();
   const queryClient = useQueryClient();
+  const jotaiStore = useStore();
   const { showToast } = useToastContext();
   const clear = useClearActiveProject();
   return useCallback(
@@ -89,13 +92,16 @@ export const useLostProject = (): ((projectId: string) => void) => {
         /** An unsent turn in a chat that was never saved is in no list, and says why on its own. */
         const unsent =
           cleared === Constants.NEW_CONVO &&
-          !!queryClient.getQueryData<TMessage[]>([QueryKeys.messages, cleared])?.length;
+          Boolean(
+            queryClient.getQueryData<TMessage[]>([QueryKeys.messages, cleared])?.length ||
+              jotaiStore.get(heldSendFamily(getReasoningStateKey(cleared, 0))),
+          );
         if (!unsent) {
           showToast({ message: localize('com_ui_project_access_lost'), status: 'info' });
         }
       });
     },
-    [clear, localize, queryClient, showToast],
+    [clear, jotaiStore, localize, queryClient, showToast],
   );
 };
 

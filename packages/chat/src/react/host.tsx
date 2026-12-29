@@ -6,6 +6,7 @@ import type {
   BalanceDisplay,
   EModelEndpoint,
   TFile,
+  TMessage,
   TAttachment,
   SearchResultData,
   ToolCallPartParams,
@@ -278,6 +279,8 @@ export type ErrorActionsProps = {
   text: string;
   /** The failed message, when the caller has it; an error part reads it from its context. */
   messageId?: string;
+  /** The refused user turn when the error sits on the held-send card rather than in `messages`. */
+  failedTurn?: TMessage;
 };
 
 /** The host's panel for artifacts of the library, as the rows that open it drive it. */

@@ -4,6 +4,7 @@ import { Constants } from 'librechat-data-provider';
 import {
   filesFamily,
   presetFamily,
+  clearHeldSends,
   clearQueueState,
   clearSteerState,
   abortScrollFamily,
@@ -18,6 +19,7 @@ import {
   clearPendingReasoningOverrides,
 } from '@librechat/chat/react';
 import { siblingIdxFamily, siblingKey } from '~/components/Chat/Messages/Thread/state';
+import { clearAllComposerContextDrafts, getConversationDraftId } from '~/utils/drafts';
 import { clearLocalStorage, clearComposerDraftStorage } from '~/utils/localStorage';
 import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
 import { showFilesDialogAtom, filesDialogTriggerAtom } from '~/store/filesDialog';
@@ -65,6 +67,8 @@ export default function useClearStates() {
           jotaiStore.set(resetDraftsAtom);
           clearPendingReasoningOverrides(jotaiStore);
           clearPendingComposerContext(jotaiStore);
+          clearHeldSends(jotaiStore);
+          clearAllComposerContextDrafts();
           if (!preserveStorage) {
             if (preserveAccountSettings) {
               clearComposerDraftStorage();
@@ -87,10 +91,14 @@ export default function useClearStates() {
           ]);
           const keptContextKeys = new Set<string>(['0', firstConvoId ?? Constants.NEW_CONVO]);
           clearPendingReasoningOverrides(jotaiStore, keptReasoningKeys);
+          clearHeldSends(jotaiStore, keptReasoningKeys);
           /* Staged quotes and skill picks are keyed by every conversation the
              composer has visited, not only the panes mounted now: sweep them all
              so none reaches the next session's composer. */
           clearPendingComposerContext(jotaiStore, keptContextKeys);
+          clearAllComposerContextDrafts(
+            new Set([getConversationDraftId(0, firstConvoId), getConversationDraftId(0, null)]),
+          );
         }
 
         for (const key of keys) {

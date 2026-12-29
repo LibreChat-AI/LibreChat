@@ -10,6 +10,12 @@ export interface ReturnedDraft extends QueuedMessageContext {
   files?: TMessage['files'];
 }
 
+/** Puts returned words ahead of anything typed meanwhile without overwriting or duplicating. */
+export function mergeReturnedDraftText(returned: string, typed: string): string {
+  if (typed.trim() === '' || typed === returned) return returned;
+  return returned.trim() === '' ? typed : `${returned}\n\n${typed}`;
+}
+
 /** How a turn that a plugin kept back can be asked for again. */
 export type HeldRetry =
   /** Written in the box, which has its text again. */
@@ -26,10 +32,20 @@ export type HeldRetry =
   /** An answer to write again. The earlier one stays. */
   | { kind: 'regenerate'; target: RegenerateTarget; addedConvo?: TConversation };
 
-export interface HeldSend {
-  refusal: PluginRefusal;
-  retry: HeldRetry;
-}
+/** Why a turn was held back before the answer started: a plugin refusal or a start error. */
+export type HeldReason =
+  | { refusal: PluginRefusal; error?: undefined; plain?: undefined }
+  | { refusal?: undefined; error: string; plain?: boolean };
+
+export type HeldSend =
+  | { refusal: PluginRefusal; error?: undefined; plain?: undefined; retry: HeldRetry }
+  | {
+      refusal?: undefined;
+      error: string;
+      plain?: boolean;
+      retry: { kind: 'send' };
+      failedTurn?: TMessage;
+    };
 
 export interface RefusedTurn {
   /** The chat as it was before the turn was asked for. */

@@ -2,13 +2,19 @@ import { useMemo, useState, useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { ErrorTypes, QueryKeys, dataService } from 'librechat-data-provider';
-import { classifyErrorText, readPluginRefusal, getStreamStartFailureText } from '@librechat/chat';
 import {
   useUsageHandler,
   toResumableUsage,
   useEventHandlers,
   showStopButtonByIndex,
 } from '@librechat/chat/react';
+import {
+  isStartRefusal,
+  classifyErrorText,
+  readPluginRefusal,
+  isInitialNewConversation,
+  getStreamStartFailureText,
+} from '@librechat/chat';
 import type { ResumableRun, ResumableEvents, ResumableUsage } from '@librechat/chat';
 import type { EventSubmission, TSubmission } from 'librechat-data-provider';
 import type { EventHandlerParams } from '@librechat/chat/react';
@@ -168,10 +174,11 @@ export default function useResumableEvents({
   const events = useMemo<ResumableEvents>(
     () => ({
       stepHandler,
-      showStartFailure: (failedSubmission, errorData, reason) => {
+      showStartFailure: (failedSubmission, errorData, reason, startError, startOptions) => {
+        const submission = failedSubmission as EventSubmission;
         const refusal = readPluginRefusal(errorData);
         if (refusal != null) {
-          refusedHandler({ refusal, submission: failedSubmission as EventSubmission });
+          refusedHandler({ refusal, submission });
           return;
         }
         let text: string | undefined;
@@ -184,10 +191,29 @@ export default function useResumableEvents({
           text = localize('com_ui_project_not_found');
           projectRefused = true;
         }
-        refetchRefusedAgents(queryClient, failedSubmission, getStreamStartFailureText(errorData));
+        const failureText = getStreamStartFailureText(errorData);
+        refetchRefusedAgents(queryClient, failedSubmission, failureText);
+        const isComposerSend =
+          !isAddedRequest &&
+          failedSubmission.isRegenerate !== true &&
+          failedSubmission.isContinued !== true &&
+          failedSubmission.editOf == null &&
+          failedSubmission.userMessage.imageEdit == null &&
+          failedSubmission.queuedMessageOrigin == null;
+        if (
+          reason !== 'recovery_held' &&
+          isComposerSend &&
+          isStartRefusal(startError, errorData, {
+            isNewConversation: isInitialNewConversation(failedSubmission),
+            hadNetworkRetry: startOptions?.hadNetworkRetry,
+          })
+        ) {
+          refusedHandler({ error: text ?? failureText, plain: text != null, submission });
+          return;
+        }
         errorHandler({
           data: getStreamStartFailureData(errorData, text, projectRefused),
-          submission: failedSubmission as EventSubmission,
+          submission,
         });
       },
       finalHandler: (data, finalSubmission) => {
@@ -215,6 +241,7 @@ export default function useResumableEvents({
     [
       localize,
       queryClient,
+      isAddedRequest,
       stepHandler,
       finalHandler,
       errorHandler,

@@ -83,7 +83,10 @@ export default function useComposerRestore({
         ]);
       }
       if (reasoningOverride != null) {
-        reasoningStore.set(pendingReasoningOverrideFamily(reasoningStateKey), reasoningOverride);
+        reasoningStore.set(
+          pendingReasoningOverrideFamily(reasoningStateKey),
+          (current) => current ?? reasoningOverride,
+        );
       }
     },
     [conversationId, reasoningStateKey, reasoningStore],
@@ -127,6 +130,8 @@ export default function useComposerRestore({
               progress: 1,
               attached: true,
               llmDeliveryPath: file.llmDeliveryPath,
+              ...(file.source != null && { source: file.source }),
+              ...(file.textPreview != null && { textPreview: file.textPreview }),
             });
           }
           return next;

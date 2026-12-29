@@ -67,6 +67,7 @@ async function requestGeneration(
   let lastError: unknown = null;
   let requestAttempts = 0;
   let networkAttempts = 0;
+  let mayHaveReachedServer = false;
   let readinessAttempts = 0;
   const readinessDeadline = run.scheduler.now() + START_GENERATION_READINESS_TIMEOUT_MS;
 
@@ -86,6 +87,7 @@ async function requestGeneration(
       return null;
     }
     requestAttempts += 1;
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
     try {
       const data = await host.start({ server: url, payload }, { signal: transportSignal });
       if (signal?.aborted) {
@@ -200,6 +202,9 @@ async function requestGeneration(
 
       lastError = error;
       const isNetworkError = isRetryableNetworkError(error);
+      if (online && isNetworkError) {
+        mayHaveReachedServer = true;
+      }
       const isServerNotReady = isServerNotReadyError(error);
       const remainingReadinessMs = readinessDeadline - run.scheduler.now();
       const shouldRetryNetwork =
@@ -284,7 +289,13 @@ async function requestGeneration(
   if (signal?.aborted) {
     return null;
   }
-  host.events.showStartFailure(currentSubmission, errorData);
+  if (mayHaveReachedServer) {
+    host.events.showStartFailure(currentSubmission, errorData, undefined, startError, {
+      hadNetworkRetry: true,
+    });
+  } else {
+    host.events.showStartFailure(currentSubmission, errorData, undefined, startError);
+  }
   host.pane.setShowStopButton(false);
   host.pane.setIsSubmitting(false);
   host.pane.setSubmission(null);

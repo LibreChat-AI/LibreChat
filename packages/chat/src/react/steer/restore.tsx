@@ -18,7 +18,10 @@ export type RestoreToComposer = (
 export type RewakeDrain = (conversationId: string) => void;
 
 /** Sends what the composer holds, as its own button does. `false` when there was nothing to send. */
-export type SubmitComposer = (options?: { sendUnchecked?: boolean }) => boolean;
+export type SubmitComposer = (options?: {
+  sendUnchecked?: boolean;
+  withoutFiles?: boolean;
+}) => boolean;
 
 export interface ComposerRestoreHost {
   /** The composer publishes its guarded restore here while it is mounted. */

@@ -11,6 +11,7 @@ import {
   captureComposerDraft,
   clearDraft,
   clearAllDrafts,
+  setComposerContextDraft,
   getDraft,
   getFilesDraft,
   getNewConversationDraftId,
@@ -21,6 +22,7 @@ import {
   isPendingDraftId,
   isUnstoredDraft,
   keepDraft,
+  mayClearComposerDrafts,
   mayWriteComposerText,
   migrateFilesDraft,
   migrateTextDraft,
@@ -284,11 +286,11 @@ export const useAutoSave = ({
       const text = readTextToSave(id);
       if (text === '') {
         clearDraft(id);
-      } else {
+      } else if (!temporary) {
         setDraft({ id, value: text });
       }
     },
-    [textAreaRef, readTextToSave],
+    [textAreaRef, readTextToSave, temporary],
   );
   /** The key this composer reads and writes right now. It is the conversation, except while the
    * switch effect has parked storage on the pending key because the destination is not writable.
@@ -335,7 +337,7 @@ export const useAutoSave = ({
       } else if (targetConversationId === Constants.NEW_CONVO) {
         id = getNewConversationDraftId(index);
       }
-      if (!saveDrafts || !id) {
+      if (!saveDrafts || !id || (temporary && text !== '') || !mayClearComposerDrafts(id)) {
         return;
       }
       if (preservedTextRef.current?.id === id) {
@@ -343,7 +345,7 @@ export const useAutoSave = ({
       }
       setDraft({ id, value: text });
     },
-    [saveDrafts, activeStorageId, _conversationId, index],
+    [saveDrafts, activeStorageId, _conversationId, index, temporary],
   );
 
   /** Whether a reload brings these words and files back. Read from what is stored: the setting, a
@@ -374,6 +376,9 @@ export const useAutoSave = ({
       return;
     }
     clearAllDrafts(activeStorageId);
+    if (conversationDraftId && conversationDraftId !== activeStorageId) {
+      setComposerContextDraft(conversationDraftId, {});
+    }
     if (activeStorageId !== pendingDraftId) {
       return;
     }
@@ -590,6 +595,8 @@ export const useAutoSave = ({
       const fromPending = currentConversationId === pendingDraftId;
       const pendingDestination = pendingDestinationRef.current;
       const pendingOwner = pendingOwnerRef.current ?? currentDraft?.conversationId;
+      const sameTemporaryConversation =
+        currentDraft?.conversationId === ownerId || pendingOwnerRef.current === ownerId;
       const pendingOwnerMatches =
         pendingOwner === ownerId ||
         (leavesAnswer &&
@@ -602,6 +609,10 @@ export const useAutoSave = ({
           (pendingOwnerMatches && pendingDraftHasContent) ||
           pendingDestination === conversationId) &&
         (pendingDestination == null || pendingDestination === conversationId);
+      const returnedToNewChat =
+        endsRun &&
+        isNewConversationDraftId(conversationId) &&
+        (pendingOwner == null || isNewConversationDraftId(pendingOwner));
       if (
         pendingStorageActive &&
         (pendingDestination === conversationId ||
@@ -611,8 +622,8 @@ export const useAutoSave = ({
           pendingOwner === ownerId) &&
         conversationId !== pendingDraftId &&
         !isAskAnswerDraftId(conversationId) &&
-        !isNewConversationDraftId(conversationId) &&
-        conversationId.length > 3
+        (returnedToNewChat ||
+          (!isNewConversationDraftId(conversationId) && conversationId.length > 3))
       ) {
         /** The textarea only belongs to the pending draft when leaving `pendingDraftId` directly.
          * When leaving an answer box or returning from another chat, persist that departing draft
@@ -647,12 +658,16 @@ export const useAutoSave = ({
            * it would roll the user's last keystrokes back mid-sentence. An empty composer defers
            * to the record instead: a steer consumes the text and clears the composer
            * programmatically, and run end must not undo that. */
-          const liveText = fromPending ? readTextToSave(pendingDraftId) : '';
-          migrateTextDraft(pendingDraftId, conversationId, liveText);
+          if (temporary) {
+            clearDraft(pendingDraftId);
+          } else {
+            const liveText = fromPending ? readTextToSave(pendingDraftId) : '';
+            migrateTextDraft(pendingDraftId, conversationId, liveText);
+          }
           filesDraftId = migrateFilesDraft(pendingDraftId, conversationId);
         } else if (fromPending) {
           const words = readTextToSave(pendingDraftId);
-          if (words) {
+          if (words && !temporary) {
             keepDraft({ id: conversationId, value: words });
           }
           /** Nothing is taken from the record, but this tab's own queued attachments still have
@@ -700,6 +715,15 @@ export const useAutoSave = ({
           });
         }
         saveText(textDraftId);
+      } else if (temporary && endsRun) {
+        /** A temporary chat's words are not persisted: keep what was typed during the send when
+         * staying on the same conversation, and clear the field when switching to another one. */
+        if (!sameTemporaryConversation) {
+          if (isFilesDraftOwnedByThisTab(getFilesDraft(filesDraftId))) {
+            restoreFiles(filesDraftId);
+          }
+          setValue('text', '');
+        }
       } else if (isFilesDraftOwnedByThisTab(getFilesDraft(filesDraftId))) {
         const pendingPastes = restoreFiles(filesDraftId);
         /**
@@ -747,6 +771,7 @@ export const useAutoSave = ({
     restoreText,
     saveDrafts,
     saveText,
+    temporary,
     setFiles,
     setValue,
     readTextToSave,
