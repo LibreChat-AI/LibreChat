@@ -192,7 +192,8 @@ const item: McpItem = {
 
 describe('McpSection', () => {
   beforeEach(() => {
-    mockSetValue.mockClear();
+    mockSetValue.mockReset();
+    mockGetValues.mockReset();
     mockGetValues.mockReturnValue([]);
     mockInitializeServer.mockReset();
     mockCancelOAuth.mockReset();
@@ -1008,5 +1009,94 @@ describe('McpSection', () => {
     };
     render(<McpSection agentId="agent_1" item={empty} />);
     expect(screen.getByText('com_ui_tools_mcp_runtime_tools')).toBeInTheDocument();
+  });
+
+  const renderExpiredServer = (initial: string[]) => {
+    let formTools = [...initial];
+    mockGetValues.mockImplementation(() => formTools);
+    mockSetValue.mockImplementation((field: string, next: string[]) => {
+      if (field === 'tools') formTools = next;
+    });
+    const expiredItem: McpItem = {
+      ...item,
+      server: { ...item.server, tools: [], isConnected: false, isReadyForAgent: false } as never,
+      toolCount: 0,
+    };
+    const loadedTools = [
+      { tool_id: 'a_mcp_srv', metadata: { name: 'A' } },
+      { tool_id: 'b_mcp_srv', metadata: { name: 'B' } },
+    ];
+    const view = render(<McpSection agentId="agent_1" item={expiredItem} />);
+    const rerender = () => view.rerender(<McpSection agentId="agent_1" item={expiredItem} />);
+    const settleConnected = (oauth = false) => {
+      mockGetServerStatusIconProps.mockReturnValue({
+        serverName: 'srv',
+        serverStatus: { connectionState: 'connected', requiresOAuth: oauth },
+        view: { state: 'succeeded', canUse: true },
+        isInitializing: false,
+        canCancel: false,
+      });
+      mockMcpServersMap.mockReturnValue(
+        new Map([
+          [
+            'srv',
+            { ...expiredItem.server, tools: loadedTools, isConnected: true, isReadyForAgent: true },
+          ],
+        ]),
+      );
+      rerender();
+      rerender();
+    };
+    return { rerender, settleConnected, getTools: () => formTools };
+  };
+
+  test('keeps a chosen tool after sign-in expires and reconnects', async () => {
+    const initial = ['sys__server__sys_mcp_srv', 'a_mcp_srv'];
+    mockInitializeServer.mockResolvedValue({
+      success: true,
+      oauthRequired: true,
+      oauthUrl: 'https://oauth.example/authorize',
+    });
+    const { settleConnected, getTools } = renderExpiredServer(initial);
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+    expect(await screen.findByTestId('sign-in-dialog')).toBeInTheDocument();
+    settleConnected(true);
+
+    expect(getTools()).toEqual(initial);
+    expect(screen.getByTestId('tool-a_mcp_srv')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('tool-b_mcp_srv')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('selects all tools on connect when only the server marker is present', async () => {
+    mockInitializeServer.mockResolvedValue({ success: true });
+    const { settleConnected, rerender, getTools } = renderExpiredServer([
+      'sys__server__sys_mcp_srv',
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+    await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledWith('srv', false));
+    settleConnected();
+
+    await waitFor(() =>
+      expect(getTools()).toEqual(['sys__server__sys_mcp_srv', 'a_mcp_srv', 'b_mcp_srv']),
+    );
+    rerender();
+    expect(screen.getByTestId('tool-a_mcp_srv')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('tool-b_mcp_srv')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('does not turn a chosen tool into the wildcard on a deferred server', async () => {
+    const initial = ['sys__server__sys_mcp_srv', 'a_mcp_srv'];
+    mockInitializeServer.mockResolvedValue({ success: true, connectionDeferred: true });
+    const { rerender, getTools } = renderExpiredServer(initial);
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+    await waitFor(() => expect(mockInitializeServer).toHaveBeenCalledWith('srv', false));
+    mockIsConnectionDeferred.mockReturnValue(true);
+    rerender();
+    rerender();
+
+    expect(getTools()).toEqual(initial);
   });
 });

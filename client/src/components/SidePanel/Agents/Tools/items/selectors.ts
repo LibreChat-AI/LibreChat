@@ -116,6 +116,22 @@ export function mcpAllToken(serverName: string): string {
 }
 
 /**
+ * Whether a token is a server-level marker entry (placeholder pin or legacy
+ * bare/prefixed server reference) rather than a concrete tool or wildcard
+ * choice for that server.
+ */
+export function isMcpServerMarker(token: string, serverName: string): boolean {
+  const normalized = normalizeServerName(serverName);
+  return (
+    token === mcpServerToken(serverName) ||
+    token === serverName ||
+    token === `${MCP_PREFIX}${serverName}` ||
+    (normalized !== serverName &&
+      (token === mcpServerToken(normalized) || token === `${MCP_PREFIX}${normalized}`))
+  );
+}
+
+/**
  * Whether a form `tools` token references the given MCP server, across every
  * format ever persisted: the server placeholder token, the raw server name,
  * the exact `mcp_<server>` pluginKey form, and delimiter-suffixed per-tool

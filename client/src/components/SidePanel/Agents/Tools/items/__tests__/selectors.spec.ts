@@ -1,7 +1,7 @@
 import { AgentCapabilities, Constants } from 'librechat-data-provider';
 import type { AgentItem } from '../types';
+import { deriveSelectedItems, isMcpServerMarker, matchesMcpServer } from '../selectors';
 import { makePlugin, makeSkill, makeMcpServer, makeAction } from 'test/itemFactories';
-import { deriveSelectedItems, matchesMcpServer } from '../selectors';
 
 const mcpServerToken = (serverName: string) =>
   `${Constants.mcp_server}${Constants.mcp_delimiter}${serverName}`;
@@ -294,6 +294,26 @@ describe('matchesMcpServer', () => {
     expect(matchesMcpServer('mcp_Connector__Company', 'Connector: Company')).toBe(true);
     expect(matchesMcpServer('search_mcp_Connector__Company', 'Connector__Company')).toBe(true);
     expect(matchesMcpServer('search_mcp_Connector__Other', 'Connector: Company')).toBe(false);
+  });
+});
+
+describe('isMcpServerMarker', () => {
+  test('distinguishes server-only markers from concrete, legacy, and wildcard tool ids', () => {
+    expect(isMcpServerMarker(mcpServerToken('srv'), 'srv')).toBe(true);
+    expect(isMcpServerMarker('srv', 'srv')).toBe(true);
+    expect(isMcpServerMarker('mcp_srv', 'srv')).toBe(true);
+    expect(isMcpServerMarker(mcpServerToken('Connector: Company'), 'Connector: Company')).toBe(
+      true,
+    );
+    expect(isMcpServerMarker(mcpServerToken('Connector__Company'), 'Connector: Company')).toBe(
+      true,
+    );
+    expect(isMcpServerMarker('mcp_Connector__Company', 'Connector: Company')).toBe(true);
+
+    expect(isMcpServerMarker('search_mcp_srv', 'srv')).toBe(false);
+    expect(isMcpServerMarker('acme_search_mcp_acme', 'acme')).toBe(false);
+    expect(isMcpServerMarker(`sys__all__sys${Constants.mcp_delimiter}srv`, 'srv')).toBe(false);
+    expect(isMcpServerMarker('search_mcp_Connector: Company', 'Connector: Company')).toBe(false);
   });
 });
 
