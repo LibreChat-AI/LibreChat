@@ -67,7 +67,12 @@ concurrency:
   # finish on a busy day (nine merges landed within 89 seconds on 2026-11-09). A red run
   # therefore covers a range of merges, which its summary lists, and the dev tip always gets a
   # run. Cancelling a dev run whose lanes are done starts the pending one at once.
-  group: playwright-mock-${{ github.event_name == 'push' && 'post-merge-' || '' }}${{ github.ref }}
+  #
+  # A draft's run skips every job, so it takes a third group and never cancels a real run. GitHub
+  # can deliver a push after the "ready for review" that followed it, more than a minute late, and
+  # that run still counts the pull request as a draft. A push to a draft has to stop the run of
+  # the commit it replaces all the same; cancel-closed-prs.yml does that.
+  group: playwright-mock-${{ github.event_name == 'push' && 'post-merge-' || '' }}${{ github.event.pull_request.draft && 'draft-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
