@@ -105,6 +105,7 @@ import { getTunnelOptions } from '~/utils/proxy';
 import { isAddressAllowed } from '~/auth/domain';
 import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
+import { isPlaceAway } from './programs/wire';
 import { withQuestions } from './questions';
 import { ChangeListener } from './listener';
 import { RESOURCE_MIME_TYPE } from './apps';
@@ -1358,6 +1359,15 @@ export class MCPConnection extends EventEmitter {
       logger.warn(
         `${this.getLogPrefix()} Circuit breaker: too many cycles, cooling down for ${mcpConfig.CB_CYCLE_COOLDOWN_MS}ms`,
       );
+    }
+  }
+
+  /** Gives the cycle of this attempt back, because it says nothing about a loop. */
+  private releaseCycle(): void {
+    if (this.cycles) {
+      this.cycles.release();
+    } else {
+      MCPConnection.decrementCycleCount(this.serverName);
     }
   }
 
@@ -2643,11 +2653,7 @@ export class MCPConnection extends EventEmitter {
         this.reconnectAttempts = 0;
         this.resetFailedRounds();
         if (this.oauthRecovery) {
-          if (this.cycles) {
-            this.cycles.release();
-          } else {
-            MCPConnection.decrementCycleCount(this.serverName);
-          }
+          this.releaseCycle();
           this.oauthRecovery = false;
           logger.debug(
             `${this.getLogPrefix()} OAuth recovery: decremented cycle count after successful reconnect`,
@@ -2774,7 +2780,11 @@ export class MCPConnection extends EventEmitter {
 
         this.connectionState = 'error';
         this.emit('connectionChange', 'error');
-        this.recordFailedRound();
+        if (isPlaceAway(rawError)) {
+          this.releaseCycle();
+        } else {
+          this.recordFailedRound();
+        }
         throw error;
       } finally {
         this.connectPromise = null;

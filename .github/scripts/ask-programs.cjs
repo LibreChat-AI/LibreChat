@@ -60,7 +60,7 @@ async function main() {
     assert.match(rights, /^0+$/);
     assert.equal(noNewRights, '1');
     assert.ok(user >= 10_000);
-    assert.ok(groups.includes(process.getgid()));
+    assert.ok(groups.includes(Number(process.env.GROUP)));
     const names = ['HOME', 'LOGNAME', 'PATH', 'SECRET', 'SHELL', 'TERM', 'TMPDIR', 'USER'];
     assert.deepEqual(
       Object.keys(env).filter((name) => !names.includes(name)),

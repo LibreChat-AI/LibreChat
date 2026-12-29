@@ -24,3 +24,21 @@ export const PROGRAM_FAILURES = {
 } as const;
 
 export type ProgramFailure = keyof typeof PROGRAM_FAILURES;
+
+/** Says why a program does not run, and nothing that its settings or its output hold. */
+export class ProgramError extends Error {
+  constructor(
+    readonly code: ProgramFailure,
+    serverName: string,
+    place: string,
+  ) {
+    super(
+      `The program of the MCP server "${serverName}" is not running: ${PROGRAM_FAILURES[code](place)}`,
+    );
+    this.name = 'ProgramError';
+  }
+}
+
+/** Whether the place of a program is away, which says nothing about the program. */
+export const isPlaceAway = (error: unknown): boolean =>
+  error instanceof ProgramError && error.code === 'program_unavailable';

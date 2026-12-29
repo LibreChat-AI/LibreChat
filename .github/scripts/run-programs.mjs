@@ -57,6 +57,8 @@ for (const file of ['docker-compose.yml', 'deploy-compose.yml']) {
         '--no-deps',
         '-T',
         ...mounts,
+        '-e',
+        `GROUP=${process.getgid()}`,
         'api',
         'node',
         '/test/ask.cjs',

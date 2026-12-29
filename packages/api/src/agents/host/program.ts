@@ -17,6 +17,7 @@ import {
   PROGRAM_HEADER,
   PROGRAM_PATHS,
   PROGRAM_STEP_HEADER,
+  ProgramError,
 } from '~/mcp/programs/wire';
 import { createLineReader } from '~/mcp/programs/lines';
 
@@ -55,20 +56,6 @@ export const programSchema: z.ZodType<ProgramRequest> = z
 
 const refusalSchema = z.object({ error: z.object({ code: z.string() }) });
 const isFailure = (code: string): code is ProgramFailure => code in PROGRAM_FAILURES;
-
-/** Says why a program does not run, and nothing that its settings or its output hold. */
-export class ProgramError extends Error {
-  constructor(
-    readonly code: ProgramFailure,
-    serverName: string,
-    place: string,
-  ) {
-    super(
-      `The program of the MCP server "${serverName}" is not running: ${PROGRAM_FAILURES[code](place)}`,
-    );
-    this.name = 'ProgramError';
-  }
-}
 
 async function readRefusal(answer: IncomingMessage): Promise<ProgramFailure> {
   let text = '';

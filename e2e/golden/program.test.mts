@@ -200,22 +200,30 @@ test('the process that serves the app has started none of them', () => {
   assert.deepEqual([...new Set(started().map((one) => one.parent))], [runner()]);
 });
 
+/** What the model is told when it uses the shared program. */
+async function useShared(): Promise<string> {
+  harness.provider.clear();
+  const run = new Case(harness);
+  const agent = await run.agent('main', { tools: ['echo_mcp_shared'] });
+  const call = { name: 'echo_mcp_shared', args: { value: 'again' } };
+  run.script('main', { tools: [call] }, { text: ['Done'] });
+  await chat.run(chat.turn(agent, 'Use the tool'));
+  return JSON.stringify(harness.provider.attempts.at(-1)?.messages);
+}
+
 if (HOSTED || SERVED) {
   test('programs end with the process that ran them, and come back with it', async () => {
     const before = started('shared').length;
     await (SERVED ? server.killService() : server.killHost());
     await until('a program outlived its host', () => !started().some(isAlive));
     assert.equal((await client.send('/readyz')).status, 200);
-    await (SERVED ? server.startService() : server.startHost());
     if (SERVED) {
       /* A host starts the shared ones as it starts. The service waits for the next use. */
-      harness.provider.clear();
-      const run = new Case(harness);
-      const agent = await run.agent('main', { tools: ['echo_mcp_shared'] });
-      const call = { name: 'echo_mcp_shared', args: { value: 'again' } };
-      run.script('main', { tools: [call] }, { text: ['Done'] });
-      await chat.run(chat.turn(agent, 'Use the tool'));
-      assert.match(JSON.stringify(harness.provider.attempts.at(-1)?.messages), /echo: again/);
+      assert.match(await useShared(), /the program service could not be reached/);
+      await server.startService();
+      assert.match(await useShared(), /echo: again/);
+    } else {
+      await server.startHost();
     }
     await until('the shared program did not come back', async () => {
       await lists('shared');
