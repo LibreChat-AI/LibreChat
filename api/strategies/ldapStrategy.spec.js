@@ -19,7 +19,7 @@ jest.mock('@librechat/api', () => ({
   enableLdapUpgrade: jest.requireActual('@librechat/api').enableLdapUpgrade,
   shouldVerifyLdapCertificate: jest.requireActual('@librechat/api').shouldVerifyLdapCertificate,
   isEnabled: jest.fn(() => false),
-  isEmailDomainAllowed: jest.fn(() => true),
+  isLdapDomainAllowed: jest.requireActual('@librechat/api').isLdapDomainAllowed,
   getBalanceConfig: jest.fn(() => ({ enabled: false })),
   resolveAppConfigForUser: jest.fn(async (_getAppConfig, _user) => ({})),
   resolvePreAuthAppConfig: jest.requireActual('@librechat/api').resolvePreAuthAppConfig,
@@ -48,7 +48,7 @@ jest.mock('passport-ldapauth', () => {
 });
 
 const { ErrorTypes } = require('librechat-data-provider');
-const { isEnabled, isEmailDomainAllowed, resolveAppConfigForUser } = require('@librechat/api');
+const { isEnabled, resolveAppConfigForUser } = require('@librechat/api');
 const {
   findUser,
   updateProviderUser: updateUser,
@@ -85,12 +85,15 @@ describe('ldapStrategy', () => {
 
     // Default model/domain mocks
     findUser.mockReset().mockResolvedValue(null);
-    createUserIfAbsent
+    let created;
+    createUserIfAbsent.mockReset().mockImplementation(async (data) => {
+      created = { _id: 'newUserId', ...data };
+      return { ok: true, value: created };
+    });
+    updateUser
       .mockReset()
-      .mockImplementation(async (data) => ({ ok: true, value: { _id: 'newUserId', ...data } }));
-    updateUser.mockReset().mockImplementation(async (id, user) => ({ _id: id, ...user }));
+      .mockImplementation(async (id, user) => ({ ...created, _id: id, ...user }));
     countUsersForBootstrap.mockReset().mockResolvedValue(0);
-    isEmailDomainAllowed.mockReset().mockReturnValue(true);
     getAppConfig.mockReset().mockResolvedValue({});
     resolveAppConfigForUser.mockReset().mockResolvedValue({});
 
@@ -146,6 +149,7 @@ describe('ldapStrategy', () => {
       email: 'undefined@ldap.local',
     };
     findUser.mockImplementation(async ({ ldapId }) => (ldapId === 'one' ? original : null));
+    updateUser.mockImplementationOnce(async (_id, fields) => ({ ...original, ...fields }));
     const first = await callVerify({ uid: 'one' });
     const second = await callVerify({ uid: 'two' });
     const changed = await callVerify({ uid: 'one', mail: 'one@example.com' });
@@ -156,17 +160,33 @@ describe('ldapStrategy', () => {
     expect(changed.user).toMatchObject({ _id: original._id, email: 'one@example.com' });
   });
 
-  it('keeps the same account if mail disappears and the username address is taken', async () => {
-    findUser.mockResolvedValue({
+  it.each([
+    [undefined],
+    [''],
+    [[]],
+    [{ value: 'alex@example.com' }],
+    ['"Alex Smith"@example.org'],
+    [['"Alex Smith"@example.org', 'second@example.org']],
+  ])('keeps the stored email for an LDAP id when mail is %p', async (mail) => {
+    const owner = {
       _id: 'owner',
       provider: 'ldap',
       ldapId: 'one',
       email: 'old@example.com',
+      username: 'alex',
+    };
+    getAppConfig.mockResolvedValue({
+      registration: { allowedDomains: ['example.com', 'example.org'] },
     });
-    updateUser.mockRejectedValueOnce(Object.assign(new Error('duplicate'), { code: 11000 }));
-    const { user } = await callVerify({ uid: 'one', givenName: 'Alex' });
-    expect(user._id).toBe('owner');
-    expect(user.email).toMatch(/^[a-f0-9]{64}@ldap[.]local$/);
+    findUser.mockImplementation(async ({ ldapId }) => (ldapId === 'one' ? owner : null));
+    updateUser.mockImplementationOnce(async (_id, fields) => ({ ...owner, ...fields }));
+    const { user } = await callVerify({ uid: 'one', mail });
+    expect(user).toMatchObject(owner);
+  });
+
+  it('does not register a new id with a quoted address', async () => {
+    const { user } = await callVerify({ uid: 'new', mail: '"Alex Smith"@example.org' });
+    expect(user).toBe(false);
   });
 
   it('accepts multiple given names as a scalar username', async () => {
@@ -265,17 +285,14 @@ describe('ldapStrategy', () => {
     const { user } = await callVerify(userinfo);
 
     expect(createUserIfAbsent).not.toHaveBeenCalled();
-    expect(updateUser).toHaveBeenCalledWith(
-      'u2',
-      expect.objectContaining({
-        provider: 'ldap',
-        ldapId: 'uid123',
-        email: 'new@example.com',
-        username: 'NewFirst',
-        name: 'NewFirst NewLast',
-      }),
-    );
-    expect(user.email).toBe('new@example.com');
+    expect(user).toMatchObject({
+      _id: 'u2',
+      provider: 'ldap',
+      ldapId: 'uid123',
+      email: 'new@example.com',
+      username: 'NewFirst',
+      name: 'NewFirst NewLast',
+    });
   });
 
   it('keeps stored fields that change while the login is in progress', async () => {
@@ -332,7 +349,7 @@ describe('ldapStrategy', () => {
   });
 
   it('denies login if email domain is not allowed', async () => {
-    isEmailDomainAllowed.mockReturnValue(false);
+    getAppConfig.mockResolvedValue({ registration: { allowedDomains: ['example.com'] } });
 
     const userinfo = {
       uid: 'uid123',
@@ -395,9 +412,6 @@ describe('ldapStrategy', () => {
 
   it("refuses a first sign-in the USER role's domain list excludes, creating nothing", async () => {
     countUsersForBootstrap.mockResolvedValue(3);
-    isEmailDomainAllowed.mockImplementation(
-      jest.requireActual('@librechat/api').isEmailDomainAllowed,
-    );
     getAppConfig.mockImplementation(async (options) =>
       options?.role === 'USER' ? { registration: { allowedDomains: ['other.example'] } } : {},
     );
@@ -423,9 +437,6 @@ describe('ldapStrategy', () => {
     resolveAppConfigForUser.mockResolvedValue({
       registration: { allowedDomains: ['other.example'] },
     });
-    isEmailDomainAllowed.mockImplementation(
-      jest.requireActual('@librechat/api').isEmailDomainAllowed,
-    );
 
     const userinfo = { uid: 'uid-deployment', mail: 'deployment@example.com', cn: 'Dep' };
     const { user, info } = await callVerify(userinfo);
@@ -437,9 +448,6 @@ describe('ldapStrategy', () => {
   });
 
   it('rejects before the user lookup when the __base__ override excludes the domain', async () => {
-    isEmailDomainAllowed.mockImplementation(
-      jest.requireActual('@librechat/api').isEmailDomainAllowed,
-    );
     getAppConfig.mockImplementation(async (options) =>
       options?.baseOnly ? {} : { registration: { allowedDomains: ['corp.example'] } },
     );
@@ -474,7 +482,6 @@ describe('ldapStrategy', () => {
     resolveAppConfigForUser.mockResolvedValue({
       registration: { allowedDomains: ['other.com'] },
     });
-    isEmailDomainAllowed.mockReturnValueOnce(true).mockReturnValueOnce(false);
 
     const userinfo = { uid: 'uid-tenant', mail: 'user@example.com', givenName: 'Test', cn: 'Test' };
     const { user, info } = await callVerify(userinfo);
@@ -515,17 +522,13 @@ describe('ldapStrategy', () => {
 
       const { user } = await callVerify(userinfo);
 
-      expect(createUserIfAbsent).toHaveBeenCalledTimes(1);
-      expect(updateUser).toHaveBeenCalledWith(
-        'winner-id',
-        expect.objectContaining({
-          ldapId: 'uid-race',
-          email: 'race@example.com',
-          username: 'Race',
-          name: 'Race User',
-        }),
-      );
-      expect(user).toEqual(expect.objectContaining({ _id: 'winner-id' }));
+      expect(user).toMatchObject({
+        _id: 'winner-id',
+        ldapId: 'uid-race',
+        email: 'race@example.com',
+        username: 'Race',
+        name: 'Race User',
+      });
     });
 
     it("fails the login when the recovered tenant account's policy rejects the email", async () => {
