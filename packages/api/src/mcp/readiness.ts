@@ -86,13 +86,18 @@ export async function resolveMCPConnectionStatus(
         authorizationState = 'authorizing';
       } else {
         const authorization = await dependencies.hasAuthorization(userId, serverName, config);
-        if (hasFailedFlow || baseConnectionState === 'error') {
+        if (authorization?.signInEnded && !authorization.authorized) {
+          // A confirmed expiry takes precedence over a transport or flow error.
+          signInEnded = true;
+          requiresOAuth = true;
+          finalConnectionState = 'disconnected';
+          connectionStateSource = 'authorization';
+          authorizationState = 'needs_authorization';
+        } else if (hasFailedFlow || baseConnectionState === 'error') {
           if (hasFailedFlow) connectionStateSource = 'authorization';
           requiresOAuth = true;
           finalConnectionState = 'error';
-          // Only the stored sign-in can distinguish expiry from a temporary failure.
-          signInEnded = authorization?.signInEnded === true && !authorization.authorized;
-          authorizationState = signInEnded ? 'needs_authorization' : 'error';
+          authorizationState = 'error';
         } else if (authorization === undefined) {
           return {
             ...getMCPUnavailableStatus(config, effectiveOAuth),
@@ -104,11 +109,6 @@ export async function resolveMCPConnectionStatus(
           requiresOAuth = true;
           finalConnectionState = 'connected';
           authorizationState = 'authorized';
-        } else if (authorization.signInEnded) {
-          signInEnded = true;
-          /** The stored sign-in shows that the server asks for one, even if its config does not say so. */
-          requiresOAuth = true;
-          authorizationState = 'needs_authorization';
         }
       }
     }

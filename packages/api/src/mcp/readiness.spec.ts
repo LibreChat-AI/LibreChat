@@ -93,6 +93,7 @@ describe('MCP status observations', () => {
         true,
       );
       expect(status).toMatchObject({
+        connectionState: 'disconnected',
         authorizationState: 'needs_authorization',
         signInEnded: true,
       });

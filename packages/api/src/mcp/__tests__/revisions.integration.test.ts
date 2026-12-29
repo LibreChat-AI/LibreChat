@@ -388,9 +388,9 @@ describe('MCP protocol revisions', () => {
       expect(log.all().some(({ event }) => event === 'stopped')).toBe(true);
 
       await restart();
-      if (isSessionless) {
+      if (transport === 'streamable-http' && revision !== 'old') {
         const check = async () => expect(await connection.isConnected()).toBe(true);
-        expect(await record(name, 'restart', log, check)).toEqual(question);
+        expect(await record(name, 'restart', log, check)).toEqual(isNew ? question : { ping: 1 });
         await echo();
         expect(await record(name, 'close', log, () => connection.dispose())).toEqual(closed);
         return;

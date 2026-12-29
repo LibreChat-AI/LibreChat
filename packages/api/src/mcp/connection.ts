@@ -1551,7 +1551,7 @@ export class MCPConnection extends EventEmitter {
     const effectiveTimeout = timeout || DEFAULT_TIMEOUT;
     /** The response to a call is silent while a person thinks. The clock of the call limits it. */
     const silentResponse = canAnswer(this.capabilityProfile);
-    const toolTimeout = this.maxTimeout;
+    const toolTimeout = isStreamableHTTPOptions(this.options) ? this.maxTimeout : effectiveTimeout;
     const requestDispatchers = new Map<string, ManagedDispatcher>();
     const ssrfConnects = new Map<string, ReturnType<typeof createSSRFSafeUndiciConnect>>();
 
@@ -1652,7 +1652,7 @@ export class MCPConnection extends EventEmitter {
       const { requestIds, tool, resource } = describeRequest(resolvedInit?.body);
       let kind: 'stream' | 'tool' | 'request' = 'request';
       if (isStream) kind = 'stream';
-      else if (guardStreamableHTTPResponses && tool) kind = 'tool';
+      else if (tool) kind = 'tool';
       const requestHeaders = getHeaders();
       const reauthorize =
         authorizeHeaders && (resolvedInit?.method ?? 'GET').toUpperCase() !== 'DELETE';
