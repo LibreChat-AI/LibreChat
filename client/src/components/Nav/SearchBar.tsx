@@ -2,8 +2,8 @@ import React, { forwardRef, useState, useCallback, useMemo, useEffect, useRef } 
 import { useStore } from 'jotai';
 import { X } from 'lucide-react';
 import debounce from 'lodash/debounce';
-import { useRecoilState } from 'recoil';
 import { useQueryClient } from '@tanstack/react-query';
+import { useRecoilState, useRecoilCallback } from 'recoil';
 import { isSubmittingFamily } from '@librechat/chat/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Constants, QueryKeys } from 'librechat-data-provider';
@@ -76,25 +76,23 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
     [newConvo, navigate, queryClient, jotaiStore, getConversation],
   );
 
-  const sendRequest = useCallback(
-    (value: string) => {
-      if (!value) {
-        return;
-      }
-      queryClient.invalidateQueries([QueryKeys.messages]);
-    },
-    [queryClient],
-  );
-
+  /** A field can leave before it renders an edit made in the other field. Read the
+   *  current query at flush time, before touching either state or the message cache. */
   const commitQuery = useRef<(value: string) => void>(() => undefined);
-  commitQuery.current = (value: string) => {
-    setSearchState((prev) =>
-      prev.enabled !== false && prev.query === value
-        ? { ...prev, debouncedQuery: value, isTyping: false }
-        : prev,
-    );
-    sendRequest(value);
-  };
+  commitQuery.current = useRecoilCallback(
+    ({ snapshot }) =>
+      (value: string) => {
+        const current = snapshot.getLoadable(store.search).valueOrThrow();
+        if (current.enabled === false || current.query !== value) {
+          return;
+        }
+        setSearchState((prev) => ({ ...prev, debouncedQuery: value, isTyping: false }));
+        if (value) {
+          queryClient.invalidateQueries([QueryKeys.messages]);
+        }
+      },
+    [setSearchState, queryClient],
+  );
 
   /**
    * One instance for the lifetime of the field, reading the current handlers
