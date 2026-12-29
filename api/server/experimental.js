@@ -49,6 +49,7 @@ const {
   injectBrand,
   injectColorModeHandoff,
   createAppRevision,
+  createRumWithholdHeader,
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
@@ -656,14 +657,17 @@ if (cluster.isMaster) {
     /** Load index.html for SPA serving */
     const indexPath = path.join(appConfig.paths.dist, 'index.html');
     let indexHTML = fs.readFileSync(indexPath, 'utf8');
+    const startupPayload = routes.config.buildStartupPayload(appConfig);
     const appRevision = createAppRevision({
       html: indexHTML,
       secret: process.env.JWT_SECRET,
-      startup: routes.config.buildStartupPayload(appConfig),
+      startup: startupPayload,
       env: process.env,
       enabled: appConfig?.interfaceConfig?.updateNotice !== false,
     });
     app.locals.appRevision = appRevision;
+    const rumWithhold = createRumWithholdHeader(startupPayload.rum);
+    app.locals.rumWithhold = rumWithhold;
     indexHTML = appRevision.tag(indexHTML);
 
     /** Support serving in subdirectory if DOMAIN_CLIENT is set */
@@ -725,7 +729,7 @@ if (cluster.isMaster) {
       res.send(updatedIndexHtml);
     };
 
-    app.use(['/health', '/api'], appRevision.mark);
+    app.use(['/health', '/api'], appRevision.mark, rumWithhold.mark);
     /** Health check endpoint */
     app.get('/health', (_req, res) => res.status(200).send('OK'));
     app.get('/readyz', readiness.handler);

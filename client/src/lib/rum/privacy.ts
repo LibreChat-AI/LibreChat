@@ -1,4 +1,8 @@
-import { PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER } from 'librechat-data-provider';
+import {
+  PRODUCT_SESSION_HEADER,
+  PRODUCT_SUBMISSION_HEADER,
+  RUM_WITHHOLD_MESSAGE_BODIES_HEADER,
+} from 'librechat-data-provider';
 import type { RumRecorderConfig } from '@hyperdx/otel-web-session-recorder';
 import type { RumOtelWebExporterOptions } from '@hyperdx/otel-web';
 
@@ -29,12 +33,16 @@ const withoutSecrets = (path: string): string =>
     .replace(PUBLIC_LINK, '/share/artifact/redacted');
 const URL_SPAN_ATTRIBUTE = /url|uri|href|referr?er|^http\.target$|location/i;
 const HEADER_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.header\.(.+)$/i;
+const RESPONSE_HEADER_SPAN_ATTRIBUTE = /^http\.response\.header\.(.+)$/i;
 const CREDENTIAL_HEADER = /authorization|cookie|apikey|token|signature/i;
 /** The SDK lowercases header names and replaces hyphens with underscores. */
 const normalizeHeader = (name: string) => name.replace(/[-_]/g, '').toLowerCase();
-/** Product correlation IDs go only to the product sink, so RUM data cannot join product events. */
+const RUM_WITHHOLD_HEADER = normalizeHeader(RUM_WITHHOLD_MESSAGE_BODIES_HEADER);
+/** Internal headers stay out of exported RUM spans. */
 const PRODUCT_HEADERS = new Set(
-  [PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER].map(normalizeHeader),
+  [PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER, RUM_WITHHOLD_MESSAGE_BODIES_HEADER].map(
+    normalizeHeader,
+  ),
 );
 const BODY_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.body$/i;
 const CREDENTIAL_ROUTES = [
@@ -160,6 +168,17 @@ export function isCredentialRequest(attributes: SpanAttributes): boolean {
   return CREDENTIAL_ROUTES.some((route) => route.test(path));
 }
 
+function spanWithholdsMessageBodies(attributes: SpanAttributes): boolean {
+  for (const [key, value] of Object.entries(attributes)) {
+    const header = RESPONSE_HEADER_SPAN_ATTRIBUTE.exec(key)?.[1];
+    if (!header || normalizeHeader(header) !== RUM_WITHHOLD_HEADER) continue;
+    if (value === '1' || (Array.isArray(value) && value.some((entry) => entry === '1'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Classify before URL sanitization removes the search key. */
 export function withholdNetworkBody(
   attributes: SpanAttributes,
@@ -169,7 +188,12 @@ export function withholdNetworkBody(
   if (!url) return false;
   const path = decodedPath(url);
   if (CREDENTIAL_ROUTES.some((route) => route.test(path))) return true;
-  if (withholdMessageBodies && MESSAGE_TEXT_ROUTES.some((route) => route.test(path))) return true;
+  if (
+    (withholdMessageBodies || spanWithholdsMessageBodies(attributes)) &&
+    MESSAGE_TEXT_ROUTES.some((route) => route.test(path))
+  ) {
+    return true;
+  }
   if (!SEARCH_BODY_ROUTE.test(path)) return false;
   for (const key of url.searchParams.keys()) {
     if (key === 'search' || key.startsWith('search[')) return true;

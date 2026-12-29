@@ -356,6 +356,24 @@ describe('GET /api/config RUM config', () => {
     });
     const disabled = await request(createApp(mockUser)).get('/api/config');
     expect(disabled.body.rum?.withholdMessageBodies).toBe(false);
+    expect(disabled.headers['x-rum-withhold-message-bodies']).toBeUndefined();
+
+    process.env.RUM_ADVANCED_NETWORK_CAPTURE = 'true';
+    mockGetAppConfig.mockResolvedValueOnce({
+      ...baseAppConfig,
+      interfaceConfig: { updateNotice: false },
+      filters: { messages: { pii: { action: 'redact' } } },
+    });
+    const redactedHeader = await request(createApp(mockUser)).get('/api/config');
+    expect(redactedHeader.headers['x-rum-withhold-message-bodies']).toBe('1');
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      ...baseAppConfig,
+      interfaceConfig: { updateNotice: false },
+      filters: { messages: { pii: { action: 'audit' } } },
+    });
+    const unredactedHeader = await request(createApp(mockUser)).get('/api/config');
+    expect(unredactedHeader.headers['x-rum-withhold-message-bodies']).toBe('0');
 
     expect(
       configRoute.buildStartupPayload({

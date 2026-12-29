@@ -121,21 +121,28 @@ it('fails closed until message redaction is confirmed off and protects spans sta
     droppedLinksCount: 0,
   });
 
-  const before = Date.now() - 500;
-  exporter.export([makeSpan(before)], jest.fn());
-  expect(exportSpans.mock.calls[0][0][0].attributes).not.toHaveProperty('http.request.body');
+  const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+  try {
+    const before = 1_700_000_000_000 - 500;
+    const sameMs = 1_700_000_000_000;
+    const after = 1_700_000_000_000 + 500;
+    exporter.export([makeSpan(before)], jest.fn());
+    expect(exportSpans.mock.calls[0][0][0].attributes).not.toHaveProperty('http.request.body');
 
-  browser.setWithholdMessageBodies(false);
-  expect(mockForceFlush).toHaveBeenCalledTimes(1);
+    browser.setWithholdMessageBodies(false);
+    expect(mockForceFlush).toHaveBeenCalledTimes(1);
 
-  const after = Date.now() + 500;
-  exporter.export([makeSpan(before), makeSpan(after)], jest.fn());
-  expect(exportSpans.mock.calls[1][0][0].attributes).not.toHaveProperty('http.request.body');
-  expect(exportSpans.mock.calls[1][0][1].attributes['http.request.body']).toBe(
-    '{"text":"chat-body"}',
-  );
+    exporter.export([makeSpan(before), makeSpan(sameMs), makeSpan(after)], jest.fn());
+    expect(exportSpans.mock.calls[1][0][0].attributes).not.toHaveProperty('http.request.body');
+    expect(exportSpans.mock.calls[1][0][1].attributes).not.toHaveProperty('http.request.body');
+    expect(exportSpans.mock.calls[1][0][2].attributes['http.request.body']).toBe(
+      '{"text":"chat-body"}',
+    );
 
-  browser.setWithholdMessageBodies(true);
-  exporter.export([makeSpan(after)], jest.fn());
-  expect(exportSpans.mock.calls[2][0][0].attributes).not.toHaveProperty('http.request.body');
+    browser.setWithholdMessageBodies(true);
+    exporter.export([makeSpan(after)], jest.fn());
+    expect(exportSpans.mock.calls[2][0][0].attributes).not.toHaveProperty('http.request.body');
+  } finally {
+    nowSpy.mockRestore();
+  }
 });

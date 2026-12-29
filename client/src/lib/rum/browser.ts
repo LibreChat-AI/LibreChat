@@ -31,7 +31,7 @@ const spanStartMs = (span: ReadableSpan): number =>
   span.startTime[0] * 1_000 + span.startTime[1] / 1_000_000;
 
 function shouldWithholdSpanBodies(span: ReadableSpan): boolean {
-  return withholdMessageBodies || spanStartMs(span) < withholdUntilMs;
+  return withholdMessageBodies || spanStartMs(span) <= withholdUntilMs;
 }
 
 function setWithholdMessageBodies(value: boolean): void {

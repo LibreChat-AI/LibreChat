@@ -872,3 +872,33 @@ it.each([
     }
   },
 );
+
+it('honors x-rum-withhold-message-bodies response header on chat spans and removes the internal header', () => {
+  const chatSpan = sanitizeSpanAttributes(
+    {
+      'http.url': 'https://librechat.example/api/agents/chat',
+      'http.response.header.x_rum_withhold_message_bodies': ['1'],
+      'http.request.body': 'chat-request-body',
+      'http.response.body': 'chat-response-body',
+    },
+    false,
+    false,
+  );
+  expect(chatSpan).toEqual({ 'http.url': 'https://librechat.example/api/agents/chat' });
+
+  const ordinarySpan = sanitizeSpanAttributes(
+    {
+      'http.url': 'https://librechat.example/api/user/preferences',
+      'http.response.header.x_rum_withhold_message_bodies': ['1'],
+      'http.request.body': 'ordinary-request-body',
+      'http.response.body': 'ordinary-response-body',
+    },
+    false,
+    false,
+  );
+  expect(ordinarySpan).toEqual({
+    'http.url': 'https://librechat.example/api/user/preferences',
+    'http.request.body': 'ordinary-request-body',
+    'http.response.body': 'ordinary-response-body',
+  });
+});

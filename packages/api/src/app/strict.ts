@@ -3,6 +3,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
 import type { AppConfigUserLike, GetAppConfigOptions } from './service';
 import { getAppConfigOptionsFromUser, resolveStrictAppConfig } from './service';
+import { stampRequestRumWithholdHeader } from '../rum/config';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { stampSettingsRevision } from './revision';
 
@@ -61,6 +62,7 @@ export function createStrictConfigMiddleware(getAppConfig: ConfigReader): Reques
     try {
       req.config = await loadStrictAppConfig(req, getAppConfig);
       stampSettingsRevision(req, res);
+      stampRequestRumWithholdHeader(req, res);
       next();
     } catch (error) {
       logger.error('Strict config middleware error:', {

@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { dataService, onAppRevision, getAppliedSettingsRevision } from 'librechat-data-provider';
+import {
+  dataService,
+  onAppRevision,
+  getAppliedSettingsRevision,
+  onRumWithholdMessageBodies,
+} from 'librechat-data-provider';
 import type { TRumConfig, TUser } from 'librechat-data-provider';
 import type { HyperDXActionClient } from './diagnostics';
 import type { BrowserConfig } from './browser';
@@ -23,8 +28,8 @@ const PEEK_RETRY_COOLDOWN_MS = 5_000;
 
 let rumProxyToken: string | undefined;
 let rumProxyFetchPatched = false;
-/** Preserves live revision-peeked rules across remounts while the same startupConfig object stays cached. */
-const liveWithholdByConfig = new WeakMap<TRumConfig, boolean>();
+/** Preserves live policy and its revision across remounts while the same startupConfig object stays cached. */
+const liveWithholdByConfig = new WeakMap<TRumConfig, { value: boolean; settings?: string }>();
 
 type HyperDXBrowser = HyperDXActionClient & {
   init: (config: BrowserConfig) => void;
@@ -174,7 +179,7 @@ export default function useRum(): void {
   /** Fail closed until startup config explicitly reports message redaction is off. */
   const liveWithhold = rumConfig != null ? liveWithholdByConfig.get(rumConfig) : undefined;
   const withholdMessageBodies =
-    liveWithhold !== undefined ? liveWithhold : rumConfig?.withholdMessageBodies !== false;
+    liveWithhold !== undefined ? liveWithhold.value : rumConfig?.withholdMessageBodies !== false;
   const withholdRef = useRef<boolean>(withholdMessageBodies);
   withholdRef.current = withholdMessageBodies;
   const replayEnabled =
@@ -322,17 +327,29 @@ export default function useRum(): void {
 
   const rumActive = shouldInitializeRum(rumConfig, token);
 
-  /** Refresh body-withholding policy when the server's settings revision changes mid-session. */
+  /** Refresh body-withholding policy from RUM response headers or server settings revisions. */
   useEffect(() => {
     if (!rumConfig?.advancedNetworkCapture || !rumActive || !sampledInRef.current) {
       return;
     }
     let cancelled = false;
-    let knownSettings = getAppliedSettingsRevision();
+    let knownSettings =
+      liveWithholdByConfig.get(rumConfig)?.settings ?? getAppliedSettingsRevision();
     let latestSettings = knownSettings;
     let failedSettings: string | undefined;
     let retryAfter = 0;
-    const stop = onAppRevision(({ settings, applied }) => {
+    const stopHeader = onRumWithholdMessageBodies((value, settings) => {
+      if (settings) {
+        knownSettings = settings;
+        latestSettings = settings;
+        failedSettings = undefined;
+        retryAfter = 0;
+      }
+      liveWithholdByConfig.set(rumConfig, { value, settings: settings ?? knownSettings });
+      withholdRef.current = value;
+      browserRef.current?.setWithholdMessageBodies?.(value);
+    });
+    const stopRevision = onAppRevision(({ settings, applied }) => {
       if (!settings) {
         return;
       }
@@ -350,7 +367,7 @@ export default function useRum(): void {
         return;
       }
       latestSettings = settings;
-      liveWithholdByConfig.set(rumConfig, true);
+      liveWithholdByConfig.set(rumConfig, { value: true, settings: knownSettings });
       withholdRef.current = true;
       browserRef.current?.setWithholdMessageBodies?.(true);
       const scheduleRetry = () => {
@@ -376,7 +393,7 @@ export default function useRum(): void {
           latestSettings = knownSettings;
           failedSettings = undefined;
           retryAfter = 0;
-          liveWithholdByConfig.set(rumConfig, nextWithhold);
+          liveWithholdByConfig.set(rumConfig, { value: nextWithhold, settings: knownSettings });
           withholdRef.current = nextWithhold;
           browserRef.current?.setWithholdMessageBodies?.(nextWithhold);
         })
@@ -384,7 +401,8 @@ export default function useRum(): void {
     });
     return () => {
       cancelled = true;
-      stop();
+      stopHeader();
+      stopRevision();
     };
   }, [rumConfig, rumActive, user?.id]);
 

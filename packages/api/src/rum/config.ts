@@ -1,21 +1,82 @@
 import { logger } from '@librechat/data-schemas';
-import { hasActivePiiFields } from 'librechat-data-provider';
+import { hasActivePiiFields, RUM_WITHHOLD_MESSAGE_BODIES_HEADER } from 'librechat-data-provider';
 import type { FiltersConfig, TRumConfig, TTelemetryConfig } from 'librechat-data-provider';
+import type { RequestHandler } from 'express';
 import { getRumProxyClientUrl, isRumProxyEnabled, isRumClientLogsEnabled } from './proxy';
 import { resolveRumPolicy } from './policy';
 import { isEnabled } from '~/utils';
 
+type MessageFilters = {
+  readonly messages?: {
+    readonly pii?: {
+      readonly action?: string;
+      readonly fields?: readonly string[];
+      readonly starterPatterns?: readonly unknown[];
+      readonly customPatterns?: readonly unknown[];
+    };
+  };
+};
+
 export type RumConfigOptions = {
   /** Content filters read by the route; omitted when none are configured. */
-  filters?: FiltersConfig;
+  filters?: FiltersConfig | MessageFilters;
   /** False when the app config could not be read, leaving the redaction rule unknown. */
   filtersKnown?: boolean;
 };
 
 /** Whether `filters.messages.pii` actively replaces personal details in message text. */
-export function isMessageRedactionEnabled(filters?: FiltersConfig): boolean {
+export function isMessageRedactionEnabled(filters?: FiltersConfig | MessageFilters): boolean {
   const pii = filters?.messages?.pii;
   return pii?.action === 'redact' && hasActivePiiFields(pii, ['text']);
+}
+
+type RumHeaderResponse = { setHeader: (name: string, value: string) => unknown };
+type RumHeaderConfig = {
+  filters?: FiltersConfig | MessageFilters;
+  config?: { filters?: FiltersConfig | MessageFilters };
+};
+type RumHeaderPolicy = Pick<TRumConfig, 'advancedNetworkCapture' | 'withholdMessageBodies'>;
+
+export interface RumWithholdHeader {
+  mark: RequestHandler;
+  stamp: (config: RumHeaderConfig | undefined, res: RumHeaderResponse) => void;
+}
+
+/** Stamps the live RUM message-body rule independently of updateNotice when capture or redaction is active. */
+export function stampRumWithholdHeader(res: RumHeaderResponse, rum?: RumHeaderPolicy): void {
+  if (!rum || (!rum.advancedNetworkCapture && rum.withholdMessageBodies === false)) return;
+  res.setHeader(
+    RUM_WITHHOLD_MESSAGE_BODIES_HEADER,
+    rum.withholdMessageBodies === false ? '0' : '1',
+  );
+}
+
+/** Builds middleware and per-request stamper from the startup RUM config without reading config itself. */
+export function createRumWithholdHeader(rum?: RumHeaderPolicy): RumWithholdHeader {
+  if (!rum) {
+    return { mark: (_req, _res, next) => next(), stamp: () => undefined };
+  }
+  const advancedNetworkCapture = rum.advancedNetworkCapture === true;
+  return {
+    mark: (_req, res, next) => {
+      stampRumWithholdHeader(res, rum);
+      next();
+    },
+    stamp: (config, res) =>
+      stampRumWithholdHeader(res, {
+        advancedNetworkCapture,
+        withholdMessageBodies:
+          config == null || isMessageRedactionEnabled(config.filters ?? config.config?.filters),
+      }),
+  };
+}
+
+/** Updates the RUM message-body header from a request's already-loaded app config. */
+export function stampRequestRumWithholdHeader(
+  req: { config?: RumHeaderConfig; app?: { locals?: { rumWithhold?: RumWithholdHeader } } },
+  res: RumHeaderResponse,
+): void {
+  req.app?.locals?.rumWithhold?.stamp(req.config, res);
 }
 
 function parseNumber(value: string | undefined): number | undefined {
