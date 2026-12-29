@@ -47,7 +47,7 @@
   "com_error_image_edit_not_queueable": "Wait for the current answer to finish",
   "com_error_image_edit_not_supported": "This agent can't edit a selected area",
   "com_error_image_edit_source_not_found": "This image is no longer available to edit",
-  "com_error_image_edit_unsupported_image": "Only PNG, JPEG and WebP images can be edited",
+  "com_error_image_edit_unsupported_image": "Choose a still PNG, JPEG or WebP image to edit",
   "com_marketplace_actions": "Actions",
   "com_marketplace_agent_settings": "Open agent settings",
   "com_marketplace_setup_required": "Setup required",

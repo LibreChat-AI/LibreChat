@@ -20,6 +20,7 @@ const {
   createImageAreaGate,
   createOwnerTextFactory,
 } = require('@librechat/api');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
   moderateText,
@@ -111,7 +112,7 @@ router.use(
   }),
 );
 
-const checkImageArea = createImageAreaGate({ getFiles, getMessages });
+const checkImageArea = createImageAreaGate({ getFiles, getMessages, getStrategyFunctions });
 
 const controller = async (req, res, next) => {
   await AgentController(req, res, next, initializeClient, addTitle.generateTitle);
