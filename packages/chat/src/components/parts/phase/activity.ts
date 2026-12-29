@@ -121,7 +121,7 @@ export function needsReader(part: StoredContentPart | undefined): boolean {
     return false;
   }
   if (toolCall.name === ASK_USER_QUESTION) {
-    return (toolCall.output?.length ?? 0) === 0 && getSubmittedAskAnswer(toolCall.id) === undefined;
+    return (toolCall.output?.length ?? 0) === 0 && getSubmittedAskAnswer(part) === undefined;
   }
   /** A subagent's own calls can wait on the reader too, and the collapsed row
    *  unmounts the card that leads to them. */

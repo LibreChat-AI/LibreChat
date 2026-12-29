@@ -459,10 +459,11 @@ describe('resolveAskUserQuestionPart', () => {
     expect(resolveAskUserQuestionPart(plain, 'a1', 'x')).toBe(plain);
   });
 
-  it('records the submitted answer by tool_call id (render-layer fallback for mid-stream copies)', () => {
-    resolveAskUserQuestionPart(withCardAndToolCall(), 'a1', 'purple');
-    expect(getSubmittedAskAnswer('tc1')).toBe('purple');
-    expect(getSubmittedAskAnswer('unknown')).toBeUndefined();
+  it('keeps an answer on the original part when older messages have no step identity', () => {
+    const paused = withCardAndToolCall();
+    resolveAskUserQuestionPart(paused, 'a1', 'purple');
+    expect(getSubmittedAskAnswer(paused.content?.[1])).toBe('purple');
+    expect(getSubmittedAskAnswer(withCardAndToolCall().content?.[1])).toBeUndefined();
     expect(getSubmittedAskAnswer(undefined)).toBeUndefined();
   });
 
@@ -473,6 +474,7 @@ describe('resolveAskUserQuestionPart', () => {
           type: 'tool_call',
           tool_call: {
             id: 'tc_dispatched_ask',
+            stepId: 'original',
             name: 'call_tool',
             args: JSON.stringify({
               name: 'ask_user_question',
@@ -502,7 +504,10 @@ describe('resolveAskUserQuestionPart', () => {
     expect(content.some((part) => part?.type === 'ask_user_question')).toBe(false);
     expect(content[0]?.tool_call?.output).toBe('staging');
     expect(content[0]?.tool_call?.progress).toBe(1);
-    expect(getSubmittedAskAnswer('tc_dispatched_ask')).toBe('staging');
+    const replay = (stepId: string) =>
+      toolCallPart('tc_dispatched_ask', { stepId, name: 'call_tool' });
+    expect(getSubmittedAskAnswer(replay('original'))).toBe('staging');
+    expect(getSubmittedAskAnswer(replay('next'))).toBeUndefined();
   });
 
   it('stamps the exact tool_call when the payload carried tool_call_id (multi-ask turn)', () => {

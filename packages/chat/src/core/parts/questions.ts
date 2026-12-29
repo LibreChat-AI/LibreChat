@@ -12,6 +12,7 @@ import {
   markAskUserQuestionAnswered,
   isAnsweredAskUserQuestionPart,
 } from '../ask';
+import { partStepId, partToolCallId } from './owners';
 
 /**
  * Answer sent when the user explicitly skips a question: the run must resume
@@ -153,18 +154,24 @@ export function removeAskUserQuestionPart(message: TMessage, actionId: string): 
 }
 
 /**
- * Session-scoped record of answers the user has submitted, keyed by the ask
- * tool_call id. Render-layer fallback for `AskUserQuestionCall`: the SSE
- * step handler evolves its own cached copy of the streaming message, so a
- * store-level `output` stamp can be overwritten by the next streamed event —
- * this survives any message-copy churn until finalize delivers the
- * server-stamped part. Written by {@link resolveAskUserQuestionPart}.
+ * The stream can replay a copy from before the answer was stamped. Providers
+ * reuse call ids, even for identical questions, so match the host's run step.
+ * Without a step, only the original part from the paused message is safe.
  */
-const submittedAskAnswers = new Map<string, string>();
+const submitted = new Map<string, { id: string; output: string }>();
+const unscoped = new WeakMap<StoredContentPart, string>();
 
-/** The locally-submitted answer for an ask tool_call, if any. */
-export function getSubmittedAskAnswer(toolCallId: string | undefined): string | undefined {
-  return toolCallId ? submittedAskAnswers.get(toolCallId) : undefined;
+/** The locally submitted answer for this particular ask, if any. */
+export function getSubmittedAskAnswer(part: StoredContentPart | undefined): string | undefined {
+  if (part == null) {
+    return;
+  }
+  const step = partStepId(part);
+  if (!step) {
+    return unscoped.get(part);
+  }
+  const answer = submitted.get(step);
+  return answer?.id === partToolCallId(part) ? answer.output : undefined;
 }
 
 /**
@@ -214,11 +221,11 @@ export function resolveAskUserQuestionPart(
     nextContent.push(part);
   }
   for (let i = nextContent.length - 1; i >= 0; i--) {
-    const part = nextContent[i] as { type?: string; tool_call?: Agents.ToolCall } | undefined;
-    const toolCall = part?.tool_call;
+    const part = nextContent[i];
+    const toolCall = part?.type === ContentTypes.TOOL_CALL ? part.tool_call : undefined;
     if (
-      part?.type !== ContentTypes.TOOL_CALL ||
       toolCall == null ||
+      !('name' in toolCall) ||
       resolveDisplayToolCall(toolCall).name !== ASK_USER_QUESTION
     ) {
       continue;
@@ -242,8 +249,11 @@ export function resolveAskUserQuestionPart(
         progress: 1,
       },
     } as TMessageContentParts;
-    if (typeof toolCall.id === 'string' && toolCall.id.length > 0) {
-      submittedAskAnswers.set(toolCall.id, output);
+    const step = partStepId(part);
+    if (step) {
+      submitted.set(step, { id: partToolCallId(part), output });
+    } else {
+      unscoped.set(part, output);
     }
     patched = true;
     break;

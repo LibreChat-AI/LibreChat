@@ -73,8 +73,10 @@ const mockSubmittedAskAnswers = new Map<string, string>();
 
 jest.mock('../../../core/parts/questions', () => ({
   ...jest.requireActual('../../../core/parts/questions'),
-  getSubmittedAskAnswer: (toolCallId?: string) =>
-    toolCallId != null ? mockSubmittedAskAnswers.get(toolCallId) : undefined,
+  getSubmittedAskAnswer: (part: StoredContentPart) =>
+    part.type === ContentTypes.TOOL_CALL
+      ? mockSubmittedAskAnswers.get(part.tool_call.id ?? '')
+      : undefined,
 }));
 
 jest.mock('../../../core/parts/toolLabels', () => ({
@@ -539,6 +541,18 @@ describe('ToolCallGroup image hoisting', () => {
       </Host>,
     );
     expect(screen.getByRole('button', { expanded: true })).toBeInTheDocument();
+  });
+
+  it('keeps an open group visible when prose starts streaming after its last result', () => {
+    const view = renderGroup({ ...baseProps, isSubmitting: true });
+    const header = screen.getByRole('button');
+    expect(header).toHaveAttribute('aria-expanded', 'true');
+    view.rerender(
+      <Host>
+        <ToolCallGroup {...baseProps} isSubmitting followedByAnswer />
+      </Host>,
+    );
+    expect(header).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('keeps a pending-label group expanded while its tool has no output', () => {
