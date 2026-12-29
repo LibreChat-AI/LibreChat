@@ -8,6 +8,7 @@ import {
   askScheduledChat,
   useGetStartupConfig,
   expireScheduledChats,
+  ACTIVE_JOBS_POLL_MS,
 } from '~/data-provider';
 import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { watchScheduleChanges } from '~/data-provider/Schedules/tabs';
@@ -80,16 +81,19 @@ export default function useScheduledAnswer(
    *  question is stored and until its answer is. So the messages have moved whenever the runs of
    *  the chat are others, also when one follows another between two answers. */
   const runs = jobs == null || chat == null ? undefined : (jobs.answering?.[chat] ?? []).join();
-  const written = useRef<{ chat: string; runs: string } | null>(null);
+  const written = useRef<{ chat: string; runs: string; checked: boolean } | null>(null);
   useEffect(() => {
     if (chat == null || runs == null) {
       return;
     }
-    const last = written.current;
-    written.current = { chat, runs };
-    /** Messages that were read just before the run was listed lack its question. */
-    const missed = runs !== '' && endsInQuestion === false;
-    if (last?.chat === chat ? last.runs !== runs : missed) {
+    const last = written.current?.chat === chat ? written.current : null;
+    const moved = last != null && last.runs !== runs;
+    /** The first messages may have been read just before the question of a listed run was stored.
+     *  That shows once they are here, which can be after the run is known. */
+    const checked = last?.checked === true || moved || endsInQuestion != null;
+    const missed = last?.checked !== true && runs !== '' && endsInQuestion === false;
+    written.current = { chat, runs, checked };
+    if (moved || missed) {
       mark(chat);
     }
   }, [chat, endsInQuestion, runs, mark]);
@@ -97,12 +101,23 @@ export default function useScheduledAnswer(
   /** Nothing polls while no run is known, so a chat that ends in a question asks for one. */
   const unanswered = endsInQuestion === true && !isSubmitting;
   useEffect(() => {
-    if (unanswered) {
+    if (!unanswered) {
+      return;
+    }
+    const ask = () =>
       void queryClient.refetchQueries(
-        { queryKey: [QueryKeys.activeJobs], stale: true },
+        { queryKey: [QueryKeys.activeJobs] },
         { cancelRefetch: false },
       );
+    /** A recent answer may be from just before the run was listed, so it is asked again after it. */
+    const asked = queryClient.getQueryState([QueryKeys.activeJobs])?.dataUpdatedAt ?? 0;
+    const wait = asked + ACTIVE_JOBS_POLL_MS - Date.now();
+    if (wait <= 0) {
+      ask();
+      return;
     }
+    const timer = setTimeout(ask, wait);
+    return () => clearTimeout(timer);
   }, [chat, unanswered, queryClient]);
 
   /** The page's first request has asked already; a chat opened later asks for itself. */

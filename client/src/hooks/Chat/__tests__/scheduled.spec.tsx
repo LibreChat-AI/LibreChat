@@ -261,11 +261,45 @@ describe.each([{ use: true, fixed: true }, { use: false }])('with schedules %j',
     expect(texts()).toEqual(['before', 'question']);
   });
 
-  it('asks for a run when a chat that ends in a question is opened later', async () => {
+  it('shows a question that the first read of the messages, still under way, misses', async () => {
+    const question = stored;
+    const before = [message('before')];
+    let answer = () => {};
+    reads.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return before;
+    });
+    stored = [...before, ...question];
+    await open();
+    await pass(1_000);
+    answer();
+    await pass(1_000);
+    expect(texts()).toEqual(['before', 'question']);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('finds the run of a question that was stored just after an empty answer', async () => {
     running = [];
     answering = undefined;
     const view = await open('chat-0');
     await skip(MINUTE);
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await pass(1_000);
+    answering = { [CHAT]: ['resp_1'] };
+    view.show({ id: CHAT });
+    await pass(ACTIVE_JOBS_POLL_MS);
+    stored = [...stored, message('answer')];
+    answering = undefined;
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
+
+  it('asks for a run when a chat that ends in a question is opened later', async () => {
+    running = [];
+    answering = undefined;
+    const view = await open('chat-0');
+    await pass(MINUTE);
     const sent = jobs.mock.calls.length;
     running = ['resp_1'];
     answering = { [CHAT]: ['resp_1'] };
