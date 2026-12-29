@@ -6,6 +6,7 @@ import type { A2AAgentOption } from 'librechat-data-provider';
 import type { RemoteChoice } from './remote';
 import type { AgentForm } from '~/common';
 import { isRemoteChoice, isRuntimeChanged, listCleared, listRefused } from './remote';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { getRetryAfterSeconds } from '~/utils/errors';
 import { useA2AAgentQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -17,6 +18,7 @@ const LOCAL = '-';
 /** What the picked agent says of itself, or that it does not answer. */
 function RemoteSummary({ agent }: { agent: A2AAgentOption }) {
   const localize = useLocalize();
+  const page = useWorkspace();
   const { data, isError, isFetching, refetch, error, errorUpdatedAt } = useA2AAgentQuery(agent.id);
   const retryAfter = isError ? getRetryAfterSeconds(error) : undefined;
   const [remaining, setRemaining] = useState(0);
@@ -54,7 +56,11 @@ function RemoteSummary({ agent }: { agent: A2AAgentOption }) {
     const waiting = remaining > 0;
     return (
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p role="alert" className="text-status-error min-w-0 flex-1 text-xs">
+        {/* A narrow card has no room for both, and puts the button below. */}
+        <p
+          role="alert"
+          className={cn('text-status-error min-w-0 text-xs', page ? 'flex-[1_1_14rem]' : 'flex-1')}
+        >
           {localize('com_agents_remote_failed', { 0: agent.label })}
         </p>
         <Button

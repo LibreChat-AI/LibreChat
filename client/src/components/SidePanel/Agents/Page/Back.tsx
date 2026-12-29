@@ -20,6 +20,7 @@ export default function Back({
   const [, setParams] = useSearchParams();
   return (
     <SharedBack
+      centered
       parent={localize('com_ui_agents')}
       backLabel={localize('com_agents_editor_back')}
       name={name || localize('com_agents_editor_untitled')}

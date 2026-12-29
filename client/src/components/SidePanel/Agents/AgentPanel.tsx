@@ -1,26 +1,15 @@
-import React, {
-  useMemo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useId,
-} from 'react';
+import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
 import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
 import { useNavigate } from 'react-router-dom';
 import { LockKeyhole, Plus } from 'lucide-react';
-import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
 import {
   Button,
   OGDialog,
-  MorphIcon,
   EmptyState,
   OGDialogTitle,
   OGDialogContent,
-  TooltipAnchor,
   useToastContext,
 } from '@librechat/client';
 import {
@@ -104,11 +93,13 @@ import {
 import { getSupportContactErrors } from './Advanced/SupportContact';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
+import { useScrollbar } from './Page/columns';
 import AgentConfig from './AgentConfig';
 import AgentSelect from './AgentSelect';
 import AgentFooter from './AgentFooter';
 import Automations from './Automations';
 import ModelPanel from './ModelPanel';
+import PageForm from './Page/Form';
 import Channels from './Channels';
 
 /* Helpers */
@@ -1289,7 +1280,7 @@ function AgentPanelBody({
    */
   const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
   const eventsSection =
-    activePanel === Panel.builder &&
+    (activePanel === Panel.builder || workspace) &&
     !agentQuery.isInitialLoading &&
     Boolean(user?.id) &&
     canUseAgents &&
@@ -1335,52 +1326,7 @@ function AgentPanelBody({
   const hasHistory = canEditAgent && isPersistedAgent && !loading;
   const [historyOpen, setHistoryOpen] = useAtom(agentHistoryOpenAtom);
   const historyId = useId();
-  const historyLabel = localize(
-    historyOpen ? 'com_ui_agent_version_history_hide' : 'com_ui_agent_version_history_show',
-  );
-  /* Putting the pane away can widen the form into two columns, which swaps the Profile copy
-     of the toggle for the Capabilities one. Focus follows it to the copy that is showing. */
-  const pressed = useRef<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const from = pressed.current;
-    pressed.current = null;
-    if (from == null || from.getClientRects().length > 0) {
-      return;
-    }
-    const next = Array.from(
-      formRef.current?.querySelectorAll<HTMLElement>('[data-agent-preview-toggle] button') ?? [],
-    ).find((button) => button.getClientRects().length > 0);
-    next?.focus();
-  }, [historyOpen]);
-  /* Only where the history has a pane of its own; a narrow page keeps it in the form. The
-     toggle sits on the heading of the column nearest the pane: Capabilities when the form
-     has two columns, Profile when it has one. The page's CSS shows one of the two. */
-  const historyToggle = (placement: 'single' | 'split') =>
-    hasHistory ? (
-      <span data-agent-preview-toggle="" data-page-split={placement}>
-        <TooltipAnchor
-          description={historyLabel}
-          side="bottom"
-          render={
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={historyLabel}
-              aria-expanded={historyOpen}
-              aria-controls={historyId}
-              onClick={(event) => {
-                pressed.current = event.currentTarget;
-                setHistoryOpen(!historyOpen);
-              }}
-            >
-              <MorphIcon icon={historyOpen ? PanelRightClose : PanelRightOpen} className="size-4" />
-            </Button>
-          }
-        />
-      </span>
-    ) : undefined;
-
+  const panes = useScrollbar();
   /** Whether edits are pending is left to the parts that show it, which follow the form
    *  as it is typed; this panel would otherwise re-render on every keystroke. */
   let saveState: SaveState = 'saved';
@@ -1530,7 +1476,7 @@ function AgentPanelBody({
               {secretsPage}
             </div>
           )}
-          <div data-page-panes="" className={secretsOpen ? 'hidden!' : undefined}>
+          <div ref={panes} data-page-panes="" className={secretsOpen ? 'hidden!' : undefined}>
             <form
               ref={formRef}
               id={formId}
@@ -1547,8 +1493,8 @@ function AgentPanelBody({
               {showSkeleton && <PageLoading />}
               {selectionError}
               {showNotAvailable && (
-                <div data-agent-columns="">
-                  <div className="col-span-full flex flex-col items-center gap-4 py-8">
+                <div data-agent-locked="">
+                  <div className="flex flex-col items-center gap-4 py-8">
                     <EmptyState
                       icon={LockKeyhole}
                       title={localize('com_agents_editor_view_only')}
@@ -1565,15 +1511,22 @@ function AgentPanelBody({
                 </div>
               )}
               {editable && (
-                <AgentConfig
+                <PageForm
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
-                  events={eventsSection}
+                  automations={eventsSection}
                   providers={providers}
                   remote={remote}
-                  profileAction={historyToggle('single')}
-                  capabilitiesAction={historyToggle('split')}
+                  history={
+                    hasHistory
+                      ? {
+                          paneId: historyId,
+                          open: historyOpen,
+                          onToggle: () => setHistoryOpen(!historyOpen),
+                        }
+                      : undefined
+                  }
                 />
               )}
               {showNotAvailable && (
@@ -1603,10 +1556,14 @@ function AgentPanelBody({
                 /* Put away, it slides out of reach of the keyboard and screen readers too. */
                 inert={!historyOpen ? '' : undefined}
               >
-                {/* The same section heading as the form's, so the three columns line up. */}
-                <Section title={localize('com_ui_agent_version_history')}>
-                  <VersionPanel />
-                </Section>
+                <div>
+                  <Section
+                    title={localize('com_ui_agent_version_history')}
+                    className="border-border-light min-h-0 flex-1 overflow-y-auto rounded-xl border p-4"
+                  >
+                    <VersionPanel />
+                  </Section>
+                </div>
               </aside>
             )}
           </div>
@@ -1731,7 +1688,6 @@ function AgentPanelBody({
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
                   events={eventsSection}
-                  providers={providers}
                   remote={remote}
                 />
               )}

@@ -3,6 +3,7 @@ import { Button } from '@librechat/client';
 import { ChevronLeft } from 'lucide-react';
 import { LeaveHistoryGuard, useRegisterLeaveGuard, useUnloadGuard } from './guard';
 import { WorkspaceSearch } from '~/components/Workspace/presentation';
+import { cn } from '~/utils';
 import Leave from './Leave';
 
 /** The way back to the list, naming the item being edited. It asks before dropping
@@ -16,6 +17,7 @@ export default function Back({
   onSaveAndLeave,
   description,
   within,
+  centered = false,
 }: {
   /** What the list is called, shown beside the arrow. */
   parent: string;
@@ -31,6 +33,8 @@ export default function Back({
   description?: string;
   /** A page inside the item. The way back leads to the item, whose edits stay as they are. */
   within?: { name: string; backLabel: string; onBack: () => void };
+  /** Puts the slash in the middle between the two names, without the back button's own room. */
+  centered?: boolean;
 }) {
   useUnloadGuard(unsaved);
   const [asking, setAsking] = useState(false);
@@ -57,7 +61,7 @@ export default function Back({
             type="button"
             variant="ghost"
             size="sm"
-            className="shrink-0"
+            className={cn('shrink-0', centered && 'md:-me-2')}
             aria-label={within?.backLabel ?? backLabel}
             onClick={() => {
               if (within != null) {
@@ -75,7 +79,10 @@ export default function Back({
             <ChevronLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
             <span className="max-w-48 truncate max-md:sr-only">{within ? name : parent}</span>
           </Button>
-          <span className="text-text-secondary max-md:hidden" aria-hidden="true">
+          <span
+            className={cn('text-text-secondary max-md:hidden', centered && 'me-1')}
+            aria-hidden="true"
+          >
             /
           </span>
           <span

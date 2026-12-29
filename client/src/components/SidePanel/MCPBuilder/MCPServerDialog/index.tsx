@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { ResourceType } from 'librechat-data-provider';
 import { Button, Spinner, TrashIcon, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { MCPServerDefinition } from '~/hooks';
+import { CardContext } from '~/components/Workspace/Page/Section';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { useMCPServerForm } from './hooks/useMCPServerForm';
 import { useMCPShare } from './hooks/useMCPShare';
@@ -124,7 +125,12 @@ export default function MCPServerDialog({
               field.focus();
             }
           }}
-          main={<MCPServerForm formHook={formHook} />}
+          /* Opened from a card of a page, its groups are the dialog's own and no part of that card. */
+          main={
+            <CardContext.Provider value={false}>
+              <MCPServerForm formHook={formHook} />
+            </CardContext.Provider>
+          }
           headerAction={
             isEditMode && shouldShowShareButton && server ? (
               <GenericGrantAccessDialog

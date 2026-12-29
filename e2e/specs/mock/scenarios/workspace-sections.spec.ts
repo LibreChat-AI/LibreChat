@@ -207,10 +207,9 @@ test.describe('workspace sections', () => {
     }
   });
 
-  test('the version history pane hides, stays hidden after a reload and shows again @scenario:agent-editor-history-pane-toggle-persists', async ({
+  test('the version history pane opens from the version row, stays open after a reload and closes again @scenario:agent-editor-history-pane-toggle-persists', async ({
     page,
   }) => {
-    /** The pane has a column of its own from 99.75rem. */
     await page.setViewportSize({ width: 1800, height: 1000 });
     await preferWorkspace(page);
     await page.goto('/c/new', { timeout: 10000 });
@@ -230,39 +229,37 @@ test.describe('workspace sections', () => {
 
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
       const pane = page.getByRole('complementary', { name: 'Version history' });
-      const hide = page.getByRole('button', { name: 'Hide version history', exact: true });
-      const show = page.getByRole('button', { name: 'Show version history', exact: true });
+      const row = page.getByRole('button', { name: 'Version history Version 3', exact: true });
       const paneWidth = async () => (await pane.boundingBox())?.width ?? 0;
 
-      await expect(hide).toBeVisible({ timeout: 30000 });
-      await expect(pane).toBeVisible();
-      await expect(pane).not.toHaveAttribute('inert', /.*/);
-      expect(await paneWidth()).toBeGreaterThan(100);
-
-      await hide.click();
-      await expect(show).toBeVisible();
+      await expect(row).toHaveAttribute('aria-expanded', 'false', { timeout: 30000 });
       await expect(pane).toHaveAttribute('inert', /.*/);
       await expect.poll(paneWidth).toBeLessThan(2);
 
-      await page.reload();
-      await expect(show).toBeVisible({ timeout: 30000 });
-      await expect(pane).toHaveAttribute('inert', /.*/);
-      await expect.poll(paneWidth).toBeLessThan(2);
-
-      await show.click();
-      await expect(hide).toBeVisible();
+      await row.click();
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
       await expect(pane).not.toHaveAttribute('inert', /.*/);
       await expect.poll(paneWidth).toBeGreaterThan(100);
+      await expect(pane.getByRole('list', { name: 'Version history' })).toBeVisible();
+
+      await page.reload();
+      await expect(row).toHaveAttribute('aria-expanded', 'true', { timeout: 30000 });
       await expect(pane).toBeVisible();
+      expect(await paneWidth()).toBeGreaterThan(100);
+
+      await row.click();
+      await expect(row).toHaveAttribute('aria-expanded', 'false');
+      await expect(pane).toHaveAttribute('inert', /.*/);
+      await expect.poll(paneWidth).toBeLessThan(2);
     } finally {
       await deleteAgents(page, id ? [id] : []);
     }
   });
 
-  test('hiding the version history pane from the keyboard keeps focus on its toggle when the form turns two columns @scenario:agent-editor-history-toggle-keeps-focus', async ({
+  test('the version row keeps focus and stays in sight when its pane turns the form into one column and back @scenario:agent-editor-history-toggle-keeps-focus', async ({
     page,
   }) => {
-    /** One column with the pane open, two once it is put away: the toggle moves headings. */
+    /** One column with the pane open, two once it is put away: the row moves down the page. */
     await page.setViewportSize({ width: 1300, height: 900 });
     await preferWorkspace(page);
     await page.goto('/c/new', { timeout: 10000 });
@@ -272,16 +269,65 @@ test.describe('workspace sections', () => {
     try {
       id = await createAgent(page, auth, name);
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
-      const hide = page.getByRole('button', { name: 'Hide version history', exact: true });
-      const show = page.getByRole('button', { name: 'Show version history', exact: true });
+      const row = page.getByRole('button', { name: 'Version history Version 1', exact: true });
+      const columns = () =>
+        page
+          .locator('[data-agent-columns]')
+          .evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length);
 
-      await expect(hide).toBeVisible({ timeout: 30000 });
-      await hide.focus();
+      await expect(row).toBeVisible({ timeout: 30000 });
+      expect(await columns()).toBe(2);
+      await row.focus();
       await page.keyboard.press('Enter');
-      await expect(show).toBeFocused();
+      await expect.poll(columns).toBe(1);
+      await expect(row).toBeFocused();
+      await expect(row).toBeInViewport();
 
       await page.keyboard.press('Enter');
-      await expect(hide).toBeFocused();
+      await expect.poll(columns).toBe(2);
+      await expect(row).toBeFocused();
+      await expect(row).toBeInViewport();
+    } finally {
+      await deleteAgents(page, id ? [id] : []);
+    }
+  });
+
+  test('the agent page has equal space on all sides and ends its columns on one line @scenario:agent-page-columns-end-together', async ({
+    page,
+  }) => {
+    await preferWorkspace(page);
+    await page.goto('/c/new', { timeout: 10000 });
+    const auth = await getAccessToken(page);
+    let id = '';
+    try {
+      id = await createAgent(page, auth, `Columns ${token6()}`);
+      await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
+      await expect(page.getByLabel('Agent name')).toBeVisible({ timeout: 30000 });
+      for (const width of [1200, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        const read = () =>
+          page.evaluate(() => {
+            const panes = document.querySelector('[data-page-panes]')!;
+            const box = (node: Element) => node.getBoundingClientRect();
+            const cards = [...document.querySelectorAll('[data-agent-column] > *')].map(box);
+            const ends = ['rest', 'main'].map(
+              (name) =>
+                box(document.querySelector(`[data-agent-column='${name}'] > :last-child`)!).bottom,
+            );
+            panes.scrollTop = 0;
+            const top = Math.min(...cards.map((card) => card.top)) - box(panes).top;
+            return {
+              top,
+              left: Math.min(...cards.map((card) => card.left)) - box(panes).left,
+              right: window.innerWidth - Math.max(...cards.map((card) => card.right)),
+              columns: Math.round(Math.abs(ends[0] - ends[1])),
+            };
+          });
+        await expect.poll(async () => (await read()).columns).toBe(0);
+        const { top, left, right } = await read();
+        expect(Math.abs(left - top)).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(left - right)).toBeLessThanOrEqual(0.5);
+      }
     } finally {
       await deleteAgents(page, id ? [id] : []);
     }
