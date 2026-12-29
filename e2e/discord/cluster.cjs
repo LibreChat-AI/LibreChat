@@ -91,7 +91,8 @@ if (process.env.DISCORD_CLUSTER_OBSERVER === '1') {
             MONGO_URI: db.getUri(),
             USE_REDIS: String(placement === 'external'),
             USE_REDIS_STREAMS: String(placement === 'external'),
-            REDIS_URI: redis ?? '',
+            /** Left out without a Redis: the server cannot read an empty address. */
+            REDIS_URI: redis,
             REDIS_KEY_PREFIX: 'discord-cluster-' + randomBytes(8).toString('hex') + ':',
             SEARCH: 'false',
             CREDS_KEY: randomBytes(32).toString('hex'),
@@ -99,12 +100,17 @@ if (process.env.DISCORD_CLUSTER_OBSERVER === '1') {
             JWT_SECRET: randomBytes(32).toString('hex'),
             JWT_REFRESH_SECRET: randomBytes(32).toString('hex'),
           });
-          worker.process.stdout.resume();
-          worker.process.stderr.resume();
+          let output = '';
+          const keep = (chunk) => {
+            output = (output + chunk).slice(-16_000);
+          };
+          worker.process.stdout.on('data', keep);
+          worker.process.stderr.on('data', keep);
           let shared;
           const events = [];
           const deadline = AbortSignal.timeout(45_000);
-          const exited = once(worker, 'exit', { signal: deadline });
+          /** Unlike `exit`, it comes after the last output. */
+          const closed = once(worker.process, 'close', { signal: deadline });
           worker.on('message', (message) => {
             const { lifecycle } = message;
             if (!lifecycle) return;
@@ -114,10 +120,19 @@ if (process.env.DISCORD_CLUSTER_OBSERVER === '1') {
               worker.process.kill('SIGTERM');
             }
           });
-          const [code] = await exited;
-          assert.deepEqual(events, ['start', 'ready', 'stop']);
-          assert.equal(shared, placement === 'external');
-          assert.equal(code, 0);
+          let end = 'has not ended';
+          try {
+            const [code, signal] = await closed;
+            end = `ended with ${signal ?? `code ${code}`}`;
+            assert.deepEqual(events, ['start', 'ready', 'stop']);
+            assert.equal(shared, placement === 'external');
+            assert.equal(code, 0);
+          } catch (cause) {
+            const seen = events.join(', ') || 'none';
+            throw new Error(`${cause.message}\nThe worker ${end}. Events: ${seen}\n${output}`, {
+              cause,
+            });
+          }
         } finally {
           if (worker && !worker.isDead()) {
             const exited = once(worker, 'exit');

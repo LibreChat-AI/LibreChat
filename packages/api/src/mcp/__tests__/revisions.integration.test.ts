@@ -141,15 +141,33 @@ async function openServer(
   let port = 0;
   const start = async () => {
     const before = log.all().length;
-    program = spawn(process.execPath, [...args, '--port', String(port)], { stdio: 'ignore' });
+    const child = spawn(process.execPath, [...args, '--port', String(port)], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    program = child;
     programs.add(program);
-    port = await until(
-      () =>
-        log
+    let output = '';
+    let ended = '';
+    const keep = (chunk: Buffer) => {
+      output = `${output}${chunk}`.slice(-16_000);
+    };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    child.once('error', (error) => (ended ||= error.message));
+    /** Unlike `exit`, it comes after the last output. */
+    child.once('close', (code, signal) => (ended ||= `ended with ${signal ?? `code ${code}`}`));
+    try {
+      port = await until(() => {
+        if (ended) throw new Error(ended);
+        return log
           .all()
           .slice(before)
-          .find(({ event }) => event === 'listening')?.port,
-    );
+          .find(({ event }) => event === 'listening')?.port;
+      });
+    } catch (error) {
+      const reason = ended || 'runs, but does not listen';
+      throw new Error(`The server "${name}" did not start: ${reason}\n${output}`, { cause: error });
+    }
   };
   await start();
   const options: MCPOptions = {
