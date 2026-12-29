@@ -36,6 +36,9 @@ export const AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 = 'subscript
 export const AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 = 'fixed_schedule_v1';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2 = 'subscription_manual_v2';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 = 'responses_resume_v1';
+/** Runs of a channel: the worker keeps their code apart from the other chats of the person. */
+export const AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V2 = 'responses_background_v2';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V2 = 'responses_resume_v2';
 export const AGENT_BACKGROUND_TOOL_RESULT_STORAGE_MAX_CHARS: number = 64 * 1024;
 export type AgentTriggerDeliveryOutcome = 'succeeded' | 'retry' | 'dead';
 

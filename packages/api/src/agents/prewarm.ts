@@ -5,11 +5,13 @@ import type { Keyv } from 'keyv';
 import type { TurnCaller } from '~/agents/scope';
 import {
   codeExecutionHeaders,
+  normalizeStatefulCodeEnvironment,
   resolveCodeExecutionContext,
   type CodeExecutionContext,
 } from './execution';
 import { getCodeApiAuthHeaders } from '~/auth/codeapi';
 import { standardCache } from '~/cache/cacheFactory';
+import { getRunAudience } from './ownAccess';
 
 type PrewarmAgent = {
   id: string;
@@ -151,6 +153,7 @@ function collectPrewarmContexts(
   const contexts = new Map<string, CodeExecutionContext>();
   const pending: PrewarmAgents = [...agents];
 
+  const audience = getRunAudience();
   for (let index = 0; index < pending.length; index++) {
     const agent = pending[index];
     if (!agent || visited.has(agent.id)) {
@@ -158,16 +161,24 @@ function collectPrewarmContexts(
     }
     visited.add(agent.id);
     if (agent.statefulCodeSessions === true) {
+      const env = normalizeStatefulCodeEnvironment(agent.statefulCodeEnvironment);
+      if (audience === 'everyone' && env !== 'conversation') {
+        pending.push(...(agent.subagentAgentConfigs ?? []), ...(agent.lazySubagentConfigs ?? []));
+        continue;
+      }
       const context =
         agent.codeExecutionContext ??
         resolveCodeExecutionContext({
           statefulSessions: true,
-          environment: agent.statefulCodeEnvironment,
+          environment: env,
           userId,
           agentId: agent.id,
           conversationId,
         });
-      if (context.environmentType !== 'attached') {
+      const safeForAudience =
+        audience !== 'everyone' ||
+        context.runtimeSessionHint?.includes(':channel-everyone:') === true;
+      if (context.environmentType !== 'attached' && safeForAudience) {
         contexts.set(`${context.baseUrl}:${context.runtimeSessionHint}`, context);
       }
     }

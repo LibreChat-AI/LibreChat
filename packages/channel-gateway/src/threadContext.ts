@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { CHANNEL_THREAD_CONTEXT_MAX_CHARS } from 'librechat-data-provider';
+import {
+  CHANNEL_FILE_NAMES,
+  sanitizeChannelFileName,
+  CHANNEL_THREAD_CONTEXT_MAX_CHARS,
+} from 'librechat-data-provider';
 import type { SlackClient, SlackThreadRepliesPage, SlackThreadReply } from './slack';
 import { SlackWriteError } from './slack';
 
@@ -114,15 +118,19 @@ function collectOrderedUserIds(
   return ids;
 }
 
-function formatMessageBody(msg: SlackThreadReply): string {
-  const base = msg.text.trim();
+function formatMessageBody(
+  msg: SlackThreadReply,
+  replaceMentions: (raw: string) => string,
+): string {
+  const base = replaceMentions(msg.text.trim());
   if (!msg.fileNames?.length) return base;
-  const names = msg.fileNames
-    .map((name) => name.replace(/[\p{Cc}\p{Cf}[\]]+/gu, ' ').trim())
-    .filter(Boolean);
-  if (!names.length) return base;
-  const note = `[Attached in Slack: ${names.join(', ')}]`;
-  return base ? `${base}\n${note}` : note;
+  const notes = msg.fileNames
+    .map(sanitizeChannelFileName)
+    .filter(Boolean)
+    .map((name) => `[${CHANNEL_FILE_NAMES}: ${name}]`);
+  if (!notes.length) return base;
+  const block = notes.join('\n');
+  return base ? `${base}\n${block}` : block;
 }
 
 /**
@@ -380,7 +388,7 @@ export async function fetchThreadMessages(
 
     const prepared: Array<ThreadContextMessage & { clipped: boolean }> = [];
     for (const msg of bounded) {
-      const body = formatMessageBody(msg);
+      const body = formatMessageBody(msg, replaceMentions);
       if (!body) continue;
       let author: string;
       if (input.botUserId && msg.user === input.botUserId) {
@@ -393,8 +401,7 @@ export async function fetchThreadMessages(
       } else {
         author = 'Unknown';
       }
-      const attributed = replaceMentions(body);
-      const { text, clipped } = clampText(attributed, maxMessageChars);
+      const { text, clipped } = clampText(body, maxMessageChars);
       if (!text) continue;
       prepared.push({ ts: msg.ts, author, text, clipped });
     }

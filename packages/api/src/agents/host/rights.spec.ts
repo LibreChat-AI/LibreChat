@@ -310,9 +310,9 @@ describe('with the rights of the run process', () => {
     const channels = createChannelRunStorage(mongoose);
     const key = { tenantId: '_', userId: user, apiKeyId: 'channel-key' };
 
-    await expect(channels.isPublicRun(key)).resolves.toBe(true);
+    await expect(channels.findAudience(key)).resolves.toBe('everyone');
     await expect(channels.allowOwnAccess(key, Date.now())).resolves.toBe(false);
-    await expect(channels.isPublicRun(key)).resolves.toBe(false);
+    await expect(channels.findAudience(key)).resolves.toBe('person');
     expect(await rows('channellanes').findOne(thread)).toMatchObject({
       private: { runId: thread.activeRunId },
     });

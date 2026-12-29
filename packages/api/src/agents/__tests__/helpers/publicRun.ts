@@ -13,7 +13,7 @@ export function inPublicRun<T>(
   const req = { apiKeyId: 'key', user: { id: 'user' } } as unknown as KeyRunRequest;
   const context = createOwnAccessContext({
     allowOwnAccess: allow,
-    isPublicRun: async () => true,
+    findAudience: async () => 'everyone',
     findAccessibleResources: async () => shared,
   });
   return new Promise((resolve, reject) => {

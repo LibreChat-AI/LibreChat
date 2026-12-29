@@ -47,9 +47,11 @@ import { createLazyAgentHistoryResolver } from '~/agents/lazyHistory';
 import { isFatalAgentInitializationError } from '~/agents/errors';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { guardRoutableSubagent } from '~/code/targets';
+import { requireOwnAccess } from '~/agents/ownAccess';
 import { agentHasInlineMemoryTools } from '../memory';
 import { canAuthorSkillFiles } from '~/agents/skills';
 import { SdkAgentRuntimeError } from '~/agents/sdk';
+import { usesOwnCode } from '~/channels/ownAccess';
 import { detachOnAbort } from '~/utils/promises';
 import { getProviderConfig } from '~/endpoints';
 import { resolveA2AChild } from '~/agents/a2a';
@@ -339,16 +341,42 @@ export async function setUpSubagents<TContext>(
       agentId: agent.id,
       codeEnvAvailable,
       statefulCodeSessions: statefulSessions,
-      resolveContext: async () =>
-        codeEnvAvailable
-          ? resolveCodeExecutionWorkspaceContext({
-              context: resolveAgentCodeExecution(params).context,
-              requestedSelections: requestBody?.codeWorkspaces,
-              persistedSelections: conversation?.codeWorkspaces,
-              environments: params.environments,
-              getAppConfig: host.getAppConfig,
-            })
-          : undefined,
+      resolveContext: async () => {
+        if (!codeEnvAvailable) return undefined;
+        const { context: baseContext } = resolveAgentCodeExecution(params);
+        if (statefulSessions) {
+          const selections = resolveCodeExecutionWorkspaceSelections({
+            conversation,
+            request: requestBody,
+          });
+          const sourceCheckout =
+            baseContext.environmentType === 'attached' &&
+            Array.isArray(selections) &&
+            selections.some(
+              (s) => s?.environmentId === baseContext.environmentId && s.checkout === 'source',
+            );
+          if (
+            sourceCheckout ||
+            usesOwnCode(
+              {
+                stateful_code_sessions: true,
+                stateful_code_environment: statefulCodeEnvironment,
+                code_environment_id: baseContext.environmentId,
+              },
+              { environments: params.environments },
+            )
+          ) {
+            await requireOwnAccess();
+          }
+        }
+        return resolveCodeExecutionWorkspaceContext({
+          context: baseContext,
+          requestedSelections: requestBody?.codeWorkspaces,
+          persistedSelections: conversation?.codeWorkspaces,
+          environments: params.environments,
+          getAppConfig: host.getAppConfig,
+        });
+      },
     });
     const [past, { subagentHostArgs, codeExecutionChoices }] = await detachOnAbort(
       Promise.all([

@@ -4,6 +4,7 @@ import { logger } from '@librechat/data-schemas';
 import type { Agent, TConversation } from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
 import {
+  ChannelCheckoutUpdateError,
   assertCodeExecutionApprovalBinding,
   captureCodeExecutionApprovalBinding,
   codeExecutionAuthHeaders,
@@ -11,7 +12,9 @@ import {
   resolveCodeExecutionContext,
   resolveCodeExecutionWorkspaceSelections,
 } from './execution';
+import { loadRunAudience, setResumeCheckout, withOwnAccessCheck } from './ownAccess';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
+import { getRunFailureReason } from './failures/reason';
 import { loadAddedAgent } from './added';
 
 jest.mock('@librechat/agents', () => ({
@@ -823,6 +826,102 @@ describe('stateful code approval target binding', () => {
         { id: 'agent-a', codeExecutionContext: context() },
       ]),
     ).not.toThrow();
+  });
+
+  it('resumes a pre-update private channel pause in its recorded checkout and stops an unrecorded one with update_interrupted', async () => {
+    const attached = {
+      id: 'op-vm',
+      name: 'Operator VM',
+      type: 'attached' as const,
+      owner: 'deployment' as const,
+      baseURL: 'https://bridge.example/v1',
+      workerId: 'worker-a',
+    };
+    const resolve = () =>
+      resolveCodeExecutionContext({
+        statefulSessions: true,
+        environment: 'conversation',
+        environmentId: attached.id,
+        environments: [attached],
+        userId: 'user-1',
+        agentId: 'agent-a',
+        conversationId: 'convo-1',
+      });
+    const inChannel = <T>(audience: 'person' | 'everyone', work: () => T) =>
+      new Promise<T>((res, rej) =>
+        withOwnAccessCheck({ allow: async () => true, findAudience: async () => audience }, () => {
+          loadRunAudience()
+            .then(() => work())
+            .then(res, rej);
+        }),
+      );
+    const inPrivate = <T>(work: () => T) => inChannel('person', work);
+
+    // Pre-update pause recorded its binding using the conversationId checkout without :person.
+    const preUpdate = resolve();
+    const preUpdateBinding = captureCodeExecutionApprovalBinding([
+      {
+        id: 'agent-a',
+        codeExecutionContext: {
+          ...preUpdate,
+          codeWorkspace: {
+            environmentId: attached.id,
+            workspaceId: 'repo',
+            workspaceInstanceId: preUpdate.conversationWorkspaceInstanceId,
+            operations: ['read_file'],
+          },
+        },
+      },
+    ]);
+
+    const legacy = await inPrivate(() => {
+      setResumeCheckout('legacy');
+      return resolve();
+    });
+    expect(legacy.conversationWorkspaceInstanceId).toBe(preUpdate.conversationWorkspaceInstanceId);
+    expect(() =>
+      assertCodeExecutionApprovalBinding(preUpdateBinding, [
+        {
+          id: 'agent-a',
+          codeExecutionContext: {
+            ...legacy,
+            codeWorkspace: {
+              environmentId: attached.id,
+              workspaceId: 'repo',
+              workspaceInstanceId: legacy.conversationWorkspaceInstanceId,
+              operations: ['read_file'],
+            },
+          },
+        },
+      ]),
+    ).not.toThrow();
+
+    // Post-update private pause keeps the :person checkout.
+    const modern = await inPrivate(resolve);
+    expect(modern.conversationWorkspaceInstanceId).not.toBe(
+      preUpdate.conversationWorkspaceInstanceId,
+    );
+
+    // Unrecorded pre-update pause stops with ChannelCheckoutUpdateError -> update_interrupted.
+    let caught: unknown;
+    try {
+      await inPrivate(() => {
+        setResumeCheckout('unrecorded');
+        return resolve();
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ChannelCheckoutUpdateError);
+    expect(getRunFailureReason(caught)).toBe('update_interrupted');
+
+    // Nor does a pause from before the update go on in the new space of a thread others read.
+    await expect(
+      inChannel('everyone', () => {
+        setResumeCheckout('unrecorded');
+        return resolve();
+      }),
+    ).rejects.toBeInstanceOf(ChannelCheckoutUpdateError);
   });
 });
 

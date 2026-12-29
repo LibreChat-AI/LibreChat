@@ -141,7 +141,8 @@ export type AgentTriggerCompletionExpedite =
   | { deliveryKeys: string[] };
 
 export interface AgentTriggerSourceDispatcher {
-  workerCapability: string;
+  /** What deliveries of this source may require of the worker that takes them. */
+  workerCapabilities: string[];
   dispatch: AgentTriggerExecutionHost['dispatch'];
   /** Ends what the delivery was for before the queue gives it up. Must be repeatable. */
   settleBeforeDeadLetter?: (
@@ -1120,8 +1121,8 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
               supportsDetachedActionCompletion,
               () => purgeRecoveryLoop?.wake(),
               [
-                ...[...(deps.sourceDispatchers?.values() ?? [])].map(
-                  (source) => source.workerCapability,
+                ...[...(deps.sourceDispatchers?.values() ?? [])].flatMap(
+                  (source) => source.workerCapabilities,
                 ),
                 ...(deps.recordManualActivity
                   ? [AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2]

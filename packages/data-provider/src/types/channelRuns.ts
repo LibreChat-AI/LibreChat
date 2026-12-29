@@ -6,6 +6,15 @@ export const CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES = 64_000;
 export const CHANNEL_PREVIEW_MAX_CHARS = 12_000;
 /** Hard upper bound on hydrated Slack thread context attached when preparing a run's response. */
 export const CHANNEL_THREAD_CONTEXT_MAX_CHARS = 16_000;
+/** How the thread context names the files of a message, which the agent gets no more of. */
+export const CHANNEL_FILE_NAMES = 'Attached in Slack';
+/** Normalizes a Slack file name so transcript escaping and unopened-file checks see the same name. */
+export function sanitizeChannelFileName(name: string): string {
+  return name
+    .replace(/[\p{Cc}\p{Cf}[\]<>]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 /** Starts the event ID of a run that holds the text of a whole thread as its input. */
 export const CHANNEL_SUMMARIZE_EVENT_PREFIX = 'slack-shortcut-summarize:';
 /** The same, stating that the text holds only what the asking person wrote. */
@@ -151,6 +160,7 @@ export const CHANNEL_RUN_FAILURES = [
   'tool_unavailable',
   'plugin_refused',
   'plugin_check_failed',
+  'update_interrupted',
   'access_unchecked',
 ] as const;
 export type ChannelRunFailure = (typeof CHANNEL_RUN_FAILURES)[number];

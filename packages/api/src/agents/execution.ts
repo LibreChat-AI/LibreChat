@@ -12,11 +12,13 @@ import type {
   StatefulCodeEnvironment,
   TAgentsEndpoint,
 } from 'librechat-data-provider';
+import type { ChannelRunAudience } from '@librechat/data-schemas';
 import type { WorkspaceEditFileFeature } from '~/code/edits';
 import type { CommandSecretName } from './secrets/types';
 import type { WorkerPrincipalType } from '~/code/worker';
 import { createRefusedCodeEnvironmentError, CodeWorkspaceSelectionError } from '~/code/errors';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
+import { getRunAudience, getResumeCheckout } from './ownAccess';
 
 export const CODE_API_EXPECTED_PROFILE_HEADER = 'X-CodeAPI-Expected-Profile';
 export const CODE_API_BRIDGE_WORKER_HEADER = 'X-LibreChat-Code-Worker-ID';
@@ -223,6 +225,15 @@ function isCodeExecutionApprovalBinding(
   return true;
 }
 
+export class ChannelCheckoutUpdateError extends Error {
+  readonly code = 'CHANNEL_CHECKOUT_UPDATE';
+
+  constructor() {
+    super('This answer was stopped while LibreChat was being updated.');
+    this.name = 'ChannelCheckoutUpdateError';
+  }
+}
+
 export class CodeExecutionApprovalTargetChangedError extends Error {
   readonly code = 'CODE_EXECUTION_APPROVAL_TARGET_CHANGED';
 
@@ -313,8 +324,9 @@ function resolveRuntimeSessionHint(params: {
   userId: string;
   agentId?: string | null;
   conversationId?: string | null;
+  audience?: ChannelRunAudience;
 }): string {
-  const { environment, environmentId, userId, agentId, conversationId } = params;
+  const { environment, environmentId, userId, agentId, conversationId, audience } = params;
   const scopeFingerprint = (...parts: string[]): string =>
     createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
   const prefix = environmentId ? `v3:${scopeFingerprint(environmentId).slice(0, 12)}` : 'v2';
@@ -328,7 +340,10 @@ function resolveRuntimeSessionHint(params: {
     if (!conversationId) {
       throw new Error('Conversation code environments require a conversation ID.');
     }
-    return `${prefix}:conversation:${scopeFingerprint(userId, conversationId)}`;
+    // The chat in LibreChat, the runs others can read and the private ones each have their own.
+    return audience
+      ? `${prefix}:channel-${audience}:${scopeFingerprint(userId, conversationId)}`
+      : `${prefix}:conversation:${scopeFingerprint(userId, conversationId)}`;
   }
   return `${prefix}:user:${scopeFingerprint(userId)}`;
 }
@@ -458,7 +473,18 @@ export function resolveCodeExecutionContext(params: {
   if (!params.userId) {
     throw new Error('Stateful code environments require an authenticated user ID.');
   }
+  const audience = getRunAudience();
+  const resumeCheckout = audience != null ? getResumeCheckout() : undefined;
+  if (
+    resumeCheckout === 'unrecorded' &&
+    params.conversationId &&
+    (configuredEnvironment?.type === 'attached' || environment === 'conversation')
+  ) {
+    throw new ChannelCheckoutUpdateError();
+  }
+  const checkoutAudience = resumeCheckout === 'legacy' ? undefined : audience;
   const runtimeSessionHint = resolveRuntimeSessionHint({
+    audience: checkoutAudience,
     environment,
     environmentId: configuredEnvironment?.id,
     userId: params.userId,
@@ -470,7 +496,8 @@ export function resolveCodeExecutionContext(params: {
     configuredEnvironment?.type === 'attached' && params.conversationId
       ? conversationWorkspaceInstanceId(
           params.userId,
-          params.conversationId,
+          // Channel runs keep a checkout separate from the LibreChat chat and each audience.
+          checkoutAudience ? `${params.conversationId}:${checkoutAudience}` : params.conversationId,
           configuredEnvironment.id,
         )
       : undefined;

@@ -1,6 +1,8 @@
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V2,
 } from '@librechat/data-schemas';
 import type { ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentTriggerService, AgentTriggerSourceDispatcher } from '../triggers/service';
@@ -15,6 +17,7 @@ import {
 import { prepareAgentTriggerDelivery } from '../triggers/delivery';
 import { responseTenantId, isResponseTenantId } from './scope';
 import { AgentTriggerExecutionError } from '../triggers/host';
+import { isChannelResponse } from './person';
 
 export const BACKGROUND_RESPONSE_SOURCE = 'responses';
 export const BACKGROUND_RESPONSE_RESUME_SOURCE = 'responses.resume';
@@ -119,7 +122,10 @@ export function createResponseResumeQueue(
       [
         BACKGROUND_RESPONSE_RESUME_SOURCE,
         {
-          workerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+          workerCapabilities: [
+            AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+            AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V2,
+          ],
           dispatch,
           settleBeforeDeadLetter: createDeliverySettlement(
             deps,
@@ -132,7 +138,9 @@ export function createResponseResumeQueue(
       const envelope = createResponseResumeEnvelope(record);
       const receipt = await deps.enqueue(envelope, {
         orderingKey: `responses:${responseTenantId(record.tenantId) ?? '_'}:${record.userId}:${record.conversationId}`,
-        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+        requiredWorkerCapability: isChannelResponse(record)
+          ? AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V2
+          : AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
       });
       if (receipt.deliveryKey !== getAgentTriggerIdempotencyKey(envelope))
         throw new Error('Response resume queue receipt identity changed');
@@ -242,7 +250,10 @@ export function createBackgroundResponseQueue(
       [
         BACKGROUND_RESPONSE_SOURCE,
         {
-          workerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
+          workerCapabilities: [
+            AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
+            AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V2,
+          ],
           dispatch,
           // An enrolled run settles its own response.
           settleBeforeDeadLetter: createDeliverySettlement(deps, (record) =>
@@ -258,7 +269,9 @@ export function createBackgroundResponseQueue(
         throw new Error('Response queue identity changed');
       const receipt = await deps.enqueue(createBackgroundResponseEnvelope(record), {
         orderingKey: `responses:${responseTenantId(record.tenantId) ?? '_'}:${record.userId}:${record.conversationId}`,
-        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
+        requiredWorkerCapability: isChannelResponse(record)
+          ? AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V2
+          : AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
       });
       if (receipt.deliveryKey !== record.deliveryKey)
         throw new Error('Response queue receipt identity changed');

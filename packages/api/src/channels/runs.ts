@@ -41,6 +41,7 @@ import type {
 import type {
   AgentChannelRecord,
   ChannelRunRecord,
+  ChannelRunAccess,
   ChannelRunStorage,
   ResponseOwner,
   SlackAssistantContextStorage,
@@ -112,7 +113,7 @@ export interface ChannelRunDependencies {
   /** Test-only flag permitting loopback http file URLs alongside Slack's HTTPS file hosts. */
   allowLoopbackFileUrls?: boolean;
   /** Whether a run would use what belongs to its person, so that only they may see it. */
-  usesOwnAccess: (run: ChannelRunRecord) => Promise<boolean>;
+  usesOwnAccess: (run: ChannelRunRecord, conversationId?: string) => Promise<ChannelRunAccess>;
   /** How long a message may wait before its run starts. */
   getMaxWaitMs?: () => Promise<number>;
   /** Tells the operator, in plain words, of a fault that nobody in the channel is told. */
@@ -1032,8 +1033,12 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       const fence = { runId: run.runId, owner: run.leaseOwner!, epoch: run.leaseEpoch };
-      run = await deps.storage.decidePrivacy(run.tenantId, fence, now(), async (undecided) =>
-        isDirectMessage(undecided) ? false : deps.usesOwnAccess(undecided),
+      run = await deps.storage.decidePrivacy(
+        run.tenantId,
+        fence,
+        now(),
+        async (undecided, conversationId) =>
+          isDirectMessage(undecided) ? false : deps.usesOwnAccess(undecided, conversationId),
       );
       res.json({
         run: await presentRun(channel, run),

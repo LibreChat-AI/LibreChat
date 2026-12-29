@@ -16,6 +16,7 @@ import { getRunSecrets } from '~/agents/host/context';
 export type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 export { CodeWorkspaceSelectionError } from './errors';
 import { CodeWorkspaceSelectionError } from './errors';
+import { requireOwnAccess } from '~/agents/ownAccess';
 import { normalizeCodeBaseURL } from './url';
 import {
   CodeBridgeStatusError,
@@ -67,6 +68,10 @@ async function readAuthorizedAttachedWorkerStatus(
   if (context.environmentType !== 'attached' || !workerId) {
     throw new CodeWorkspaceSelectionError('worker_unavailable');
   }
+  const selected = environments?.find((env) => env.id === environmentId);
+  if (!selected) throw new CodeWorkspaceSelectionError('worker_unavailable');
+  /** Any computer but the deployment's is the person's: asked before anything is read of it. */
+  if (selected.owner !== 'deployment') await requireOwnAccess();
   const question = { environmentId, workerId, baseUrl, bypassCache };
   const secrets = getRunSecrets();
   if (!secrets) return readWorkerStatus(question, environments, getAppConfig);
@@ -176,6 +181,9 @@ export async function resolveCodeExecutionWorkspaceContext({
   );
   if (selection == null) throw new CodeWorkspaceSelectionError('required');
 
+  if (selection.checkout === 'source') {
+    await requireOwnAccess();
+  }
   if (!requiresLiveCapabilities) return context;
 
   let status: CodeBridgeWorkerStatus;
@@ -268,6 +276,12 @@ export async function resolveCodeExecutionWorkspaceContext({
       throw error;
     }
   });
+  if (
+    !primary.workspaceInstanceId ||
+    additionalCodeWorkspaces?.some((workspace) => !workspace.workspaceInstanceId)
+  ) {
+    await requireOwnAccess();
+  }
   return {
     ...context,
     codeWorkspace: primary,
@@ -275,6 +289,57 @@ export async function resolveCodeExecutionWorkspaceContext({
       ? { additionalCodeWorkspaces }
       : {}),
   };
+}
+
+/** Whether fresh worker status confirms `git_worktree` isolation for the selected workspace(s). */
+export async function hasIsolatedAttachedCheckout({
+  environment,
+  environments,
+  selection,
+  getAppConfig,
+}: {
+  environment: CodeEnvironmentConfig;
+  environments?: readonly CodeEnvironmentConfig[];
+  selection?: CodeWorkspaceSelection;
+  getAppConfig?: CodeCapabilityConfigLoader;
+}): Promise<boolean> {
+  const bridgeWorkerId = environment.workerId ?? environment.pairing?.workerId;
+  if (
+    selection?.checkout === 'source' ||
+    environment.owner !== 'deployment' ||
+    !getAppConfig ||
+    !bridgeWorkerId
+  )
+    return false;
+  try {
+    const status = await readAuthorizedAttachedWorkerStatus(
+      {
+        baseUrl: environment.baseURL.trim().replace(/\/+$/, ''),
+        codeSessionKey: '',
+        executionProfile: 'stateful',
+        statefulSessions: true,
+        environmentId: environment.id,
+        environmentType: 'attached',
+        bridgeWorkerId,
+      },
+      environments,
+      getAppConfig,
+      true,
+    );
+    if (status.status !== 'ready' || !status.workspaces?.length) return false;
+    const hasWorktree = (id: string) =>
+      status.workspaces?.find((w) => w.id === id)?.workspaceInstances?.includes('git_worktree') ===
+      true;
+    if (!selection)
+      return status.workspaces.every((w) => w.workspaceInstances?.includes('git_worktree'));
+    const extra =
+      environment.configSchema?.workspaces?.allowAdditionalWorkspaces === true
+        ? (selection.additionalWorkspaceIds ?? [])
+        : [];
+    return hasWorktree(selection.workspaceId) && extra.every(hasWorktree);
+  } catch {
+    return false;
+  }
 }
 
 /** Uses the same principal-scoped routing and live registry as interactive attached code. */

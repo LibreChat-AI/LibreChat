@@ -852,6 +852,64 @@ async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') 
   return storage.bindResponse(latest.tenantId, fence(latest), responseId, 102);
 }
 
+describe('what the agent is told of files it only has the names of', () => {
+  const thread = (...files: string[]) =>
+    `<slack_thread_context>\nAda: the numbers\n${files.map((f) => `[Attached in Slack: ${f}]`).join('\n')}\n</slack_thread_context>`;
+  const told = (threadContext: string, attached: string[] = []) => {
+    const { admission } = event();
+    const input = buildChannelResponseInput({
+      admission,
+      execution: { threadContext } as ChannelRunRecord['execution'],
+      inboundFiles: {
+        ingested: attached.map((filename, index) => ({
+          kind: 'document' as const,
+          fileId: `file-${index}`,
+          filename,
+        })),
+      } as ChannelRunRecord['inboundFiles'],
+    });
+    return JSON.stringify(input).includes(
+      'I can see the name of that file but cannot open it. Attach it to your message.',
+    );
+  };
+
+  it.each<[string, boolean, string, string[]]>([
+    ['the thread names a file', true, thread('table.csv'), []],
+    ['another file is attached', true, thread('table.csv', 'plan.pdf'), ['plan.pdf']],
+    ['only parts of a file name are attached', true, thread('report.csv'), ['report', '.csv']],
+    [
+      'a file is named twice and attached once',
+      true,
+      thread('table.csv', 'table.csv'),
+      ['table.csv'],
+    ],
+    [
+      'a file is named twice and attached twice',
+      false,
+      thread('table.csv', 'table.csv'),
+      ['table.csv', 'table.csv'],
+    ],
+    ['the note was cut off', true, 'Ada: the numbers\n[Attached in Slack: tab…', []],
+    ['the file is attached', false, thread('table.csv'), ['table.csv']],
+    ['a file with a comma is not matched by split parts', true, thread('a, b.csv'), ['a', 'b.csv']],
+    [
+      'files with a comma in the name are attached',
+      false,
+      thread('a, b.csv', 'b.csv'),
+      ['b.csv', 'a, b.csv'],
+    ],
+    [
+      'a file name sanitized by the transcript matches',
+      false,
+      thread('doc @U1 v2 .pdf'),
+      ['doc <@U1> [v2].pdf'],
+    ],
+    ['the thread names none', false, 'Ada: the numbers', []],
+  ])('when %s: %s', (_name, expected, context, attached) => {
+    expect(told(context, attached)).toBe(expected);
+  });
+});
+
 it('renews the same fence idempotently without shortening a lease on reordered heartbeats', () =>
   scope(async () => {
     await storage.admit(event(), 100);

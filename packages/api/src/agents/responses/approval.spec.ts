@@ -1,14 +1,25 @@
 import { executeHooks } from '@librechat/agents';
 import { FileSources } from 'librechat-data-provider';
-import type { CodeApprovalMode, TAgentsEndpoint } from 'librechat-data-provider';
+import type {
+  StatefulCodeEnvironment,
+  CodeApprovalMode,
+  TAgentsEndpoint,
+} from 'librechat-data-provider';
 import type { Request, Response } from 'express';
+import {
+  captureCodeExecutionApprovalBinding,
+  assertCodeExecutionApprovalBinding,
+} from '../execution';
 import {
   computeAgentRequestFingerprint,
   computeLegacyAgentRequestFingerprint,
 } from '../hitl/policy';
 import { getBackgroundResponseWorkerAdmission, getBackgroundResponseWorkerRecord } from './worker';
+import { getResumeCheckout, loadRunAudience, withOwnAccessCheck } from '../ownAccess';
 import { createAttachedCodeEnvironmentPolicyHook } from '../hitl/byom';
+import { resolveAgentCodeExecution } from '../../code/agent';
 import { createResponseExecutionRuntime } from './runtime';
+import { getRunFailureReason } from '../failures/reason';
 import { buildHITLRunWiring } from '../hitl/runtime';
 
 jest.mock('./worker', () => ({
@@ -227,4 +238,134 @@ describe('the approval cards of a background response', () => {
   it.each(others)('are not there for %s', async (caller) => {
     expect((await start({ caller })).options).not.toHaveProperty('approvalCard');
   });
+});
+
+describe('resumed private channel checkout tracking', () => {
+  const runInputChain = async <T = ReturnType<typeof getResumeCheckout>>({
+    audience,
+    resumeContext,
+    codeExecutionBinding,
+    after,
+  }: {
+    audience?: 'person' | 'everyone';
+    resumeContext: Record<string, unknown>;
+    codeExecutionBinding?: object;
+    /** What the run does next, in the same context. */
+    after?: () => T;
+  }) => {
+    const action = {
+      actionId: 'act-1',
+      payload: { type: 'ask_user_question', questions: [] },
+      resumeContext: { responseParentMessageId: 'parent-1', ...resumeContext },
+      ...(codeExecutionBinding ? { codeExecutionBinding } : {}),
+    };
+    const record = {
+      userId: 'person',
+      agentId: 'agent',
+      responseId: 'resp_1',
+      conversationId: 'chat',
+      sourceKeyId: 'key',
+      requestKey: 'channel:1',
+      review: { pendingActionJSON: JSON.stringify(action) },
+    };
+    jest
+      .mocked(getBackgroundResponseWorkerAdmission)
+      .mockReturnValue({ record, interactive: true, resume: { intentId: 'i1' } } as never);
+    const req = { config: { endpoints: { agents: { checkpointer } } } } as unknown as Request;
+    const res = {} as Response;
+    const runtime = createResponseExecutionRuntime(req, res, {
+      describeFailure: () => 'failed',
+      getMessage: async () => null,
+      jobs: {
+        getJob: jest.fn(),
+        abortJob: jest.fn(),
+        finishProviderTerminalPersistence: jest.fn(),
+      },
+    });
+    const exec = () => {
+      runtime.inputChain({ messages: [], parentMessageId: 'parent-1' });
+      return (after ? after() : getResumeCheckout()) as T;
+    };
+    if (!audience) return exec();
+    return new Promise<T>((resolve, reject) =>
+      withOwnAccessCheck({ allow: async () => true, findAudience: async () => audience }, () => {
+        loadRunAudience()
+          .then(() => exec())
+          .then(resolve, reject);
+      }),
+    );
+  };
+
+  it.each`
+    audience      | recorded      | binding  | mode
+    ${'person'}   | ${'person'}   | ${true}  | ${undefined}
+    ${'person'}   | ${'legacy'}   | ${true}  | ${'legacy'}
+    ${'person'}   | ${undefined}  | ${true}  | ${'legacy'}
+    ${'person'}   | ${undefined}  | ${false} | ${'unrecorded'}
+    ${'everyone'} | ${'everyone'} | ${true}  | ${undefined}
+    ${'everyone'} | ${undefined}  | ${true}  | ${'unrecorded'}
+    ${'everyone'} | ${undefined}  | ${false} | ${'unrecorded'}
+    ${undefined}  | ${undefined}  | ${true}  | ${undefined}
+  `(
+    'resumes $audience with recorded checkout $recorded (approved: $binding) as $mode',
+    async ({ audience, recorded, binding, mode }) => {
+      expect(
+        await runInputChain({
+          audience,
+          resumeContext: recorded ? { channelCheckout: recorded } : {},
+          ...(binding && { codeExecutionBinding: { version: 1, targets: [] } }),
+        }),
+      ).toBe(mode);
+    },
+  );
+
+  const all: StatefulCodeEnvironment[] = ['conversation', 'user', 'agent-user'];
+  const codeUrl = process.env.LIBRECHAT_CODE_BASEURL_STATEFUL;
+  beforeAll(() => {
+    process.env.LIBRECHAT_CODE_BASEURL_STATEFUL = 'http://code.example';
+  });
+  afterAll(() => {
+    if (codeUrl === undefined) delete process.env.LIBRECHAT_CODE_BASEURL_STATEFUL;
+    else process.env.LIBRECHAT_CODE_BASEURL_STATEFUL = codeUrl;
+  });
+  it.each`
+    saved           | audience      | allowed             | outcome
+    ${'user'}       | ${'person'}   | ${all}              | ${'approved space'}
+    ${'agent-user'} | ${'person'}   | ${all}              | ${'approved space'}
+    ${'user'}       | ${'person'}   | ${['conversation']} | ${'update_interrupted'}
+    ${'user'}       | ${'everyone'} | ${all}              | ${'update_interrupted'}
+  `(
+    'ends a run of $audience approved for a $saved space as $outcome (allowed: $allowed)',
+    async ({ saved, audience, allowed, outcome }) => {
+      const open = (allowedStatefulCodeEnvironments: StatefulCodeEnvironment[]) => ({
+        id: 'agent',
+        codeExecutionContext: resolveAgentCodeExecution({
+          agent: {
+            id: 'agent',
+            tools: ['execute_code'],
+            stateful_code_sessions: true,
+            stateful_code_environment: saved,
+          },
+          codeExecutionAvailable: true,
+          statefulSessionsAvailable: true,
+          allowedStatefulCodeEnvironments,
+          userId: 'person',
+          conversationId: 'chat',
+        }).context,
+      });
+      /** What the approval recorded before channel threads had spaces of their own. */
+      const binding = captureCodeExecutionApprovalBinding([open(all)])!;
+      const after = () => {
+        try {
+          assertCodeExecutionApprovalBinding(binding, [open(allowed)]);
+          return 'approved space';
+        } catch (error) {
+          return getRunFailureReason(error) ?? (error as Error).name;
+        }
+      };
+      expect(
+        await runInputChain({ audience, resumeContext: {}, codeExecutionBinding: binding, after }),
+      ).toBe(outcome);
+    },
+  );
 });

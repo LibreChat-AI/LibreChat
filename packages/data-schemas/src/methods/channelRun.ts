@@ -38,7 +38,7 @@ import {
   assertPublic,
   assertNotStopped,
   channelPostState,
-  privateLane,
+  heldLane,
   laneRuns,
   laneOf,
   hasPermanentDeliveryFailure,
@@ -65,7 +65,10 @@ export type {
 
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 export {
+  isHeldLane,
+  channelKeyKind,
   channelPostState,
+  isChannelKeyKind,
   assertNotStopped,
   ChannelRunConflict,
   buildChannelResponseInput,
@@ -96,6 +99,12 @@ export interface ChannelKeyRun {
   userId: string;
   apiKeyId: string;
 }
+
+/** Who can read the answer of a run in a channel. */
+export type ChannelRunAudience = 'everyone' | 'person';
+/** Whether a run uses what belongs to its person; `'thread'` when all it keeps is the files of its
+ * thread, in a space that only a server that knows such spaces opens. */
+export type ChannelRunAccess = boolean | 'thread';
 
 const isDirect = (run: Pick<ChannelRunRecord, 'admission'>): boolean =>
   run.admission.externalChannelId.startsWith('D');
@@ -135,7 +144,7 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
-    usesOwnAccess: (run: ChannelRunRecord) => Promise<boolean>,
+    usesOwnAccess: (run: ChannelRunRecord, conversationId?: string) => Promise<ChannelRunAccess>,
   ): Promise<ChannelRunRecord>;
   /**
    * Whether the run of this key may use what belongs to its person. A run that others can read may
@@ -143,8 +152,9 @@ export interface ChannelRunStorage {
    * answer. A key without a channel run is allowed.
    */
   allowOwnAccess(key: ChannelKeyRun, now: number): Promise<boolean>;
-  /** Whether others than its person can read the answer of this key's run. */
-  isPublicRun(key: ChannelKeyRun): Promise<boolean>;
+  /** Who can read the answer of this key's run in a channel. Undefined for a direct message and for
+   * a key without a channel run. */
+  findAudience(key: ChannelKeyRun): Promise<ChannelRunAudience | undefined>;
   /** Records that the person is told the run works; false when they were told before. */
   tellPrivately(tenantId: string, fence: ChannelRunFence, now: number): Promise<boolean>;
   /** How many messages of its person wait in the thread until this run ends. */
@@ -525,7 +535,7 @@ export function createChannelRunStorage(
     const lane = await lanes().findOne(held).read('primary').lean();
     if (!lane?.private) return null;
     return {
-      laneId: privateLane(laneId),
+      laneId: heldLane(laneId),
       privacy: { private: true, ...(lane.private.runId === runId ? { first: true } : {}) },
     };
   }
@@ -1074,7 +1084,7 @@ export function createChannelRunStorage(
       return null;
     },
     async decidePrivacy(tenantId, fence, now, usesOwnAccess) {
-      let own: boolean | undefined;
+      let own: ChannelRunAccess | undefined;
       return mutate(tenantId, fence, now, async (run) => {
         if (run.privacy?.private) return {};
         const lane = await lanes()
@@ -1084,17 +1094,22 @@ export function createChannelRunStorage(
         if (!lane) throw new ChannelRunConflict('stale_fence');
         if (!lane.private) {
           if (run.privacy?.private === false) return {};
-          own ??= await usesOwnAccess(run);
-          if (!own) return { privacy: { private: false } };
+          own ??= await usesOwnAccess(run, lane.conversationId);
+          if (own !== true)
+            return {
+              privacy: { private: false },
+              ...(own === 'thread' ? { laneId: heldLane(run.laneId) } : {}),
+            };
         }
         const mark = await markPrivate(run);
         if (!mark) throw new ChannelRunConflict('stale_fence');
         return mark;
       });
     },
-    async isPublicRun(key) {
+    async findAudience(key) {
       const run = await findKeyRun(key);
-      return run != null && !isDirect(run) && run.privacy?.private !== true;
+      if (!run || isDirect(run)) return undefined;
+      return run.privacy?.private ? 'person' : 'everyone';
     },
     async allowOwnAccess(key, now) {
       const { tenantId } = key;
