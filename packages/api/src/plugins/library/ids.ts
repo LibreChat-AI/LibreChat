@@ -1,5 +1,7 @@
-import { Types } from 'mongoose';
 import { createHash } from 'crypto';
+
+/** Where the files of such a skill come from. */
+export const PLUGIN_SKILL_SOURCE = 'plugin';
 
 /** The time in an id of the database would be the year 2106, so none of them starts like this. */
 const PREFIX = 'ffffffff';
@@ -11,9 +13,9 @@ const PREFIX = 'ffffffff';
 export const pluginSkillId = (
   { pluginId, since }: { pluginId: string; since: number },
   name: string,
-): Types.ObjectId => {
+): string => {
   const hash = createHash('sha256').update(`${pluginId}:${since}:${name}`).digest('hex');
-  return new Types.ObjectId(PREFIX + hash.slice(0, 16));
+  return PREFIX + hash.slice(0, 16);
 };
 
 export const isPluginSkillId = (id: { toString(): string }): boolean =>

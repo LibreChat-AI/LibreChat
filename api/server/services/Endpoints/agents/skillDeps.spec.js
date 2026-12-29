@@ -52,6 +52,7 @@ jest.mock('@librechat/api', () => ({
   createArtifactStore: jest.fn(),
   createPluginSkills: () => ({ withSkills: (methods) => methods }),
   createDeploymentSkillMethods: (...args) => mockCreateDeploymentSkillMethods(...args),
+  createSkillStrategies: ({ getStrategyFunctions }) => getStrategyFunctions,
   createSkillFileSaver: (...args) => mockCreateSkillFileSaver(...args),
   createSkillUseCheck: jest.fn(),
   createSkillManagementFileSaver: (...args) => mockCreateSkillManagementFileSaver(...args),
@@ -62,9 +63,7 @@ jest.mock('@librechat/api', () => ({
       return { source, saveBuffer: getStrategyFunctions(source).saveBuffer };
     },
   enrichWithSkillConfigurable: jest.fn(),
-  getDeploymentSkillDownloadStream: jest.fn(),
   getStorageMetadata: (...args) => mockGetStorageMetadata(...args),
-  isDeploymentSkillFileSource: jest.fn(() => false),
   mergeDeploymentSkillIds: jest.fn((ids = []) => ids),
   resolveRequestTenantId: (...args) => mockResolveRequestTenantId(...args),
 }));

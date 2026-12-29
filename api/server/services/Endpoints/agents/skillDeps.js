@@ -14,6 +14,7 @@ const {
   readSandboxImage,
   writeSandboxFile,
 } = require('~/server/services/Files/Code/process');
+const { Types } = require('mongoose');
 const { logger } = require('@librechat/data-schemas');
 const {
   grantOwner,
@@ -30,11 +31,9 @@ const {
   createSkillManagementFileSaver,
   createSkillStorageResolver,
   getDeploymentSkillIdByName,
-  isDeploymentSkillFileSource,
-  getDeploymentSkillDownloadStream,
+  createSkillStrategies,
   bindToolPlan,
   createPluginSkills,
-  PLUGIN_SKILL_SOURCE,
   createArtifactStore,
 } = require('@librechat/api');
 const {
@@ -59,6 +58,7 @@ const pluginSkills = createPluginSkills({
   logger,
   findAccessibleResources,
   getRoleByName: db.getRoleByName,
+  toId: (id) => new Types.ObjectId(id),
   loadConfig: () => getAppConfig({ baseOnly: true }),
   store: createArtifactStore({ getFileStrategy, getStrategyFunctions }),
 });
@@ -87,17 +87,10 @@ function withDeploymentSkillIds(ids = []) {
   return mergeDeploymentSkillIds(ids);
 }
 
-function getSkillStrategyFunctions(source) {
-  if (isDeploymentSkillFileSource(source)) {
-    return {
-      getDownloadStream: (_req, filepath) => getDeploymentSkillDownloadStream(filepath),
-    };
-  }
-  if (source === PLUGIN_SKILL_SOURCE) {
-    return { getDownloadStream: (_req, filepath) => pluginSkills.openFile(filepath) };
-  }
-  return getStrategyFunctions(source);
-}
+const getSkillStrategyFunctions = createSkillStrategies({
+  getStrategyFunctions,
+  openPluginFile: pluginSkills.openFile,
+});
 
 const resolveSkillStorageForConfig = createSkillStorageResolver({
   getFileStrategy,

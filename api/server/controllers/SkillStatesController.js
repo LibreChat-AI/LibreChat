@@ -9,6 +9,7 @@ const {
   mergeDeploymentSkillIds,
 } = require('@librechat/api');
 const { ResourceType, PermissionBits } = require('librechat-data-provider');
+const { findPluginSkillIds } = require('~/server/services/Endpoints/agents/skillDeps');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
 const { updateUser, getUserById } = require('~/models');
 
@@ -31,6 +32,11 @@ function buildPruneDeps(user) {
           resourceType: ResourceType.SKILL,
           requiredPermissions: PermissionBits.VIEW,
         }),
+      ),
+    findPluginSkillIds: () =>
+      findPluginSkillIds(
+        { userId: user.id, role: user.role, idOnTheSource: user.idOnTheSource },
+        { withOff: true },
       ),
   };
 }

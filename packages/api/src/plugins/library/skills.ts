@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import { validateSkillName } from '@librechat/data-schemas';
 import {
   Permissions,
@@ -7,18 +8,20 @@ import {
   SKILL_NAME_MAX_LENGTH,
 } from 'librechat-data-provider';
 import type { PluginMethods } from '@librechat/data-schemas';
-import type { Types } from 'mongoose';
-import type { DeploymentSkillBaseMethods, DeploymentSkill, SkillLayer } from '~/skills/deployment';
+import type {
+  DeploymentSkillBaseMethods,
+  LayeredSkillMethods,
+  DeploymentSkill,
+  SkillLayer,
+} from '~/skills/deployment';
 import type { StoredPackage, PackageContent, PackageCacheDeps } from './packages';
 import type { CheckAccessParams } from '~/middleware/access';
 import { DeploymentSkillRegistry, layerSkillMethods } from '~/skills/deployment';
+import { PLUGIN_SKILL_SOURCE, isPluginSkillId, pluginSkillId } from './ids';
 import { createPackageCache, hasCode } from './packages';
-import { isPluginSkillId, pluginSkillId } from './ids';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 import { loadPluginSkills } from '../skills';
-
-export const PLUGIN_SKILL_SOURCE = 'plugin';
 
 export interface PluginUser {
   userId: string;
@@ -26,7 +29,10 @@ export interface PluginUser {
   idOnTheSource?: string | null;
 }
 
-export interface PluginSkillsDeps extends Pick<PackageCacheDeps<never>, 'store' | 'loadConfig'> {
+export interface PluginSkillsDeps<TId>
+  extends Pick<PackageCacheDeps<never>, 'store' | 'loadConfig'> {
+  /** An id as the caller's database has it. */
+  toId: (id: string) => TId;
   db: Pick<
     PluginMethods,
     'listPluginInstalls' | 'getPlugins' | 'getCurrentPluginVersions' | 'getAgreedPluginVersion'
@@ -38,18 +44,25 @@ export interface PluginSkillsDeps extends Pick<PackageCacheDeps<never>, 'store' 
   logger: { warn: (...args: unknown[]) => void; error: (...args: unknown[]) => void };
 }
 
-export interface PluginSkills {
+export interface FindSkillsOptions {
+  /** Also the plugins in the person's list that are switched off. */
+  withOff?: boolean;
+}
+
+export interface PluginSkills<TId> {
   /**
    * The skills of the plugins a person has switched on, in the versions they agreed to. This is the
    * only place that reads the database; everything else goes by the ids it returned.
    */
-  findSkillIds: (user: PluginUser) => Promise<Types.ObjectId[]>;
+  findSkillIds: (user: PluginUser, options?: FindSkillsOptions) => Promise<TId[]>;
   /** Adds the skills of plugins to the methods that read stored ones. */
-  withSkills: <T extends DeploymentSkillBaseMethods>(base: T) => T;
+  withSkills: <T extends DeploymentSkillBaseMethods>(base: T) => T & LayeredSkillMethods;
   /** Reads a file of such a skill, and refuses every other path. */
   openFile: (filepath: string) => Promise<NodeJS.ReadableStream>;
 }
 
+/** A run keeps to the version it started with while newer ones arrive. */
+const MAX_VERSIONS = 3;
 /** Skills whose plugin is remembered. A forgotten one is found again as the next run starts. */
 const MAX_KNOWN = 100_000;
 
@@ -94,9 +107,10 @@ const COLLECTIONS = ['plugins', 'pluginversions', 'plugininstalls'] as const;
 /** MongoDB's answer to a login that may not read a collection, as before its rights are renewed. */
 const isRefused = (error: unknown): boolean => hasCode(error, 13);
 
-export function createPluginSkills(deps: PluginSkillsDeps): PluginSkills {
+export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkills<TId> {
   const { db, logger } = deps;
-  const known = new Map<string, StoredPackage>();
+  /** The versions behind an id, newest first. */
+  const known = new Map<string, StoredPackage[]>();
   let isMissingRights = false;
   const packages = createPackageCache({ ...deps, read: readSkills });
 
@@ -116,9 +130,10 @@ export function createPluginSkills(deps: PluginSkillsDeps): PluginSkills {
     );
     const value = new Map(
       skills.map((skill): [string, DeploymentSkill] => {
-        const _id = pluginSkillId(stored, skill.name);
+        const id = pluginSkillId(stored, skill.name);
+        const _id = new Types.ObjectId(id);
         return [
-          _id.toString(),
+          id,
           {
             ...skill,
             ...shared,
@@ -148,8 +163,9 @@ export function createPluginSkills(deps: PluginSkillsDeps): PluginSkills {
   }
 
   function remember(id: string, stored: StoredPackage): void {
+    const others = (known.get(id) ?? []).filter(({ number }) => number !== stored.number);
     known.delete(id);
-    known.set(id, stored);
+    known.set(id, [stored, ...others].sort((a, b) => b.number - a.number).slice(0, MAX_VERSIONS));
     if (known.size > MAX_KNOWN) {
       for (const [oldest] of known) {
         known.delete(oldest);
@@ -158,10 +174,13 @@ export function createPluginSkills(deps: PluginSkillsDeps): PluginSkills {
     }
   }
 
-  async function findVersions(user: PluginUser): Promise<StoredPackage[]> {
+  async function findVersions(
+    user: PluginUser,
+    { withOff = false }: FindSkillsOptions = {},
+  ): Promise<StoredPackage[]> {
     const installs = new Map(
       (await db.listPluginInstalls(user.userId))
-        .filter(({ enabled }) => enabled)
+        .filter(({ enabled }) => enabled || withOff)
         .map(({ pluginId, version }) => [pluginId, version]),
     );
     if (installs.size === 0) {
@@ -197,7 +216,7 @@ export function createPluginSkills(deps: PluginSkillsDeps): PluginSkills {
     return versions.flat();
   }
 
-  async function findSkillIds(user: PluginUser): Promise<Types.ObjectId[]> {
+  async function findSkillIds(user: PluginUser, options?: FindSkillsOptions): Promise<TId[]> {
     const { userId, role } = user;
     const isAllowed = await checkAccess({
       user: { id: userId, role: role ?? undefined },
@@ -209,12 +228,12 @@ export function createPluginSkills(deps: PluginSkillsDeps): PluginSkills {
       return [];
     }
     try {
-      const versions = await findVersions(user);
+      const versions = await findVersions(user, options);
       return versions.flatMap((stored) =>
         stored.summary.skills.map((name) => {
           const id = pluginSkillId(stored, name);
-          remember(id.toString(), stored);
-          return id;
+          remember(id, stored);
+          return deps.toId(id);
         }),
       );
     } catch (error) {
@@ -231,11 +250,16 @@ export function createPluginSkills(deps: PluginSkillsDeps): PluginSkills {
     }
   }
 
-  async function open(ids: readonly { toString(): string }[]): Promise<DeploymentSkillRegistry> {
+  async function open(
+    ids: readonly { toString(): string }[],
+    version?: number,
+  ): Promise<DeploymentSkillRegistry> {
     const wanted = new Set(ids.map(String).filter(isPluginSkillId));
     const stored = new Set<StoredPackage>();
     for (const id of wanted) {
-      const found = known.get(id);
+      const versions = known.get(id) ?? [];
+      const found =
+        version === undefined ? versions[0] : versions.find(({ number }) => number === version);
       if (found) {
         stored.add(found);
       }

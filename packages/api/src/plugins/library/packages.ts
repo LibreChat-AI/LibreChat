@@ -1,8 +1,10 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { AsyncResource } from 'async_hooks';
 import type { AppConfig, PluginVersionEntry, PluginRecord } from '@librechat/data-schemas';
 import type { ArtifactStore } from '~/exhibit/store';
+import { createConcurrencyLimiter } from '~/utils/promise';
 import { openArchive, unpackPackage } from './package';
 import { pluginLimits } from './limits';
 
@@ -59,7 +61,7 @@ interface Entry<T> {
 export function createPackageCache<T>({
   store,
   loadConfig,
-  read,
+  read: describe,
 }: PackageCacheDeps<T>): PackageCache<T> {
   /** In the order of their last use. */
   const entries = new Map<string, Entry<T>>();
@@ -67,6 +69,7 @@ export function createPackageCache<T>({
   const folders = new Map<string, { stored: StoredPackage; sizes: ReadonlyMap<string, number> }>();
   let base: string | undefined;
   let limit = 0;
+  const limitReads = createConcurrencyLimiter(1);
 
   async function discard(root: string): Promise<void> {
     folders.delete(root);
@@ -104,10 +107,18 @@ export function createPackageCache<T>({
     return base;
   }
 
-  /** Nobody knows the new folder before its files are complete and checked. */
-  async function unpack(stored: StoredPackage): Promise<Unpacked<T>> {
+  /** Each archive is held in memory while it is unpacked, so only a few are at the same time. */
+  async function read(stored: StoredPackage): Promise<Unpacked<T>> {
     const config = await loadConfig();
-    limit = pluginLimits(config).cacheBytes;
+    const { cacheBytes, maxReadsAtOnce } = pluginLimits(config);
+    limit = cacheBytes;
+    limitReads.setConcurrency(maxReadsAtOnce);
+    /** Bound to its own request: it is started by whichever one ended before it. */
+    return limitReads(AsyncResource.bind(() => unpack(stored, config)));
+  }
+
+  /** Nobody knows the new folder before its files are complete and checked. */
+  async function unpack(stored: StoredPackage, config?: AppConfig): Promise<Unpacked<T>> {
     const archive = await store.read(stored, config);
     const { files } = await openArchive(archive, { maxFiles: stored.fileCount });
     const root = await fs.promises.mkdtemp(path.join(getBase(), `${stored.pluginId}-`));
@@ -116,7 +127,7 @@ export function createPackageCache<T>({
       if (checksum !== stored.checksum) {
         throw new Error('[plugins] A stored package is not the one that was added');
       }
-      const { value, sizes } = await read(root, stored);
+      const { value, sizes } = await describe(root, stored);
       folders.set(root, { stored, sizes });
       return { root, value };
     } catch (error) {
@@ -136,7 +147,7 @@ export function createPackageCache<T>({
       entries.set(key, known);
       return known.loading;
     }
-    const entry: Entry<T> = { size: stored.size, usedAt: Date.now(), loading: unpack(stored) };
+    const entry: Entry<T> = { size: stored.size, usedAt: Date.now(), loading: read(stored) };
     entries.set(key, entry);
     entry.loading.then(
       ({ root }) => {

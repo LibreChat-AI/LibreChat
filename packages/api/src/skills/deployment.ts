@@ -202,10 +202,11 @@ export type DeploymentSkillBaseMethods = {
   ) => Promise<SkillDetailRow | null>;
   listSkillsByAccess?: (params: ListSkillsByAccessParams) => Promise<ListSkillsByAccessResult>;
   listAlwaysApplySkills?: (params: ListAlwaysApplyParams) => Promise<ListAlwaysApplyResult>;
-  listSkillFiles?: (skillId: SkillId) => Promise<SkillFileRow[]>;
+  listSkillFiles?: (skillId: SkillId, version?: number) => Promise<SkillFileRow[]>;
   getSkillFileByPath?: (
     skillId: SkillId,
     relativePath: string,
+    version?: number,
   ) => Promise<SkillFileContentRow | null>;
   updateSkillFileContent?: (
     skillId: SkillId,
@@ -558,12 +559,20 @@ export async function loadDeploymentSkillsFromDirectory(
   return new DeploymentSkillRegistry(directory, merged.sort(compareBySkillCursor));
 }
 
+/** The methods that read stored skills know nothing of versions; with a layer they do. */
+export type LayeredSkillMethods = Required<
+  Pick<DeploymentSkillBaseMethods, 'getSkillById' | 'listSkillFiles' | 'getSkillFileByPath'>
+>;
+
 /** Skills that are not rows of the database, to be put in front of the ones that are. */
 export interface SkillLayer {
   /** Whether an id is one of this layer's, which the stored skills are never asked for. */
   owns: (id: SkillId) => boolean;
-  /** The skills with these ids. */
-  open: (ids: readonly SkillId[]) => DeploymentSkillRegistry | Promise<DeploymentSkillRegistry>;
+  /** The skills with these ids, in one version if the caller already holds something of it. */
+  open: (
+    ids: readonly SkillId[],
+    version?: number,
+  ) => DeploymentSkillRegistry | Promise<DeploymentSkillRegistry>;
   /** Which skills the model may be offered. */
   select: (listed: ListedSkills) => (skill: DeploymentSkill) => boolean;
   /** Offer them after the stored ones, which matters where there are more than the model gets. */
@@ -581,16 +590,17 @@ const deploymentLayer: SkillLayer = {
 
 export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethods>(
   base: T,
-): T & Required<Pick<DeploymentSkillBaseMethods, 'getSkillById'>> {
+): T & LayeredSkillMethods {
   return layerSkillMethods(base, deploymentLayer);
 }
 
 export function layerSkillMethods<T extends DeploymentSkillBaseMethods>(
   base: T,
   layer: SkillLayer,
-): T & Required<Pick<DeploymentSkillBaseMethods, 'getSkillById'>> {
+): T & LayeredSkillMethods {
   const strip = (ids: Types.ObjectId[]) => ids.filter((id) => !layer.owns(id));
-  const openOne = async (id: SkillId) => (layer.owns(id) ? layer.open([id]) : null);
+  const openOne = async (id: SkillId, version?: number) =>
+    layer.owns(id) ? layer.open([id], version) : null;
   const methods = {
     ...base,
     getSkillById: async (id: SkillId): Promise<SkillDetailRow | null> => {
@@ -674,23 +684,26 @@ export function layerSkillMethods<T extends DeploymentSkillBaseMethods>(
         limit: params.limit,
       });
     },
-    listSkillFiles: async (skillId: SkillId): Promise<SkillFileRow[]> => {
-      const own = await openOne(skillId);
+    listSkillFiles: async (skillId: SkillId, version?: number): Promise<SkillFileRow[]> => {
+      const own = await openOne(skillId, version);
       if (own) {
         return (own.listFiles(skillId) ?? []).map(toSkillFileRow);
       }
-      return base.listSkillFiles ? base.listSkillFiles(skillId) : [];
+      return base.listSkillFiles ? base.listSkillFiles(skillId, version) : [];
     },
     getSkillFileByPath: async (
       skillId: SkillId,
       relativePath: string,
+      version?: number,
     ): Promise<SkillFileContentRow | null> => {
-      const own = await openOne(skillId);
+      const own = await openOne(skillId, version);
       if (own) {
         const file = own.getFileByPath(skillId, relativePath);
         return file && toSkillFileContentRow(file);
       }
-      return base.getSkillFileByPath ? base.getSkillFileByPath(skillId, relativePath) : null;
+      return base.getSkillFileByPath
+        ? base.getSkillFileByPath(skillId, relativePath, version)
+        : null;
     },
     updateSkillFileContent: async (
       skillId: SkillId,
@@ -701,7 +714,8 @@ export function layerSkillMethods<T extends DeploymentSkillBaseMethods>(
       const own = await openOne(skillId);
       if (own) {
         const deploymentFile = own.getFileByPath(skillId, relativePath);
-        if (!deploymentFile) {
+        /** What was read may belong to the version before this one. */
+        if (!deploymentFile || (expectedFileId && deploymentFile.file_id !== expectedFileId)) {
           return;
         }
         if (update.content !== undefined) {
@@ -720,8 +734,10 @@ export function layerSkillMethods<T extends DeploymentSkillBaseMethods>(
       updates: Array<{ skillId: SkillId; relativePath: string; codeEnvRef: CodeEnvRef }>,
     ): Promise<{ matchedCount: number; modifiedCount: number } | void> => {
       const own = updates.filter(({ skillId }) => layer.owns(skillId));
-      if (own.length > 0) {
-        (await layer.open(own.map(({ skillId }) => skillId))).updateFileCodeEnvRefs(own);
+      for (const update of own) {
+        const { skillId, codeEnvRef } = update;
+        const version = codeEnvRef.kind === 'skill' ? codeEnvRef.version : undefined;
+        (await layer.open([skillId], version)).updateFileCodeEnvRefs([update]);
       }
       const dbUpdates = updates.filter(({ skillId }) => !layer.owns(skillId));
       if (dbUpdates.length === 0) {
@@ -732,7 +748,7 @@ export function layerSkillMethods<T extends DeploymentSkillBaseMethods>(
         : { matchedCount: 0, modifiedCount: 0 };
     },
   };
-  return methods as T & Required<Pick<DeploymentSkillBaseMethods, 'getSkillById'>>;
+  return methods as T & LayeredSkillMethods;
 }
 
 async function findSkillDirectories(

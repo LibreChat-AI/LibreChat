@@ -16,8 +16,13 @@ import type { AllMethods, AppConfig, IRole } from '@librechat/data-schemas';
 import type { ArtifactStorageStrategy } from '~/exhibit/store';
 import type { PluginSkillsDeps } from './skills';
 import type { PluginCaller } from './service';
+import {
+  loadSkillAccess,
+  createSkillUseCheck,
+  createSkillStrategies,
+  pruneOrphanSkillStates,
+} from '~/skills';
 import { createPluginSkills, namePluginSkills } from './skills';
-import { createSkillUseCheck, loadSkillAccess } from '~/skills';
 import { createArtifactStore } from '~/exhibit/store';
 import { createPluginService } from './service';
 import { isPluginSkillId } from './ids';
@@ -80,7 +85,8 @@ const getRoleByName = async () =>
     },
   }) as IRole;
 const principalsOf = (userId: string) => db.getUserPrincipals({ userId, role: 'USER' });
-const findAccessibleResources: PluginSkillsDeps['findAccessibleResources'] = async ({
+type Deps = PluginSkillsDeps<mongoose.Types.ObjectId>;
+const findAccessibleResources: Deps['findAccessibleResources'] = async ({
   userId,
   idOnTheSource,
   resourceType,
@@ -110,12 +116,13 @@ const service = () =>
       ),
   });
 /** What one server process has: nothing in its memory yet. */
-const start = (overrides: Partial<PluginSkillsDeps> = {}) => {
+const start = (overrides: Partial<Deps> = {}) => {
   const skills = createPluginSkills({
     db,
     store,
     getRoleByName,
     findAccessibleResources,
+    toId: (id) => new mongoose.Types.ObjectId(id),
     loadConfig: async () => config,
     logger: { warn: warnings, error: errors },
     ...overrides,
@@ -406,6 +413,92 @@ describe('the skills of the plugins a person has', () => {
     expect(next.filepath).not.toBe(filepath);
   });
 
+  it('keep a skill and its files in one version while a newer one arrives', async () => {
+    const who = caller();
+    const styled = (text: string) => kit({ 'skills/report/reference/style.md': text });
+    const pluginId = await add(who, styled('First'));
+    const { findSkillIds, methods, openFile } = start();
+    const ids = await findSkillIds(userOf(who));
+    const held = await methods.getSkillByName('kit-report', ids);
+    await update(who, pluginId, styled('Second'));
+    /** The access is checked again between looking a skill up and reading its files. */
+    expect(await findSkillIds(userOf(who))).toEqual(ids);
+
+    const read = async (version?: number) => {
+      const [listed] = await methods.listSkillFiles(ids[0], version);
+      const file = await methods.getSkillFileByPath(ids[0], 'reference/style.md', version);
+      expect(file?.filepath).toBe(listed.filepath);
+      const chunks: Buffer[] = [];
+      for await (const chunk of await openFile(listed.filepath)) {
+        chunks.push(Buffer.from(chunk));
+      }
+      return { text: Buffer.concat(chunks).toString(), id: file?.file_id };
+    };
+    const old = await read(held?.version);
+    expect(old.text).toBe('First');
+    expect((await read()).text).toBe('Second');
+
+    /** A text that was read from the old version is not kept as one of the new version. */
+    const kept = { content: 'First', isBinary: false };
+    await methods.updateSkillFileContent(ids[0], 'reference/style.md', kept, old.id);
+    const now = await methods.getSkillFileByPath(ids[0], 'reference/style.md');
+    expect(now?.content).toBeUndefined();
+
+    const codeEnvRef = {
+      id: ids[0].toString(),
+      kind: 'skill' as const,
+      version: 1,
+      file_id: 'stored',
+      storage_session_id: 'session',
+    };
+    await methods.updateSkillFileCodeEnvIds([
+      { skillId: ids[0], relativePath: 'reference/style.md', codeEnvRef },
+    ]);
+    const refs = async (version?: number) =>
+      (await methods.getSkillFileByPath(ids[0], 'reference/style.md', version))?.codeEnvRef;
+    expect(await refs(1)).toEqual(codeEnvRef);
+    expect(await refs()).toBeUndefined();
+  });
+
+  it('are unpacked a few at a time', async () => {
+    const who = caller();
+    for (const name of ['one', 'two', 'three', 'four', 'five']) {
+      await add(who, { ...kit(), 'plugin.json': manifest(name) });
+    }
+    let running = 0;
+    let most = 0;
+    const slow: Deps['store'] = {
+      read: async (stored, used) => {
+        most = Math.max(most, ++running);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return await store.read(stored, used);
+        } finally {
+          running--;
+        }
+      },
+    };
+    const { findSkillIds, methods } = start({ store: slow });
+    const ids = await findSkillIds(userOf(who));
+    const { skills } = await methods.listSkillsByAccess({ accessibleIds: ids, limit: 10 });
+    expect(skills).toHaveLength(5);
+    expect(most).toBe(2);
+  });
+
+  it('are read through the plugin and never through a file storage', async () => {
+    const [stored, opened] = [{ getDownloadStream: jest.fn() }, createReadStream(__filename)];
+    const openPluginFile = jest.fn(async () => opened);
+    const strategies = createSkillStrategies({
+      openPluginFile,
+      getStrategyFunctions: () => stored,
+    });
+    expect(await strategies('plugin').getDownloadStream(undefined, '/a')).toBe(opened);
+    expect(openPluginFile).toHaveBeenCalledWith('/a');
+    expect(strategies('local')).toBe(stored);
+    expect(strategies('deployment')).not.toBe(stored);
+    opened.destroy();
+  });
+
   it('need no folder but the temporary one', async () => {
     const who = caller();
     await add(who);
@@ -544,6 +637,29 @@ describe('using such a skill', () => {
     expect((await loadSkillAccess(params, accessDeps(skills))).skillStates).toEqual({
       [id]: false,
     });
+  });
+
+  it('keeps its saved switch for as long as the person has the plugin', async () => {
+    const who = await makeUser();
+    const pluginId = await add(who);
+    const { findSkillIds } = start();
+    const [id] = (await findSkillIds(userOf(who))).map(String);
+    const findPluginSkillIds = jest.fn(() => findSkillIds(userOf(who), { withOff: true }));
+    const save = (states: Record<string, boolean>) =>
+      pruneOrphanSkillStates(states, {
+        findPluginSkillIds,
+        findExistingSkillIds: async () => [],
+        findAccessibleSkillIds: async () => [],
+      });
+    expect(await save({ [id]: false, [newId()]: false })).toEqual({ [id]: false });
+    /** Also while the whole plugin is switched off. */
+    await service().saveInstall(who, pluginId, { enabled: false });
+    expect(await save({ [id]: false })).toEqual({ [id]: false });
+    await service().remove(who, pluginId);
+    expect(await save({ [id]: false })).toEqual({});
+    findPluginSkillIds.mockClear();
+    await save({ [newId()]: true });
+    expect(findPluginSkillIds).not.toHaveBeenCalled();
   });
 
   it('is checked again at the moment of use', async () => {
