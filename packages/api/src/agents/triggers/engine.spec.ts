@@ -1143,6 +1143,83 @@ describe('createAgentTriggerDeliveryEngine', () => {
     await tick;
   });
 
+  /** An engine whose second search ends only when `find` says what it found. */
+  const searching = () => {
+    let find: (found: AgentTriggerDeliveryRecord | null) => void = () => {};
+    const second = new Promise<AgentTriggerDeliveryRecord | null>((resolve) => {
+      find = resolve;
+    });
+    let start = () => {};
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const claimNext = jest.fn(() => second).mockResolvedValueOnce(delivery());
+    const store = storeWith({ claimNext });
+    const dispatch = jest.fn(async () => {
+      start();
+      return successResult();
+    });
+    const engine = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 4 },
+    );
+    return { engine, store, dispatch, started, find };
+  };
+
+  it('starts a claimed delivery while it looks for more, and stops at an empty search', async () => {
+    const { engine, store, started, find } = searching();
+    const tick = engine.runTick();
+    await started;
+    find(null);
+    await expect(tick).resolves.toBe(1);
+    expect(store.claimNext).toHaveBeenCalledTimes(2);
+  });
+
+  it('hands back what a search finds after the stop, and searches no more', async () => {
+    const { engine, store, dispatch, started, find } = searching();
+    const tick = engine.runTick();
+    await started;
+    const stopping = engine.stop();
+    find(delivery({ id: 'late', claimToken: 'claim-late' }));
+    await Promise.all([tick, stopping]);
+    expect(store.release).toHaveBeenCalledWith(expect.objectContaining({ id: 'late' }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(store.claimNext).toHaveBeenCalledTimes(2);
+  });
+
+  it('fills every free slot in one pass when more deliveries wait', async () => {
+    const records = Array.from({ length: 9 }, (_, index) =>
+      delivery({ id: `delivery-row-${index}`, claimToken: `claim-${index}` }),
+    );
+    const store = storeWith({ claimNext: jest.fn(async () => records.shift() ?? null) });
+    const dispatch = jest.fn(async () => successResult());
+    const engine = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 5 },
+    );
+
+    await expect(engine.runTick()).resolves.toBe(5);
+    expect(store.claimNext).toHaveBeenCalledTimes(5);
+    expect(dispatch).toHaveBeenCalledTimes(5);
+  });
+
+  it('keeps what it claimed when a later search fails', async () => {
+    const store = storeWith({
+      claimNext: jest
+        .fn(async (): Promise<AgentTriggerDeliveryRecord | null> => null)
+        .mockResolvedValueOnce(delivery())
+        .mockRejectedValueOnce(new Error('no database')),
+    });
+    const dispatch = jest.fn(async () => successResult());
+    const engine = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 4 },
+    );
+
+    await expect(engine.runTick()).resolves.toBe(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it('backs off polling while idle and snaps back on a wake', async () => {
     jest.useFakeTimers();
     try {

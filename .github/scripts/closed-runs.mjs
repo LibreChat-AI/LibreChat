@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Cancels the workflow runs a closed or merged pull request leaves behind. GitHub keeps them
- * queued, and `cancel-in-progress` only acts when a newer run joins the same group.
+ * queued, and `cancel-in-progress` only acts when a newer run joins the same group. After a push
+ * to a draft it cancels the browser tests of the commit that was replaced, for the same reason.
  */
 import { fileURLToPath } from 'node:url';
 import { github, read, summarize } from './merge-gate.mjs';
@@ -10,6 +11,7 @@ import { github, read, summarize } from './merge-gate.mjs';
 const ACTIVE = ['requested', 'waiting', 'pending', 'queued', 'in_progress'];
 const PAGE_SIZE = 100;
 const MAX_PASSES = 5;
+const BROWSER_TESTS = '.github/workflows/playwright-mock.yml';
 
 /**
  * The runs that belong to the closed pull request `pull` ({ branch, repository, closedAt }).
@@ -31,6 +33,27 @@ export function leftovers({ pull, runs, open, self }) {
       run.id !== self &&
       ours(run.head_branch, run.head_repository?.full_name) &&
       Date.parse(run.created_at) < Date.parse(pull.closedAt),
+  );
+}
+
+/**
+ * The browser tests of `sha`, the commit a push to the draft `pull` ({ branch, repository })
+ * replaced. Only that commit's: this event can arrive after the pull request was marked ready,
+ * when the tests of the pushed commit, or of a later one, already run. And none at all when `sha`
+ * is the head of an open pull request (`open`), as after a force-push back to it.
+ */
+export function replaced({ pull, runs, open, sha }) {
+  if (open.some(({ head }) => head.sha === sha)) {
+    return [];
+  }
+  return runs.filter(
+    (run) =>
+      run.event === 'pull_request' &&
+      run.status !== 'completed' &&
+      run.path === BROWSER_TESTS &&
+      run.head_sha === sha &&
+      run.head_branch === pull.branch &&
+      run.head_repository?.full_name === pull.repository,
   );
 }
 
@@ -72,9 +95,12 @@ export async function pages(fetchPage) {
 }
 
 async function main() {
-  const { HEAD_BRANCH, HEAD_REPOSITORY, CLOSED_AT, GITHUB_RUN_ID } = process.env;
-  if (!HEAD_BRANCH || !HEAD_REPOSITORY || Number.isNaN(Date.parse(CLOSED_AT))) {
-    throw new Error('HEAD_BRANCH, HEAD_REPOSITORY and CLOSED_AT must describe the pull request');
+  const { HEAD_BRANCH, HEAD_REPOSITORY, CLOSED_AT, REPLACED_SHA, GITHUB_RUN_ID } = process.env;
+  if (!HEAD_BRANCH || !HEAD_REPOSITORY) {
+    throw new Error('HEAD_BRANCH and HEAD_REPOSITORY must describe the pull request');
+  }
+  if (!REPLACED_SHA && Number.isNaN(Date.parse(CLOSED_AT))) {
+    throw new Error('Either CLOSED_AT or REPLACED_SHA must say what happened to the pull request');
   }
   const pull = { branch: HEAD_BRANCH, repository: HEAD_REPOSITORY, closedAt: CLOSED_AT };
   const branch = encodeURIComponent(pull.branch);
@@ -98,6 +124,9 @@ async function main() {
       }
       const unique = [...new Map(runs.map((run) => [run.id, run])).values()];
       const open = await listOpen();
+      if (REPLACED_SHA) {
+        return replaced({ pull, runs: unique, open, sha: REPLACED_SHA });
+      }
       return leftovers({ pull, runs: unique, open, self: Number(GITHUB_RUN_ID) });
     },
     cancel: async (run) => {
@@ -107,7 +136,9 @@ async function main() {
   });
 
   summarize([
-    '### Runs of the closed pull request',
+    REPLACED_SHA
+      ? `### Browser tests of the replaced commit ${REPLACED_SHA.slice(0, 10)}`
+      : '### Runs of the closed pull request',
     ...(swept.length === 0
       ? ['None to cancel.']
       : swept.map(({ run, outcome }) => `- [${run.name}](${run.html_url}): ${outcome}`)),

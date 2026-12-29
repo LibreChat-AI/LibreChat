@@ -88,6 +88,49 @@ it('tells how far a response is to its owner only', () =>
     expect(await storage.readState(owner, 'resp_two')).toBeNull();
   }));
 
+it('looks up a response and its scope at once for a reader who knows the conversation', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const reader = { ...owner, conversationId: 'conversation-one' };
+    const scopes = jest.spyOn(mongoose.models.ResponseScope, 'exists');
+    const { StoredResponse } = mongoose.models;
+    const find = StoredResponse.findOne.bind(StoredResponse);
+    let checked = 0;
+    const found = jest.spyOn(StoredResponse, 'findOne').mockImplementation((...args) => {
+      const query = find(...args);
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        const row = await exec();
+        checked = scopes.mock.calls.length;
+        return row;
+      };
+      return query;
+    });
+    try {
+      expect(await storage.read(reader, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      expect(checked).toBe(1);
+      expect(scopes).toHaveBeenCalledTimes(1);
+      expect(await storage.read(owner, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      expect(checked).toBe(1);
+      expect(scopes).toHaveBeenCalledTimes(2);
+    } finally {
+      found.mockRestore();
+      scopes.mockRestore();
+    }
+  }));
+
+it.each(['conversation-one', 'conversation-other'])(
+  'hides a response of a closed conversation from a reader who names %s',
+  (conversationId) =>
+    scoped(async () => {
+      await storage.reserve(reservation());
+      const reader = { ...owner, conversationId };
+      expect(await storage.read(reader, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      await closeResponseScopes(mongoose, owner, ['conversation-one']);
+      expect(await storage.read(reader, 'resp_one')).toBeNull();
+    }),
+);
+
 it('expires private reads and mutations immediately while retaining only cleanup identity', () =>
   scoped(async () => {
     const expiredAt = new Date(Date.now() + 60_000);

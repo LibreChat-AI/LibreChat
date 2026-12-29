@@ -229,5 +229,22 @@ test.describe('automations side panel and workspace list', () => {
       .include('[data-testid="automations-panel"]')
       .analyze();
     expect(wsScan.violations).toEqual([]);
+
+    // The card has the row's menu, reached from the keyboard, and using it does not open the card.
+    const card = panel.locator(`[data-automation-id="${schedule.id}"]`);
+    const more = card.getByRole('button', { name: `More options: ${scheduleName}` });
+    await card.getByRole('button', { name: scheduleName }).first().focus();
+    await page.keyboard.press('Tab');
+    await expect(more).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menuitem')).toHaveText(['Edit', 'Turn off', 'Run now', 'Delete']);
+    await page.getByRole('menuitem', { name: 'Turn off' }).click();
+    await expect(card).toContainText('Off');
+    await expect(page).toHaveURL(/\/workspace\/automations$/);
+
+    await more.click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+    await expect(card).toHaveCount(0);
   });
 });

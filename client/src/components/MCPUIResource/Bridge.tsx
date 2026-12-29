@@ -1,4 +1,5 @@
 import React from 'react';
+import { useToastContext } from '@librechat/client';
 import type { UIResource } from 'librechat-data-provider';
 import { MCPAppApproval, useMCPAppApproval } from '~/hooks/MCP/approval';
 import { useMCPAppsHost } from '~/Providers/MCPAppsPolicyContext';
@@ -30,6 +31,7 @@ export default function BridgedAppFrame({
 }) {
   const localize = useLocalize();
   const { policy } = useMCPAppsHost();
+  const { showToast } = useToastContext();
   // Reuse the deployment operation limit to bound requests awaiting consent in this View.
   const approval = useMCPAppApproval(policy.operationLimits?.maxActive);
   const frame = useMCPAppFrame(app, {
@@ -44,6 +46,11 @@ export default function BridgedAppFrame({
     userId,
     onRequestAction: approval.request,
     onCancelAction: approval.cancel,
+    onToolRefused: (toolName) =>
+      showToast({
+        message: localize('com_ui_mcp_app_tool_not_allowed', { 0: toolName }),
+        status: 'warning',
+      }),
     attempt: frame.attempt,
     active: frame.active,
     onSizeChanged: frame.onSizeChanged,

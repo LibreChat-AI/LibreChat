@@ -641,6 +641,42 @@ describe('bounded recoverable review presentation', () => {
       expect(backend).toHaveBeenCalledTimes(1);
     },
   );
+  test('sends a private link for what a tool asks, and none of the question', async () => {
+    const { backend, slack, flow } = setup();
+    const { expiresAt } = ref();
+    const form = {
+      server: 'calendar',
+      questions: [
+        { key: 'q', kind: 'link', message: 'Pay the deposit', url: 'https://pay.example' },
+      ],
+    };
+    const payload = {
+      type: 'tool_input',
+      id: 'batch',
+      requests: [{ tool_call_id: 'c', request: form }],
+    };
+    backend.mockResolvedValueOnce(
+      json({
+        url: 'https://chat.example/review',
+        actionId: 'action',
+        pendingAction: { actionId: 'action', expiresAt, payload },
+      }),
+    );
+    await flow.control(
+      'channel_run_review',
+      JSON.stringify({ runId: 'run', revision: 'r1' }),
+      interaction(),
+      bundle,
+    );
+    expect(slack).toHaveBeenCalledTimes(1);
+    expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    const sent = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+    expect(sent.get('user')).toBe('U1');
+    expect(sent.get('text')).toContain('A tool needs your answer to go on.');
+    expect(sent.get('blocks')).toContain('https://chat.example/review');
+    expect(sent.toString()).not.toMatch(/deposit|pay\.example/);
+  });
+
   test('a rejected modal open falls back to the actor-private browser link without submitting a decision', async () => {
     const { backend, slack, flow } = setup();
     const reference = ref();

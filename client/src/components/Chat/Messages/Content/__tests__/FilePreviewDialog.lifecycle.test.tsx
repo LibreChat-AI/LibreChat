@@ -6,7 +6,7 @@ import FilePreviewDialog, { getDisplayType } from '../FilePreviewDialog';
 let mockFileMap: Record<string, { llmDeliveryPath: 'text' }> = {};
 let mockShareId: string | undefined;
 let mockPreview: TFilePreview | undefined;
-let mockPreviewError = false;
+let mockPreviewError: boolean | { status: number } = false;
 const mockOwnedPreview = jest.fn();
 const mockSharedPreview = jest.fn();
 const mockDownload = jest.fn();
@@ -40,7 +40,8 @@ jest.mock('~/data-provider', () => ({
       data: mockPreview,
       isInitialLoading: !mockPreview && !mockPreviewError,
       isFetching: false,
-      isError: mockPreviewError,
+      isError: !!mockPreviewError,
+      error: mockPreviewError,
       refetch: mockRetry,
     };
   },
@@ -134,6 +135,32 @@ describe('FilePreviewDialog lifecycle', () => {
     mockSharedPreview.mockResolvedValue({});
     mockDownload.mockResolvedValue({ data: 'blob:original' });
   });
+
+  it.each([undefined, 'shared'])(
+    'hides Download for a missing citation (share %s)',
+    async (share) => {
+      mockShareId = share;
+      const preview = share ? mockSharedPreview : mockOwnedPreview;
+      preview.mockResolvedValue({
+        error: { status: 404 },
+        data: share ? new Blob(['stale']) : undefined,
+      });
+      render(<FilePreviewDialog {...props} fileName="cedar.txt" fileType="text/plain" />);
+      expect(await screen.findByText('com_ui_exhibit_shared_gone')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /com_ui_download/ })).toBeNull();
+      expect(screen.queryByText('stale')).toBeNull();
+    },
+  );
+
+  it.each([{ status: 500 }, new Error('offline')])(
+    'keeps a failed preview distinct from a missing file (%p)',
+    async (error) => {
+      mockOwnedPreview.mockResolvedValue({ error });
+      render(<FilePreviewDialog {...props} />);
+      expect(await screen.findByText('com_files_load_failed')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /com_ui_download/ })).toBeInTheDocument();
+    },
+  );
 
   it('opens a text-delivered PDF on its original and switches to the extracted text', async () => {
     mockOwnedPreview.mockResolvedValue({ data: pdf() });
@@ -239,6 +266,23 @@ describe('FilePreviewDialog lifecycle', () => {
     expect(screen.getByText('com_ui_preview_unavailable')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_download deck.pptx' })).toBeInTheDocument();
   });
+
+  it.each([undefined, 'text'] as const)(
+    'hides Download if a document is inaccessible (delivery %s)',
+    (deliveryPath) => {
+      mockPreviewError = { status: 403 };
+      render(
+        <FilePreviewDialog
+          {...props}
+          fileName="notes.docx"
+          fileType="application/msword"
+          deliveryPath={deliveryPath}
+        />,
+      );
+      expect(screen.getByText('com_ui_exhibit_shared_gone')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /com_ui_download/ })).toBeNull();
+    },
+  );
 
   it('labels only XML subtypes as XML in the display type', () => {
     const localize = ((key: string) => key) as Parameters<typeof getDisplayType>[0];

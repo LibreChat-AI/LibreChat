@@ -80,7 +80,8 @@ export async function checkAgentPermissionsMigration({
     const AclEntry = mongoose.model('AclEntry');
     const migratedAgentIds = await AclEntry.distinct('resourceId', {
       resourceType: ResourceType.AGENT,
-      principalType: PrincipalType.USER,
+      // Any entry means it was migrated. Naming every type keeps the index in use.
+      principalType: { $in: Object.values(PrincipalType) },
     });
 
     const agentsToMigrate = (await AgentModel.find({

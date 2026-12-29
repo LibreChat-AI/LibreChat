@@ -184,6 +184,7 @@ function quiet() {
   const levels = ['debug', 'info', 'warn', 'error'] as const;
   const spies = levels.map((level) => jest.spyOn(logger, level).mockImplementation(() => logger));
   return {
+    info: spies[1],
     warn: spies[2],
     error: spies[3],
     text: () => JSON.stringify(spies.flatMap((spy) => spy.mock.calls)),
@@ -415,21 +416,64 @@ describe('createRedeliverer pass', () => {
     ]);
   });
 
-  it('reads at most fifty pages in a pass and says it stopped', async () => {
-    const { warn, text } = quiet();
-    const rows = Array.from({ length: 60 }, (_, index) => ({
-      id: index + 1,
-      guid: `ok-${index}`,
-      at: START - index * MINUTE,
-      status: 200,
-    }));
-    const { job, lists } = setup(rows, { size: 1 });
-    await expect(job.pass()).resolves.toEqual({ asked: 0, end: 'done' });
-    expect(lists()).toHaveLength(50);
-    expect(warn).toHaveBeenCalledWith('[events] redelivery listing stopped at its page bound', {
-      pages: 50,
+  describe('when the lookback holds more than one pass reads', () => {
+    /** `count` deliveries the webhook took, one a minute, the newest at `at`. */
+    const took = (count: number, at: number, id: number): Row[] =>
+      Array.from({ length: count }, (_, index) => ({
+        id: id - index,
+        guid: `ok-${id - index}`,
+        at: at - index * MINUTE,
+        status: 200,
+      }));
+
+    it('reads fifty pages, and says once how far back that reaches', async () => {
+      const { info, warn, text } = quiet();
+      const rows = took(60, START, 1_000);
+      const { job, lists, advance } = setup(rows, { size: 1 });
+      await expect(job.pass()).resolves.toEqual({ asked: 0, end: 'done' });
+      expect(lists()).toHaveLength(50);
+      expect(info.mock.calls).toEqual([
+        [
+          '[events] redelivery reads the newest GitHub deliveries only',
+          { pages: 50, reachedHours: 0.8, lookbackHours: 72 },
+        ],
+      ]);
+      for (let pass = 1; pass <= 3; pass++) {
+        advance(15 * MINUTE);
+        rows.push(...took(15, START + pass * 15 * MINUTE, 1_000 + pass * 15));
+        await expect(job.pass()).resolves.toEqual({ asked: 0, end: 'done' });
+      }
+      expect(lists()).toHaveLength(200);
+      expect(info).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+      expect(text()).not.toContain(MARKER);
     });
-    expect(text()).not.toContain(MARKER);
+
+    it('still asks for a delivery that failed since the last pass', async () => {
+      const { warn } = quiet();
+      const rows = took(60, START, 1_000);
+      const { job, asked, advance } = setup(rows, { size: 1 });
+      await job.pass();
+      advance(15 * MINUTE);
+      rows.push({ id: 2_000, guid: 'missed', at: START + MINUTE, status: 503 });
+      await expect(job.pass()).resolves.toEqual({ asked: 1, end: 'done' });
+      expect(asked()).toEqual([2_000]);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('warns when deliveries that came since the last pass went unread', async () => {
+      const { warn, text } = quiet();
+      const rows = took(60, START, 1_000);
+      const { job, advance } = setup(rows, { size: 1 });
+      await job.pass();
+      advance(60 * MINUTE);
+      rows.push(...took(59, START + 60 * MINUTE, 2_000));
+      await expect(job.pass()).resolves.toEqual({ asked: 0, end: 'done' });
+      expect(warn.mock.calls).toEqual([
+        ['[events] redelivery left new GitHub deliveries unread', { pages: 50 }],
+      ]);
+      expect(text()).not.toContain(MARKER);
+    });
   });
 
   it('asks for at most maxPerPass in a pass, oldest event first, and the rest in the next', async () => {

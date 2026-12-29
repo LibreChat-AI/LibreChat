@@ -1730,6 +1730,54 @@ describe('createToolExecuteHandler — background tool calls', () => {
     },
   );
 
+  it.each([true, false])(
+    'runs a command in the background where its run waits for it: %s',
+    async (backgroundEndsWithRun) => {
+      const bash = {
+        name: 'bash_tool',
+        schema: z.object({ command: z.string() }),
+        invoke: async () => ({ content: 'done' }),
+      } as unknown as StructuredToolInterface;
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({ loadedTools: [bash] }),
+        backgroundEndsWithRun,
+      });
+      const batch = {
+        agentId: 'agent_1',
+        configurable: buildConfig(['bash_tool']),
+        metadata: { thread_id: `exec_convo_bound_${backgroundEndsWithRun}`, run_id: 'run-1' },
+      };
+      const [started] = await runBatch(handler, {
+        ...batch,
+        toolCalls: [
+          {
+            id: 'call_bound',
+            name: 'bash_tool',
+            args: { command: 'date', run_in_background: true },
+          },
+        ],
+      });
+      if (!backgroundEndsWithRun) {
+        expect(started.content).toBe('done');
+        return;
+      }
+      const handle = JSON.parse(started.content);
+      expect(started.content).not.toMatch(/following turn|resume you/);
+      await flushMicrotasks();
+      const [polled] = await runBatch(handler, {
+        ...batch,
+        toolCalls: [
+          {
+            id: 'call_bound_poll',
+            name: CHECK_BACKGROUND_TASK_NAME,
+            args: { background_task_id: handle.background_task_id },
+          },
+        ],
+      });
+      expect(JSON.parse(polled.content)).toMatchObject({ status: 'completed', result: 'done' });
+    },
+  );
+
   it('filters poll arguments before reading the background task registry', async () => {
     const protectedValue = 'PROTECTED-POLL-ARGUMENT';
     const debugSpy = jest.spyOn(logger, 'debug').mockReturnValue(logger);

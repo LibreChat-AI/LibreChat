@@ -26,13 +26,14 @@ export type AgentResourceFileRef = {
 export type AgentResourceFileInput<TFile> = {
   file_id: string;
   owner: string | null;
+  trashedAt?: Date | null;
   file: TFile;
 };
 
 export type AgentResourceDeletion<TFile> = {
   /** Attached files the caller owns: candidates for storage, vector and metadata deletion. */
   ownedFiles: Array<AgentResourceFileInput<TFile>>;
-  /** Attached files owned by someone else, or with no metadata left: unlink the association only. */
+  /** Trashed, foreign or missing files: unlink the association only. */
   unlinkOnlyFiles: AgentResourceFileRef[];
 };
 
@@ -84,7 +85,7 @@ export const buildDeleteFilesResponse = (
  * Splits the files a delete request names for one agent tool resource into the ones whose storage
  * and embeddings may go with the unlink, and the ones only the association can be removed for.
  *
- * A file the caller owns is theirs to destroy, so it becomes a candidate for the full delete pass;
+ * An active file the caller owns is a candidate for the full delete pass. A file in Trash,
  * a file that belongs to another user, or that no longer has a metadata record, keeps its bytes and
  * its chunks and loses only its link to the agent. A file the request names but the tool resource
  * does not hold appears in neither list.
@@ -114,7 +115,7 @@ export const partitionAgentResourceFiles = <TFile>({
     }
     seen.add(fileId);
     const input = inputsById.get(fileId);
-    if (input != null && input.owner === userId) {
+    if (input != null && input.owner === userId && input.trashedAt == null) {
       ownedFiles.push(input);
       continue;
     }

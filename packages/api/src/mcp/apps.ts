@@ -12,6 +12,7 @@ import type { TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { OboTokenResolver, OboTrustChecker, UpstreamTokenProvider } from './oauth/obo';
 import type { FlowStateManager } from '~/flow/manager';
 import type { TurnUsage } from '~/insights/record';
+import type { MCPAppOrigin } from './apps/binding';
 import type { MCPOAuthTokens } from './oauth';
 import type * as t from './types';
 import {
@@ -137,6 +138,7 @@ export type ConfirmAppTool = (catalog: readonly string[]) => Promise<void>;
 /** Declared here rather than importing MCPManager to avoid a circular import. */
 export interface MCPAppsProxyManager {
   validateAppBinding(args: MCPAppValidationContext): Promise<{ valid: true }>;
+  getAppOrigin(args: MCPAppOperationContext): MCPAppOrigin | undefined;
   readResource(args: MCPAppOperationContext & { uri: string }): Promise<unknown>;
   listResources(args: MCPAppOperationContext & { cursor?: string }): Promise<unknown>;
   listResourceTemplates(args: MCPAppOperationContext & { cursor?: string }): Promise<unknown>;

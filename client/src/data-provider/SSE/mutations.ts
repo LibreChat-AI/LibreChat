@@ -1,3 +1,4 @@
+import { sendWhenReady } from '@librechat/chat';
 import { useMutation } from '@tanstack/react-query';
 import { apiBaseUrl, EModelEndpoint } from 'librechat-data-provider';
 import type {
@@ -84,6 +85,12 @@ const buildResumeBase = (fields: ResumeAgentFields) => ({
   endpoint: fields.endpoint ?? EModelEndpoint.agents,
 });
 
+/** A decision waits while nothing can run agents, the way a message does, and is used once. */
+const postResume = (body: object): Promise<ResumeResponse> =>
+  sendWhenReady(() =>
+    postGenerationRequest<ResumeResponse>(`${apiBaseUrl()}/api/agents/chat/resume`, body),
+  );
+
 export interface SubmitToolApprovalParams extends ResumeAgentFields {
   /** Identifies the paused action; the server 409s a stale/mismatched id. */
   actionId: string;
@@ -100,7 +107,7 @@ export const submitToolApproval = async (
   params: SubmitToolApprovalParams,
 ): Promise<ResumeResponse> => {
   const { actionId, decisions, ...fields } = params;
-  return postGenerationRequest<ResumeResponse>(`${apiBaseUrl()}/api/agents/chat/resume`, {
+  return postResume({
     ...buildResumeBase(fields),
     actionId,
     decisions,
@@ -131,7 +138,7 @@ export interface SubmitAskAnswerParams extends ResumeAgentFields {
  */
 export const submitAskAnswer = async (params: SubmitAskAnswerParams): Promise<ResumeResponse> => {
   const { actionId, answer, answers, ...fields } = params;
-  return postGenerationRequest<ResumeResponse>(`${apiBaseUrl()}/api/agents/chat/resume`, {
+  return postResume({
     ...buildResumeBase(fields),
     actionId,
     ...(answer != null && { answer }),
@@ -158,7 +165,7 @@ export interface SubmitToolInputsParams extends ResumeAgentFields {
 /** Answers what the tools of a paused generation asked. The continuation streams over the SSE. */
 export const submitToolInputs = async (params: SubmitToolInputsParams): Promise<ResumeResponse> => {
   const { actionId, inputs, ...fields } = params;
-  return postGenerationRequest<ResumeResponse>(`${apiBaseUrl()}/api/agents/chat/resume`, {
+  return postResume({
     ...buildResumeBase(fields),
     actionId,
     inputs,

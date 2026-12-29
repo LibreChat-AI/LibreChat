@@ -7,6 +7,11 @@
 - An answered question stays with its own question when a provider uses a tool call ID again. A later question could show the earlier answer, and its group could close while it was still open.
 - Tool details opened while a reply is running stay open when the reader leaves the chat and comes back to the saved reply.
 - The message jump list shows the words of a question sent over the Responses API with several parts. It showed them as JSON.
+- A decision, an answer or a tool's input sent while the server cannot run agents waits up to two minutes and is sent again. When that is over, the card says that nothing was sent instead of a general error, and the reader can try again.
+- A file that was deleted or cannot be read says "No longer available" in a citation, without a download. It blamed the file type and offered a broken download.
+- A tool call that was refused reads as not run everywhere: in a subagent opened from a shared chat, in the progress of a background subagent, and in the header of a group with long tool names, where the count was cut off.
+- A queued message that was not sent shows its words on narrow screens, with the reason below them.
+- `ToolInputCard` and `AnsweredInputs` are exported from `@librechat/chat/components`: what a tool asks its reader while the call waits, and what the reader answered. A host that submits decisions itself through `ResumeSubmitContext` passes `toolInputs` with the open questions and where the answers go. Without it the card only shows the question.
 
 ## 0.1.0-next.24
 

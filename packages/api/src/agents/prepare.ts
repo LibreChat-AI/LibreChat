@@ -18,6 +18,7 @@ import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import { canAuthorSkillFiles, resolveAgentScopedSkillIds } from './skills';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { isFatalAgentInitializationError } from './errors';
+import { letFirstAgentCollect } from './background';
 import { loadSkillAccess } from '~/skills/access';
 
 export type LoadTools = NonNullable<InitializeAgentParams['loadTools']>;
@@ -79,8 +80,8 @@ export interface AgentRun {
   skillsToggle?: boolean;
   /** The turn is already in flight, so linked prompts are not counted again. */
   isResume?: boolean;
-  /** Off for an entry point without a later turn that could report what a tool does after the run. */
-  backgroundTools: boolean;
+  /** Set for an entry point without a later turn that could report what a tool does after the run. */
+  backgroundEndsWithRun: boolean;
   /** Whether the deprecated chain of an agent is followed besides its handoffs. */
   agentChain: boolean;
 }
@@ -257,8 +258,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
      *  that the loader is about to drop. */
     fileSearchAvailable: fileSearchEnabled && toolRoleGrants?.fileSearch === true,
     toolIntentsAvailable: capabilities.has(AgentCapabilities.tool_intents),
-    backgroundToolsAvailable:
-      run.backgroundTools && capabilities.has(AgentCapabilities.run_in_background),
+    backgroundToolsAvailable: capabilities.has(AgentCapabilities.run_in_background),
     statefulSessionsAvailable: capabilities.has(AgentCapabilities.stateful_code_sessions),
     skillsCapabilityEnabled,
     ephemeralSkillsToggle: run.skillsToggle === true,
@@ -285,6 +285,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     fileSearchAvailable: access.fileSearchAvailable,
     toolIntentsAvailable: access.toolIntentsAvailable,
     backgroundToolsAvailable: access.backgroundToolsAvailable,
+    backgroundEndsWithRun: run.backgroundEndsWithRun,
     statefulSessionsAvailable: access.statefulSessionsAvailable,
     allowedStatefulCodeEnvironments: resolveAllowedStatefulCodeEnvironments(
       agentsConfig?.statefulCodeSessions?.allowedEnvironments,
@@ -318,6 +319,9 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
   const { edges, agentConfigs, skippedAgentIds, userMCPAuthMap } =
     await host.discoverConnectedAgents(connected, onAgent);
   primaryConfig.edges = edges;
+  if (run.backgroundEndsWithRun && letFirstAgentCollect(primaryConfig, agentConfigs.values())) {
+    onAgent(primaryConfig.id, agent, primaryConfig);
+  }
   return {
     turn,
     access,

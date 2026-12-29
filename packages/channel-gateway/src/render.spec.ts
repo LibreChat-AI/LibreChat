@@ -1140,6 +1140,7 @@ it.each([
   ['model_sign_in', 'C1', /did not accept the sign-in.*\(code 89abcdef\)$/],
   ['model_unavailable', 'C1', /owner or an editor of the agent can change it\. \(code 89abcdef\)$/],
   ['model_busy', 'C1', /busy or not reachable\. Try again in a moment\.$/],
+  ['not_started_in_time', 'C1', /^This request could not be started\..*Try again later\.$/],
   ['tool_missing', 'C1', /owner or an editor of the agent has to remove or replace it\.$/],
   ['user_key', 'D1', /^Your API key for this agent’s AI provider/],
   ['user_key', 'C1', /^Something went wrong.*so I send it privately\.$/],
