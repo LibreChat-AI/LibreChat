@@ -2965,7 +2965,9 @@ endpoints:
 #       # a key of their own for it, itself encrypted with CREDS_KEY: changing CREDS_KEY makes stored
 #       # originals unreadable until the old value is back. The model, shares and exports get the
 #       # marker. An API caller learns from the header X-LibreChat-Redactions how many values were
-#       # replaced; their originals are not stored.
+#       # replaced; their originals are not stored. With browser monitoring (RUM) advanced network
+#       # capture enabled, routes carrying chat text are recorded without request or response bodies
+#       # while address, timing, status and errors remain.
 #       # maxCharacters: 65536 # total text per message, or of all user messages in an API request;
 #       #   above it a request with a match is blocked (maximum 262144)
 #       # maxMatches: 256 # bounded matches per transformation session

@@ -49,6 +49,7 @@ const {
   injectBrand,
   injectColorModeHandoff,
   createAppRevision,
+  createRumWithholdHeader,
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
@@ -141,7 +142,12 @@ const { checkMigrations } = require('./services/start/migration');
 const initializeMCPs = require('./services/initializeMCPs');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
-const { attachAuditPolicy, getAppConfig, loadCustomConfig } = require('./services/Config');
+const {
+  attachAuditPolicy,
+  getAppConfig,
+  getCurrentBaseConfig,
+  loadCustomConfig,
+} = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const requireJwtAuth = require('./middleware/requireJwtAuth');
@@ -656,14 +662,17 @@ if (cluster.isMaster) {
     /** Load index.html for SPA serving */
     const indexPath = path.join(appConfig.paths.dist, 'index.html');
     let indexHTML = fs.readFileSync(indexPath, 'utf8');
+    const startupPayload = routes.config.buildStartupPayload(appConfig);
     const appRevision = createAppRevision({
       html: indexHTML,
       secret: process.env.JWT_SECRET,
-      startup: routes.config.buildStartupPayload(appConfig),
+      startup: startupPayload,
       env: process.env,
       enabled: appConfig?.interfaceConfig?.updateNotice !== false,
     });
     app.locals.appRevision = appRevision;
+    const rumWithhold = createRumWithholdHeader(getCurrentBaseConfig);
+    app.locals.rumWithhold = rumWithhold;
     indexHTML = appRevision.tag(indexHTML);
 
     /** Support serving in subdirectory if DOMAIN_CLIENT is set */
@@ -725,7 +734,7 @@ if (cluster.isMaster) {
       res.send(updatedIndexHtml);
     };
 
-    app.use(['/health', '/api'], appRevision.mark);
+    app.use(['/health', '/api'], appRevision.mark, rumWithhold.mark);
     /** Health check endpoint */
     app.get('/health', (_req, res) => res.status(200).send('OK'));
     app.get('/readyz', readiness.handler);
