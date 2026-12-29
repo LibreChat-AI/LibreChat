@@ -217,6 +217,7 @@ describe('applyImageWatermark', () => {
   ])('composites cleanly on %s', async (_label, options) => {
     const input = await solidImage(256, 256, options);
     const result = await applyImageWatermark(input, { enabled: true });
+    expect(result.label).toBe('text');
     expect(result.width).toBe(256);
     expect(result.height).toBe(256);
     expect(result.type).toBe(`image/${options.format}`);

@@ -75,6 +75,7 @@ const {
   createDeadBackgroundToolClaimRecovery,
 } = require('./backgroundCompletion');
 const { getLogStores } = require('~/cache');
+const { getFlowStateManager } = require('~/config');
 const db = require('~/models');
 
 /** Agents a run loads as subagents or graph members; a marketplace-disabled copy reads as missing. */
@@ -242,6 +243,7 @@ const initializeClientWithProvider = async ({
             }),
             ...(runContext?.unattended === true && { unattended: true }),
           }),
+        keptCalls: getFlowStateManager(getLogStores(CacheKeys.FLOWS)),
         enrichLoaded: ({ result, ctx }) => enrichLoadedToolsWithAgentContext({ result, req, ctx }),
         getActionObserver: () => req._agentEventActionObserver,
         getDetachedActions: () => req._agentEventDetachedActionLifecycle,

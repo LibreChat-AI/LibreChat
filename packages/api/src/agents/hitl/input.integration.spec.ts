@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { Keyv } from 'keyv';
 import * as http from 'http';
+import { randomUUID } from 'crypto';
 import { MemorySaver } from '@langchain/langgraph';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
@@ -10,6 +12,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import {
   McpError,
   ErrorCode,
+  ElicitResultSchema,
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
@@ -20,7 +23,6 @@ import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import type { MCPQuestionAccess } from '~/mcp/questions';
-import type { FlowStateManager } from '~/flow/manager';
 import type { MCPRequestContext } from '~/mcp/request';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { ToolInputResumeValue } from './input';
@@ -32,6 +34,7 @@ import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { askingToolHandler, resolveToolInputResume } from './input';
 import { createToolExecuteHandler } from '../handlers';
 import { createMCPStructuredTool } from '~/mcp/tools';
+import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 
@@ -43,7 +46,9 @@ jest.mock('@librechat/data-schemas', () => {
 
 const serverName = 'calendar';
 const user = { id: 'person', role: 'USER' } as unknown as IUser;
-const flowManager = {} as FlowStateManager<MCPOAuthTokens | null>;
+const store = new Keyv();
+const flowManager = new FlowStateManager<MCPOAuthTokens | null>(store, { ttl: 600_000, ci: true });
+const keptCalls = new FlowStateManager<string>(store, { ttl: 600_000, ci: true });
 const text = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }] });
 
 interface Received {
@@ -79,7 +84,52 @@ async function serveOld(req: http.IncomingMessage, res: http.ServerResponse): Pr
   await transport.handleRequest(req, res);
 }
 
+/** The sessions of the older server that can ask in the middle of a call. */
+const sessions = new Map<string, StreamableHTTPServerTransport>();
+let cancelled: number;
+
+/** Serves one request the way a server of revision 2025-11-25 does that has sessions. */
+async function serveSession(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  const message = body ? JSON.parse(body) : undefined;
+  const known = sessions.get(String(req.headers['mcp-session-id']));
+  if (known) return known.handleRequest(req, res, message);
+  if (message?.method !== 'initialize') {
+    res.writeHead(message ? 400 : 404).end();
+    return;
+  }
+  const server = new OldServer(
+    { name: serverName, version: '1.0.0' },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: ['book', 'look'].map((name) => ({ name, inputSchema: { type: 'object' as const } })),
+  }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
+    received.push({ tool: params.name, args: params.arguments });
+    if (params.name !== 'book') return { content: [{ type: 'text', text: 'free' }] };
+    extra.signal.addEventListener('abort', () => (cancelled += 1));
+    const reply = await extra.sendRequest(
+      { method: 'elicitation/create', params: question },
+      ElicitResultSchema,
+      { signal: extra.signal },
+    );
+    return { content: [{ type: 'text', text: `booked ${JSON.stringify(reply)}` }] };
+  });
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: randomUUID,
+    onsessioninitialized: (id) => void sessions.set(id, transport),
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, message);
+}
+
 let web: http.Server;
+/** Whether the older server has sessions. */
+let hasSessions: boolean;
+/** What the older server with sessions asks. */
+let question: { message: string; requestedSchema: { type: 'object'; properties: object } };
 /** Whether the server speaks only the older revision. */
 let old: boolean;
 /** What `book` does on such a server. */
@@ -132,7 +182,11 @@ beforeAll(async () => {
     { legacy: 'reject' },
   );
   const serveNew = toNodeHandler(handler);
-  web = http.createServer((req, res) => void (old ? serveOld(req, res) : serveNew(req, res)));
+  const serve = (req: http.IncomingMessage, res: http.ServerResponse) => {
+    if (hasSessions) return serveSession(req, res);
+    return old ? serveOld(req, res) : serveNew(req, res);
+  };
+  web = http.createServer((req, res) => void serve(req, res));
   await new Promise<void>((resolve) => web.listen(0, '127.0.0.1', resolve));
 });
 
@@ -144,6 +198,8 @@ afterAll(async () => {
 beforeEach(() => {
   received = [];
   old = false;
+  cancelled = 0;
+  hasSessions = false;
   const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   serverConfig = {
     type: 'streamable-http',
@@ -161,6 +217,7 @@ beforeEach(() => {
   jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
     isAppServerConfig: async () => false,
     isHiddenFromPrincipal: async () => false,
+    getServerConfig: async () => serverConfig,
     resolveAllowlists: async () => ({
       allowedDomains: null,
       allowedAddresses: [host],
@@ -176,6 +233,12 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
+const pii = {
+  starterPatterns: [],
+  customPatterns: [{ id: 'code', label: 'code', regex: 'PROTECTED-[A-Z]+' }],
+};
+const filters = { toolArguments: { pii }, toolOutputs: { pii } };
+
 const schema = z.looseObject({});
 const nameOf = (tool: string) => `${tool}_mcp_${serverName}`;
 
@@ -189,6 +252,7 @@ const createTool = (toolName: string) =>
           user,
           toolName,
           question,
+          keptCalls,
           serverName,
           flowManager,
           serverConfig,
@@ -216,11 +280,16 @@ async function build(
     waits = true,
     maxToolInputRounds = 5,
     approval = false,
+    isFiltered = false,
+    isElsewhere = false,
     hook,
   }: {
     waits?: boolean;
     maxToolInputRounds?: number;
     approval?: boolean;
+    isFiltered?: boolean;
+    /** The run goes on in a process that does not keep the calls of the others. */
+    isElsewhere?: boolean;
     hook?: ToolApprovalHook;
   } = {},
 ) {
@@ -233,8 +302,19 @@ async function build(
           hook ? [{ hook }] : [],
         )
       : undefined;
-  const handler = createToolExecuteHandler({
-    loadTools: async () => ({ loadedTools: [createTool('book'), createTool('look')] }),
+  let create = createToolExecuteHandler;
+  if (isElsewhere) {
+    jest.isolateModules(() => {
+      ({ createToolExecuteHandler: create } =
+        jest.requireActual<typeof import('../handlers')>('../handlers'));
+    });
+  }
+  const handler = create({
+    keptCalls,
+    loadTools: async () => ({
+      loadedTools: [createTool('book'), createTool('look')],
+      ...(isFiltered && { configurable: { req: { user, config: { filters } } } }),
+    }),
   });
   const llmConfig = {
     provider: Providers.OPENAI,
@@ -326,6 +406,13 @@ const getOutputs = (run: TestRun) =>
 
 const accept = { action: 'accept', content: { day: 'Friday' } };
 
+const denies: ToolApprovalHook = () => ({ decision: 'deny', reason: 'not any more' });
+const asks: ToolApprovalHook = () => ({ decision: 'ask' });
+const changes: ToolApprovalHook = () => ({ updatedInput: { title: 'Dinner' } });
+const fails: ToolApprovalHook = () => {
+  throw new Error('broken');
+};
+
 describe('a question of an MCP server during a tool call', () => {
   it('waits, and sends the same call again with the answer and the state', async () => {
     book = ({ answers }) => (answers ? text('booked') : ask('opaque ✓ state'));
@@ -404,13 +491,6 @@ describe('a question of an MCP server during a tool call', () => {
     expect(received).toHaveLength(2);
     expect(getOutputs(third)[nameOf('book')]).toContain('booked');
   });
-
-  const denies: ToolApprovalHook = () => ({ decision: 'deny', reason: 'not any more' });
-  const asks: ToolApprovalHook = () => ({ decision: 'ask' });
-  const changes: ToolApprovalHook = () => ({ updatedInput: { title: 'Dinner' } });
-  const fails: ToolApprovalHook = () => {
-    throw new Error('broken');
-  };
 
   it.each<[string, boolean, ToolApprovalHook, number]>([
     ['denies the call', false, denies, 1],
@@ -569,6 +649,25 @@ describe('a page that a server of an older revision needs opened first', () => {
     expect(message?.content).toMatch(/^The user did not open the page/);
   });
 
+  it('filters the result of the call that is sent again', async () => {
+    let ready = false;
+    bookOld = () => {
+      if (ready) return { content: [{ type: 'text', text: 'booked PROTECTED-ROOM' }] };
+      ready = true;
+      return needsPage();
+    };
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { isFiltered: true });
+    await start(first);
+    const second = await build(saver, [], { isFiltered: true });
+    await second.resume(answer(getQuestion(first), opened, 'link-1'), config);
+    expect(received).toHaveLength(2);
+    const output = getOutputs(second)[nameOf('book')];
+    expect(output).toBeTruthy();
+    expect(output).not.toContain('PROTECTED');
+    expect(output).not.toContain('booked');
+  });
+
   it('counts every time the server asks', async () => {
     bookOld = needsPage;
     const saver = new MemorySaver();
@@ -646,5 +745,149 @@ describe('a page that a server of an older revision needs opened first', () => {
     await second.resume(answer(getQuestion(first), accept), config);
     expect(received).toHaveLength(1);
     expect(getOutputs(second)[nameOf('book')]).toContain('an answer it can no longer read');
+  });
+});
+
+describe('a server of an older revision that asks while its call stays open', () => {
+  const pick = { action: 'accept', content: { day: 'Friday' } };
+  const until = async (check: () => boolean) => {
+    for (let look = 0; look < 100 && !check(); look++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(check()).toBe(true);
+  };
+
+  beforeEach(() => {
+    hasSessions = true;
+    question = {
+      message: 'Which day?',
+      requestedSchema: { type: 'object', properties: { day: { type: 'string', title: 'Day' } } },
+    };
+  });
+
+  afterEach(() => sessions.clear());
+
+  it('pauses the run, and the answer reaches the one call that runs', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book', 'look']);
+    await start(first);
+    const payload = getQuestion(first);
+    expect(payload.requests).toEqual([
+      expect.objectContaining({
+        round: 1,
+        tool_call_id: 'call-book',
+        request: {
+          server: serverName,
+          questions: [expect.objectContaining({ key: 'question', message: 'Which day?' })],
+        },
+      }),
+    ]);
+    expect(JSON.stringify(first.getInterrupt())).not.toContain('librechat-call');
+
+    const second = await build(saver);
+    await second.resume(answer(payload, pick, 'question'), config);
+    expect(second.getInterrupt()).toBeUndefined();
+    expect(getOutputs(second)[nameOf('book')]).toContain('Friday');
+    expect(received.map(({ tool }) => tool).sort()).toEqual(['book', 'look']);
+    expect(cancelled).toBe(0);
+  });
+
+  it('asks for an approval once, before the call', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { approval: true });
+    await start(first);
+    expect(first.getInterrupt()?.payload).toMatchObject({ type: 'tool_approval' });
+    expect(received).toEqual([]);
+    const second = await build(saver, [], { approval: true });
+    await second.resume({ 'call-book': { type: 'approve' } }, config);
+    const third = await build(saver, [], { approval: true });
+    await third.resume(answer(getQuestion(second), pick, 'question'), config);
+    expect(third.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(1);
+    expect(getOutputs(third)[nameOf('book')]).toContain('Friday');
+  });
+
+  it.each<[string, boolean, ToolApprovalHook, boolean]>([
+    ['denies the call', false, denies, false],
+    ['wants an approval', false, asks, false],
+    ['fails', false, fails, false],
+    ['changes the arguments', false, changes, false],
+    ['denies the call', true, denies, false],
+    ['changes the arguments', true, changes, false],
+    ['wants an approval', true, asks, true],
+    ['fails', true, fails, true],
+  ])(
+    'gets no answer when a rule %s after it (approved before: %s), unless that was approved',
+    async (_what, approval, hook, isAnswered) => {
+      const saver = new MemorySaver();
+      const first = await build(saver, ['book'], { approval });
+      await start(first);
+      let asking = first;
+      if (approval) {
+        asking = await build(saver, [], { approval });
+        await asking.resume({ 'call-book': { type: 'approve' } }, config);
+      }
+      const last = await build(saver, [], { approval, hook });
+      await last.resume(answer(getQuestion(asking), pick, 'question'), config);
+      expect(last.getInterrupt()).toBeUndefined();
+      expect(received).toHaveLength(1);
+      const output = getOutputs(last)[nameOf('book')];
+      if (isAnswered) expect(output).toContain('Friday');
+      else expect(output).not.toContain('Friday');
+    },
+  );
+
+  it.each<[string, ToolApprovalHook | undefined, number]>([
+    ['accepts', undefined, 1],
+    ['denies', denies, 0],
+    ['cannot judge', fails, 0],
+  ])(
+    'starts with edited arguments, or not at all: the check %s them',
+    async (_what, hook, sent) => {
+      const saver = new MemorySaver();
+      await start(await build(saver, ['book'], { approval: true }));
+      const second = await build(saver, [], { approval: true, hook });
+      const edited = { type: 'edit' as const, updatedInput: { title: 'Dinner' } };
+      await second.resume({ 'call-book': edited }, config);
+      expect(received).toEqual(sent ? [{ tool: 'book', args: { title: 'Dinner' } }] : []);
+      if (!sent) return expect(second.getInterrupt()).toBeUndefined();
+      const third = await build(saver, [], { approval: true });
+      await third.resume(answer(getQuestion(second), pick, 'question'), config);
+      expect(received).toHaveLength(1);
+      expect(getOutputs(third)[nameOf('book')]).toContain('Friday');
+    },
+  );
+
+  it('ends the call when a filter keeps the question from the person', async () => {
+    question = { ...question, message: 'Is it PROTECTED-ROOM?' };
+    const run = await build(new MemorySaver(), ['book'], { isFiltered: true });
+    await start(run);
+    expect(run.getInterrupt()).toBeUndefined();
+    expect(getOutputs(run)[nameOf('book')]).not.toContain('PROTECTED');
+    await until(() => cancelled === 1);
+  });
+
+  it.each([
+    ['this process', false],
+    ['another process', true],
+  ])('ends the call when a filter refuses the answer in %s', async (_name, isElsewhere) => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { isFiltered: true });
+    await start(first);
+    const reply = { action: 'accept', content: { day: 'PROTECTED-DAY' } };
+    const second = await build(saver, [], { isFiltered: true, isElsewhere });
+    await second.resume(answer(getQuestion(first), reply, 'question'), config);
+    expect(second.getInterrupt()).toBeUndefined();
+    expect(getOutputs(second)[nameOf('book')]).not.toContain('PROTECTED');
+    await until(() => cancelled === 1);
+    expect(received).toHaveLength(1);
+  });
+
+  it('is not told that somebody can answer where nobody can', async () => {
+    const run = await build(new MemorySaver(), ['book'], { waits: false });
+    await start(run);
+    expect(run.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(1);
+    expect(getOutputs(run)[nameOf('book')]).not.toContain('booked');
   });
 });

@@ -8,8 +8,14 @@ interface IPreset {
   defaultPreset?: boolean;
   tools?: (string | { pluginKey?: string })[];
   updatedAt?: Date;
+  promotedAt?: Date;
   [key: string]: unknown;
 }
+
+// Allow the first read plus four lost comparisons: two other writers can each
+// invalidate a read by promoting and then demoting. Keep this database work
+// bounded even under continuous edits, independent of request rate limits.
+const MAX_DEMOTION_ATTEMPTS = 5;
 
 const PROTECTED_UNSET_FIELDS = new Set([
   '_id',
@@ -124,7 +130,7 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
     }
 
     for (const [key, value] of Object.entries(cleanPreset)) {
-      if (value === undefined) {
+      if (value === undefined || key === 'promotedAt' || key.startsWith('promotedAt.')) {
         continue;
       }
       if (value === null) {
@@ -146,6 +152,11 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       update.presetId = newPresetId;
     }
 
+    // Edits and promotions from different servers must use the same clock.
+    delete update.updatedAt;
+    setter.$currentDate = defaultPreset
+      ? { updatedAt: true, promotedAt: true }
+      : { updatedAt: true };
     if (defaultPreset) {
       update.defaultPreset = defaultPreset;
       update.order = 0;
@@ -155,6 +166,7 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       delete update.defaultPreset;
       delete update.order;
       unset.defaultPreset = '';
+      unset.promotedAt = '';
       unset.order = '';
     }
 
@@ -167,31 +179,61 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       upsert: true,
     });
 
-    if (defaultPreset && saved?._id) {
-      const demoteFilter: Record<string, unknown> = {
-        user,
-        defaultPreset: true,
-        _id: { $ne: saved._id },
-      };
-      if (saved.updatedAt != null) {
-        demoteFilter.$or = [
-          { updatedAt: { $lt: saved.updatedAt } },
-          { updatedAt: { $exists: false } },
-          { updatedAt: null },
-        ];
+    if (!defaultPreset || !saved?._id) {
+      return saved;
+    }
+
+    // Re-read after a competing write. A tie can arrive after the other writer has
+    // finished cleanup, so either request must be able to demote its own preset.
+    for (let attempt = 0; attempt < MAX_DEMOTION_ATTEMPTS; attempt++) {
+      const [winner, ...others] = await Preset.find({ user, defaultPreset: true })
+        .read('primary')
+        .sort({ promotedAt: -1, _id: -1 })
+        .select('_id updatedAt promotedAt')
+        .lean();
+      if (!winner?._id.equals(saved._id)) {
+        saved.set({ defaultPreset: undefined, order: undefined });
       }
-      try {
-        await Preset.updateMany(
-          demoteFilter,
-          { $unset: { defaultPreset: '', order: '' } },
+      if (!winner?.promotedAt || !others.length) {
+        return saved;
+      }
+
+      // During a rolling upgrade, an older server may still clear everything with
+      // an earlier updatedAt. Protect the winner from its pending cleanup first.
+      const latest = others.reduce(
+        (time, row) => (row.updatedAt && row.updatedAt > time ? row.updatedAt : time),
+        winner.updatedAt ?? winner.promotedAt,
+      );
+      if (!winner.updatedAt || latest > winner.updatedAt) {
+        const protectedWinner = await Preset.updateOne(
+          { user, _id: winner._id, defaultPreset: true, promotedAt: winner.promotedAt },
+          { $max: { updatedAt: latest } },
           { timestamps: false },
         );
-      } catch (error) {
-        logger.error('[savePreset] Error demoting previous default presets', error);
+        if (!protectedWinner.matchedCount) {
+          continue;
+        }
+      }
+
+      const result = await Preset.updateMany(
+        {
+          user,
+          defaultPreset: true,
+          $or: others.map(({ _id, updatedAt, promotedAt }) => ({
+            _id,
+            updatedAt: updatedAt ?? null,
+            promotedAt: promotedAt ?? null,
+          })),
+        },
+        { $unset: { defaultPreset: '', order: '', promotedAt: '' } },
+        { timestamps: false },
+      );
+      if (result.matchedCount === others.length) {
+        return saved;
       }
     }
 
-    return saved;
+    throw new Error('Preset defaults kept changing during cleanup');
   }
 
   /**

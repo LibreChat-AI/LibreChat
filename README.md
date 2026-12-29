@@ -49,20 +49,24 @@
   </a>
 </p>
 
-## 🚀 What's New in v0.9.0-rc1
+## 🚀 What's New in v0.9.0
 
 - **Shared projects:** Share a project with people or groups. Members use its instructions and files, and chats stay private until their author shares them.
 - **Slack (beta):** Mention an agent in a channel or message it directly. It answers in the thread, reads files, and asks for approvals in Slack.
-- **Automations:** Run an agent on a schedule, or when something happens in GitHub or Linear. More integrations are coming soon.
-- **Artifacts:** Agents save pages, documents and diagrams to their own page, with versions, sharing, public links and live data from MCP servers. Artifacts in chats stay as they are.
+- **Automations (experimental):** Run an agent once or on a schedule, or when something happens in GitHub or Linear or a webhook is called.
+- **Agent secrets:** Save keys and tokens on an agent and choose which tools may use them. The values are not put into the prompt, and nobody can read them after they are saved.
+- **Artifacts:** Agents save pages, documents and diagrams to their own page, with versions, sharing, public links and live data from MCP servers. Draw marks on an artifact to show an agent what you mean, or leave notes for others. Artifacts in chats stay as they are.
+- **Image editing:** With OpenAI Image Tools, mark an area of an image and describe what should change there.
+- **Marketplace:** Publish your prompts, skills, MCP servers and agents, and install what others share.
 - **Skills:** Install skills from GitHub, and let agents suggest improvements that you approve.
 - **Side chats:** Open a second chat beside the one you are in, and quote, ask or dictate from selected text.
 - **Your own computer (experimental):** Run `lc-code setup` from `@librechat/code`, and agents can work in a folder on your machine, with the access you choose.
-- **Models:** Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Carbon and Neon, Gemini Helium, and Mistral 5 Flash and Nano.
+- **A2A and Agents API:** Chat with agents that run on other systems, offer yours to them, and call your agents from any OpenAI SDK, now with files both ways.
+- **Models:** Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Carbon and Neon, and Gemini Helium. Mistral 5 Flash and Nano also work if your administrator has added Mistral.
 
-Before upgrading, read which settings saved in the admin panel now need an entry in `librechat.yaml`: [Config v1.3.20](https://www.librechat.ai/changelog/config_v1.3.20#settings-saved-in-the-admin-panel).
+Before upgrading, read [what to change first](https://www.librechat.ai/changelog/v0.9.0#upgrade-notes) and the changed settings in [Config v1.3.21](https://www.librechat.ai/changelog/config_v1.3.21).
 
-Read the [full v0.9.0-rc1 changelog](https://www.librechat.ai/changelog/v0.9.0-rc1).
+Read the [full v0.9.0 changelog](https://www.librechat.ai/changelog/v0.9.0).
 
 # ✨ Features
 

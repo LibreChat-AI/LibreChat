@@ -468,6 +468,27 @@ export function describe(runs, force = false) {
   ].join('\n');
 }
 
+/** Words joined by underscores or capitals. Digits and hyphens are left out: ids and keys use them. */
+const IDENTIFIER = /^[a-z]+(?:_[a-z]+)*$/i;
+const MAX_IDENTIFIER_LENGTH = 48;
+
+const identifier = (value) =>
+  typeof value === 'string' && value.length <= MAX_IDENTIFIER_LENGTH && IDENTIFIER.test(value)
+    ? value
+    : undefined;
+
+/**
+ * Names a failed request by its status and the error's `type` and `code`. The workflow log is
+ * public and an error message can name an account or a host, so nothing else of `body` is used.
+ */
+export function describeFailure(status, body) {
+  const error = body?.error;
+  const type = identifier(error?.type);
+  const code = identifier(error?.code) ?? identifier(error?.details?.error_code);
+  const parts = [type && `type ${type}`, code && `code ${code}`].filter(Boolean);
+  return parts.length > 0 ? `HTTP ${status}, ${parts.join(', ')}` : `HTTP ${status}`;
+}
+
 /** Drops a code fence the model sometimes wraps around its answer. */
 export function cleanOutput(text) {
   const wrapped = /^\s*```(?:markdown|md|html)?\n([\s\S]*)\n```\s*$/.exec(text);

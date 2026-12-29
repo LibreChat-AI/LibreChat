@@ -2,8 +2,14 @@
 import axios, { AxiosHeaders } from 'axios';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type * as t from './types';
+import {
+  parseAppRevision,
+  reportAppRevision,
+  APP_REVISION_HEADER,
+  reportRumWithholdMessageBodies,
+  RUM_WITHHOLD_MESSAGE_BODIES_HEADER,
+} from './revision';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE, AUTH_SESSION_CHECK_UNAVAILABLE } from './config';
-import { reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { persistTwoFactorSetupToken } from './twoFactor';
 import { setTokenHeader } from './headers-helpers';
 import { getClientLimit } from './clientLimits';
@@ -858,7 +864,12 @@ if (typeof window !== 'undefined') {
 
   axios.interceptors.response.use(
     (response) => {
-      reportAppRevision(response.headers?.[APP_REVISION_HEADER]);
+      const revision = response.headers?.[APP_REVISION_HEADER];
+      reportRumWithholdMessageBodies(
+        response.headers?.[RUM_WITHHOLD_MESSAGE_BODIES_HEADER],
+        parseAppRevision(revision)?.settings,
+      );
+      reportAppRevision(revision);
       return response;
     },
     async (error) => {
@@ -866,7 +877,12 @@ if (typeof window !== 'undefined') {
       if (!error.response) {
         return Promise.reject(error);
       }
-      reportAppRevision(error.response.headers?.[APP_REVISION_HEADER]);
+      const revision = error.response.headers?.[APP_REVISION_HEADER];
+      reportRumWithholdMessageBodies(
+        error.response.headers?.[RUM_WITHHOLD_MESSAGE_BODIES_HEADER],
+        parseAppRevision(revision)?.settings,
+      );
+      reportAppRevision(revision);
       if (!originalRequest) {
         return Promise.reject(error);
       }

@@ -6,8 +6,12 @@ import {
   getMCPConnectionPoolKey,
   getMCPUserConnectionPoolKey,
   MCP_APPS_CAPABILITY_PROFILE,
+  isMCPUserConnectionPoolKeyOf,
+  MCP_CAPABILITY_PROFILES,
+  parseMCPConnectionPoolKey,
   resolveMCPClientCapabilityProfile,
   STANDARD_MCP_CAPABILITY_PROFILE,
+  withAnswers,
 } from '~/mcp/capabilities';
 import { MCPConnection } from '~/mcp/connection';
 
@@ -91,6 +95,33 @@ describe('MCP client capability profiles', () => {
     ['standard', STANDARD_MCP_CAPABILITY_PROFILE],
   ] as const)('advertises no extensions for the %s profile', async (_label, profile) => {
     await expect(negotiateCapabilities(profile)).resolves.toEqual({});
+  });
+
+  it.each([STANDARD_MCP_CAPABILITY_PROFILE, MCP_APPS_CAPABILITY_PROFILE])(
+    'says that a person can answer, and nothing else more, for the answering side of %s',
+    async (profile) => {
+      const usual = await negotiateCapabilities(profile);
+      expect(usual).not.toHaveProperty('elicitation');
+      await expect(negotiateCapabilities(withAnswers(profile))).resolves.toEqual({
+        ...usual,
+        elicitation: { form: {}, url: {} },
+      });
+    },
+  );
+
+  it('reads every profile back from its keys, and no other', () => {
+    for (const profile of MCP_CAPABILITY_PROFILES) {
+      expect(parseMCPConnectionPoolKey(getMCPConnectionPoolKey('one', profile))).toEqual({
+        serverName: 'one',
+        capabilityProfile: profile,
+      });
+      const key = getMCPUserConnectionPoolKey('person', 'one', profile);
+      expect(isMCPUserConnectionPoolKeyOf(key, 'person')).toBe(true);
+      expect(isMCPUserConnectionPoolKeyOf(key, 'other')).toBe(false);
+    }
+    expect(() => parseMCPConnectionPoolKey('["one","other"]')).toThrow();
+    expect(isMCPUserConnectionPoolKeyOf('["person","one","other"]', 'person')).toBe(false);
+    expect(isMCPUserConnectionPoolKeyOf('person', 'person')).toBe(false);
   });
 
   it('advertises the MCP Apps HTML extension for the apps profile', async () => {

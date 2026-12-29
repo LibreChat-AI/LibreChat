@@ -7,7 +7,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici';
 import {
   Client,
+  SdkHttpError,
   withInputRequired,
+  isInputRequiredResult,
   SSEClientTransport,
   StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
@@ -28,6 +30,7 @@ import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { MCPMethod, MCPRequest, MCPResult } from './requests';
 import type { MCPClientCapabilityProfile } from './capabilities';
+import type { Redactor } from '~/agents/credentials/redact';
 import type { MCPRequestScopeRunner } from './signal';
 import type { HeaderParameter } from './parameters';
 import type { MCPOAuthTokens } from './oauth/types';
@@ -81,8 +84,8 @@ import {
   getMCPAppOperationLimits,
   guardMCPAppSSEEvents,
 } from './apps/budget';
-import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
+import { hasApps, canAnswer, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { readHeaderParameters, toParameterHeaders } from './parameters';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { isStdioOptions, readProgramParameters } from './program';
@@ -106,6 +109,8 @@ import { withQuestions } from './questions';
 import { ChangeListener } from './listener';
 import { RESOURCE_MIME_TYPE } from './apps';
 import { mcpConfig } from './mcpConfig';
+import { cleanList } from './clean';
+import { askInCall } from './kept';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
 type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
@@ -1187,6 +1192,8 @@ interface MCPConnectionParams {
   cycles?: t.CycleCounter;
   /** Where the program of this server runs. Unset: in this process. */
   startProgram?: (server: StdioServerParameters) => Transport;
+  /** Cleans display text and errors returned by a keyed server. */
+  redact?: Redactor;
 }
 
 /** Result of an MCP `tools/list` request: one page of tools plus an optional pagination cursor. */
@@ -1271,6 +1278,7 @@ export class MCPConnection extends EventEmitter {
   private readonly directBearerRecoveryEnabled: boolean;
   private readonly proxyConfig?: MCPProxyConfig;
   private readonly cycles?: t.CycleCounter;
+  private readonly redact?: Redactor;
   private toolListChangeGeneration = 0;
   private handledToolListChangeGeneration = 0;
   private toolListRefreshFailures = 0;
@@ -1441,6 +1449,7 @@ export class MCPConnection extends EventEmitter {
     this.operationLimits = params.operationLimits;
     this.userId = params.userId;
     this.cycles = params.cycles;
+    this.redact = params.redact;
     this.useSSRFProtection = params.useSSRFProtection === true;
     this.allowedAddresses = params.allowedAddresses ?? null;
     this.ephemeralConnection = params.ephemeralConnection === true;
@@ -1458,10 +1467,12 @@ export class MCPConnection extends EventEmitter {
     if (params.oauthTokens) {
       this.oauthTokens = params.oauthTokens;
     }
-    this.capabilities =
-      this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE
-        ? { extensions: { [MCP_UI_EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } }
-        : {};
+    this.capabilities = {
+      ...(hasApps(this.capabilityProfile) && {
+        extensions: { [MCP_UI_EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } },
+      }),
+      ...(canAnswer(this.capabilityProfile) && { elicitation: { form: {}, url: {} } }),
+    };
     this.asksRevision =
       this.options.protocol === 'auto' &&
       (isStdioOptions(this.options) || isStreamableHTTPOptions(this.options));
@@ -1483,6 +1494,11 @@ export class MCPConnection extends EventEmitter {
         }),
       },
     );
+    if (canAnswer(this.capabilityProfile)) {
+      this.client.setRequestHandler('elicitation/create', ({ params }, { mcpReq }) =>
+        askInCall(this, params, mcpReq.signal),
+      );
+    }
 
     this.setupEventListeners();
   }
@@ -1494,6 +1510,15 @@ export class MCPConnection extends EventEmitter {
   /** Optional include/exclude tool filter configured for this server. */
   public get toolFilter(): t.MCPOptions['toolFilter'] {
     return this.options.toolFilter;
+  }
+
+  private cleanError<T>(error: T): T {
+    if (!this.redact) return error;
+    // The SDK repeats the HTTP body in data.text, which the JSON logger includes.
+    if (error instanceof SdkHttpError && typeof error.data.text === 'string') {
+      error.data.text = this.redact(error.data.text);
+    }
+    return this.redact(error) as T;
   }
 
   /** Helper to generate consistent log prefixes */
@@ -1535,9 +1560,11 @@ export class MCPConnection extends EventEmitter {
     const reportRejection = this.resolveRequestHeaders?.recordFailure
       ? this.failRequestAuthorization.bind(this)
       : undefined;
-    const thisAppProfile = this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE;
+    const thisAppProfile = hasApps(this.capabilityProfile);
     const appOperationLimits = this.operationLimits;
     const effectiveTimeout = timeout || DEFAULT_TIMEOUT;
+    /** The response to a call is silent while a person thinks. The clock of the call limits it. */
+    const responseTimeout = canAnswer(this.capabilityProfile) ? 0 : effectiveTimeout;
     const requestDispatchers = new Map<string, ManagedDispatcher>();
     const ssrfConnects = new Map<string, ReturnType<typeof createSSRFSafeUndiciConnect>>();
 
@@ -1571,7 +1598,7 @@ export class MCPConnection extends EventEmitter {
       forceSafeDirectConnect = false,
     ): ManagedDispatcher => {
       const bodyTimeout =
-        isStreamRequest && sseBodyTimeout != null ? sseBodyTimeout : effectiveTimeout;
+        isStreamRequest && sseBodyTimeout != null ? sseBodyTimeout : responseTimeout;
       const proxyUrl = getProxyUrlForRequest(proxyConfig, targetUrlString);
       const targetPort = getUrlPort(targetUrlString);
       const needsSSRFConnect = !proxyUrl && (useSSRFProtection || forceSafeDirectConnect);
@@ -1931,7 +1958,7 @@ export class MCPConnection extends EventEmitter {
           }
           return this.startProgram({
             ...readProgramParameters(options),
-            ...(this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
+            ...(hasApps(this.capabilityProfile) && {
               maxBufferSize: getMCPAppOperationLimits(this.operationLimits).maxBytes,
             }),
           });
@@ -1940,7 +1967,7 @@ export class MCPConnection extends EventEmitter {
           if (!isWebSocketOptions(options)) {
             throw new Error('Invalid options for websocket transport.');
           }
-          if (this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE) {
+          if (hasApps(this.capabilityProfile)) {
             // This SDK WebSocket transport JSON.parse's messages before exposing them and offers
             // no maxPayload option. Fail closed for Apps rather than claim a post-parse cap is safe.
             throw new Error('MCP Apps require a transport with a pre-parse response size limit');
@@ -2096,7 +2123,7 @@ export class MCPConnection extends EventEmitter {
                       new MCPTransportAuthenticationError(response.status),
                     );
                   }
-                  return this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE
+                  return hasApps(this.capabilityProfile)
                     ? guardMCPStreamableHTTPResponse(response, {
                         logPrefix: this.getLogPrefix(),
                         method: 'GET',
@@ -2124,7 +2151,7 @@ export class MCPConnection extends EventEmitter {
               undefined,
               sseConfiguredSecretHeaderKeys,
               options.url,
-              this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE,
+              hasApps(this.capabilityProfile),
             ) as unknown as FetchLike,
           });
 
@@ -2614,7 +2641,8 @@ export class MCPConnection extends EventEmitter {
             `${this.getLogPrefix()} OAuth recovery: decremented cycle count after successful reconnect`,
           );
         }
-      } catch (error) {
+      } catch (rawError) {
+        const error = this.cleanError(rawError);
         if (this.isDisposed) {
           throw error;
         }
@@ -2791,16 +2819,18 @@ export class MCPConnection extends EventEmitter {
     try {
       await this.client.connect(transport, asks ? undefined : { prior: { kind: 'legacy' } });
     } catch (error) {
-      throw toMCPError(error);
+      throw this.cleanError(toMCPError(error));
     }
     if (this.client.getProtocolEra() === 'modern') {
       this.revision = 'new';
       /** The server has just answered what the health check asks. */
       this.lastConnectionCheckAt = Date.now();
     }
+    const instructions = this.client.getInstructions();
     this.server = {
       capabilities: this.client.getServerCapabilities(),
-      instructions: this.client.getInstructions(),
+      instructions:
+        instructions != null && this.redact ? String(this.redact(instructions)) : instructions,
     };
   }
 
@@ -2994,20 +3024,23 @@ export class MCPConnection extends EventEmitter {
         logger[this.getSignInLogLevel(error, 'warn')](
           `${this.getLogPrefix()} OAuth authentication error detected`,
         );
-        this.lastConnectionCheckError = error;
+        const cleaned = this.cleanError(error);
+        this.lastConnectionCheckError = cleaned;
         this.lastConnectionCheckCredentialSetId = transportCredentialSetId;
         this.connectionState = 'error';
-        this.emit('oauthError', error);
+        this.emit('oauthError', cleaned);
         return;
       }
 
+      const code =
+        typeof errorCode === 'string' && this.redact ? this.redact(errorCode) : errorCode;
       /**
        * Without a session there is nothing to build anew: a failed request fails alone, and the
        * other calls on this connection must not be cut off for it. While the server is asked for
        * its revision, `connect` itself decides what a refusal means.
        */
       if (this.revision !== 'old' && transport instanceof StreamableHTTPClientTransport) {
-        logger.debug(`${this.getLogPrefix()} Request failed`, { code: errorCode, isTransient });
+        logger.debug(`${this.getLogPrefix()} Request failed`, { code, isTransient });
         return;
       }
 
@@ -3032,7 +3065,7 @@ export class MCPConnection extends EventEmitter {
           `${this.getLogPrefix()} SSE stream could not be opened; keeping the session. Requests ` +
             `are unaffected, but server-initiated messages are not delivered. A gateway in front ` +
             `of the server should pass the stream through or answer 405.`,
-          { code: errorCode, isTransient },
+          { code, isTransient },
         );
         return;
       }
@@ -3048,7 +3081,7 @@ export class MCPConnection extends EventEmitter {
        * - stack: Full stack trace
        */
       const errorContext: Record<string, unknown> = {
-        code: errorCode,
+        code,
         isTransient,
       };
 
@@ -3559,19 +3592,22 @@ export class MCPConnection extends EventEmitter {
     options?: RequestOptions,
   ): Promise<MCPResult<M> | InputRequiredResult> {
     options?.signal?.throwIfAborted();
+    const { redact } = this;
     const send = async (
       headers?: Record<string, string>,
     ): Promise<MCPResult<M> | InputRequiredResult> => {
       const results = this.revision === 'new' ? NEW_RESULTS : RESULTS;
       const schema: StandardSchemaV1<unknown, MCPResult<M>> = results[request.method];
       try {
-        return await this.client.request(
+        const answer = await this.client.request(
           request,
           options?.allowInputRequired ? withInputRequired(schema) : schema,
           headers ? { ...options, headers: { ...options?.headers, ...headers } } : options,
         );
+        if (redact && !isInputRequiredResult(answer)) cleanList(request.method, answer, redact);
+        return answer;
       } catch (error) {
-        throw toMCPError(error);
+        throw this.cleanError(toMCPError(error));
       }
     };
     if (!this.sendsParameterHeaders || !isToolCall(request)) return send();
@@ -3603,6 +3639,14 @@ export class MCPConnection extends EventEmitter {
     return this.revision === 'new' ? withQuestions(this.capabilities) : undefined;
   }
 
+  /**
+   * Whether the server may ask while a call stays open. Of the transports of an older revision only
+   * Streamable HTTP answers each call with a stream of its own, which tells whose question it is.
+   */
+  get asksInCalls(): boolean {
+    return this.asksRevision && this.revision === 'old' && isStreamableHTTPOptions(this.options);
+  }
+
   /** What the server said it can do when the connection was last opened. */
   getServerCapabilities(): ServerCapabilities | undefined {
     return this.client.getServerCapabilities() ?? this.server?.capabilities;
@@ -3610,7 +3654,8 @@ export class MCPConnection extends EventEmitter {
 
   /** The server's own instructions, as given when the connection was last opened. */
   getInstructions(): string | undefined {
-    return this.client.getInstructions() ?? this.server?.instructions;
+    const raw = this.client.getInstructions() ?? this.server?.instructions;
+    return raw != null && this.redact ? String(this.redact(raw)) : raw;
   }
 
   /**
@@ -3650,7 +3695,7 @@ export class MCPConnection extends EventEmitter {
         );
       } catch (cause) {
         if (probeAborted()) return abandonProbe();
-        const error = toMCPError(cause);
+        const error = this.cleanError(toMCPError(cause));
         this.lastConnectionCheckError = error;
         this.lastConnectionCheckCredentialSetId = probeCredentialSetId;
         logger[this.getSignInLogLevel(error, 'error')](

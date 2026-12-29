@@ -284,11 +284,11 @@ export async function retireWorkerResponse(
 ): Promise<void> {
   const admission = getBackgroundResponseWorkerAdmission(req);
   if (!admission) return;
-  const { record, storage, getFileCipher } = admission;
+  const { record, storage, getOwnerText } = admission;
   const retire = createResponseRetirement({
     jobs,
     storage,
-    getFileCipher,
+    getOwnerText,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     cancelPausedA2A: cancelPausedA2A
       ? (tasks) => cancelPausedA2A(tasks, (req as ServerRequest).config)
@@ -416,7 +416,7 @@ export function createResponseExecutionRuntime(
   const completion = admission
     ? createResponseCompletion({
         storage: admission.storage,
-        getFileCipher: admission.getFileCipher,
+        getOwnerText: admission.getOwnerText,
         cleanupCheckpoint: cleanupResponseCheckpoint,
         confirmExecution: createResponseExecutionConfirmation(continuation.jobs!),
         releaseExecution: createResponseExecutionRelease(continuation.jobs!),

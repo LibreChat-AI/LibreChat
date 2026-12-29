@@ -6,6 +6,7 @@ const {
   createStreamKeepaliveLoader,
   createReplayConfigLoader,
   stampSettingsRevision,
+  stampRequestRumWithholdHeader,
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
@@ -13,6 +14,7 @@ const configMiddleware = async (req, res, next) => {
   try {
     req.config = await getAppConfig(getAppConfigOptionsFromUser(req.user));
     stampSettingsRevision(req, res);
+    stampRequestRumWithholdHeader(req, res);
 
     next();
   } catch (error) {
@@ -24,6 +26,7 @@ const configMiddleware = async (req, res, next) => {
 
     try {
       req.config = await getAppConfig({ tenantId: req.user?.tenantId });
+      stampRequestRumWithholdHeader(req, res);
       next();
     } catch (fallbackError) {
       logger.error('Fallback config middleware error:', getSafeErrorMetadata(fallbackError));

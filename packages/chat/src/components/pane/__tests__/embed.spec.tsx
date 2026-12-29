@@ -188,18 +188,21 @@ describe('a new chat', () => {
   it('reports its id once, when the turn runs, and keeps the transcript mounted', async () => {
     const chat = createChatController({ target: analyst });
     render(panel({ chat }));
-    await send('Hello');
+    const { body } = await send('Hello');
+    /* The server saves the message under the id it was sent with. */
+    const { messageId } = body as Pick<TMessage, 'messageId'>;
+    const asked: TMessage = { ...first, messageId };
     expect(kinds()).toEqual([]);
     expect(chat.getSnapshot().conversationId).toBeNull();
-    await frames(created);
+    await frames({ ...created, message: asked });
     await waitFor(() => expect(kinds()).toEqual(['created new-chat by user']));
     expect(chat.getSnapshot()).toMatchObject({ conversationId: 'new-chat', status: 'running' });
     const row = document.querySelector('.message-render');
     expect(row).toHaveTextContent('Hello');
     routes['GET /api/messages/new-chat'] = {
-      body: [first, final.responseMessage],
+      body: [asked, { ...final.responseMessage, parentMessageId: asked.messageId }],
     };
-    await frames(final);
+    await frames({ ...final, requestMessage: asked });
     await waitFor(() => expect(chat.getSnapshot().status).toBe('ready'));
     expect(screen.getByText('North led.')).toBeVisible();
     expect(document.querySelector('.message-render')).toBe(row);

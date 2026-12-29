@@ -790,6 +790,33 @@ export const pdfPageCountSchema = z.object({
 export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
 export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
 
+/** An address of a server, without credentials, path or query. */
+const isOrigin = (value: string): boolean => {
+  try {
+    const { protocol, username, password, pathname, search, hash } = new URL(value);
+    return /^https?:$/.test(protocol) && pathname === '/' && !(username + password + search + hash);
+  } catch {
+    return false;
+  }
+};
+
+/** Where uploaded documents are read instead of in the LibreChat server. */
+export const extractionServiceSchema = z
+  .object({
+    url: z
+      .string()
+      .refine(isOrigin, 'Use an address such as http://extraction:8000')
+      .default('http://extraction:8000'),
+    /** The file with the token of the service. */
+    tokenFile: z.string().min(1).default('/run/extraction/token'),
+    /** The longest wait for an answer, with the up to 30 s in which a document waits its turn. */
+    deadlineMs: z.number().int().min(1_000).max(600_000).default(95_000),
+  })
+  .strict();
+
+export type ExtractionServiceConfig = z.input<typeof extractionServiceSchema>;
+export type TExtractionServiceConfig = z.output<typeof extractionServiceSchema>;
+
 export const IMAGE_WATERMARK_POSITIONS = [
   'top-left',
   'top-right',
@@ -949,6 +976,7 @@ export const fileConfigSchema = z.object({
   skills: skillFileConfigSchema.optional(),
   pptxMetafile: pptxMetafileConfigSchema.optional(),
   pdfPageCount: pdfPageCountSchema.optional(),
+  extractionService: extractionServiceSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),

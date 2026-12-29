@@ -18,9 +18,9 @@ import {
   encodeAndFormatDocuments,
 } from '~/files/encode';
 import { isModelBoundAttachmentFile, assertAgentAttachmentLimits } from '../attachments';
+import { describeToolFiles, extractFileContext } from '~/files/context';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { applyTurnDelivery } from '../files/delivery';
-import { extractFileContext } from '~/files/context';
 import { addMessageExtras } from '../historyPrompt';
 import { sortMessageFiles } from '../files/media';
 import { countTokens } from '~/utils/tokenizer';
@@ -50,13 +50,17 @@ function hasExtras({ files, quotes, trigger, pluginContext }: WebMessageExtras):
   return Boolean(files?.length || quotes?.length || trigger || pluginContext?.length);
 }
 
-/** The files that each message sends again. One attached several times goes with the first. */
+/**
+ * The files that each message sends again, and the names of those that only tools open. One
+ * attached several times is sent with the first.
+ */
 async function readFiles(
   messages: readonly WebMessageExtras[],
   { req, principal, primaryConfig: agent, getOwnedFileContents }: WebHistoryHost,
   others: readonly AdmittedFileSize[],
-): Promise<IMongoFile[][]> {
-  if (agent.resendFiles === false) return [];
+): Promise<{ files: IMongoFile[][]; toolFiles: (string | undefined)[] }> {
+  const none = { files: [], toolFiles: [] };
+  if (agent.resendFiles === false) return none;
   const seen = new Set(agent.excludedFiles);
   const idsByMessage = messages.map(({ files }) =>
     (files ?? []).flatMap(({ file_id: id }) => {
@@ -66,7 +70,7 @@ async function readFiles(
     }),
   );
   const ids = idsByMessage.flat();
-  if (!ids.length) return [];
+  if (!ids.length) return none;
   const stored = applyTurnDelivery(await getOwnedFileContents(ids, principal), {
     routing: agent.deliveryRouting,
     consumers: agent.fileConsumers,
@@ -89,7 +93,13 @@ async function readFiles(
     });
   }
   const byId = new Map(files.map((file) => [file.file_id, file]));
-  return idsByMessage.map((own) => own.flatMap((id) => byId.get(id) ?? []));
+  const storedById = new Map(stored.map((file) => [file.file_id, file]));
+  return {
+    files: idsByMessage.map((own) => own.flatMap((id) => byId.get(id) ?? [])),
+    toolFiles: messages.map(({ files: own = [] }) =>
+      describeToolFiles(own.map(({ file_id }) => storedById.get(file_id))),
+    ),
+  };
 }
 
 /** Encodes the files of one message for the provider of the agent that answers. */
@@ -144,7 +154,7 @@ export async function restoreWebMessages<T extends InternalMessage & WebMessageE
   others: readonly AdmittedFileSize[] = [],
 ): Promise<{ messages: T[]; files: IMongoFile[] }> {
   if (!messages.some(hasExtras)) return { messages, files: [] };
-  const files = await readFiles(messages, host, others);
+  const { files, toolFiles } = await readFiles(messages, host, others);
   const restored = await Promise.all(
     messages.map(async (row, i) => {
       if (!hasExtras(row)) return row;
@@ -171,7 +181,8 @@ export async function restoreWebMessages<T extends InternalMessage & WebMessageE
         message: { role: row.role, content: row.content, documents: media },
       }) as PromptRow;
       const { config } = host.req;
-      addMessageExtras(message, { ...row, ...context }, row.files, readTextPolicy(config), config);
+      const extras = { ...row, ...context, toolFiles: toolFiles[i] };
+      addMessageExtras(message, extras, row.files, readTextPolicy(config), config);
       return { ...row, content: message.content };
     }),
   );

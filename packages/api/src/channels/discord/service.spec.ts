@@ -82,6 +82,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         return new Response(JSON.stringify(data));
       },
     });
+    const guilds = createDiscordGuildStorage(db);
     const service = createDiscordManagementService({
       applications,
       bindings: createDiscordBindingStorage(db),
@@ -89,7 +90,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
       pageSize: 50,
       canShare: async () => false,
       states,
-      guilds: createDiscordGuildStorage(db),
+      guilds,
       provider,
       logError,
       canManage: async (actor) =>
@@ -105,7 +106,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
       }),
       keys,
     });
-    return { service, applications, logError };
+    return { service, applications, guilds, provider, logError };
   }
   it('rejects malformed installation IDs before reading credentials or writing diagnostics', () =>
     scope(async () => {
@@ -406,17 +407,24 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
       reads.push(id);
       return new Response('{}', { status: 401 });
     };
-    const checked = (guildId: string) =>
-      db.models.DiscordGuild.findOne({ guildId })
-        .lean()
-        .then((row) => row?.iconCheckedAt);
-    /** The refresh runs after the page answers; wait for the stamps it leaves. */
-    async function settle(guildId: string) {
-      for (let i = 0; i < 100 && !(await checked(guildId)); i++)
-        await new Promise((resolve) => setTimeout(resolve, 20));
+    /**
+     * The answer to call `n` of what a refresh asks. A refresh runs after its page has answered, and
+     * nothing tells the page when it ends, so the tests follow what it asks last.
+     */
+    async function answered<T, A extends unknown[]>(
+      spy: jest.SpyInstance<Promise<T>, A>,
+      n: number,
+    ): Promise<T> {
+      const deadline = Date.now() + 10_000;
+      while (spy.mock.results.length < n) {
+        if (Date.now() > deadline)
+          throw new Error(`${spy.getMockName()} was not called ${n} times`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return spy.mock.results[n - 1].value;
     }
     async function seed(answer: Answer) {
-      const { service } = fixture(false, current, answer);
+      const { service, applications, guilds, provider } = fixture(false, current, answer);
       const app = await service.configure(principal, {
         applicationId,
         botToken: 'test-bot',
@@ -446,22 +454,31 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         row(guildIds[2], { iconCheckedAt: new Date(Date.now() - 2 * day) }),
       ]);
       reads.length = 0;
-      return service;
+      return {
+        service,
+        stale: jest.spyOn(guilds, 'stale').mockName('stale'),
+        claim: jest.spyOn(guilds, 'claimIcon').mockName('claimIcon'),
+        store: jest.spyOn(guilds, 'storeIcon').mockName('storeIcon'),
+        read: jest.spyOn(provider, 'guildIcon').mockName('guildIcon'),
+        credentials: jest.spyOn(applications, 'credentials').mockName('credentials'),
+      };
     }
 
     it('reads only missing or stale icons, once per window', () =>
       scope(async () => {
-        const service = await seed(icons);
+        const { service, stale, store } = await seed(icons);
         const page = await service.guilds(principal);
         if (!page.ok) throw new Error(page.error.code);
         expect(page.value.guilds.find((g) => g.guildId === guildIds[1])?.icon).toBe(
           'cd'.repeat(16),
         );
-        await settle(guildIds[0]);
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        const due = await answered(stale, 1);
+        expect(due.map((guild) => guild.guildId).sort()).toEqual([guildIds[0], guildIds[2]]);
+        await answered(store, 1);
+        await answered(store, 2);
         expect(reads.sort()).toEqual([guildIds[0], guildIds[2]]);
         await service.guilds(principal);
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(await answered(stale, 2)).toEqual([]);
         expect(reads).toHaveLength(2);
         const next = await service.guilds(principal);
         if (!next.ok) throw new Error(next.error.code);
@@ -485,58 +502,64 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
             }),
           );
         };
-        const { service } = fixture(false, current, images);
+        const { service, applications } = fixture(false, current, images);
         const saved = await service.configure(principal, {
           applicationId,
           botToken: 'test-bot',
           clientSecret: 'test-secret',
         });
         if (!saved.ok) throw new Error(saved.error.code);
+        const stale = jest.spyOn(applications, 'staleIcons').mockName('staleIcons');
+        const store = jest.spyOn(applications, 'storeIcon').mockName('storeIcon');
         const list = async () => {
           const page = await service.applications(principal);
           if (!page.ok) throw new Error(page.error.code);
           return page.value.applications[0];
         };
         expect(await list()).toMatchObject({ icon: hash, avatar: 'cd'.repeat(16) });
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(await answered(stale, 1)).toEqual([]);
         const fresh = appReads;
         const app = db.models.DiscordApplication;
         await app.updateOne({ _id: applicationId }, { $set: { iconCheckedAt: new Date(0) } });
         await app.updateOne({ _id: applicationId }, { $unset: { icon: '' } });
         await list();
-        for (let i = 0; i < 100 && appReads === fresh; i++)
-          await new Promise((resolve) => setTimeout(resolve, 20));
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(await answered(stale, 2)).toEqual([applicationId]);
+        await answered(store, 1);
         expect(appReads).toBe(fresh + 1);
         expect(await list()).toMatchObject({ icon: hash });
+        expect(await answered(stale, 3)).toEqual([]);
         await app.updateOne(
           { _id: applicationId },
           { $set: { iconCheckedAt: new Date(0), healthStatus: 'token_invalid' } },
         );
         await list();
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(await answered(stale, 4)).toEqual([]);
         expect(appReads).toBe(fresh + 1);
       }));
 
     it('does not retry a server whose read the token was refused for', () =>
       scope(async () => {
-        const service = await seed(rejected);
+        const { service, claim, read, credentials } = await seed(rejected);
         await service.guilds(principal);
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await answered(read, 1);
+        await new Promise((resolve) => setImmediate(resolve));
         // A refusal stops the app's batch, so one stale server is read and the other waits.
-        expect(reads).toHaveLength(1);
+        expect(claim).toHaveBeenCalledTimes(1);
         await service.guilds(principal);
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        expect(new Set(reads).size).toBe(reads.length);
+        await answered(read, 2);
+        expect(reads.sort()).toEqual([guildIds[0], guildIds[2]]);
         await db.models.DiscordApplication.updateOne(
           { _id: applicationId },
           { $set: { healthStatus: 'token_invalid' } },
         );
         await db.models.DiscordGuild.updateMany({}, { $unset: { iconCheckedAt: '' } });
-        const before = reads.length;
-        await service.guilds(principal);
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        expect(reads).toHaveLength(before);
+        // Two pages, so that the first refresh had the time of a whole one to go on.
+        for (const n of [3, 4]) {
+          await service.guilds(principal);
+          await answered(credentials, n);
+        }
+        expect(claim).toHaveBeenCalledTimes(2);
+        expect(reads).toHaveLength(2);
       }));
   });
 });

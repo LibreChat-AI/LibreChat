@@ -4,6 +4,7 @@ import {
   cleanOutput,
   definitions,
   describe,
+  describeFailure,
   isSwitcher,
   localizeAnchors,
   needsTranslation,
@@ -376,4 +377,53 @@ test('describe lists each regenerated language with its translated and cached co
   assert.doesNotMatch(body, /Russian/);
   assert.match(body, /unchanged come from the cache/);
   assert.match(describe([{ code: 'ru', translated: 66, cached: 0 }], true), /ignored the cache/);
+});
+
+test('describeFailure names the error type and code', () => {
+  assert.equal(
+    describeFailure(400, { error: { type: 'invalid_request_error', code: 'model_not_found' } }),
+    'HTTP 400, type invalid_request_error, code model_not_found',
+  );
+  assert.equal(
+    describeFailure(429, {
+      error: { type: 'rate_limit_error', details: { error_code: 'enforced_spend_limit_reached' } },
+    }),
+    'HTTP 429, type rate_limit_error, code enforced_spend_limit_reached',
+  );
+  assert.equal(
+    describeFailure(404, { error: { code: 'DeploymentNotFound' } }),
+    'HTTP 404, code DeploymentNotFound',
+  );
+});
+
+test('describeFailure prints nothing else from the answer', () => {
+  const message = 'Account acme at internal.example.com is over its limit';
+  assert.equal(
+    describeFailure(400, {
+      request_id: 'req_011CSHoEeqs5C35K2UUqR7Fy',
+      error: { type: 'invalid_request_error', code: null, message, param: 'acme' },
+    }),
+    'HTTP 400, type invalid_request_error',
+  );
+  const unsafe = [
+    message,
+    'internal.example.com',
+    'org-acme',
+    'req_011CSHoEeqs5C35K2UUqR7Fy',
+    'a'.repeat(49),
+    'line\nbreak',
+    'newline\n',
+    '',
+    400,
+    { name: 'acme' },
+  ];
+  for (const value of unsafe) {
+    assert.equal(
+      describeFailure(400, { error: { type: value, code: value, details: { error_code: value } } }),
+      'HTTP 400',
+    );
+  }
+  for (const body of [null, undefined, 'text', [], {}, { error: null }, { error: message }]) {
+    assert.equal(describeFailure(502, body), 'HTTP 502');
+  }
 });

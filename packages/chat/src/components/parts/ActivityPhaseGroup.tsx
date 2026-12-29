@@ -36,6 +36,7 @@ import { useKeptFocus } from '../../react/parts/memory';
 import { mapAttachments } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
 import useServerIcons from '../../react/parts/icons';
+import useToolLabels from '../../react/parts/labels';
 import StackedToolIcons from './StackedToolIcons';
 import PackageLivePhaseHeader from './phase/Live';
 import { HeaderActionSlotContext } from './slot';
@@ -158,10 +159,11 @@ function LivePhaseHeader({
   const language = useLanguage();
   const host = useMessagePartsHost();
   const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
+  const findLabel = useToolLabels();
   const attachmentsById = useMemo(() => mapAttachments(attachments ?? []), [attachments]);
   const activity = useMemo(
-    () => getLiveActivity(parts, localize, mcpServerNames, attachmentsById, expanded),
-    [parts, localize, mcpServerNames, attachmentsById, expanded],
+    () => getLiveActivity(parts, localize, mcpServerNames, attachmentsById, expanded, findLabel),
+    [parts, localize, mcpServerNames, attachmentsById, expanded, findLabel],
   );
   /** A code card names its sandbox startup from events outside the content
    *  array. The row reads the same signal for its newest call, so the span

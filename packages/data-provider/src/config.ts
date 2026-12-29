@@ -216,6 +216,9 @@ export const DERIVED_CONFIG_PATHS = ['endpoints.anthropic.vertexConfig'] as cons
 
 /** How often one MCP tool call may ask the person something before it fails. */
 export const DEFAULT_MCP_QUESTION_ROUNDS = 5;
+export const DEFAULT_MCP_OPEN_CALLS = 5;
+export const DEFAULT_MCP_QUESTION_RESULT_BYTES = 32 * 1024 * 1024;
+export const DEFAULT_MCP_QUESTION_WAIT_MS = 10 * 60_000;
 
 /** How long the admin config catalog reuses a scope's model lists unless
  * `endpoints.catalogModelsTtlMs` sets it: the two minutes a provider's model list is cached for. */
@@ -270,6 +273,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'fileConfig.pptxMetafile': 'operator',
+  'fileConfig.extractionService': 'operator',
   'fileConfig.imageGeneration.contentCredentials.timestampUrl': 'startup',
   'langfuse.protectedTraces': 'operator',
   'registration.openidDiscovery': 'startup',
@@ -3053,7 +3057,7 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .max(86_400_000)
         .default(DEFAULT_AGENT_MODEL_RESPONSE_HEADERS_TIMEOUT_MS),
-      /** Interval between SSE comment frames on an otherwise silent chat stream, so
+      /** Interval between SSE comment frames on a silent chat or agents API stream, so
        * proxies with an idle timeout keep it open; 0 disables the keepalive. */
       streamKeepaliveIntervalMs: z
         .number()
@@ -5823,6 +5827,8 @@ export type TRumConfig = {
   /** Positive replay policy; disableReplay is retained for older browser bundles. */
   sessionReplay?: { enabled: boolean };
   advancedNetworkCapture?: boolean;
+  /** Omit request and response bodies for routes carrying chat text. */
+  withholdMessageBodies?: boolean;
   sampleRate?: number;
   environment?: string;
   /** Opt-in, proxy mode only: export client logger warnings/errors as OTLP logs via the RUM proxy. */
@@ -7838,6 +7844,28 @@ export const configSchema = z.object({
         .object({
           /** How often one call may ask before it fails. `0` refuses every question. */
           maxRounds: z.number().int().nonnegative().max(20).default(DEFAULT_MCP_QUESTION_ROUNDS),
+          /**
+           * How many calls of one person may stay open at a time while a server of an older
+           * revision waits for the answer. `0` keeps none, so such a server cannot ask that way.
+           */
+          maxOpenCalls: z.number().int().nonnegative().max(100).default(DEFAULT_MCP_OPEN_CALLS),
+          /** How large the result of such a call may be that one process hands to another. */
+          maxResultBytes: z
+            .number()
+            .int()
+            .positive()
+            .max(256 * 1024 * 1024)
+            .default(DEFAULT_MCP_QUESTION_RESULT_BYTES),
+          /**
+           * How long such a call waits for one answer, in milliseconds. It holds a connection all
+           * that time. An approval that expires sooner ends it as well.
+           */
+          maxWaitMs: z
+            .number()
+            .int()
+            .positive()
+            .max(24 * 60 * 60_000)
+            .default(DEFAULT_MCP_QUESTION_WAIT_MS),
         })
         .optional(),
       fileTransfer: z
@@ -8976,7 +9004,7 @@ export enum Constants {
    */
   VERSION = '__LIBRECHAT_VERSION__',
   /** Key for the Custom Config's version (librechat.yaml). */
-  CONFIG_VERSION = '1.3.20',
+  CONFIG_VERSION = '1.3.21',
   /** Standard value for the first message's `parentMessageId` value, to indicate no parent exists. */
   NO_PARENT = '00000000-0000-0000-0000-000000000000',
   /** Standard value to use whatever the submission prelim. `responseMessageId` is */

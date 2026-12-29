@@ -573,7 +573,7 @@ async function wordDocToHtmlViaMammoth(buffer: Buffer): Promise<string> {
  * `yes` (case-insensitive). Anything else (including unset) means
  * "use the CDN path when the size dispatcher picks it."
  */
-function isOfficePreviewCdnDisabled(): boolean {
+export function isOfficePreviewCdnDisabled(): boolean {
   const v = process.env.OFFICE_PREVIEW_DISABLE_CDN;
   if (v == null) {
     return false;

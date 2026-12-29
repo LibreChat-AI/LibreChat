@@ -2,7 +2,7 @@
 # https://www.librechat.ai/docs/configuration/librechat_yaml
 
 # Configuration version (required)
-version: 1.3.20
+version: 1.3.21
 
 # Where settings saved in the admin panel may use a variable (`${NAME}`). They may use it at the
 # addresses this file or the environment already sends it to, at the provider's own address for the
@@ -1111,8 +1111,14 @@ actions:
 #   apps: true
 #   # A server with `protocol: auto` can ask the person in the chat for details, or to open a page,
 #   # while one of its tools runs. maxRounds is how often one call may ask; 0 refuses every question.
+#   # A server on an older revision of MCP keeps its call open meanwhile: maxOpenCalls is how many such
+#   # calls one person can have at a time (0 for none), maxResultBytes how large a result may be that
+#   # one LibreChat process hands to another, and maxWaitMs how long it waits for one answer.
 #   questions:
 #     maxRounds: 5
+#     maxOpenCalls: 5
+#     maxResultBytes: 33554432
+#     maxWaitMs: 600000
 #   # Opt-in transfer of standard embedded MCP binary resources (resource.blob) to file storage
 #   # and the code execution environment. Disabled by default. Individual servers can disable or
 #   # narrow allowedMimeTypes via mcpServers.<server>.fileTransfer.
@@ -1406,7 +1412,7 @@ endpoints:
   #   modelResponseBodyTimeoutMs: 900000
   #   # Maximum wait for provider response headers. Defaults to 5 minutes; 0 disables.
   #   modelResponseHeadersTimeoutMs: 300000
-  #   # Interval between keepalive comments on a chat stream that is quiet (for example while a
+  #   # Interval between keepalive comments on a chat or agents API stream (for example while a
   #   # long tool runs), so proxies with an idle timeout (Cloudflare 100 s, nginx 60 s) keep it
   #   # open. Defaults to 25000 ms; 0 disables.
   #   streamKeepaliveIntervalMs: 25000
@@ -2560,7 +2566,7 @@ endpoints:
 #   # Turn on once every server, and every version you might roll back to, is v0.8.9 or newer.
 #   retainedFileCleanup: true
 #   # File Search files also need this: a UTC time from which every server has been v0.8.9 or newer.
-#   vectorOwnershipTrackingStart: '2027-01-15T00:00:00Z'
+#   vectorOwnershipTrackingStart: '2026-12-01T00:00:00Z' # example: use your own time, never one in the future
 #   # Responses file_url requires an exact public HTTPS origin. Omit to disable downloads.
 #   # remoteDocumentOrigins: [https://documents.example.org]
 #   skills:
@@ -2581,6 +2587,14 @@ endpoints:
 #     maxStartupMs: 10000
 #     maxIdleWorkers: 1
 #     idleWorkerMs: 30000
+#   # Operator-only: read uploaded documents (PDF, Office, OpenDocument, spreadsheets) and render their
+#   # previews in the extraction service instead of in the LibreChat server. The default Compose files
+#   # start that service and select it through EXTRACTION_URL, so they need nothing here. Values here
+#   # win over the environment. LibreChat never reads a document itself once a service is selected.
+#   extractionService:
+#     url: http://extraction:8000
+#     tokenFile: /run/extraction/token   # the file with the token of the service
+#     deadlineMs: 95000                  # longest wait for one document, 1000–600000
 #   # Operator-only limits for counting PDF pages before forwarding to Anthropic.
 #   # Linux checks child RSS and Node limits its V8 heap to half this memory limit.
 #   pdfPageCount:
@@ -2957,7 +2971,9 @@ endpoints:
 #       # a key of their own for it, itself encrypted with CREDS_KEY: changing CREDS_KEY makes stored
 #       # originals unreadable until the old value is back. The model, shares and exports get the
 #       # marker. An API caller learns from the header X-LibreChat-Redactions how many values were
-#       # replaced; their originals are not stored.
+#       # replaced; their originals are not stored. With browser monitoring (RUM) advanced network
+#       # capture enabled, routes carrying chat text are recorded without request or response bodies
+#       # while address, timing, status and errors remain.
 #       # maxCharacters: 65536 # total text per message, or of all user messages in an API request;
 #       #   above it a request with a match is blocked (maximum 262144)
 #       # maxMatches: 256 # bounded matches per transformation session

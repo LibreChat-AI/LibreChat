@@ -68,7 +68,7 @@ function Sidebar({
             aria-hidden={!expanded}
             inert={!expanded ? '' : undefined}
           >
-            <div className="flex h-full flex-col">
+            <div data-sidebar-panel-content="" className="flex h-full flex-col">
               <div className="min-h-0 flex-1">
                 <SidePanelNav links={links} expanded={expanded} />
               </div>

@@ -28,6 +28,7 @@ import { useLiveAskPauses } from '../../react/parts/ask';
 import { mapAttachments } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
 import useServerIcons from '../../react/parts/icons';
+import useToolLabels from '../../react/parts/labels';
 import useExpandCollapse from './useExpandCollapse';
 import { ASK_USER_QUESTION } from '../../core/ask';
 import StackedToolIcons from './StackedToolIcons';
@@ -132,6 +133,7 @@ export default function ToolCallGroup({
   /** The host's preference, so an embedding host that turns smoothing off is honored. */
   const smoothStreaming = host.useSmoothStreaming();
   const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
+  const findLabel = useToolLabels();
   const rootRef = useRef<HTMLDivElement | null>(null);
   useFoldParts(rootRef, parts);
   const headerRef = useRef<HTMLDivElement | null>(null);
@@ -302,7 +304,10 @@ export default function ToolCallGroup({
       if (!tool.name) {
         continue;
       }
-      const label = tool.label ?? getToolDisplayLabel(tool.name, localize, mcpServerNames);
+      const label =
+        tool.label ??
+        findLabel(tool.name)?.name ??
+        getToolDisplayLabel(tool.name, localize, mcpServerNames);
       toolLabels.add(label);
     }
 
@@ -326,7 +331,7 @@ export default function ToolCallGroup({
       notRunCount,
       toolNameSummary,
     };
-  }, [toolEntries, localize, mcpServerNames]);
+  }, [toolEntries, localize, mcpServerNames, findLabel]);
 
   /** Reasoning interleaved with the tool calls renders inside the body but is
    *  hidden while collapsed. Note it in the header's accessible label so screen
@@ -374,11 +379,21 @@ export default function ToolCallGroup({
   const singleToolIsCode =
     toolEntries[0]?.meta.name != null &&
     parseToolName(toolEntries[0].meta.name, mcpServerNames).friendlyKey === 'com_ui_tool_name_code';
+  /** The host's words for that tool, unless the call brought a label of its own. */
+  const singleToolWords = useMemo(() => {
+    const tool = toolEntries[0]?.meta;
+    return tool?.name && tool.label == null ? findLabel(tool.name) : undefined;
+  }, [toolEntries, findLabel]);
   const singleToolLabel = useMemo(() => {
     const tool = toolEntries[0]?.meta;
-    const raw = tool?.label ?? getToolDisplayLabel(tool?.name ?? '', localize, mcpServerNames);
+    const raw =
+      tool?.label ??
+      singleToolWords?.name ??
+      getToolDisplayLabel(tool?.name ?? '', localize, mcpServerNames);
     return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : '';
-  }, [toolEntries, localize, mcpServerNames]);
+  }, [toolEntries, singleToolWords, localize, mcpServerNames]);
+  /** Inside a sentence, such as "Failed: table list", the host's name stays as it wrote it. */
+  const singleToolSubject = singleToolWords?.name ?? singleToolLabel;
 
   const autoExpand = host.useAutoExpandTools();
   /** A labeled activity block is summarized by its header, so it collapses
@@ -584,7 +599,7 @@ export default function ToolCallGroup({
       }
       if (count === 1) {
         return singleToolLabel
-          ? localize('com_ui_tool_preparing', { 0: singleToolLabel })
+          ? localize('com_ui_tool_preparing', { 0: singleToolSubject })
           : localize('com_ui_preparing_action');
       }
       return localize(
@@ -596,7 +611,7 @@ export default function ToolCallGroup({
     if (groupDone && activitySummary.notRunCount > 0) {
       return count === 1
         ? localize('com_ui_not_run_subject', {
-            0: singleToolLabel || localize('com_ui_tool_call'),
+            0: singleToolSubject || localize('com_ui_tool_call'),
           })
         : localize('com_ui_n_actions', { 0: String(count) });
     }
@@ -634,9 +649,9 @@ export default function ToolCallGroup({
     }
     if (count === 1) {
       /** A bare "Code" reads as a category, not as what the call is doing, so
-       *  the code tool says the verb its live row says. Other tools already
-       *  name an action ("Create File"). */
-      if (singleToolLabel && singleToolIsCode) {
+       *  the code tool says the verb its live row says, and so does a tool the
+       *  host has words for. Other tools already name an action ("Create File"). */
+      if (singleToolLabel && (singleToolIsCode || singleToolWords)) {
         /** Only a success signal earns "Ran": a detached task's output is its
          *  handle, a stopped or failed call did not run to the end, and a
          *  legacy record that was cut off has no output to show for it. */
@@ -652,17 +667,21 @@ export default function ToolCallGroup({
         const interrupted =
           !isSubmitting && legacyCall?.runStepStatus == null && (legacyCall?.progress ?? 0.1) < 1;
         if (only?.failed) {
-          return localize('com_ui_failed_subject', { 0: singleToolLabel });
+          return localize('com_ui_failed_subject', { 0: singleToolSubject });
         }
         if (only?.cancelled || interrupted) {
           return localize('com_ui_cancelled');
         }
         if (!groupDone) {
-          return localize('com_ui_running_var', { 0: singleToolLabel });
+          return singleToolWords?.running ?? localize('com_ui_running_var', { 0: singleToolLabel });
         }
-        return only?.hasOutput
-          ? localize('com_ui_completed_function', { 0: singleToolLabel })
-          : singleToolLabel;
+        if (!only?.hasOutput) {
+          return singleToolLabel;
+        }
+        return (
+          singleToolWords?.completed ??
+          localize('com_ui_completed_function', { 0: singleToolLabel })
+        );
       }
       return singleToolLabel || localize('com_ui_used_one_tool');
     }

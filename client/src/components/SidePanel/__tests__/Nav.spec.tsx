@@ -1,7 +1,8 @@
-import { lazy } from 'react';
+import { lazy, useContext } from 'react';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { act, render, screen } from '@testing-library/react';
 import type { NavLink } from '~/common';
+import { PanelShownContext } from '~/Providers/ActivePanelContext';
 import { useActivePanel } from '~/Providers';
 import Nav from '../Nav';
 
@@ -21,6 +22,11 @@ const link = (id: string): NavLink =>
     icon: () => null,
     Component: () => <div data-testid={id} />,
   }) as NavLink;
+
+function Shown({ onRender }: { onRender: (shown: boolean) => void }) {
+  onRender(useContext(PanelShownContext));
+  return null;
+}
 
 describe('Nav', () => {
   it.each([EModelEndpoint.agents, 'prompts'])(
@@ -52,4 +58,24 @@ describe('Nav', () => {
       );
     },
   );
+
+  it('does not render the panel again when the sidebar folds or opens', () => {
+    const drawn = jest.fn();
+    const shown: boolean[] = [];
+    const Panel = () => {
+      drawn();
+      return <Shown onRender={(value) => shown.push(value)} />;
+    };
+    const links = [{ ...link(EModelEndpoint.agents), Component: Panel }];
+    jest.mocked(useActivePanel).mockReturnValue({ active: EModelEndpoint.agents } as never);
+    const { rerender } = render(<Nav links={links} expanded />);
+    expect(drawn).toHaveBeenCalledTimes(1);
+
+    rerender(<Nav links={links} expanded={false} />);
+    rerender(<Nav links={links} expanded />);
+
+    expect(drawn).toHaveBeenCalledTimes(1);
+    /* What asks whether the panel is shown still hears of it. */
+    expect(shown).toEqual([true, false, true]);
+  });
 });

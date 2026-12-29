@@ -761,6 +761,7 @@ type AttachAuditPolicy = (
 export function createAppConfigService(deps: AppConfigServiceDeps): {
   attachAuditPolicy: AttachAuditPolicy;
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
+  getCurrentBaseConfig: () => AppConfig | undefined;
   /** One set of override documents merged as `getAppConfig` merges them, layer by layer. */
   resolveConfigLayers: (options: ResolveConfigLayersOptions) => Promise<ResolvedConfigLayers>;
   clearAppConfigCache: () => Promise<void>;
@@ -1449,9 +1450,16 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     next();
   };
 
+  /** Returns the published YAML-derived base config only while no invalidation is pending. */
+  const getCurrentBaseConfig = (): AppConfig | undefined =>
+    lastGoodBaseConfig && publishedBaseGeneration === baseGeneration
+      ? lastGoodBaseConfig
+      : undefined;
+
   return {
     attachAuditPolicy,
     getAppConfig,
+    getCurrentBaseConfig,
     resolveConfigLayers,
     clearAppConfigCache,
     clearOverrideCache,

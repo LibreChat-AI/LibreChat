@@ -34,9 +34,13 @@ export type ChatSubmitResult =
 
 /**
  * What came of a turn, as the transcript knows it. `taken`: the server answered the start, and then
- * the connection was lost before anything showed the turn running.
+ * the connection was lost before anything showed the turn running. `quit`: the reader stopped it
+ * before the server answered the start, so nobody knows whether it ran.
  */
-export type TurnResult = ChatSubmitResult | { accepted: false; code: 'taken' };
+export type TurnResult =
+  | ChatSubmitResult
+  | { accepted: false; code: 'taken' }
+  | { accepted: false; code: 'quit' };
 
 /** Whether the turn's text is the server's now. A taken turn most likely runs, so text offered again
  *  would be sent twice. */
@@ -48,11 +52,13 @@ export const causeIn = (result: TurnResult): ChatFailureCause | undefined =>
 
 /** Whether the turn went wrong, which the reader is told. One they stopped did not. */
 export const erred = (result: TurnResult): boolean =>
-  !landed(result) && !(result.accepted === false && result.code === 'stopped');
+  !landed(result) && !(!result.accepted && (result.code === 'stopped' || result.code === 'quit'));
 
 /** The same for the host, which is told only what is certain. */
 export const reported = (result: TurnResult): ChatSubmitResult =>
-  !result.accepted && result.code === 'taken' ? { accepted: false, code: 'unconfirmed' } : result;
+  !result.accepted && (result.code === 'taken' || result.code === 'quit')
+    ? { accepted: false, code: 'unconfirmed' }
+    : result;
 
 export type ChatSubmitOptions = {
   /** The chat to send in: opened first when it is not the open one; `null` is a new chat. */

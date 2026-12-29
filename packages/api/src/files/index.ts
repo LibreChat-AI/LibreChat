@@ -18,7 +18,7 @@ export * from './operations';
 export * from './dispatch';
 export * from './orphan';
 export * from './extract';
-export * from './documents/crud';
+export * from './documents/reader';
 export * from './encode';
 export * from './filter';
 export * from './format';

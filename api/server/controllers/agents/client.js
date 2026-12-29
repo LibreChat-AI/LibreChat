@@ -2459,6 +2459,8 @@ class AgentClient extends BaseClient {
       userName: this.options?.name,
       assistantName: this.options?.modelLabel,
       isVisionModel: this.isVisionModel,
+      excludedFiles: this.options.excludedFiles,
+      resendFiles: this.options.resendFiles,
     });
 
     const formattedMessages = orderedMessages.map((message, i) => {

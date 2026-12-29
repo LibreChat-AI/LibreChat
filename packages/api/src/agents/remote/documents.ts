@@ -13,7 +13,7 @@ import type { Providers } from '@librechat/agents';
 import type { DocumentInputFile, DocumentRecipient } from '~/files/encode/document';
 import type { InternalContentPart, InternalMessage } from '../responses/service';
 import type { DocumentBlock, ServerRequest, StrategyFunctions } from '~/types';
-import type { ResponseFileCipherFactory } from './fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { InputItem } from '../responses/types';
 import {
   encodeAndFormatDocuments,
@@ -56,7 +56,7 @@ export type AdmittedFileSize = { bytes: number; type?: string };
 export interface FileInputHost {
   req: ServerRequest;
   signal?: AbortSignal;
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   documentDigests?: Map<object, string>;
   /** Receives the files of function results that this request leaves out. */
   leftOut?: Set<object>;

@@ -673,7 +673,7 @@ export class MCPServersRegistry {
    * the same name:
    *   1. user-tier base entry wins absolutely over a config-tier candidate
    *   2. process-backed base entries win absolutely over a config-tier candidate
-   *   3. healthy YAML/DB base wins over a failed (inspectionFailed) candidate,
+   *   3. failed candidates follow the fallback rules in overlayCandidate,
    *      unless the candidate takes away a librechat.yaml value; then it stands
    *   4. healthy candidate overlays its fields onto the base, preserving the
    *      base entry's source tag so downstream recovery routes correctly
@@ -758,12 +758,10 @@ export class MCPServersRegistry {
    * Returns the full server config map after merging YAML cache, Config-tier overrides,
    * and User-DB entries.
    *
-   * Precedence (lowest to highest): YAML cache > Config-tier overrides (success only) > User DB.
+   * Precedence (lowest to highest): YAML cache > Config-tier overrides > User DB.
    * Three guards keep the merge safe:
-   *   1. Config-tier entries carrying `inspectionFailed: true` never overlay an existing
-   *      base entry; the healthy base is preserved for the duration of the retry window. A
-   *      failed entry that takes away a librechat.yaml value replaces the base instead, so a
-   *      principal never falls back to what a profile removed (see `overlayCandidate`).
+   *   1. A failed override can leave a healthy base in place only where it would not discard
+   *      tenant policy (see `overlayCandidate`).
    *   2. User-DB entries (`source: 'user'`) are never replaced by Config-tier overlays.
    *   3. Process-backed base entries are never replaced by Config-tier overlays.
    * On a successful overlay the base entry's `source` field is preserved so downstream
@@ -816,10 +814,9 @@ export class MCPServersRegistry {
 
   /**
    * The entry a config-tier candidate leaves for a name that has a base entry. A healthy
-   * candidate overlays the base and takes its source tag. A failed one leaves the healthy base in
-   * place for the retry window, unless it takes away a value librechat.yaml set: the base still
-   * carries what a profile removed, such as a credential header, so the failed candidate stands
-   * as a config-only server's would, and recovery waits for the config tier's retry.
+   * candidate overlays the base and takes its source tag. While the split host is missing a usable
+   * override, keep the server unavailable. In the web process, a failed override may fall back only
+   * if it neither changes the tool filter nor removes a value from librechat.yaml.
    */
   private overlayCandidate(
     serverName: string,
@@ -830,7 +827,13 @@ export class MCPServersRegistry {
       return { ...candidate, source: overlaySource(base, candidate) };
     }
     const yamlOptions = base.source === 'yaml' ? this.yamlServerOptions.get(serverName) : undefined;
-    return yamlOptions && dropsYamlValues(yamlOptions, candidate) ? candidate : base;
+    const changesToolFilter =
+      candidate.toolFilter != null && !deepEqual(candidate.toolFilter, base.toolFilter);
+    return this.sealed ||
+      changesToolFilter ||
+      (yamlOptions && dropsYamlValues(yamlOptions, candidate))
+      ? candidate
+      : base;
   }
 
   /**
@@ -1474,27 +1477,22 @@ export class MCPServersRegistry {
     /** Single snapshot of the YAML cache for the whole pass: in the Redis aggregate-key backend, every per-name get() reads and deserializes the full map, so N concurrent per-server lookups would issue N full-map reads. The snapshot also keeps the unchanged-YAML comparison consistent against one view of YAML across all entries. */
     const yamlSnapshot = await this.cacheConfigsRepo.getAll();
 
-    const settled = await Promise.allSettled(
+    await Promise.all(
       Object.entries(resolvedMcpConfig).map(async ([serverName, rawConfig]) => {
         if (this.isUnmodifiedYamlServer(yamlSnapshot, serverName, rawConfig)) {
           return;
         }
-        const parsed = await this.ensureSingleConfigServer(
-          serverName,
-          this.markStoredProxy(serverName, rawConfig),
-          allowlists,
-          limit,
-        );
-        if (parsed) {
-          result[serverName] = parsed;
+        const config = this.markStoredProxy(serverName, rawConfig);
+        let parsed: t.ParsedServerConfig | undefined;
+        try {
+          parsed = await this.ensureSingleConfigServer(serverName, config, allowlists, limit);
+        } catch {
+          logger.error('[MCPServersRegistry][ensureConfigServers] Unexpected initialization error');
         }
+        // Omitting a failed override would expose the broader YAML server to this request.
+        result[serverName] = parsed ?? { ...config, source: 'config', inspectionFailed: true };
       }),
     );
-    for (const outcome of settled) {
-      if (outcome.status === 'rejected') {
-        logger.error('[MCPServersRegistry][ensureConfigServers] Unexpected initialization error');
-      }
-    }
 
     return result;
   }
@@ -1614,7 +1612,9 @@ export class MCPServersRegistry {
     const prefix = '[MCP][config]';
     if (this.sealed) {
       await this.inspectThroughWeb();
-      return this.configCacheRepo.get(cacheKey);
+      return this.configCacheRepo.getCurrent
+        ? this.configCacheRepo.getCurrent(cacheKey)
+        : this.configCacheRepo.get(cacheKey);
     }
     logger.info(`${prefix} Lazy-initializing config-source server`);
 

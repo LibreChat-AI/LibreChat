@@ -96,6 +96,30 @@ test('a new chat runs on the default and keeps its transcript when it gets an id
   expect(sent[1].agent_id).toBeUndefined();
 });
 
+test('a message is on the page before the server answers, and in the box again when it refuses', async ({
+  page,
+}) => {
+  const answers: (() => void)[] = [];
+  await page.route('**/api/agents/chat/*', async (route) => {
+    await new Promise<void>((resolve) => answers.push(resolve));
+    await route.fulfill({ status: 400, json: {} });
+  });
+  const landing = page.getByRole('button', { name: 'Suggest pricing' });
+  await expect(landing).toBeVisible();
+  await expect(page.getByTestId('chat-agent-picker')).toHaveText(/General help/);
+  await send(page, 'pricing');
+  await expect(page.locator('.message-render')).toHaveCount(2);
+  await expect(page.locator('.message-render').first()).toContainText('pricing');
+  await expect(landing).toHaveCount(0);
+  await expect.poll(() => answers.length).toBe(1);
+
+  answers[0]();
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
+  await expect(field).toHaveValue('pricing');
+  await expect(page.locator('.message-render')).toHaveCount(0);
+  await expect(landing).toBeVisible();
+});
+
 test('a saved chat runs on its own agent, whatever new chats use', async ({ page }) => {
   const sent = starts(page);
   await page.getByRole('button', { name: 'Open analysis' }).click();

@@ -333,6 +333,7 @@ for (const mode of ['proxy', 'direct'] as const) {
               mode === 'proxy' ? `http://librechat.test${base}/api/rum` : 'http://collector.test',
             disableReplay: true,
             advancedNetworkCapture: true,
+            withholdMessageBodies: false,
             consoleCapture: false,
             maskAllInputs: true,
             maskAllText: true,
@@ -684,3 +685,117 @@ for (const mode of ['proxy', 'direct'] as const) {
     for (const body of traces) expect(body.includes(secret)).toBe(false);
   });
 }
+
+test('withholdMessageBodies leaves out chat text bodies while keeping address, timing, status and ordinary bodies', async ({
+  page,
+}) => {
+  const marker = `synthetic-chat-text-${Date.now()}`;
+  const base = '/librechat';
+  const { traces } = await fixture(page, marker, base);
+  const scenarios = [
+    {
+      path: '/api/agents/chat',
+      method: 'POST',
+      requestBody: JSON.stringify({ text: marker }),
+      responseBody: JSON.stringify({ text: marker }),
+      withheld: true,
+    },
+    {
+      path: '/api/messages/convo-1',
+      method: 'GET',
+      responseBody: JSON.stringify([{ text: marker }]),
+      withheld: true,
+    },
+    {
+      path: '/api/share/share_1',
+      method: 'GET',
+      responseBody: JSON.stringify({ messages: [{ text: marker }] }),
+      withheld: true,
+    },
+    {
+      path: '/api/auth/refresh',
+      method: 'POST',
+      requestBody: JSON.stringify({ refreshToken: marker }),
+      responseBody: JSON.stringify({ token: marker }),
+      withheld: true,
+    },
+    {
+      path: '/api/user/settings/favorites',
+      method: 'POST',
+      requestBody: JSON.stringify({ favorites: ['ordinary-request'] }),
+      responseBody: JSON.stringify({ favorites: ['ordinary-response'] }),
+      withheld: false,
+    },
+  ];
+  await page.route(`http://librechat.test${base}/api/**`, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const scenario = scenarios.find((entry) => `${base}${entry.path}` === path);
+    if (!scenario) {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: scenario.responseBody,
+    });
+  });
+
+  await page.goto(`http://librechat.test${base}/c/new`);
+  await page.addScriptTag({ content: sdkBundle });
+  await page.evaluate(
+    async ({ base, scenarios }) => {
+      window.RumPrivacyHarness.default.init({
+        apiKey: 'synthetic-test-key',
+        service: 'rum-privacy-test',
+        url: `http://librechat.test${base}/api/rum`,
+        disableReplay: true,
+        advancedNetworkCapture: true,
+        withholdMessageBodies: true,
+        consoleCapture: false,
+        maskAllInputs: true,
+        maskAllText: true,
+      });
+      for (const scenario of scenarios) {
+        const url = `${base}${scenario.path}`;
+        await fetch(url, {
+          method: scenario.method,
+          headers: { 'Content-Type': 'application/json' },
+          body: scenario.requestBody,
+        });
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open(scenario.method, url);
+          xhr.setRequestHeader('Content-Type', 'application/json');
+          xhr.onload = () => resolve();
+          xhr.onerror = () => reject(new Error('Synthetic request failed'));
+          xhr.send(scenario.requestBody);
+        });
+      }
+    },
+    { base, scenarios },
+  );
+
+  for (const scenario of scenarios) {
+    const url = `http://librechat.test${base}${scenario.path}`;
+    await expect.poll(() => networkSpans(traces, url).length, { timeout: 20_000 }).toBe(2);
+    for (const span of networkSpans(traces, url)) {
+      const attributes = Object.fromEntries(span.attributes.map(({ key, value }) => [key, value]));
+      expect(attributes['http.method'].stringValue).toBe(scenario.method);
+      expect(Number(attributes['http.status_code'].intValue)).toBe(200);
+      const start = BigInt(String(span.startTimeUnixNano));
+      expect(start).toBeGreaterThan(0n);
+      expect(BigInt(String(span.endTimeUnixNano))).toBeGreaterThanOrEqual(start);
+      if (scenario.withheld) {
+        expect(Object.keys(attributes)).not.toContain('http.request.body');
+        expect(Object.keys(attributes)).not.toContain('http.response.body');
+      } else {
+        expect(attributes['http.request.body'].stringValue).toBe(scenario.requestBody);
+        if (attributes.component.stringValue !== 'fetch' || attributes['http.response.body']) {
+          expect(attributes['http.response.body'].stringValue).toBe(scenario.responseBody);
+        }
+      }
+    }
+  }
+  expect(Buffer.concat(traces).toString()).not.toContain(marker);
+});

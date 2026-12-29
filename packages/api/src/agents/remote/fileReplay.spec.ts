@@ -7,7 +7,7 @@ import {
   loadForegroundResponseHistory,
   saveForegroundResponseInputs,
 } from '../responses/foreground';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { createKeylessText, createTestText } from '~/protection/private/keys.helper';
 import { buildResponseInputChain } from '../responses/persistence';
 import { convertInputToMessages } from '../responses/service';
 import { prepareStoredResponseFileTurn } from './fileReplay';
@@ -45,7 +45,7 @@ const url = {
 const getOwnedFiles = jest.fn();
 const stream = jest.fn();
 const host: FileInputHost = {
-  getFileCipher: () => createPrivateTextCipher('ab'.repeat(32)),
+  getOwnerText: createKeylessText,
   req: request,
   principal: owner,
   primaryConfig: provider,
@@ -388,7 +388,7 @@ it('preserves the placeholder behavior of rows saved without an envelope', async
 });
 
 it('requires a host cipher only when persisting or decrypting a file turn', async () => {
-  const noCipher = { ...host, getFileCipher: undefined };
+  const noCipher = { ...host, getOwnerText: undefined };
   const input = [{ role: 'user' as const, content: [inline] }];
   await expect(run(input, [], noCipher)).rejects.toMatchObject({ status: 503 });
   await expect(run(input, [], noCipher, false)).resolves.toHaveProperty('submitted');
@@ -433,4 +433,53 @@ it('seals and replays owned input_image.file_id across subsequent turns', async 
 
   const followUp = await run('what color is the chart?', history, imageHost);
   expect(followUp.previousMessages[0].content).toEqual(turn.submitted[0].content);
+});
+
+describe('a stored file source', () => {
+  /** Values as servers store them. Each has to open for as long as one may be stored. */
+  const stored = {
+    v1: 'v1:AQEBAQEBAQEBAQEB:IP/ZHaXnb6mfDGccVHLH9A==:aR3s1LlW/5vJeLGoJWW0wmocELecymGpju29mcZyvtTgrMb1Y/fxZPH4usQ1QNK2MyKK7tykqEcl/cwgcyXayHMzVW61oJyxTqTs04/zznUOjNPvLoTFaaYFst+QAhr2nZuZQl9/mRmCOE+//Hrz',
+    v2: 'v2:AgICAgICAgICAgIC:W4AW3M3nsLj/eDjLzXIVvQ==:bqHiW2dFmGNuZ1paitqykWdrUHaaGl0yNoZXObD82TicBct9yfFsJoFEieOg1pjDv8dHUh3vnPWMIgB7GT0Bp5Xc135wtVldHrkd4fit0jpCk+t/mXLhwJI0G6tNONG/XQP7exslV2dxPBdejRMf',
+  };
+  const rows = (responseFileReplay: string, messageId = 'message') => [
+    {
+      messageId,
+      role: 'user' as const,
+      content: [{ type: 'text' as const, text: '[File: inline.txt]' }],
+      responseFileReplay,
+    },
+  ];
+  const withKey = { ...host, getOwnerText: () => createTestText('responses') };
+
+  it.each(['v1', 'v2'] as const)('opens in %s at its place only', async (version) => {
+    const { previousMessages } = await run('again', rows(stored[version]), withKey);
+    const { turn } = await saved([{ role: 'user', content: [inline] }]);
+    expect(previousMessages[0].content).toEqual(turn.submitted[0].content);
+    await expect(run('again', rows(stored[version], 'other'), withKey)).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it("opens in v2 with the key of the row's owner only", async () => {
+    const other = () => createTestText('responses', Buffer.alloc(32, 0x11));
+    for (const getOwnerText of [createKeylessText, other, () => createTestText('schedules')])
+      await expect(run('again', rows(stored.v2), { ...host, getOwnerText })).rejects.toMatchObject({
+        status: 409,
+      });
+  });
+
+  it('is not given up where the key cannot be read now', async () => {
+    const away = {
+      ...createKeylessText(),
+      unlock: () => Promise.reject(new Error('database away')),
+    };
+    await expect(
+      run('again', rows(stored.v2), { ...host, getOwnerText: () => away }),
+    ).rejects.toThrow('database away');
+  });
+
+  it('is written as v1', async () => {
+    const { rows: written } = await saved([{ role: 'user', content: [inline] }], withKey);
+    expect(written[0].responseFileReplay).toMatch(/^v1:/);
+  });
 });

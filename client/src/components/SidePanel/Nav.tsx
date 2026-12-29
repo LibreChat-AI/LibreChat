@@ -1,4 +1,4 @@
-import { Suspense } from 'react';
+import { memo, Suspense } from 'react';
 import { useAtomValue } from 'jotai';
 import { Spinner } from '@librechat/client';
 import { EModelEndpoint } from 'librechat-data-provider';
@@ -19,6 +19,15 @@ function PanelLoading() {
     </div>
   );
 }
+
+/** Folding the sidebar away renders `Nav`; the panel it holds has nothing new to draw for that. */
+const PanelBody = memo(function PanelBody({
+  Component,
+}: {
+  Component: NonNullable<NavLink['Component']>;
+}) {
+  return <Component />;
+});
 
 export default function Nav({
   links,
@@ -57,7 +66,7 @@ export default function Nav({
               className="flex min-h-0 flex-1 flex-col"
             >
               <PanelShownContext.Provider value={expanded && shown}>
-                <link.Component />
+                <PanelBody Component={link.Component} />
               </PanelShownContext.Provider>
             </PanelTransition>
           );

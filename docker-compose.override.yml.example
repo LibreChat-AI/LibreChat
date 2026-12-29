@@ -30,6 +30,20 @@
 #       source: ./librechat.yaml
 #       target: /app/librechat.yaml
 
+# # WITHOUT THE DOCUMENT SERVICE
+# # LibreChat then reads uploaded documents itself. Also set EXTRACTION_URL= (empty) in .env.
+#   extraction:
+#     profiles: ['off']
+#   extraction-init:
+#     profiles: ['off']
+
+# # HOST NETWORK
+# # `network_mode` and the networks of the service exclude each other. Also set EXTRACTION_URL=
+# # (empty) in .env, because the document service cannot be reached from there.
+#   api:
+#     network_mode: host
+#     networks: !reset null
+
 # # LOCAL BUILD
 #   api:
 #     image: librechat

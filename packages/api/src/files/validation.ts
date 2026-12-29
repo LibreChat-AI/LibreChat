@@ -9,8 +9,9 @@ import {
 } from 'librechat-data-provider';
 import type { PdfPageCountConfig, PdfPageCountLimits } from 'librechat-data-provider';
 import type { ProviderRoute } from './route';
+import { DocumentServiceError } from './upload/errors';
+import { readPdfPageCount } from './documents/reader';
 import { getModelMaxTokens } from '~/utils/tokens';
-import { parsePdfInProcess } from './pdf-process';
 import { isProviderEndpoint } from './route';
 
 /**
@@ -162,6 +163,12 @@ export async function countPdfPages(
       const count = await parsePdfPageCount(pdfBuffer, limits);
       cachePdfPageCount(key, count);
       return count;
+    } catch (error) {
+      /* Nothing was learned about this PDF, so the next turn asks again. */
+      if (error instanceof DocumentServiceError) {
+        return null;
+      }
+      throw error;
     } finally {
       inFlightPdfPageCounts.delete(key);
     }
@@ -175,7 +182,7 @@ async function parsePdfPageCount(
   pdfBuffer: Buffer,
   limits: PdfPageCountLimits,
 ): Promise<number | null> {
-  const count = await parsePdfInProcess(pdfBuffer, limits);
+  const count = await readPdfPageCount(pdfBuffer, limits);
   if (count === null) {
     logger.warn('Could not count PDF pages, leaving the page limit to the provider');
   }

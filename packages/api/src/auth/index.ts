@@ -7,6 +7,7 @@ export * from './saml';
 export * from './ldap';
 export * from './starttls';
 export * from './social';
+export { getGitHubEmail } from './profile';
 export * from './provision';
 export * from './proxy';
 export * from './exchange';

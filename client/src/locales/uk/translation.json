@@ -1509,7 +1509,6 @@
   "com_ui_agent_graphs_add": "Додати команду-граф",
   "com_ui_agent_graphs_add_edge": "Додати зв'язок",
   "com_ui_agent_graphs_add_member": "Додати учасника команди",
-  "com_ui_agent_graphs_approvals": "SDK агентів не підтримує схвалення інструментів усередині команд-графів. Вимкніть схвалення інструментів для цього розгортання, перш ніж запускати команду-граф.",
   "com_ui_agent_graphs_description": "Коли використовувати цю команду",
   "com_ui_agent_graphs_drawing": "Як пов'язані агенти {{0}}",
   "com_ui_agent_graphs_edges": "Зв'язки",

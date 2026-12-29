@@ -20,6 +20,20 @@ export type TextCaller = TurnCaller & { body?: Pick<RequestBody, 'fileTokenLimit
 export const ATTACHMENT_ONLY_TEXT = 'Please refer to the attached file(s).';
 
 /**
+ * Names the files of a message that the model gets no content of, because only tools open them.
+ * The notes of those tools list every file of the chat; this tells which message brought which.
+ * Built from the message alone, so it reads the same on every later turn.
+ */
+export function describeToolFiles(
+  files: readonly ({ filename?: string; llmDeliveryPath?: string | null } | null | undefined)[],
+): string | undefined {
+  const names = files.flatMap((file) =>
+    file?.llmDeliveryPath === 'none' && file.filename ? [JSON.stringify(file.filename)] : [],
+  );
+  return names.length ? `Files attached to this message: ${names.join(', ')}` : undefined;
+}
+
+/**
  * Title-generation input for a turn the user sent without typing anything.
  * Immediate title timing runs before any response exists, so the attachment
  * filenames are the only conversation-specific signal available; without them

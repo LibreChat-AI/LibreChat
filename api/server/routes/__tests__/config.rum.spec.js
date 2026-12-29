@@ -142,6 +142,7 @@ describe('GET /api/config RUM config', () => {
       disableReplay: true,
       sessionReplay: { enabled: false },
       advancedNetworkCapture: false,
+      withholdMessageBodies: false,
       sampleRate: 0.25,
       environment: 'test',
       clientLogs: false,
@@ -184,6 +185,7 @@ describe('GET /api/config RUM config', () => {
         disableReplay: true,
         sessionReplay: { enabled: false },
         advancedNetworkCapture: false,
+        withholdMessageBodies: false,
         clientLogs: false,
       });
     },
@@ -258,5 +260,136 @@ describe('GET /api/config RUM config', () => {
     const response = await request(app).get('/api/config');
 
     expect(response.body).not.toHaveProperty('rum');
+  });
+
+  it.each([
+    [
+      'active message redaction with default starters',
+      { filters: { messages: { pii: { action: 'redact' } } } },
+      true,
+    ],
+    [
+      'active message redaction with explicit text field and custom pattern',
+      {
+        filters: {
+          messages: {
+            pii: {
+              action: 'redact',
+              fields: ['text'],
+              starterPatterns: [],
+              customPatterns: [
+                { id: 'secret_pattern_id', label: 'Secret Pattern', regex: 'SEC-[0-9]+' },
+              ],
+            },
+          },
+        },
+      },
+      true,
+    ],
+    [
+      'active message redaction in raw config fallback',
+      {
+        config: {
+          filters: { messages: { pii: { action: 'redact', starterPatterns: ['email_address'] } } },
+        },
+      },
+      true,
+    ],
+    ['no message filter', {}, false],
+    ['message block action', { filters: { messages: { pii: { action: 'block' } } } }, false],
+    ['message audit action', { filters: { messages: { pii: { action: 'audit' } } } }, false],
+    ['message default action', { filters: { messages: { pii: {} } } }, false],
+    [
+      'message redact with no active patterns',
+      { filters: { messages: { pii: { action: 'redact', starterPatterns: [] } } } },
+      false,
+    ],
+    [
+      'message redact without text field',
+      { filters: { messages: { pii: { action: 'redact', fields: ['quote'] } } } },
+      false,
+    ],
+    ['non-message redact', { filters: { prompts: { pii: { action: 'redact' } } } }, false],
+    [
+      'legacy messageFilter only',
+      { messageFilter: { pii: { starterPatterns: ['sk_prefix'] } } },
+      false,
+    ],
+  ])(
+    'sets withholdMessageBodies for %s without exposing filter details',
+    async (_name, patch, expected) => {
+      process.env.RUM_ENABLED = 'true';
+      process.env.RUM_AUTH_MODE = 'proxy';
+      process.env.RUM_PROXY_TARGET_URL = 'http://otel-collector:4318';
+
+      for (const user of [null, mockUser]) {
+        mockGetAppConfig.mockResolvedValue({ ...baseAppConfig, ...patch });
+        const response = await request(createApp(user)).get('/api/config');
+        expect(response.status).toBe(200);
+        expect(response.body.rum?.withholdMessageBodies).toBe(expected);
+        expect(JSON.stringify(response.body)).not.toMatch(
+          /secret_pattern_id|Secret Pattern|SEC-\[0-9\]\+|email_address|starterPatterns|customPatterns/,
+        );
+      }
+    },
+  );
+
+  it('fails closed when pre-login config is absent and updates without stale values after config changes', async () => {
+    process.env.RUM_ENABLED = 'true';
+    process.env.RUM_AUTH_MODE = 'proxy';
+    process.env.RUM_PROXY_TARGET_URL = 'http://otel-collector:4318';
+
+    mockGetAppConfig.mockResolvedValueOnce(undefined);
+    const unknown = await request(createApp(null)).get('/api/config');
+    expect(unknown.body.rum?.withholdMessageBodies).toBe(true);
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      ...baseAppConfig,
+      filters: { messages: { pii: { action: 'redact' } } },
+    });
+    const enabled = await request(createApp(mockUser)).get('/api/config');
+    expect(enabled.body.rum?.withholdMessageBodies).toBe(true);
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      ...baseAppConfig,
+      filters: { messages: { pii: { action: 'audit' } } },
+    });
+    const disabled = await request(createApp(mockUser)).get('/api/config');
+    expect(disabled.body.rum?.withholdMessageBodies).toBe(false);
+    expect(disabled.headers['x-rum-withhold-message-bodies']).toBeUndefined();
+
+    process.env.RUM_ADVANCED_NETWORK_CAPTURE = 'true';
+    mockGetAppConfig.mockResolvedValueOnce({
+      ...baseAppConfig,
+      interfaceConfig: { updateNotice: false },
+      filters: { messages: { pii: { action: 'redact' } } },
+    });
+    const redactedHeader = await request(createApp(mockUser)).get('/api/config');
+    expect(redactedHeader.headers['x-rum-withhold-message-bodies']).toBe('1');
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      ...baseAppConfig,
+      interfaceConfig: { updateNotice: false },
+      filters: { messages: { pii: { action: 'audit' } } },
+    });
+    const unredactedHeader = await request(createApp(mockUser)).get('/api/config');
+    expect(unredactedHeader.headers['x-rum-withhold-message-bodies']).toBe('0');
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      ...baseAppConfig,
+      config: { telemetry: { rum: { enabled: false } } },
+      filters: { messages: { pii: { action: 'redact' } } },
+    });
+    const rumDisabledWithRedact = await request(createApp(mockUser)).get('/api/config');
+    expect(rumDisabledWithRedact.body).not.toHaveProperty('rum');
+    expect(rumDisabledWithRedact.headers['x-rum-withhold-message-bodies']).toBe('1');
+
+    expect(
+      configRoute.buildStartupPayload({
+        ...baseAppConfig,
+        filters: { messages: { pii: { action: 'redact' } } },
+      }).rum?.withholdMessageBodies,
+    ).toBe(true);
+    expect(configRoute.buildStartupPayload(baseAppConfig).rum?.withholdMessageBodies).toBe(false);
   });
 });

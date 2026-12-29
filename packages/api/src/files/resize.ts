@@ -5,6 +5,7 @@ import { logger } from '@librechat/data-schemas';
 import { FileContext } from 'librechat-data-provider';
 import type { TImageCredentialsConfig, TImageWatermarkConfig } from 'librechat-data-provider';
 import type { Metadata, ResizeOptions } from 'sharp';
+import type { WatermarkedImageBuffer, WatermarkLabel } from './watermark';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
 import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import type { RemoteFileDownloader } from '~/storage/url';
@@ -500,7 +501,7 @@ async function withCredentials<T extends { buffer: Buffer; bytes?: number }>(
     original: Buffer;
     provider?: ProviderImage;
     parent?: Buffer;
-    labelled: boolean;
+    label?: WatermarkLabel;
     toolName: string;
     setting?: ImageGenerationSetting;
   },
@@ -574,9 +575,10 @@ export async function prepareGeneratedImage(
     watermarkActive ? { keepExif: true } : undefined,
   );
 
-  const prepared = watermarkActive
+  const watermarked = watermarkActive
     ? await applyImageWatermark(resized.buffer, output.watermark)
-    : resized;
+    : undefined;
+  const prepared = watermarked ?? resized;
 
   const { toolName, configuredSetting } = options;
   if (!toolName || output.keepOriginal || !shouldSignImageTool(toolName, configuredSetting)) {
@@ -587,7 +589,7 @@ export async function prepareGeneratedImage(
     original: inputBuffer,
     provider: options.provider,
     parent: options.parent,
-    labelled: watermarkActive,
+    label: watermarked?.label,
     setting: configuredSetting,
   });
 }
@@ -602,7 +604,7 @@ export async function maybeWatermarkGeneratedImage(
     setting?: ImageGenerationSetting;
     toolName?: string;
   },
-): Promise<PreparedImageBuffer | null> {
+): Promise<WatermarkedImageBuffer | null> {
   const output = resolveImageGenerationOutput(options.setting, undefined, options.toolName);
   if (!shouldWatermarkImageTool(options.toolName, output.watermark)) {
     return null;
@@ -857,7 +859,7 @@ export async function prepareUploadedImageBuffer(
       width: width ?? prepared.width,
       height: height ?? prepared.height,
     },
-    { toolName, setting, original: image.buffer, labelled: watermarked != null },
+    { toolName, setting, original: image.buffer, label: watermarked?.label },
   );
 }
 

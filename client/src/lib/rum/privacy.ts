@@ -1,4 +1,8 @@
-import { PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER } from 'librechat-data-provider';
+import {
+  PRODUCT_SESSION_HEADER,
+  PRODUCT_SUBMISSION_HEADER,
+  RUM_WITHHOLD_MESSAGE_BODIES_HEADER,
+} from 'librechat-data-provider';
 import type { RumRecorderConfig } from '@hyperdx/otel-web-session-recorder';
 import type { RumOtelWebExporterOptions } from '@hyperdx/otel-web';
 
@@ -29,12 +33,16 @@ const withoutSecrets = (path: string): string =>
     .replace(PUBLIC_LINK, '/share/artifact/redacted');
 const URL_SPAN_ATTRIBUTE = /url|uri|href|referr?er|^http\.target$|location/i;
 const HEADER_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.header\.(.+)$/i;
+const RESPONSE_HEADER_SPAN_ATTRIBUTE = /^http\.response\.header\.(.+)$/i;
 const CREDENTIAL_HEADER = /authorization|cookie|apikey|token|signature/i;
 /** The SDK lowercases header names and replaces hyphens with underscores. */
 const normalizeHeader = (name: string) => name.replace(/[-_]/g, '').toLowerCase();
-/** Product correlation IDs go only to the product sink, so RUM data cannot join product events. */
+const RUM_WITHHOLD_HEADER = normalizeHeader(RUM_WITHHOLD_MESSAGE_BODIES_HEADER);
+/** Internal headers stay out of exported RUM spans. */
 const PRODUCT_HEADERS = new Set(
-  [PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER].map(normalizeHeader),
+  [PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER, RUM_WITHHOLD_MESSAGE_BODIES_HEADER].map(
+    normalizeHeader,
+  ),
 );
 const BODY_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.body$/i;
 const CREDENTIAL_ROUTES = [
@@ -100,6 +108,38 @@ const CREDENTIAL_ROUTES = [
   /\/api\/share\/[^/]+\/artifacts\/[^/]+\/versions\/[^/]+\/?$/i,
 ];
 
+/** Routes carrying chat text; their bodies are left out when message redaction is active. */
+const MESSAGE_TEXT_ROUTES = [
+  // Scheduled chat prompts and run streams.
+  /\/api\/schedules(?:\/|$)/i,
+  // Chat turns, streams, status, steering, queued turns, compaction and abort.
+  /\/api\/agents\/chat(?:\/|$)/i,
+  // Agents API completions, responses, events, reviews and A2A turns.
+  /\/api\/agents\/v1\/(?:chat\/completions|responses|events)(?:\/|$)/i,
+  /\/api\/agents\/responses(?:\/|$)/i,
+  /\/api\/agents\/a2a\/v1(?:\/|$)/i,
+  // Event subscription prompts and test runs.
+  /\/api\/agents\/events\/subscriptions(?:\/|$)/i,
+  // Message text, edits, branches, playground, tool parts, feedback and search results.
+  /\/api\/messages(?:\/|$)/i,
+  // Conversation forks, duplicates, imports and subagent threads.
+  /\/api\/convos\/(?:fork|duplicate|import)(?:\/|$)/i,
+  /\/api\/convos\/.+\/subagents(?:\/|$)/i,
+  // Project-shared chats, continuations and shared file previews.
+  /\/api\/projects\/.+\/chats(?:\/|$)/i,
+  // Conversation trace records carrying model inputs and outputs.
+  /\/api\/traces\/.+\/records(?:\/|$)/i,
+  // Insights conversation rows carrying each conversation's first user message.
+  /\/api\/insights\/conversations(?:\/|$)/i,
+  // Direct tool calls and MCP App widget tool calls from a message.
+  /\/api\/agents\/tools\/(?:calls|.+\/call)\/*$/i,
+  /\/api\/mcp\/app-tool-call\/*$/i,
+  // Speech transcription and synthesis carrying spoken and read message text.
+  /\/api\/files\/speech\/(?:stt|tts(?:\/manual)?)\/*$/i,
+  // Shared chats, forks, shared files and public artifact links.
+  /\/api\/share(?:\/|$)/i,
+];
+
 const SEARCH_BODY_ROUTE = /\/api\/(?:messages|convos)\/{0,2}$/i;
 
 function requestUrl(attributes: SpanAttributes): URL | undefined {
@@ -128,12 +168,32 @@ export function isCredentialRequest(attributes: SpanAttributes): boolean {
   return CREDENTIAL_ROUTES.some((route) => route.test(path));
 }
 
+function spanWithholdsMessageBodies(attributes: SpanAttributes): boolean {
+  for (const [key, value] of Object.entries(attributes)) {
+    const header = RESPONSE_HEADER_SPAN_ATTRIBUTE.exec(key)?.[1];
+    if (!header || normalizeHeader(header) !== RUM_WITHHOLD_HEADER) continue;
+    if (value === '1' || (Array.isArray(value) && value.some((entry) => entry === '1'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Classify before URL sanitization removes the search key. */
-export function withholdNetworkBody(attributes: SpanAttributes): boolean {
+export function withholdNetworkBody(
+  attributes: SpanAttributes,
+  withholdMessageBodies = false,
+): boolean {
   const url = requestUrl(attributes);
   if (!url) return false;
   const path = decodedPath(url);
   if (CREDENTIAL_ROUTES.some((route) => route.test(path))) return true;
+  if (
+    (withholdMessageBodies || spanWithholdsMessageBodies(attributes)) &&
+    MESSAGE_TEXT_ROUTES.some((route) => route.test(path))
+  ) {
+    return true;
+  }
   if (!SEARCH_BODY_ROUTE.test(path)) return false;
   for (const key of url.searchParams.keys()) {
     if (key === 'search' || key.startsWith('search[')) return true;
@@ -293,8 +353,9 @@ export function createReplayPrivacyPlugin(getPathname: () => string): ReplayPlug
 export function sanitizeSpanAttributes(
   attributes: SpanAttributes,
   redactBody = false,
+  withholdMessageBodies = false,
 ): SpanAttributes {
-  const removeBody = redactBody || withholdNetworkBody(attributes);
+  const removeBody = redactBody || withholdNetworkBody(attributes, withholdMessageBodies);
   return Object.fromEntries(
     Object.entries(attributes)
       .filter(([key]) => {

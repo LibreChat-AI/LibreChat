@@ -57,6 +57,7 @@ const {
   bindRunGrantInvocation,
   RunGrantPolicyError,
   withMCPConversationId,
+  withStanding,
 } = require('@librechat/api');
 const {
   Time,
@@ -74,6 +75,8 @@ const {
 } = require('~/config');
 const db = require('~/models');
 const { findToken, createToken, updateToken, deleteTokens } = db;
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const { checkPermission } = require('./PermissionService');
 const { getGraphApiToken } = require('./GraphTokenService');
 const { exchangeOboToken } = require('./OboTokenService');
 const { createOboTrustChecker } = require('./OboPolicyService');
@@ -1201,7 +1204,14 @@ function createToolInstance({
             signal: derivedSignal,
             onprogress: onProgress,
           },
-          question,
+          question: withStanding(question, userId, {
+            findUser: db.findUser,
+            getAgent: db.getAgent,
+            hasCapability,
+            canUseServers: userCanUseMCPServers,
+            checkPermission,
+          }),
+          keptCalls: flowManager,
           user: effectiveUser,
           requestBody: effectiveRequestBody,
           requestScopedConnections:

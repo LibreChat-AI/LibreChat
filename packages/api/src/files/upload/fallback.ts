@@ -14,11 +14,11 @@ import {
   MAX_STORED_EXTRACTED_TEXT_BYTES,
 } from '~/files/extract';
 import { hasActiveFileFieldPolicy, UninspectableFileError } from '~/protection/files';
+import { DocumentServiceError, EmptyExtractedTextError } from './errors';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { SpreadsheetLimitError } from '~/files/documents/workbook';
 import { inspectLargeContent } from '~/protection/runtime';
-import { parseDocument } from '~/files/documents/crud';
-import { EmptyExtractedTextError } from './errors';
+import { parseDocument } from '~/files/documents/reader';
 import { parseTextNative } from '~/files/text';
 
 export const UPLOAD_FALLBACK_TEXT_PLANS = {
@@ -93,6 +93,7 @@ export const UPLOAD_FALLBACK_WARNINGS = {
   parserLimit: 'com_ui_files_extraction_parser_limit',
   storageLimit: 'com_ui_files_extraction_storage_limit',
   contentPolicy: 'com_ui_files_extraction_policy',
+  unavailable: 'com_ui_files_extraction_unavailable',
   failed: 'com_ui_files_extraction_failed',
 } as const;
 
@@ -111,6 +112,9 @@ function resolveFallbackWarning(reason: string, error?: unknown): UploadFallback
     error instanceof UninspectableFileError
   ) {
     return UPLOAD_FALLBACK_WARNINGS.contentPolicy;
+  }
+  if (error instanceof DocumentServiceError) {
+    return UPLOAD_FALLBACK_WARNINGS.unavailable;
   }
   if (error instanceof SpreadsheetLimitError) {
     return UPLOAD_FALLBACK_WARNINGS.parserLimit;

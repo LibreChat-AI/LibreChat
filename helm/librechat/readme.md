@@ -200,7 +200,7 @@ Setup:
        name: librechat-agent-host-token
    librechat:
      configYamlContent: |
-       version: 1.3.20
+       version: 1.3.21
        endpoints:
          agents:
            host:
@@ -252,6 +252,41 @@ Setup:
 **Upgrades.** Before each one, print the rights with the new tag, copy them as in step 2 and enter the first line there, then `db.updateRole("agent-host", { privileges })`. Both Deployments roll at the same time, in no particular order. If `mcpServers` changed, a run process that starts before the new web process knows only the old servers until the web process is up.
 
 **Changing the token.** The file may hold several tokens, one per line: all are accepted and the first is sent. Add the new one as the second line, then move it to the first, then remove the old one, and restart both Deployments after each step.
+
+## Reading uploaded documents
+
+From chart 3.3.0 on, the pod has a second container, `extraction`, that reads uploaded documents and
+renders their previews. It opens every file in a process of its own. It gets none of LibreChat's
+variables, Secrets or volumes, and an empty directory in place of the service account's token. The two
+talk over the pod's loopback address, with a token that an init container makes when the pod starts,
+so there is nothing to create. With `agentHost.enabled` the agent host's pod has the same container.
+
+```yaml
+extraction:
+  enabled: true
+  image:
+    registry: ghcr.io
+    repository: librechat-ai/code-interpreter-extraction
+    tag: "1.362" # keep the quotes
+  concurrency: 1
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 2560Mi }
+```
+
+- These are the defaults, also for an upgrade with `--reuse-values`. Set only what you change: without
+  a `tag` of your own you get the version that belongs to the chart.
+- One document may use up to 2 GiB, and Kubernetes ends the container at its limit. Add 2Gi to the
+  limit for every further document that `concurrency` allows at the same time.
+- The container has no readiness probe. LibreChat stays available without it, and uploads say that a
+  document could not be read.
+- `port` (8000) is on the loopback address. Change it if a container you added listens there.
+- A cluster that cannot pull the image needs a copy of it in `image`, or `enabled: false`. LibreChat
+  then reads documents itself, as before.
+- `EXTRACTION_URL` and `EXTRACTION_TOKEN_FILE` in `librechat.configEnv` win over the chart's own
+  values. For a service outside the pod, set `enabled: false` and `fileConfig.extractionService`.
+
+What the settings mean is in [docs/document-extraction.md](../../docs/document-extraction.md).
 
 ## Generation protocol compatibility
 

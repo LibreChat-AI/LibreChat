@@ -4,6 +4,9 @@
  * stops at its first rejected step, so without this a failed disconnect leaks
  * the `mongod` process and its temporary data directory for the rest of the run.
  * Servers are recorded by `jest.setup.mongo.cjs`.
+ *
+ * A `beforeAll` without a limit of its own gets at least a minute, because most
+ * of them start MongoDB, which can take longer than a test may on a busy machine.
  */
 const path = require('path');
 
@@ -16,7 +19,16 @@ const { TestEnvironment } = require(
 
 const key = Symbol.for('librechat.test.mongo');
 
+const HOOK_MS = 60_000;
+
 class MongoEnvironment extends TestEnvironment {
+  /** Jest reads the limit of a hook after this event. `testTimeout` follows `jest.setTimeout`. */
+  handleTestEvent({ name, hook }, { testTimeout }) {
+    if (name === 'hook_start' && hook.type === 'beforeAll') {
+      hook.timeout ||= Math.max(testTimeout, HOOK_MS);
+    }
+  }
+
   async teardown() {
     const started = this.global[key];
     /** Replica sets first: stopping a set also stops its member servers. */

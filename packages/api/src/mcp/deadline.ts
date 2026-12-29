@@ -4,6 +4,9 @@ import type { RequestOptions } from '@modelcontextprotocol/client';
 /** How long one tool call may take while the server reports progress, unless `maxTimeout` says so. */
 export const DEFAULT_MAX_TOOL_TIMEOUT = 10 * 60_000;
 
+/** How long a server may stay silent in a tool call, unless `timeout` says so. */
+export const DEFAULT_TOOL_TIMEOUT = 60_000;
+
 /**
  * Makes each progress report start the request's timeout again. The SDK asks a server for progress
  * only when there is a handler, and without one it ignores `resetTimeoutOnProgress`.

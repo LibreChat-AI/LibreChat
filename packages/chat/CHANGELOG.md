@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.24
 
 - A command stopped at its time limit or for lack of memory counts as failed again, and its card says why. Commands whose run time or memory was measured read as successful.
 - `buildOptimisticConversation` dates a new chat whose pane holds a blank `createdAt`. The blank one was kept, so a chat started in the open tab had no creation date until a reload.
@@ -8,10 +8,18 @@
 - The button for selected text stays when the last paragraph of a message is triple-clicked, when the selected answer finishes being written, and comes back when the selection is scrolled out of view and in again. A repeated quote, and one more than a message can hold, are explained instead of ignored.
 - Quoting a passage opens a field at the text for a reply to it. Enter or "Add to message" adds the passage and the reply to the next message, and several can be added before it is sent. A passage with a reply goes out in the text of the message, as a Markdown quote followed by the reply. A passage without one goes out in `quotes`, as before. `pendingRepliesByConvoId` holds the replies that wait for the next message, and `useComposerItems` lists them with `reply` and `edit` when its third argument says the chat can open the field.
 - The message navigation takes the pointer only where its marks are. It covered the last 60 px of the lines beside it, so a word there could not be selected.
+- A host can name the tools of its MCP servers: `toolLabel` in `ToolCallChrome` returns the words for a tool, and its row, its group and the activity line say them instead of the tool's own name. `clickHouseToolLabel` in `@librechat/chat/clickhouse` has them for a ClickHouse server's tools. Without `toolLabel` nothing changes.
 - `requestSideChat` begins an ask for a side chat that has to wait on something first, and tells whether the reader still wants it when that has arrived.
 - The fork panel opened with the keyboard keeps its options in reach when `@ariakit/react` 0.4.45 is installed. Its info box opened by itself and covered them.
 - `@ariakit/react` is pinned to 0.4.45, the version the package is tested with.
 - `ChatPanel` and `ChatPanelRoot` take `notificationPosition`, the edge or corner of the panel its notifications appear at. At the bottom they sit above the message box. Without it they stay at the top center.
+- `ChatPanel` shows a sent message and an empty reply at once. Until the server answered, a new chat kept its landing and a saved chat its old messages, with the message box already empty. A message the server refuses leaves the chat again and is back in the box.
+- Stopping a message in `ChatPanel` before the server has answered shows no error. It said that the message could not be sent and that the connection was lost. The host still hears `unconfirmed`, since the server may have started the turn.
+- `ChatPanel` says when a reply stopped before it finished, also when the reader stopped it, and when a content filter stopped it. A reply made of parts, such as text and tool calls, looked complete.
+- When a tool of an MCP server asks the reader for something while it runs, `ChatPanel` shows the question in the chat and sends the answer back to the tool.
+- The row of a running MCP tool shows how far the tool is, when its server reports it.
+- `ChatPanel` makes its connection anew when `sessionKey` changes. Requests that began under the earlier key stop with an error, and are not sent with the new account's headers or payload.
+- A single tilde no longer strikes text out: `20~60 and 30~50` stays as written. Two tildes on each side still do.
 
 ## 0.1.0-next.23
 

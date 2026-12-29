@@ -10,6 +10,8 @@ import {
   UnsupportedProviderFileError,
   UnsupportedProviderAudioError,
   UnsupportedTextEncodingError,
+  DocumentReadError,
+  DocumentServiceError,
 } from '~/files/upload/errors';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
@@ -127,6 +129,8 @@ export function resolveUploadErrorMessage(
     error instanceof UnsupportedProviderAudioError ||
     error instanceof UnsupportedTextEncodingError ||
     error instanceof EmptyExtractedTextError ||
+    error instanceof DocumentReadError ||
+    error instanceof DocumentServiceError ||
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;
