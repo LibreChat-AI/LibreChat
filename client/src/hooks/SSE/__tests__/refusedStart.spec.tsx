@@ -496,7 +496,7 @@ describe('pre-start refusal recovery in main chat', () => {
     expect(getDraft(NEW_CHAT)).toBe('other tab draft');
   });
 
-  it('never returns a message as a draft for ambiguous, replaced, post-retry, or saved failures', () => {
+  function startFailure() {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const store = createStore();
     const run = new ResumableRun();
@@ -535,6 +535,30 @@ describe('pre-start refusal recovery in main chat', () => {
       </QueryClientProvider>,
     );
 
+    return { store, triggerFailure };
+  }
+
+  it.each(['edit', 'regenerate', 'area'])('keeps a refused %s with its original action', (kind) => {
+    const { store, triggerFailure } = startFailure();
+    const id = 'convo-saved';
+    const turn = buildSubmission(id);
+    if (kind === 'edit') turn.editOf = 'previous';
+    if (kind === 'regenerate') turn.isRegenerate = true;
+    if (kind === 'area') {
+      turn.userMessage.imageEdit = {
+        file_id: 'picture',
+        shapes: [{ type: 'rect', x: 0, y: 0, width: 0.5, height: 0.5 }],
+      };
+    }
+    const data = { type: 'message_limit' };
+    act(() => triggerFailure(turn, data, { response: { status: 429, data } }));
+    const key = getReasoningStateKey(id, 0);
+    expect(store.get(heldSendFamily(key))?.retry.kind).toBe(kind);
+    expect(store.get(returnedDraftFamily(key))).toBeNull();
+  });
+
+  it('never returns a message as a draft for ambiguous, replaced, post-retry, or saved failures', () => {
+    const { store, triggerFailure } = startFailure();
     const savedId = 'convo-saved';
     const submission = buildSubmission(savedId);
 

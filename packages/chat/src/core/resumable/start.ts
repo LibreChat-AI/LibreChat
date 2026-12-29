@@ -14,6 +14,7 @@ const PREDECESSOR_MISMATCH_CODE = 'GENERATION_PREDECESSOR_MISMATCH';
 const STEER_RECOVERY_REQUEST_PREFIX = 'steer-recovery:';
 
 export type StartGenerationError = {
+  hadNetworkRetry?: boolean;
   code?: string;
   response?: {
     status?: number;

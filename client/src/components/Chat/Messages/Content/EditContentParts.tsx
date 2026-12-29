@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { Alert, Button, TextareaAutosize } from '@librechat/client';
-import { NAV_CLEARANCE, PluginNotice } from '@librechat/chat/components';
 import { getReasoningStateKey, heldSendFamily } from '@librechat/chat/react';
+import { NAV_CLEARANCE, HeldNotice, PluginNotice } from '@librechat/chat/components';
 import { useUpdateMessageContentMutation } from 'librechat-data-provider/react-query';
 import {
   ContentTypes,
@@ -68,14 +68,10 @@ export default function EditContentParts({
   const [heldSend, setHeldSend] = useAtom(
     heldSendFamily(getReasoningStateKey(conversation?.conversationId, 0)),
   );
-  /** What was written here and kept back by a plugin; this editor opened again for it. */
+  /** What was written here and refused before it started; this editor opened again for it. */
   const held =
-    heldSend?.refusal != null &&
-    heldSend.retry.kind === 'edit' &&
-    heldSend.retry.messageId === messageId
-      ? { refusal: heldSend.refusal, text: heldSend.retry.draft.text }
-      : null;
-  const [returned] = useState(held?.text);
+    heldSend?.retry.kind === 'edit' && heldSend.retry.messageId === messageId ? heldSend : null;
+  const [returned] = useState(held?.retry.kind === 'edit' ? held.retry.draft.text : undefined);
   const updateMessageContentMutation = useUpdateMessageContentMutation(
     conversation?.conversationId ?? '',
   );
@@ -446,8 +442,8 @@ export default function EditContentParts({
         />
       )}
       {saveRefusal == null && held != null && (
-        <PluginNotice
-          refusal={held.refusal}
+        <HeldNotice
+          held={held}
           disabled={isBusy}
           outcome={localize('com_ui_plugin_edit_here')}
           onRetry={() => updateAndRerun()}

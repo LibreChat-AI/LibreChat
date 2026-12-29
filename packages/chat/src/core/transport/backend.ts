@@ -128,6 +128,13 @@ export function createChatBackend({
         response: { status: response.status, data, headers: Object.fromEntries(response.headers) },
       });
     }
+    // Some admission failures arrive as a single SSE error with HTTP 200.
+    if (response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      const data = await response.text().catch(normalize);
+      throw Object.assign(new Error('Unexpected event stream'), {
+        response: { status: response.status, data },
+      });
+    }
     return response.json().catch(normalize);
   }
   async function download(url: string, signal?: AbortSignal): Promise<Blob> {
