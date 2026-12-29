@@ -23,6 +23,7 @@ const {
   getTokenCacheTtlMs,
   writeIdpRoleChange,
   applyOpenIDProfile,
+  openIdPolicyEmail,
   getAvatarSaveParams,
   isEmailDomainAllowed,
   getAvatarFileStrategy,
@@ -637,7 +638,12 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
 
   let appConfig = user ? await resolveAppConfigForUser(getAppConfig, user) : baseConfig;
 
-  if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
+  if (
+    !isEmailDomainAllowed(
+      openIdPolicyEmail(lookup, user, baseConfig, appConfig),
+      appConfig?.registration?.allowedDomains,
+    )
+  ) {
     logger.error(
       `[OpenID Strategy] Authentication blocked - email domain not allowed [Identifier: ${email}]`,
     );
@@ -760,7 +766,12 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
    */
   if (user.role !== roleBeforeClaims) {
     appConfig = await resolveAppConfigForUser(getAppConfig, user);
-    if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
+    if (
+      !isEmailDomainAllowed(
+        openIdPolicyEmail(lookup, user, baseConfig, appConfig),
+        appConfig?.registration?.allowedDomains,
+      )
+    ) {
       logger.error(
         `[OpenID Strategy] Authentication blocked after a role change - email domain not allowed [Identifier: ${email}]`,
       );
