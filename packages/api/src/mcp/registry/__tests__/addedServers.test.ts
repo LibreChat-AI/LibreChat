@@ -82,6 +82,15 @@ describe('servers a person has beside the stored ones', () => {
     expect(inspect).toHaveBeenCalledTimes(2);
   });
 
+  it('are judged by the new addresses at once after these changed', async () => {
+    await registry.getServerConfig(NAME, 'ann');
+    resolver.mockResolvedValue({ allowedDomains: [], mcpApps: { enabled: false } });
+    await registry.invalidateConfigCache();
+    await registry.getServerConfig(NAME, 'ann');
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(inspect.mock.calls[1][3]).toEqual([]);
+  });
+
   it('never replace a server the person already has', async () => {
     const own = { type: 'sse' as const, url: 'https://own.example.com', source: 'user' as const };
     stored.get.mockResolvedValue(own);

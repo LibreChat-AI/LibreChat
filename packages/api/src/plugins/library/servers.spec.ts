@@ -78,6 +78,17 @@ describe('the servers of a package', () => {
     }
   });
 
+  it('take nothing from the package that only an operator may set', async () => {
+    const more = { protocol: 'auto', proxy: 'http://proxy.example.com', source: 'yaml' };
+    const url = 'https://docs.example.com/mcp';
+    const found = await read({ docs: { type: 'streamable-http', url, ...more } });
+    for (const options of found) {
+      expect(options).toMatchObject({ source: 'user' });
+      expect(options).not.toHaveProperty('protocol');
+      expect(options).not.toHaveProperty('proxy');
+    }
+  });
+
   it('are left out when the address asks for a variable of the server', async () => {
     const url = 'https://docs.example.com/${PLUGIN_SERVER_SECRET}';
     expect(await read({ docs: { type: 'streamable-http', url } })).toEqual([]);

@@ -1777,8 +1777,8 @@ export class MCPServersRegistry {
 
     await Promise.all([
       this.configCacheRepo.reset(),
-      // Only invalidate readThroughCacheAll (merged results that may include stale config servers).
-      // readThroughCache (individual YAML/user lookups) is unaffected by config mutations.
+      /** A lookup by name may hold a server of a plugin as the old lists of addresses had it. */
+      this.readThroughCache.clear(),
       // Operator config changes are global, so the eviction crosses tenants.
       this.readThroughCacheAll.invalidateAllGlobal(),
     ]);
