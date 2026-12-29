@@ -239,6 +239,7 @@ export default function Form({
   onRetryInstructionsPrompt,
   channels,
   automations,
+  editingAutomation,
   providers,
   modelPanel,
   modelError,
@@ -254,6 +255,7 @@ export default function Form({
   channels?: ReactNode;
   /** What starts a run of the agent without anybody asking. */
   automations?: ReactNode;
+  editingAutomation?: boolean;
   /** The endpoints an agent may run on, which is all the model selector lists. */
   providers: StringOption[];
   modelPanel: ReactNode;
@@ -340,7 +342,11 @@ export default function Form({
   return (
     <div ref={ref} data-agent-columns="">
       {order.map((name) => (
-        <div key={name} data-agent-column={name}>
+        <div
+          key={name}
+          data-agent-column={name}
+          inert={editingAutomation && name === 'main' ? '' : undefined}
+        >
           {columns[name]}
         </div>
       ))}

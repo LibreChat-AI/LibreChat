@@ -101,7 +101,10 @@ jest.mock('~/data-provider/Events', () => ({
   },
   useEventSetupAccess: (enabled: boolean) => {
     mockEventSetupAccess(enabled);
-    return { data: enabled && mockCanReadConnections ? { read: true, manage: false } : undefined };
+    return {
+      isSuccess: enabled,
+      data: enabled && mockCanReadConnections ? { read: true, manage: false } : undefined,
+    };
   },
   useEventsRecorded: () => true,
   useEventSubscriptions: (agent?: string) => {
@@ -204,9 +207,9 @@ describe('the agent builder Automations section', () => {
     expect(store.get(activePanelAtom)).toBe('automations');
   });
 
-  it('navigates to /workspace/automations?agent= when Manage is clicked in workspace presentation', async () => {
+  it('opens the full list filtered to this agent from Manage on the page', async () => {
     renderSection({}, { workspace: true });
-    await userEvent.click(screen.getByTestId('agent-automations-manage'));
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_automations_manage' }));
     expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations?agent=agent-1');
   });
 
@@ -294,10 +297,21 @@ describe('the agent builder Automations section', () => {
 
   it('keeps the automations it has on the agent page when the schedules fail to load', async () => {
     mockSchedulesFail = true;
-    renderSection({}, { workspace: true });
+    const { rerenderWith } = renderSection({}, { workspace: true });
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_automations_load_error');
     expect(screen.getAllByTestId('automation-row')).toHaveLength(1);
     expect(screen.queryByText('com_ui_automations_empty_title')).not.toBeInTheDocument();
+
+    mockRetry.mockImplementationOnce(() => {
+      mockSchedulesFail = false;
+      rerenderWith();
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('automation-row')).toHaveLength(2);
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_automations_add' }));
+    expect(screen.getByRole('menuitem', { name: /trigger_schedule/ })).toBeEnabled();
+    expect(screen.getByRole('menuitem', { name: /event_provider:.*github/ })).toBeEnabled();
   });
 
   it('does not call a connection removed on the agent page when they fail to load', async () => {
@@ -320,12 +334,11 @@ describe('the agent builder Automations section', () => {
     mockSubscriptions = [];
     renderSection({ canSchedules: false }, { workspace: true });
     expect(screen.getByText('com_ui_automations_empty_title')).toBeInTheDocument();
-    expect(screen.queryByText('com_ui_events_no_connection')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_events_no_account')).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId('automations-new'));
-    expect(screen.getByRole('menuitem', { name: 'com_ui_events_no_connection' })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    );
+    expect(
+      screen.getByRole('menuitem', { name: /com_ui_events_group_event.*com_ui_events_no_account/ }),
+    ).toHaveAttribute('aria-disabled', 'true');
   });
 });

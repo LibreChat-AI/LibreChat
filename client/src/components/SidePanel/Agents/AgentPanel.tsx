@@ -46,6 +46,7 @@ import {
   getInstructionsPromptErrorCode,
   instructionsPromptErrorKeys,
 } from './instructionsPromptUtils';
+import { useAgentEditor, AgentEditorContext } from '~/components/Automations/useAgentEditor';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
@@ -58,6 +59,7 @@ import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
+import AgentEditor from '~/components/Automations/AgentEditor';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { ErrorCard, PanelTransition } from '~/components/ui';
 import BackButton from '~/components/SidePanel/BackButton';
@@ -1309,20 +1311,23 @@ function AgentPanelBody({
    * switch, since the permission defaults to granted.
    */
   const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
-  const eventsSection =
+  const automationsUnavailable = startupConfig?.automationsUnavailable === 'clustered';
+  const showAutomations =
     (activePanel === Panel.builder || workspace) &&
     !agentQuery.isInitialLoading &&
     Boolean(user?.id) &&
     canUseAgents &&
-    (canUseEvents || canSchedules) ? (
-      <Automations
-        agentId={isPersistedAgent ? current_agent_id! : undefined}
-        canSchedules={canSchedules}
-        canEvents={canUseEvents}
-        canCreateEvents={canCreateEvents}
-        unavailable={startupConfig?.automationsUnavailable === 'clustered'}
-      />
-    ) : null;
+    (canUseEvents || canSchedules);
+  const automationAgent = isPersistedAgent ? current_agent_id! : undefined;
+  const eventsSection = showAutomations ? (
+    <Automations
+      agentId={automationAgent}
+      canSchedules={canSchedules}
+      canEvents={canUseEvents}
+      canCreateEvents={canCreateEvents}
+      unavailable={automationsUnavailable}
+    />
+  ) : null;
 
   const formRef = useRef<HTMLFormElement>(null);
   const agentName = useWatch({ control, name: 'name' });
@@ -1371,7 +1376,22 @@ function AgentPanelBody({
     saveState = 'new';
   }
 
-  useSaveShortcut(formRef, workspace && canEditAgent, isSaving);
+  const canCreateSchedules = useHasAccess({
+    permissionType: PermissionTypes.SCHEDULES,
+    permission: Permissions.CREATE,
+  });
+  const automation = useAgentEditor(
+    workspace && showAutomations && !automationsUnavailable ? automationAgent : undefined,
+    {
+      canSchedules,
+      canEvents: canUseEvents,
+      canCreateSchedules,
+      canCreateEvents,
+    },
+  );
+  const editingAutomation = automation.selection != null;
+  const covered = editingAutomation && (!canEditAgent || !automation.columns.split);
+  useSaveShortcut(formRef, workspace && canEditAgent && !covered && !secretsOpen, isSaving);
 
   const openChat = useCallback(
     (id: string) => revealChat(() => (openPageChat ? openPageChat(id) : onSelectAgent(id))),
@@ -1406,21 +1426,22 @@ function AgentPanelBody({
     },
     [afterSave, agent_id, handleSubmit, isSaving, onSubmit, runAfterSave],
   );
-  const startChat = useCallback(() => {
-    if (restoring) return;
-    const { dirtyFields: dirty, defaultValues } = methods.formState;
-    const values = getValues();
-    const unsaved =
-      (workspace && withStarterDraft(values) != null) ||
-      hasUnsavedEdits(dirty, values, defaultValues);
-    if (canEditAgent && unsaved) {
-      saveThen(openChat);
-      return;
-    }
-    if (agent_id) {
-      openChat(agent_id);
-    }
-  }, [agent_id, canEditAgent, getValues, methods, openChat, restoring, saveThen, workspace]);
+  const startChat = () =>
+    !restoring &&
+    automation.ask(() => {
+      const { dirtyFields: dirty, defaultValues } = methods.formState;
+      const values = getValues();
+      const unsaved =
+        (workspace && withStarterDraft(values) != null) ||
+        hasUnsavedEdits(dirty, values, defaultValues);
+      if (canEditAgent && unsaved) {
+        saveThen(openChat);
+        return;
+      }
+      if (agent_id) {
+        openChat(agent_id);
+      }
+    });
 
   // A restore replaces the entire draft, unlike a background refetch of this same agent.
   const [revision, setRevision] = useState(0);
@@ -1465,27 +1486,29 @@ function AgentPanelBody({
       })}
     </>
   );
-  const footer = canEditAgent && selectionReady && !agentQuery.isInitialLoading && !secretsOpen && (
-    <AgentFooter
-      formId={formId}
-      save={saveState}
-      version={agentQuery.data?.version}
-      onStartChat={workspace && canChat ? startChat : undefined}
-      createMutation={create}
-      updateMutation={update}
-      isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
-      remote={isRemoteChoice(remote)}
-      activePanel={activePanel}
-      setActivePanel={setActivePanel}
-      setCurrentAgentId={setCurrentAgentId}
-    />
-  );
+  const footer = !covered &&
+    canEditAgent &&
+    selectionReady &&
+    !agentQuery.isInitialLoading &&
+    !secretsOpen && (
+      <AgentFooter
+        formId={formId}
+        save={saveState}
+        version={agentQuery.data?.version}
+        onStartChat={workspace && canChat ? startChat : undefined}
+        createMutation={create}
+        updateMutation={update}
+        isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
+        remote={isRemoteChoice(remote)}
+        activePanel={activePanel}
+        setActivePanel={setActivePanel}
+        setCurrentAgentId={setCurrentAgentId}
+      />
+    );
 
   if (workspace) {
     const editable = canEditAgent && selectionReady && !loading;
-    /* One page, two panes. The form is the build pane; the preview beside it mirrors what
-       is typed and hands off to a real chat. The banners sit above both, so neither pane's
-       first line moves when one appears. */
+    /* Keep the agent form mounted while the automation takes over its main column. */
     return (
       <FormProvider {...methods}>
         <Back
@@ -1495,7 +1518,7 @@ function AgentPanelBody({
           onBack={secretsOpen ? closeSecrets : undefined}
         />
         <div data-workspace-wide="" data-page="" data-agent-page="">
-          {editable && saveFailed && (
+          {editable && !covered && saveFailed && (
             <Failed
               formId={formId}
               onDismiss={() => {
@@ -1509,85 +1532,105 @@ function AgentPanelBody({
               {secretsPage}
             </div>
           )}
-          <div ref={panes} data-page-panes="" className={secretsOpen ? 'hidden!' : undefined}>
-            <form
-              ref={formRef}
-              id={formId}
-              /* Fields validate through the form and say so beside their label; the
+          <div
+            ref={panes}
+            data-page-panes=""
+            data-automation-open={editingAutomation || undefined}
+            data-automation-covered={covered || undefined}
+            data-automation-return={automation.returning || undefined}
+            className={secretsOpen ? 'hidden!' : undefined}
+          >
+            <AgentEditorContext.Provider value={automation}>
+              <form
+                ref={formRef}
+                id={formId}
+                /* Fields validate through the form and say so beside their label; the
                  browser's own bubble would cover that message. */
-              noValidate={true}
-              onSubmit={handleSubmit(onSubmit)}
-              aria-label="Agent configuration form"
-              data-page-form=""
-            >
-              {/* A page reaches other agents through its list, so the switcher stays only for
+                noValidate={true}
+                onSubmit={handleSubmit(onSubmit)}
+                aria-label="Agent configuration form"
+                data-page-form=""
+                inert={covered ? '' : undefined}
+              >
+                {/* A page reaches other agents through its list, so the switcher stays only for
                 the form state it loads. */}
-              <div className="hidden">{agentSelect}</div>
-              {showSkeleton && <PageLoading />}
-              {selectionError}
-              {showNotAvailable && (
-                <div data-agent-locked="">
-                  <div className="flex flex-col items-center gap-4 py-8">
-                    <EmptyState
-                      icon={LockKeyhole}
-                      title={localize('com_agents_editor_view_only')}
-                      description={localize('com_agents_editor_view_only_desc')}
-                    />
-                    {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
-                    {channelsSection != null && (
-                      <div className="w-full max-w-md">{channelsSection}</div>
-                    )}
-                    {eventsSection != null && (
-                      <div className="w-full max-w-md">{eventsSection}</div>
-                    )}
-                  </div>
-                </div>
-              )}
-              {editable && (
-                <PageForm
-                  modelPanel={modelPanel}
-                  modelError={
-                    failedModels.length > 0 && (
-                      <ErrorCard
-                        message={localize('com_error_models_not_loaded')}
-                        action={{
-                          label: localize('com_ui_retry'),
-                          onClick: () => failedModels.forEach((query) => void query.refetch()),
-                        }}
+                <div className="hidden">{agentSelect}</div>
+                {showSkeleton && <PageLoading />}
+                {selectionError}
+                {showNotAvailable && (
+                  <div data-agent-locked="">
+                    <div className="flex flex-col items-center gap-4 py-8">
+                      <EmptyState
+                        icon={LockKeyhole}
+                        title={localize('com_agents_editor_view_only')}
+                        description={localize('com_agents_editor_view_only_desc')}
                       />
-                    )
-                  }
-                  instructionsPromptStatus={instructionsPromptStatus}
-                  onRetryInstructionsPrompt={retryInstructionsPrompt}
-                  channels={channelsSection}
-                  automations={eventsSection}
-                  providers={providers}
-                  remote={remote}
-                  history={hasHistory}
-                  isSaving={isSaving}
-                  onRestoring={setRestoring}
-                  onRestored={() => {
-                    setRevision((value) => value + 1);
-                  }}
-                />
-              )}
-              {showNotAvailable && (
-                <WorkspaceActions>
-                  <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
-                    <LockKeyhole className="size-4" aria-hidden="true" />
-                    {localize('com_agents_editor_view_only')}
-                  </span>
-                  {canChat && (
-                    <span data-agent-start="">
-                      <Button type="button" variant="outline" size="sm" onClick={startChat}>
-                        {localize('com_agents_start_chat')}
-                      </Button>
+                      {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
+                      {channelsSection != null && (
+                        <div className="w-full max-w-md">{channelsSection}</div>
+                      )}
+                      {eventsSection != null && (
+                        <div className="w-full max-w-md">{eventsSection}</div>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {editable && (
+                  <PageForm
+                    modelPanel={modelPanel}
+                    modelError={
+                      failedModels.length > 0 && (
+                        <ErrorCard
+                          message={localize('com_error_models_not_loaded')}
+                          action={{
+                            label: localize('com_ui_retry'),
+                            onClick: () => failedModels.forEach((query) => void query.refetch()),
+                          }}
+                        />
+                      )
+                    }
+                    instructionsPromptStatus={instructionsPromptStatus}
+                    onRetryInstructionsPrompt={retryInstructionsPrompt}
+                    channels={channelsSection}
+                    automations={eventsSection}
+                    editingAutomation={editingAutomation}
+                    providers={providers}
+                    remote={remote}
+                    history={hasHistory}
+                    isSaving={isSaving}
+                    onRestoring={setRestoring}
+                    onRestored={() => {
+                      if (editingAutomation) automation.close();
+                      setRevision((value) => value + 1);
+                    }}
+                  />
+                )}
+                {showNotAvailable && (
+                  <WorkspaceActions>
+                    <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
+                      <LockKeyhole className="size-4" aria-hidden="true" />
+                      {localize('com_agents_editor_view_only')}
                     </span>
-                  )}
-                </WorkspaceActions>
-              )}
-              {footer}
-            </form>
+                    {canChat && !covered && (
+                      <span data-agent-start="">
+                        <Button type="button" variant="outline" size="sm" onClick={startChat}>
+                          {localize('com_agents_start_chat')}
+                        </Button>
+                      </span>
+                    )}
+                  </WorkspaceActions>
+                )}
+                {footer}
+              </form>
+            </AgentEditorContext.Provider>
+            {automation.selection && (
+              <AgentEditor
+                key={automation.selection.key}
+                selection={automation.selection}
+                columns={automation.columns.ref}
+                onClose={automation.close}
+              />
+            )}
           </div>
         </div>
       </FormProvider>

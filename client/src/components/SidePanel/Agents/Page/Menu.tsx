@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ResourceType } from 'librechat-data-provider';
 import { CopyPlus, KeyRound, MessageCircle, Trash2 } from 'lucide-react';
@@ -7,6 +7,7 @@ import type { ComponentProps } from 'react';
 import type { MenuItemProps } from '~/common/menus';
 import { useDuplicateAgent } from '~/components/SidePanel/Agents/DuplicateAgent';
 import { DeleteAgentDialog } from '~/components/SidePanel/Agents/DeleteButton';
+import { AgentEditorContext } from '~/components/Automations/useAgentEditor';
 import { usePublishEntry } from '~/components/Marketplace/Publish';
 import More, { hasItems } from '~/components/Workspace/Page/More';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
@@ -39,6 +40,7 @@ export default function Menu({
   onStartChat?: () => void;
 } & Pick<DeleteProps, 'setCurrentAgentId' | 'createMutation'>) {
   const localize = useLocalize();
+  const editor = useContext(AgentEditorContext);
   const [deleting, setDeleting] = useState(false);
   const [managingApi, setManagingApi] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
@@ -89,7 +91,11 @@ export default function Menu({
       label: localize('com_ui_delete_agent'),
       icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
       show: canDelete,
-      onClick: () => setDeleting(true),
+      onClick: () => {
+        const confirm = () => setDeleting(true);
+        if (editor?.selection) editor.ask(confirm);
+        else confirm();
+      },
       /** A menu item that opens a dialog keeps the menu mounted and hands the dialog its
        *  own element, so focus has somewhere to return to. */
       hideOnClick: false,
