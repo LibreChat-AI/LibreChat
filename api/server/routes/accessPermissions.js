@@ -29,7 +29,7 @@ const { checkPeoplePickerAccess } = require('~/server/middleware/checkPeoplePick
 const projectSharing = require('~/server/services/Projects/sharing');
 const slackSharing = require('~/server/services/SlackBotSharing');
 const db = require('~/models');
-const { findMCPServerByObjectId, getSkillById, getArtifactByObjectId } = db;
+const { findMCPServerByObjectId, getSkillById, getArtifactByObjectId, getPlugin } = db;
 
 const router = express.Router();
 
@@ -68,6 +68,7 @@ const dispatchResourceAccess = createResourcePermissionAccess({
     [ResourceType.MCPSERVER]: findMCPServerByObjectId,
     [ResourceType.SKILL]: getSkillById,
     [ResourceType.ARTIFACT]: getArtifactByObjectId,
+    [ResourceType.PLUGIN]: async (id) => (await getPlugin(id))?.pluginId,
   },
   guards: { [ResourceType.PROJECT]: projectSharing.guard },
 });

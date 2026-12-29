@@ -19,6 +19,7 @@ const accessRoleSchema: Schema<IAccessRole> = new Schema<IAccessRole>(
         'agent',
         'codeEnvironment',
         'project',
+        'plugin',
         'file',
         'promptGroup',
         'mcpServer',
