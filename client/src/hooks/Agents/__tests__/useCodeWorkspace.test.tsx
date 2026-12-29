@@ -12,6 +12,7 @@ const mockRecovery = jest.fn();
 const mockStartupConfig = jest.fn();
 const mockAgentsMap = jest.fn();
 const mockAccess = jest.fn();
+const mockCatalogPending = jest.fn();
 const mockPreference = jest.fn();
 const mockRememberPreference = jest.fn();
 jest.mock('../workspacePreferences', () => ({
@@ -29,6 +30,7 @@ jest.mock('../useGetAgentsConfig', () => () => mockAgentsConfig());
 jest.mock('~/Providers', () => ({ useAgentsMapContext: () => mockAgentsMap() }));
 jest.mock('~/data-provider', () => ({
   useCodeEnvironmentStatusQueries: (...args: unknown[]) => mockStatus(...args),
+  useAgentCatalogPending: () => mockCatalogPending(),
   useGetStartupConfig: () => ({ data: mockStartupConfig() }),
   useIsReplacingConversationCodeEnvironment: () => mockReplacingDecision(),
   useConversationCodeEnvironmentRecovery: () => mockRecovery(),
@@ -953,6 +955,7 @@ describe('useCodeWorkspace', () => {
     mockPreference.mockReset();
     mockRememberPreference.mockReset();
     mockAccess.mockReturnValue(true);
+    mockCatalogPending.mockReturnValue(false);
     mockReplacingDecision.mockReturnValue(false);
     mockRecovery.mockReturnValue(undefined);
     mockStartupConfig.mockReturnValue({ codeEnvironmentDecisionVersion: 1 });
@@ -1457,30 +1460,61 @@ describe('useCodeWorkspace', () => {
     });
   });
 
-  it('allows ordinary chat while the attached worker status is loading', () => {
+  it('holds a first send until the attached worker status is known', () => {
     mockStatus.mockReturnValue([{ data: undefined, isLoading: true, isError: false }]);
 
-    const { result } = renderHook(() => useCodeWorkspace(conversation()));
+    const { result, rerender } = renderHook(() => useCodeWorkspace(conversation()));
 
     expect(result.current.required).toBe(true);
     expect(result.current.state).toBe('loading');
-    expect(result.current.canSubmit).toBe(true);
-    expect(result.current.resolveSubmission()).toEqual({
+    expect(result.current.mode).toBeUndefined();
+    expect(result.current.canSubmit).toBe(false);
+    expect(result.current.resolveSubmission()).toBeUndefined();
+    expect(result.current.resolveSubmission(undefined, 'without_attached')).toEqual({
       codeEnvironmentMode: 'without_attached',
+    });
+
+    mockStatus.mockReturnValue([
+      {
+        data: {
+          environmentId: 'personal-vm',
+          status: 'ready',
+          workspaces: [{ id: 'project-a' }],
+        },
+        isLoading: false,
+        isError: false,
+      },
+    ]);
+    rerender();
+    expect(result.current.resolveSubmission()).toEqual({
+      codeEnvironmentMode: 'attached',
+      codeWorkspaces: [{ environmentId: 'personal-vm', workspaceId: 'project-a' }],
     });
   });
 
-  it('allows ordinary chat while endpoint capabilities are loading', () => {
+  it('holds a first send while the catalog may still name one of its agents', () => {
+    mockAgentPermissions.mockReturnValue({ agent: undefined });
+    mockCatalogPending.mockReturnValue(true);
+
+    const { result, rerender } = renderHook(() => useCodeWorkspace(conversation()));
+    expect(result.current.state).toBe('loading');
+    expect(result.current.canSubmit).toBe(false);
+
+    mockCatalogPending.mockReturnValue(false);
+    rerender();
+    expect(result.current.state).toBe('unavailable');
+    expect(result.current.canSubmit).toBe(true);
+  });
+
+  it('holds a first send while endpoint capabilities are loading', () => {
     mockAgentsConfig.mockReturnValue({ agentsConfig: null, endpointsConfig: undefined });
 
     const { result } = renderHook(() => useCodeWorkspace(conversation()));
 
     expect(result.current.required).toBe(true);
     expect(result.current.state).toBe('loading');
-    expect(result.current.canSubmit).toBe(true);
-    expect(result.current.resolveSubmission()).toEqual({
-      codeEnvironmentMode: 'without_attached',
-    });
+    expect(result.current.canSubmit).toBe(false);
+    expect(result.current.resolveSubmission()).toBeUndefined();
     expect(mockStatus).toHaveBeenLastCalledWith([], false, {
       notifyOnChangeProps: ['data', 'isLoading', 'isError'],
     });

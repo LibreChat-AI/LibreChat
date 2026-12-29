@@ -12,6 +12,7 @@ import {
 import {
   getPartKeyIndex,
   isError,
+  isNotRun,
   mapAttachments,
   mergeAttachments,
   attachmentScopes,
@@ -117,7 +118,7 @@ function rowsForMessage(message: TMessage, submitting: boolean): TaskRow[] {
     if (call == null) return;
     const { tool, args } = call;
     let status: TaskRow['status'];
-    if (tool.runStepStatus === 'cancelled') {
+    if (tool.runStepStatus === 'cancelled' || isNotRun(tool)) {
       status = 'cancelled';
     } else if (tool.runStepStatus === 'failed' || (tool.output != null && isError(tool.output))) {
       status = 'error';

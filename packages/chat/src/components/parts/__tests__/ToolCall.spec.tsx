@@ -120,6 +120,19 @@ describe('ToolCall', () => {
     bindActionOAuth.mockResolvedValue({ success: true });
   });
 
+  describe('a call the reviewer kept from running', () => {
+    it.each([
+      ['Blocked: no', '{}', 'Not run: testFunction'],
+      ['Error: use the other tool', '{"intent":"Delete the file"}', 'Not run: Delete the file'],
+    ])('says so on the row and to a screen reader (output %s)', (output, args, text) => {
+      const { container } = renderWithRecoil(
+        <ToolCall {...mockProps} args={args} output={output} runStepStatus="completed" notRun />,
+      );
+      expect(screen.getByTestId('progress-text')).toHaveTextContent(text);
+      expect(container.querySelector('[aria-live="polite"]')).toHaveTextContent(text);
+    });
+  });
+
   describe('progress of a running tool', () => {
     const d = Constants.mcp_delimiter;
     const key = ptcTraceKey('reply', 'call-1');

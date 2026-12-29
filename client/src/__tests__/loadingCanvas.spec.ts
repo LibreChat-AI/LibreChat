@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
+import { formatSessionHint } from 'librechat-data-provider';
 
 /** The pre-React canvas is painted by an inline bootstrap in `index.html`, which
  *  no bundle imports, so the only way to hold it to the resolved palette is to
@@ -17,7 +18,7 @@ const bootstrap = (() => {
   return script;
 })();
 
-const canvasFor = (stored: string | null, matching: string[]): string | undefined => {
+const shellStyle = (stored: string | null, matching: string[]): string | undefined => {
   window.localStorage.clear();
   if (stored !== null) {
     window.localStorage.setItem('color-theme', stored);
@@ -28,10 +29,11 @@ const canvasFor = (stored: string | null, matching: string[]): string | undefine
 
   new Function(bootstrap)();
 
-  return document.head
-    .querySelector('style')
-    ?.innerHTML.match(/background-color:\s*([^;\s]+)/)?.[1];
+  return document.head.querySelector('style')?.innerHTML;
 };
+
+const canvasFor = (stored: string | null, matching: string[]): string | undefined =>
+  shellStyle(stored, matching)?.match(/background-color:\s*([^;\s]+)/)?.[1];
 
 const DARK_SCHEME = '(prefers-color-scheme: dark)';
 const MORE_CONTRAST = '(prefers-contrast: more)';
@@ -72,5 +74,73 @@ describe('loading canvas', () => {
     expect(canvasFor(null, [DARK_SCHEME])).toBe('#0d0d0d');
     expect(canvasFor(null, [DARK_SCHEME, MORE_CONTRAST])).toBe('#000000');
     expect(canvasFor('sepia', [DARK_SCHEME, MORE_CONTRAST])).toBe('#000000');
+  });
+
+  /** The chat is drawn on `--surface-canvas`, the sign-in page on `--surface-primary`. An
+   *  address of the chat leads to either, and the session hint says which. */
+  describe('on the way to the chat', () => {
+    const paintsPage = () => document.documentElement.hasAttribute('data-chat-boot');
+    const signIn = (expires: number) => {
+      document.cookie = `session_hint=${encodeURIComponent(formatSessionHint({ expires, owner: 'user-1' }))}; path=/`;
+    };
+
+    beforeEach(() => signIn(Date.now() + 60_000));
+
+    afterEach(() => {
+      document.cookie = 'session_hint=; path=/; max-age=0';
+      window.history.replaceState(null, '', '/');
+    });
+
+    it.each(['/', '/c/new', '/c/2f0c', '/prompts', '/d'])(
+      'paints the chat canvas at %s',
+      (path) => {
+        window.history.replaceState(null, '', path);
+        expect(canvasFor('dark', [])).toBe('#171717');
+        expect(canvasFor('light', [])).toBe('#f7f7f8');
+        expect(paintsPage()).toBe(true);
+      },
+    );
+
+    it.each(['/login', '/register', '/share/abc', '/oauth/success'])(
+      'keeps the sign-in canvas at %s',
+      (path) => {
+        window.history.replaceState(null, '', path);
+        expect(canvasFor('dark', [])).toBe('#0d0d0d');
+        expect(canvasFor('light', [])).toBe('#ffffff');
+        expect(paintsPage()).toBe(false);
+      },
+    );
+
+    it('keeps the sign-in canvas when the session has ended', () => {
+      window.history.replaceState(null, '', '/c/new');
+      signIn(Date.now() - 1);
+      expect(canvasFor('dark', [])).toBe('#0d0d0d');
+      expect(paintsPage()).toBe(false);
+    });
+
+    it('keeps the contrast canvas', () => {
+      window.history.replaceState(null, '', '/c/new');
+      expect(canvasFor('high-contrast-dark', [])).toBe('#000000');
+      expect(canvasFor('high-contrast-light', [])).toBe('#ffffff');
+      expect(paintsPage()).toBe(false);
+    });
+
+    /** The script cannot read the palette, so its copy of the two colours is held to it here. */
+    it('names the colours the palette gives the canvas', () => {
+      const css = readFileSync(
+        join(__dirname, '../../../packages/client/src/theme/defaults.css'),
+        'utf8',
+      );
+      const hex = (name: string) =>
+        `#${(css.match(new RegExp(`--${name}: (\\d+) (\\d+) (\\d+);`)) ?? [])
+          .slice(1)
+          .map((channel) => Number(channel).toString(16).padStart(2, '0'))
+          .join('')}`;
+      const canvases = [...css.matchAll(/--surface-primary-alt: var\(--([\w-]+)\);/g)];
+      expect(canvases.map(([, name]) => hex(name))).toEqual([
+        canvasFor('light', []),
+        canvasFor('dark', []),
+      ]);
+    });
   });
 });

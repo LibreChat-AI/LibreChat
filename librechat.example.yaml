@@ -986,6 +986,20 @@ registration:
 #   codeOutputDownloads: 4 # generated code output files downloaded at once before the tool result returns; 1 keeps them serial
 
 # rateLimits:
+#   # Sign-in and account limits count each address. For IPv6 they can also count a whole range, which
+#   # gets a multiple of the limit of one address. A full range answers 429 and one warning is logged;
+#   # nobody is banned. IPv4 has no range. `ipv6Range: false` switches all of it off, which is right
+#   # where IPv4 visitors arrive through a translator (NAT64) with a prefix of the network's own:
+#   # they would all share one range. 64:ff9b::/96 and 64:ff9b:1::/48 are recognized as IPv4.
+#   ipv6Range:
+#     prefix: 56          # size of a range, 48 to 64; 56 is often one home or office
+#     # Failed password sign-ins, two-factor codes and two-factor setup before sign-in. 10 means ten
+#     # times LOGIN_MAX for the range. 0 is off. A sign-in counts until its password has been
+#     # checked, so more people than that signing in at the same moment are refused too.
+#     signInFactor: 10
+#     # Every registration, password reset, email verification and email change confirmation, the
+#     # successful ones too. Off by default, because people who share a range share this number.
+#     accountFactor: 0
 #   # Per-user MCP App browser-route limits. Each limit uses a fixed one-minute window.
 #   mcpApps:
 #     resourcesPerMinute: 120
@@ -1524,7 +1538,8 @@ endpoints:
   #   # (optional) Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. Defaults to 1024.
   #   codeApiTooLargeCacheMaxEntries: 1024
   #   # (optional) How agent avatars stored on S3 are re-signed when agents are listed. Every key
-  #   # is optional; the values shown are the defaults.
+  #   # is optional; the values shown are the defaults. Set them in this file: they bound the
+  #   # server's own work, so config overrides for roles, groups or users do not apply.
   #   avatarRefresh:
   #     # Most avatars one list response signs and saves. Raised when coverageLimit could not
   #     # remember the rest of the page, so every avatar is still reached. A page never lists

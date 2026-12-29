@@ -177,21 +177,42 @@
           /^(?:share|oauth|login|register|forgot-password|reset-password|verify)(?:\/|$)/i.test(
             path,
           );
+        /* Only the conversation paints the canvas, and the redirects that land on it; other routes keep the split surface. */
+        const chatRoute =
+          path === '' ||
+          /^(?:c(?:\/|$)|prompts(?:\/new)?\/?$)/i.test(path) ||
+          (/^d(?:\/|$)/i.test(path) && !/^d\/prompts\/(?!new\/?$)[^/]/i.test(path));
+        /* The server names the session's owner and expiry here (`<expiry>~<owner>`), since
+         * the session cookies are unreadable. */
+        let owner = '';
+        let live = false;
+        try {
+          const hint = /(?:^|;\s*)session_hint=([^;]*)/.exec(document.cookie);
+          const session = hint ? decodeURIComponent(hint[1]) : '';
+          const separator = session.indexOf('~');
+          live = separator > 0 && Number(session.slice(0, separator)) > Date.now();
+          owner = session.slice(separator + 1);
+        } catch (e) {
+          /* An unreadable hint names no session. */
+        }
+        /* The chat is drawn on `--surface-canvas`. Without a live session its address leads to
+         * the sign-in page, which is drawn on `--surface-primary` as set above. */
+        const chat = chatRoute && live && !contrast;
+        if (chat) {
+          backgroundColor = dark ? '#171717' : '#f7f7f8';
+        }
+        /* The chat removes this once it is drawn, so no later page gets its canvas. */
+        document.documentElement.toggleAttribute('data-chat-boot', chat);
         const mode = dark ? 'dark' : 'light';
         let boot = null;
         if (!contrast && !publicRoute) {
           try {
             const cached = JSON.parse(localStorage.getItem('deployment-theme') || 'null');
-            /* The server names the session's owner and expiry here (`<expiry>~<owner>`), since
-             * the session cookies are unreadable: only a live session of the cache's owner replays it. */
-            const hint = /(?:^|;\s*)session_hint=([^;]*)/.exec(document.cookie);
-            const session = hint ? decodeURIComponent(hint[1]) : '';
-            const separator = session.indexOf('~');
+            /* Only a live session of the cache's owner replays it. */
             boot =
               cached &&
-              separator > 0 &&
-              Number(session.slice(0, separator)) > Date.now() &&
-              session.slice(separator + 1) === cached.owner &&
+              live &&
+              owner === cached.owner &&
               cached.v === '__THEME_CACHE_VERSION__' &&
               typeof cached.owner === 'string' &&
               cached.owner === sessionStorage.getItem('deployment-theme-owner') &&
@@ -218,11 +239,6 @@
             if (Array.isArray(boot.properties)) {
               let surface;
               let canvas;
-              /* Only the conversation paints the canvas, and the redirects that land on it; other routes keep the split surface. */
-              const chatRoute =
-                path === '' ||
-                /^(?:c(?:\/|$)|prompts(?:\/new)?\/?$)/i.test(path) ||
-                (/^d(?:\/|$)/i.test(path) && !/^d\/prompts\/(?!new\/?$)[^/]/i.test(path));
               boot.properties.forEach(function (entry) {
                 if (typeof entry[0] === 'string' && entry[0].indexOf('--') === 0) {
                   root.style.setProperty(entry[0], String(entry[1]));
@@ -274,6 +290,10 @@
             /* The theme's own text role (a deployment theme sets it on the root above); the
              * fallback is the default palette's value, for a stylesheet that has not loaded. */
             color: rgb(var(--text-primary, ${dark ? '236 236 236' : '33 33 33'}));
+          }
+          /* Between the loading screen and the chat only the page itself is on screen. */
+          html[data-chat-boot]:not(.high-contrast) body {
+            background-color: rgb(var(--surface-canvas));
           }
         `;
         document.head.appendChild(loadingContainerStyle);

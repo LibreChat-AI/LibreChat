@@ -75,8 +75,10 @@ type LiveActivityKey =
   | 'com_ui_image_partial_save'
   | 'com_ui_failed'
   | 'com_ui_failed_subject'
+  | 'com_ui_not_run_subject'
   | 'com_ui_running'
   | 'com_ui_thinking'
+  | 'com_ui_tool_call'
   | 'com_ui_tool_preparing';
 
 type Localize = (phraseKey: LiveActivityKey, options?: TOptions) => string;
@@ -156,6 +158,14 @@ function toolCallLine(
     const subject = intent ?? label;
     return {
       text: subject ? localize('com_ui_failed_subject', { 0: subject }) : localize('com_ui_failed'),
+      generic: false,
+    };
+  }
+  if (meta?.notRun === true) {
+    return {
+      text: localize('com_ui_not_run_subject', {
+        0: (intent ?? label) || localize('com_ui_tool_call'),
+      }),
       generic: false,
     };
   }

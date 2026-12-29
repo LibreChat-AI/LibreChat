@@ -14,7 +14,6 @@ const {
   removeNullishValues,
   getEndpointFileConfig,
   resolveUploadLLMDeliveryPath,
-  isNativelyReadableText,
   resolveSandboxFilename,
   canToolResourceConsume,
   isMessageFileUpload,
@@ -32,14 +31,15 @@ const {
   finalizeFileDeletion,
   parseText,
   processAudioFile,
+  extractContextText,
   extractDocumentText,
   extractInspectableFileText,
+  persistExtractedTextFile,
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
   getUploadExtractedTextPlan,
   resolveUploadFallback,
   UPLOAD_EXTRACTED_TEXT_PLANS,
-  MAX_STORED_EXTRACTED_TEXT_BYTES,
   abortOnClose,
   inspectLargeContent,
   extractFileContent,
@@ -705,52 +705,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       });
     const { fileLabel: extractionFileLabel } = getExtractionLogDetails(undefined);
 
-    /**
-     * @param {object} params
-     * @param {string} params.text
-     * @param {boolean} params.isTranscript
-     * @return {Promise<void>}
-     */
-    const createTextFile = async ({ text, isTranscript = false }) => {
-      if (!isTranscript) {
-        assertExtractedTextInspectable({
-          filters: appConfig?.filters,
-          text,
-        });
-      }
-      const textBytes = Buffer.byteLength(text, 'utf8');
-      if (textBytes > MAX_STORED_EXTRACTED_TEXT_BYTES) {
-        throw new Error(
-          `Extracted text from "${file.originalname}" exceeds the ${MAX_STORED_EXTRACTED_TEXT_BYTES / megabyte}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
-        );
-      }
-      if (
-        hasActiveFileFieldPolicy(appConfig?.filters, [
-          isTranscript ? 'transcript' : 'extracted_text',
-        ])
-      ) {
-        const content = isTranscript ? { transcript: text } : { extractedText: text };
-        const finding = await inspectLargeContent(
-          extractFileContent(content),
-          { filters: appConfig.filters },
-          abortOnClose(res),
-        );
-        if (finding != null) {
-          const blockResponse = contentFilterBlockResponse(finding);
-          if (sseStream) {
-            sseStream.sendError({
-              ...blockResponse,
-              code: 400,
-              temp_file_id,
-              tool_resource,
-              display_to_user: true,
-            });
-          } else {
-            res.status(400).json(blockResponse);
-          }
-          return;
-        }
-      }
+    const storeTextFile = async (text) => {
       const isImageFile = file.mimetype.startsWith('image');
       const source = getFileStrategy(appConfig, { isImage: isImageFile });
       const { handleFileUpload } = getStrategyFunctions(source);
@@ -809,15 +764,46 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         ...retentionExpiry,
       };
 
-      const result = await recordAgentUpload({
+      return recordAgentUpload({
         cleanup: storedCleanup,
         link: agentFileLink,
         addLink: db.addAgentResourceFile,
         removeLinks: db.removeAgentResourceFiles,
         createRecord: () => createOwnedFile(fileInfo, true),
       });
-      sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
     };
+
+    /**
+     * @param {object} params
+     * @param {string} params.text
+     * @param {boolean} [params.isTranscript]
+     * @return {Promise<void>}
+     */
+    const createTextFile = ({ text, isTranscript = false }) =>
+      persistExtractedTextFile({
+        text,
+        isTranscript,
+        filename: file.originalname,
+        filters: appConfig?.filters,
+        tempFileId: temp_file_id,
+        toolResource: tool_resource,
+        res,
+        sseStream,
+        assertInspectable: assertExtractedTextInspectable,
+        hasActiveFieldPolicy: hasActiveFileFieldPolicy,
+        extractContent: extractFileContent,
+        inspectContent: inspectLargeContent,
+        getSignal: () => abortOnClose(res),
+        formatBlockResponse: contentFilterBlockResponse,
+        sendSuccess: (result) =>
+          sendUploadSuccess(
+            res,
+            sseStream,
+            'Agent file uploaded and processed successfully',
+            result,
+          ),
+        store: storeTextFile,
+      });
 
     const fileConfig = mergeFileConfig(appConfig.fileConfig);
     const extractedTextPlan = getUploadExtractedTextPlan({
@@ -890,52 +876,25 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       throw new Error(`File type ${file.mimetype} is not supported for text parsing.`);
     }
 
-    /**
-     * A document type the admin routed to configured text extraction: prefer RAG `/text`, but fall
-     * back to the built-in document parser (not raw native text) when RAG is unavailable, so a
-     * transient outage doesn't degrade a docx/pdf to unreadable bytes. Only the RAG extraction is
-     * inside the fallback catch: a downstream persistence failure (size guard, DB, agent-resource
-     * mutation) must surface as itself, not trigger a second extraction attempt.
-     */
-    if (shouldUseConfiguredText) {
-      let configuredText;
-      try {
-        configuredText = await parseText({ req, file, file_id, allowNativeFallback: false });
-      } catch (err) {
-        const { errorMetadata } = getExtractionLogDetails(err);
-        logger.warn(
-          `[processAgentFileUpload] Configured RAG text extraction unavailable for ${extractionFileLabel}, using built-in document parser:`,
-          errorMetadata,
-        );
-        const documentText = await extractInspectableFileText({
-          filters: appConfig?.filters,
-          extract: resolveDocumentText,
-        });
-        if (!documentText) {
-          throw new Error(
-            `Unable to extract text from "${file.originalname}". RAG text extraction was unavailable and the built-in parser produced no result.`,
-          );
-        }
-        const { text } = documentText;
-        return await createTextFile({ text });
-      }
-      return await createTextFile({ text: configuredText.text });
-    }
-
-    /* The native reader decodes whatever bytes it is given as UTF-8, which is meaningful
-     * only for types that are already text. For anything else, a raster image on a
-     * deployment without OCR being the case in point, it would store mojibake as the
-     * file's text, so a real extractor is required and its absence surfaces as an error
-     * rather than as nonsense content. */
-    const { text } = await extractInspectableFileText({
+    const { text } = await extractContextText({
+      mimeType: file.mimetype,
+      filename: file.originalname,
+      fileLabel: extractionFileLabel,
+      shouldUseConfiguredText,
       filters: appConfig?.filters,
-      extract: () =>
+      parseText: (allowNativeFallback) =>
         parseText({
           req,
           file,
           file_id,
-          allowNativeFallback: isNativelyReadableText(file.mimetype),
+          allowNativeFallback,
+          ragApiUrl: process.env.RAG_API_URL,
+          allowWindows1252: fileConfig.text?.allowWindows1252Fallback ?? true,
         }),
+      resolveDocumentText,
+      extractInspectable: extractInspectableFileText,
+      log: logger,
+      details: getExtractionLogDetails,
     });
     return await createTextFile({ text });
   }

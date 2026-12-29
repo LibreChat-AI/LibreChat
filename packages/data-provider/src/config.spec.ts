@@ -3441,6 +3441,38 @@ describe('bedrockModels defaults', () => {
   });
 });
 
+describe('rateLimits.ipv6Range', () => {
+  const parse = (ipv6Range: unknown) =>
+    configSchema.strict().safeParse({ version: '1.3.5', rateLimits: { ipv6Range } });
+
+  it.each([
+    false,
+    0,
+    {},
+    { signInFactor: 0, accountFactor: false },
+    { prefix: 48, signInFactor: 1, accountFactor: 2.5 },
+    { prefix: 64 },
+  ])('accepts %j', (value) => {
+    const result = parse(value);
+    expect(result.success && result.data.rateLimits?.ipv6Range).toEqual(value);
+  });
+
+  it.each([
+    true,
+    10,
+    { prefix: 47 },
+    { prefix: 65 },
+    { prefix: 56.5 },
+    { signInFactor: 0.5 },
+    { signInFactor: -1 },
+    { accountFactor: true },
+    { signinFactor: 0 },
+    { prefix: 64, enabled: false },
+  ])('refuses %j', (value) => {
+    expect(parse(value).success).toBe(false);
+  });
+});
+
 describe('MCP Apps configuration', () => {
   it.each([
     [

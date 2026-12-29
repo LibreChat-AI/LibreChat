@@ -721,6 +721,8 @@ describe('isNativelyReadableText', () => {
       'application/xml',
       'application/x-yaml',
       'application/yaml',
+      'application/markdown',
+      'application/x-markdown',
       'text/markdown',
       'message/rfc822',
     ]) {

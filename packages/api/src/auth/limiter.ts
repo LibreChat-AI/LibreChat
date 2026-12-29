@@ -5,6 +5,7 @@ import { ViolationTypes } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { Store } from 'express-rate-limit';
 import type { TwoFactorTempRequest } from './tempuser';
+import { createRangeLimiter } from '../middleware/range';
 
 type ViolationMessage = {
   type: ViolationTypes;
@@ -41,7 +42,9 @@ export function createTwoFactorLimiter(
   const { namespace, max, score, describeAttempts } = policy;
   const windowMs = Number(policy.windowMinutes) * 60 * 1000;
   const windowInMinutes = windowMs / 60000;
-  const message = `Too many ${describeAttempts}, please try again after ${windowInMinutes} minutes.`;
+  const describe = (minutes: number): string =>
+    `Too many ${describeAttempts}, please try again after ${minutes} minutes.`;
+  const message = describe(windowInMinutes);
 
   const getEnrollmentToken = (req: TwoFactorTempRequest): string | undefined =>
     req.body?.[req.twoFactorTokenField ?? 'tempToken'];
@@ -90,12 +93,14 @@ export function createTwoFactorLimiter(
       return res.status(429).json({ message });
     };
 
+  const skipAddress = (req: Request): boolean =>
+    namespace === 'two_factor_setup' &&
+    Boolean((req as TwoFactorTempRequest).user?.id ?? (req as TwoFactorTempRequest).user?._id);
+
   const ipLimiter = rateLimit({
     windowMs,
     max: Number(max),
-    skip: (req) =>
-      namespace === 'two_factor_setup' &&
-      Boolean((req as TwoFactorTempRequest).user?.id ?? (req as TwoFactorTempRequest).user?._id),
+    skip: skipAddress,
     handler: createHandler('ip'),
     keyGenerator: deps.removePorts as (req: Request) => string,
     store: deps.limiterCache(`${namespace}_limiter`),
@@ -107,6 +112,14 @@ export function createTwoFactorLimiter(
     keyGenerator: getUserLimiterKey,
     store: deps.limiterCache(`${namespace}_user_limiter`),
   });
+  const rangeLimiter = createRangeLimiter(deps, {
+    namespace: `${namespace}_limiter`,
+    window: policy.windowMinutes,
+    max,
+    message: describe,
+    skip: skipAddress,
+    onlyFailed: true,
+  });
 
   return (req: Request, res: Response, next: NextFunction): void => {
     ipLimiter(req, res, (error) => {
@@ -114,7 +127,13 @@ export function createTwoFactorLimiter(
         next(error);
         return;
       }
-      userLimiter(req, res, next);
+      userLimiter(req, res, (userError) => {
+        if (userError) {
+          next(userError);
+          return;
+        }
+        rangeLimiter(req, res, next);
+      });
     });
   };
 }
