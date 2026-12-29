@@ -1534,7 +1534,8 @@ endpoints:
   #   # (optional) Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. Defaults to 1024.
   #   codeApiTooLargeCacheMaxEntries: 1024
   #   # (optional) How agent avatars stored on S3 are re-signed when agents are listed. Every key
-  #   # is optional; the values shown are the defaults.
+  #   # is optional; the values shown are the defaults. Set them in this file: they bound the
+  #   # server's own work, so config overrides for roles, groups or users do not apply.
   #   avatarRefresh:
   #     # Most avatars one list response signs and saves. Raised when coverageLimit could not
   #     # remember the rest of the page, so every avatar is still reached. A page never lists
