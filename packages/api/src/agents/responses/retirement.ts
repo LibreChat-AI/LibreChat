@@ -76,6 +76,33 @@ export interface RefusedDelivery {
 const terminal = (record: StoredResponseRecord) =>
   ['completed', 'failed', 'incomplete', 'cancelled'].includes(record.status);
 
+/** No drain proof remains. Only output already made public at a pause may survive. */
+export async function discardPrepared(
+  deps: Pick<ResponseRetirementDependencies, 'storage' | 'cleanupCheckpoint' | 'now'>,
+  record: StoredResponseRecord,
+  error: ResponseError = RUN_LOST,
+): ReturnType<ResponseStorage['discardPrepared']> {
+  const receipt = record.preparedTerminal;
+  if (!receipt) throw new Error('Response proposal unavailable');
+  if (receipt.checkpointNamespace) {
+    if (!deps.cleanupCheckpoint) throw new Error('Response checkpoint cleanup unavailable');
+    await deps.cleanupCheckpoint(
+      { ...record, pendingTerminal: receipt },
+      receipt.checkpointNamespace,
+    );
+  }
+  const cancelled = record.cancellationRequestedAt != null || receipt.status === 'cancelled';
+  const status = cancelled ? 'cancelled' : 'failed';
+  const response = {
+    ...buildPendingBackgroundResponse(record),
+    status,
+    completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
+    error: cancelled ? null : error,
+    output: pausedOutput(record.review?.partialResponseJSON),
+  };
+  return deps.storage.discardPrepared(record, status, JSON.stringify(response));
+}
+
 /** Internal cleanup authority: may stop one owned response, never execute or disclose its output. */
 export function createResponseRetirement(deps: ResponseRetirementDependencies): (
   owner: ResponseOwner,
@@ -480,7 +507,21 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       }
       if (current.generationCreatedAt !== epoch)
         throw new Error('Response retirement journal changed');
-      if (terminal(current) || current.pendingTerminal || current.preparedTerminal) return;
+      if (terminal(current) || current.pendingTerminal) return;
+      if (current.preparedTerminal) {
+        // A lost-provider claim drains a running job to allow cleanup. The abort below
+        // is not a user Stop and must not turn its unconfirmed proposal into a reply.
+        const prepared = current.preparedTerminal;
+        if (!refusal?.lost || stopped.status !== 'running') return;
+        if (
+          prepared.providerExecutionId !== providerExecutionId ||
+          prepared.ownerId !== providerExecutionOwnerId
+        )
+          throw new Error('Response retirement attempt changed');
+        const saved = await discardPrepared(deps, current, refusal.error);
+        if (!saved.ok) throw new Error('Response retirement receipt conflicted');
+        return;
+      }
       if (!refusal && current.cancellationRequestedAt == null)
         throw new Error('Response cancellation intent is unavailable');
       if (current.review && (!proof.checkpointNamespace || !deps.cleanupCheckpoint)) return;

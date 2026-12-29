@@ -187,6 +187,7 @@ async function hostAgentRun<Result>(
     // Settlement aborts the run's controller as it cleans up, so whether the run itself was
     // stopped is read first.
     const aborted = execution.signal.aborted;
+    const published = execution.beginTerminalPublication();
     let status: ResponseStatus | void = undefined;
     try {
       if (execution.ownsSettlement) await beforeSettle?.(execution, executionError);
@@ -209,14 +210,18 @@ async function hostAgentRun<Result>(
       onSettlementError?.(error);
       throw error;
     } finally {
-      // Settlement waited for the run's usage writes, so its spend is all counted.
-      if (recorded && record) {
-        await record.end({
-          paused: execution.isPaused,
-          aborted,
-          error: executionError,
-          ...(status && { status }),
-        });
+      try {
+        // Settlement waited for the run's usage writes, so its spend is all counted.
+        if (recorded && record) {
+          await record.end({
+            paused: execution.isPaused,
+            aborted,
+            error: executionError,
+            ...(status && { status }),
+          });
+        }
+      } finally {
+        published?.();
       }
     }
   }

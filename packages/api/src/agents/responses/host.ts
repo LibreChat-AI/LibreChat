@@ -50,9 +50,9 @@ import {
 import { createBackgroundResponseTransport, createResponseResumeTransport } from './transport';
 import { resolveImportRetentionFields, isTemporaryRecord } from '~/conversations/retention';
 import { createBackgroundResponseQueue, createResponseResumeQueue } from './queue';
+import { createResponseRetirement, discardPrepared, RUN_LOST } from './retirement';
 import { createBackgroundResponseHttpHandlers, publicResponse } from './http';
 import { createBackgroundResponseAuthorityResolver } from './authority';
-import { createResponseRetirement, RUN_LOST } from './retirement';
 import { storedToolContinuationReference } from './continuation';
 import { createBackgroundResponseService } from './background';
 import { createResponseDecisionSubmission } from './decision';
@@ -82,6 +82,7 @@ export interface BackgroundResponsesHostDependencies
     | 'getJob'
     | 'getCleanupJob'
     | 'isRedis'
+    | 'isPublishing'
     | 'abortJob'
     | 'getResumeState'
     | 'finishProviderTerminalPersistence'
@@ -110,8 +111,8 @@ export interface BackgroundResponsesHostDependencies
   };
   /** Tells paused remote A2A agents to cancel their task when a review stops or expires. */
   cancelPausedA2A?: typeof cancelPausedA2ATasks;
-  /** Without Redis, how the runs of a process that is gone are ended. */
-  presence?: Pick<ProcessPresence, 'id' | 'isGone' | 'onGone' | 'start'>;
+  /** Identifies the worker that owns a proposal, including after its job expires. */
+  presence?: Pick<ProcessPresence, 'id' | 'isGone' | 'canRecover' | 'onGone' | 'start'>;
   claimKeyRun?: AgentKeyRunMethods['claimPausedKeyRun'];
 }
 
@@ -189,17 +190,44 @@ export function createBackgroundResponsesHost(
     storage: deps.storage,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     releaseExecution: createResponseExecutionRelease(deps.jobs),
-    // A gone process runs nothing any more, so what it had prepared is final.
-    confirmExecution: async (record, receipt) =>
-      (await confirmExecution(record, receipt)) ??
-      (record.processId != null && (await isProcessGone(record.processId)) ? 'complete' : null),
+    confirmExecution,
   });
+
+  /** Preparation precedes the final usage writes and drain. A dead worker alone proves neither. */
+  async function recover(record: StoredResponseRecord) {
+    const result = await completion.finish(record);
+    if (!result.preparedTerminal || result.retirement) return result;
+    // A live or paused job is not a lost one. A store error must leave the proposal for retry.
+    if (
+      deps.jobs.isPublishing(record.responseId) ||
+      (await deps.jobs.getCleanupJob(record.responseId))
+    )
+      return result;
+    if (
+      record.processId &&
+      record.processId !== (await deps.presence?.id()) &&
+      !(await deps.presence?.canRecover(record.processId, record.updatedAt))
+    )
+      return result;
+    // For an unnamed worker a missing job, even in shared Redis, cannot prove its death.
+    if (
+      !record.processId &&
+      !(await deps.presence?.canRecover(undefined, record.updatedAt)) &&
+      !(await isRestartOrphan(record))
+    )
+      return result;
+    const saved = await discardPrepared(
+      { storage: deps.storage, cleanupCheckpoint: cleanupResponseCheckpoint, now: deps.now },
+      record,
+    );
+    return saved.ok ? saved.record : result;
+  }
   const retire = createResponseRetirement({
     storage: deps.storage,
     jobs: deps.jobs,
     now: deps.now,
     cleanupCheckpoint: cleanupResponseCheckpoint,
-    recoverTerminal: completion.finish,
+    recoverTerminal: recover,
     isProcessGone,
     claimKeyRun: deps.claimKeyRun,
     releaseDecision: (record) =>
@@ -282,7 +310,15 @@ export function createBackgroundResponsesHost(
     resume: resumeQueue ?? (decisions ? { enqueue: decisions.enqueue } : undefined),
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     retire: (record) => retire(record, record.responseId),
-    finish: completion.finish,
+    async finish(record) {
+      // A run-only host has no maintenance loop. Its heartbeat tells a peer when
+      // publication has returned, even if the worker itself is still alive.
+      if (record.processId && record.processId !== (await deps.presence?.id())) {
+        if (!(await deps.presence?.canRecover(record.processId, record.updatedAt))) return false;
+      } else if (deps.jobs.isPublishing(record.responseId)) return false;
+      const result = await recover(record);
+      return !result.preparedTerminal && !result.pendingTerminal;
+    },
     expire: (record) =>
       retire(record, record.responseId, undefined, { record, error: REVIEW_EXPIRED }),
     onError: deps.onError,
@@ -290,8 +326,6 @@ export function createBackgroundResponsesHost(
 
   /** Ends the responses a gone process was executing, which nobody cancels. */
   async function endLostResponses(processId: string): Promise<boolean> {
-    // The Redis lost-run sweep ends these from their jobs.
-    if (deps.jobs.isRedis) return false;
     let left = false;
     let cursor: string | undefined;
     do {
@@ -306,8 +340,17 @@ export function createBackgroundResponsesHost(
             const record = await deps.storage.read(owner, owner.responseId);
             if (record?.processId !== processId) return;
             /* Ending the earlier ones may have taken long, and a lost run's hold is released. */
-            if (!(await isProcessGone(processId))) {
+            // Redis owns lost running jobs. Recover drained results here too, before their proof
+            // expires, even when the administrator has set a long maintenance interval.
+            if (deps.jobs.isRedis && !record.preparedTerminal && !record.pendingTerminal) return;
+            if (!(await deps.presence?.isGone(processId))) {
               left = true;
+              return;
+            }
+            if (deps.jobs.isRedis) {
+              const result = await recover(record);
+              if (result.preparedTerminal || result.pendingTerminal) left = true;
+              else await deps.runs?.release(record.userId, record.responseId);
               return;
             }
             const refusal = { record, error: RUN_LOST, lost: true };

@@ -284,6 +284,11 @@ export class AgentExecutionEnrollment {
     return true;
   }
 
+  beginTerminalPublication(): (() => void) | undefined {
+    if (this.retainTerminalPersistence && this.ownsSettlement)
+      return this.manager.beginTerminalPublication(this.runId);
+  }
+
   settle(error?: unknown): Promise<AgentExecutionSettlement> {
     this.stopHeartbeat();
     this.settlement ??= this.settleInternal(error);

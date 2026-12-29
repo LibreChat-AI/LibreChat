@@ -170,6 +170,12 @@ function responseExecutionFilter(guard: ResponseExecutionGuard) {
 }
 
 export interface ResponseStorage {
+  /** End an unconfirmed proposal without materializing its private output. */
+  discardPrepared(
+    record: StoredResponseRecord,
+    status: 'failed' | 'cancelled',
+    responseJSON: string,
+  ): Promise<ResponseMutationResult>;
   prepareTerminal(
     owner: ResponseOwner,
     responseId: string,
@@ -458,6 +464,32 @@ export function createResponseStorage(
     return open ? { expiredAt } : null;
   }
   return {
+    async discardPrepared(record, status, responseJSON) {
+      const { responseId, revision, preparedTerminal } = record;
+      const conflict = { ok: false, code: 'response_conflict' } as const;
+      if (!preparedTerminal || !(await readOpen(record, responseId))) return conflict;
+      const saved = await model
+        .findOneAndUpdate(
+          {
+            ...scope(record),
+            responseId,
+            revision,
+            status: record.status,
+            generationCreatedAt: preparedTerminal.generationCreatedAt,
+            ...terminalFilter('preparedTerminal', preparedTerminal),
+            pendingTerminal: { $exists: false },
+            cancellationRequestedAt: record.cancellationRequestedAt ?? { $exists: false },
+          },
+          {
+            $set: { status, responseJSON },
+            $unset: { preparedTerminal: 1 },
+            $inc: { revision: 1 },
+          },
+          { returnDocument: 'after' },
+        )
+        .lean();
+      return saved ? { ok: true, record: saved } : conflict;
+    },
     async prepareTerminal(owner, responseId, guard, receipt) {
       if (guard.execution.generationCreatedAt !== receipt.generationCreatedAt)
         return { ok: false, code: 'response_conflict' };
@@ -913,10 +945,10 @@ export function createResponseStorage(
       });
     },
     async listPendingTerminals(cursor, limit, before) {
-      // `materializing` is brief, so the `{ status, _id }` index leaves few rows to check.
+      // A receipt without a chat turn keeps its active status. Use the same { status, _id } index.
       return scanOwners(cursor, limit, {
-        status: 'materializing',
-        pendingTerminal: { $exists: true },
+        status: { $in: [...active, 'materializing'] },
+        $or: [{ pendingTerminal: { $exists: true } }, { preparedTerminal: { $exists: true } }],
         updatedAt: { $lte: before },
       });
     },
