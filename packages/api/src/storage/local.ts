@@ -13,7 +13,7 @@ export interface LocalStoragePaths {
 }
 
 /** `/images` is served from `imageOutput`, which defaults to `publicPath/images`. */
-export function getImageDir(paths: Pick<LocalStoragePaths, 'publicPath' | 'imageOutput'>): string {
+function getImageDir(paths: LocalStoragePaths): string {
   return paths.imageOutput ?? path.join(paths.publicPath, 'images');
 }
 
@@ -98,16 +98,15 @@ export function createLocalFileDeleter({
       logger.warn(`Agent File ${file.file_id} is missing filepath, may have been deleted already`);
       return;
     }
+    if (!subfolder) {
+      throw new Error('Invalid file path');
+    }
     const images = !base && subfolder === 'images';
-    const root = images ? getImageDir(req.config.paths) : publicPath;
-    const filePath = await resolveLocalFile(
-      root,
-      images ? cleanFilepath.slice('/images/'.length) : cleanFilepath,
-    );
-    const scope = images
-      ? path.join(root, ownerId)
-      : subfolder && path.join(publicPath, subfolder, ownerId);
-    if (!scope || !isStrictlyWithin(scope, filePath)) {
+    const dir = images ? getImageDir(req.config.paths) : path.join(publicPath, subfolder);
+    const filePath = images
+      ? await resolveLocalFile(dir, cleanFilepath.slice('/images/'.length))
+      : await resolveLocalFile(publicPath, cleanFilepath);
+    if (!isStrictlyWithin(path.join(dir, ownerId), filePath)) {
       throw new Error('Invalid file path');
     }
     if ((await deleteRagFile(ragParams)) === false) {

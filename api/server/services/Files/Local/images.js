@@ -2,7 +2,6 @@ const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
 const {
-  getImageDir,
   stripCacheBust,
   toLocalUrlPath,
   resolveLocalFile,
@@ -87,16 +86,15 @@ function encodeImage(imagePath) {
  */
 async function prepareImagesLocal(req, file) {
   const appConfig = req.config;
-  const { publicPath } = appConfig.paths;
-  const imageDir = getImageDir(appConfig.paths);
-  const userPath = path.join(imageDir, req.user.id);
+  const { publicPath, imageOutput } = appConfig.paths;
+  const userPath = path.join(imageOutput, req.user.id);
 
   if (!fs.existsSync(userPath)) {
     fs.mkdirSync(userPath, { recursive: true });
   }
   const cleanFilepath = stripCacheBust(file.filepath);
   const filepath = cleanFilepath.startsWith('/images/')
-    ? await resolveLocalFile(imageDir, cleanFilepath.slice('/images/'.length))
+    ? await resolveLocalFile(imageOutput, cleanFilepath.slice('/images/'.length))
     : await resolveLocalFile(publicPath, cleanFilepath);
 
   const promises = [];
@@ -118,7 +116,7 @@ async function prepareImagesLocal(req, file) {
  * @throws {Error} - Throws an error if Firebase is not initialized or if there is an error in uploading.
  */
 async function processLocalAvatar({ buffer, userId, manual, agentId }) {
-  const userDir = path.join(getImageDir(paths), userId);
+  const userDir = path.join(paths.imageOutput, userId);
 
   const metadata = await sharp(buffer).metadata();
   const extension = metadata.format === 'gif' ? 'gif' : 'png';

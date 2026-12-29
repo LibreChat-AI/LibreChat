@@ -1,7 +1,6 @@
 const fs = require('fs');
 const path = require('path');
 const {
-  getImageDir,
   deleteRagFile,
   createLocalFileDeleter,
   stripCacheBust,
@@ -64,7 +63,7 @@ async function saveFileFromURL(
 
     const outputPath =
       basePath === 'images'
-        ? path.join(getImageDir(paths), userId.toString())
+        ? path.join(paths.imageOutput, userId.toString())
         : path.join(paths.publicPath, basePath, userId.toString());
 
     // Replace or append the correct extension

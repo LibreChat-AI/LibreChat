@@ -185,7 +185,8 @@ async function getImageCopy(
         !isImageName(decodeURIComponent(filepath.slice(prefix.length)))
       )
         return;
-      return config?.paths?.imageOutput ? { source: FileSources.local, filepath } : undefined;
+      if (!config?.paths?.imageOutput) return;
+      return { source: FileSources.local, filepath };
     }
     const url = httpURL(filepath);
     if (!url || url.hash || !config) return;
