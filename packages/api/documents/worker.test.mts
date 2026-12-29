@@ -148,6 +148,16 @@ test('PDF: same text, one segment per page, same page count', async () => {
   assert.equal(await server.countPdfPages(input), 3);
 });
 
+test('PDF: reads text whose character map is only named, like the server', async () => {
+  const helper = path.join(scratch, 'maps.mts');
+  await cp(path.join(FIXTURES, '__tests__/maps.helper.ts'), helper);
+  const { createMappedPdf, mappedPages } = await import(pathToFileURL(helper).href);
+  const input: Buffer = createMappedPdf();
+  const result = await run(input, { operation: 'text', name: 'a.pdf', mimeType: TYPES.pdf });
+  assert.equal(textOf(result), mappedPages.map((page: string) => `${page}\n`).join(''));
+  assert.equal(textOf(result), await readOnServer(input, 'a.pdf', TYPES.pdf));
+});
+
 test('CSV: same preview', async () => {
   const input = Buffer.from('name,amount\nA,1\nB,2\n');
   const job = { operation: 'preview', name: 'a.csv', mimeType: TYPES.csv } as const;
