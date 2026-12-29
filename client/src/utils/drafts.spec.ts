@@ -414,6 +414,26 @@ describe('browser tab ownership of unsaved-chat drafts', () => {
     }
   });
 
+  it('keeps the cached document’s draft when a full store refuses the handoff', () => {
+    const original = getBrowserTabId();
+    const write = Storage.prototype.setItem;
+    const blocked = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (this === localStorage) throw new DOMException('Full', 'QuotaExceededError');
+      write.call(this, key, value);
+    });
+    try {
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      expect(getBrowserTabId()).toBe(original);
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
   it('still mints an id when the browser has no randomUUID', () => {
     /** Insecure origins and older webviews have none, and an empty id would leave every draft
      * unowned and every guard reading another tab's record as its own. */
