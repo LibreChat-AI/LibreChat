@@ -12,7 +12,9 @@ interface IPreset {
   [key: string]: unknown;
 }
 
-// Bound retries if another client keeps editing the same defaults.
+// Allow the first read plus four lost comparisons: two other writers can each
+// invalidate a read by promoting and then demoting. Keep this database work
+// bounded even under continuous edits, independent of request rate limits.
 const MAX_DEMOTION_ATTEMPTS = 5;
 
 const PROTECTED_UNSET_FIELDS = new Set([
