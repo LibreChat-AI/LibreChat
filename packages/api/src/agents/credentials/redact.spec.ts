@@ -1,5 +1,10 @@
+import winston from 'winston';
+import { Writable } from 'node:stream';
 import { performance } from 'node:perf_hooks';
+import { baseLogFormat } from '@librechat/data-schemas';
 import { ToolMessage } from '@librechat/agents/langchain/messages';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { SdkErrorCode, SdkHttpError } from '@modelcontextprotocol/client';
 import { REDACTED, createRedactor } from './redact';
 
 const secret = 'made-up/key+"42"=';
@@ -49,6 +54,147 @@ describe('the values that are taken out of a result', () => {
     expect(redact(result)).toBe(result);
     expect(result.bytes.toString()).toBe(secret);
     expect(createRedactor(['short'])('the index is short')).toBe('the index is short');
+  });
+
+  it('cleans error extra data, keys and accessed stack while keeping instanceof', () => {
+    const mcpError = new McpError(ErrorCode.InternalError, `failed ${secret}`, {
+      detail: `echoed ${secret}`,
+      [secret]: 'keyed',
+    });
+    void mcpError.stack;
+    const httpError = new SdkHttpError(SdkErrorCode.SendFailed, `status ${secret}`, {
+      status: 500,
+      text: `body ${secret}`,
+    });
+    const axiosLike = Object.assign(new Error(`http ${secret}`), {
+      response: {
+        status: 502,
+        data: { body: `upstream ${secret}` },
+        bodyBytes: Buffer.from(`raw ${secret}`, 'utf8'),
+      },
+    });
+
+    const cleanedMcp = redact(mcpError);
+    const cleanedHttp = redact(httpError);
+    const cleanedAxios = redact(axiosLike);
+
+    expect(cleanedMcp).toBeInstanceOf(McpError);
+    expect(cleanedHttp).toBeInstanceOf(SdkHttpError);
+    expect(cleanedAxios).toBeInstanceOf(Error);
+
+    const lines: string[] = [];
+    const testLogger = winston.createLogger({
+      level: 'error',
+      format: winston.format.combine(baseLogFormat, winston.format.json()),
+      transports: [
+        new winston.transports.Stream({
+          stream: new Writable({
+            write(chunk, _encoding, done) {
+              lines.push(String(chunk));
+              done();
+            },
+          }),
+        }),
+      ],
+    });
+    testLogger.error('mcp error', cleanedMcp);
+    testLogger.error('http error', cleanedHttp);
+    testLogger.error('axios error', cleanedAxios);
+
+    const logged = lines.join('\n');
+    expect(logged).toContain(REDACTED);
+    expect(logged).not.toContain(secret);
+    expect((cleanedMcp as McpError).stack).not.toContain(secret);
+    expect((cleanedMcp as McpError).data).toEqual({
+      detail: `echoed ${REDACTED}`,
+      [REDACTED]: 'keyed',
+    });
+    expect((cleanedHttp as SdkHttpError).data).toEqual({ status: 500, text: `body ${REDACTED}` });
+    expect((cleanedAxios as typeof axiosLike).response.bodyBytes.toString('utf8')).toBe(
+      `raw ${REDACTED}`,
+    );
+  });
+
+  it('handles circular, deep, large, frozen errors and throwing or secret getters', () => {
+    const cyclicData: Record<string, unknown> = { text: `loop ${secret}` };
+    cyclicData.self = cyclicData;
+    const error = new McpError(ErrorCode.InternalError, `boom ${secret}`, cyclicData);
+    error.cause = error;
+    Object.defineProperty(error, 'exploding', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('getter blew up');
+      },
+    });
+    Object.defineProperty(error, 'computed', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return { leaked: `from getter ${secret}` };
+      },
+    });
+
+    const cleaned = redact(error) as McpError & { computed: { leaked: string } };
+    expect(cleaned).toBeInstanceOf(McpError);
+    expect((cleaned.data as Record<string, unknown>).text).toBe(`loop ${REDACTED}`);
+    expect(cleaned.computed).toEqual({ leaked: `from getter ${REDACTED}` });
+
+    const frozen = Object.freeze(
+      new McpError(ErrorCode.InvalidParams, `frozen ${secret}`, Object.freeze({ text: secret })),
+    );
+    const cleanedFrozen = redact(frozen) as McpError;
+    expect(cleanedFrozen).toBeInstanceOf(McpError);
+    expect(cleanedFrozen.message).toContain(REDACTED);
+    expect(cleanedFrozen.message).not.toContain(secret);
+    expect(cleanedFrozen.stack).toContain(REDACTED);
+    expect(cleanedFrozen.stack).not.toContain(secret);
+    expect(cleanedFrozen.data).toEqual({ text: REDACTED });
+
+    const nonConfigLoop: Record<string, unknown> = {};
+    nonConfigLoop.self = nonConfigLoop;
+    Object.defineProperty(nonConfigLoop, 'token', {
+      value: `locked ${secret}`,
+      enumerable: true,
+      writable: false,
+      configurable: false,
+    });
+    const cleanedLoop = redact(
+      new McpError(ErrorCode.InternalError, 'locked', nonConfigLoop),
+    ) as McpError;
+    const loopData = cleanedLoop.data as Record<string, unknown>;
+    expect(loopData.token).toBe(`locked ${REDACTED}`);
+    expect((loopData.self as Record<string, unknown>).token).toBe(`locked ${REDACTED}`);
+
+    let deep: Record<string, unknown> = { tail: secret };
+    for (let index = 0; index < 200; index++) deep = { next: deep };
+    const largeError = new Error('wide');
+    (largeError as unknown as Record<string, unknown>).data = {
+      deep,
+      many: Array.from({ length: 20_000 }, (_, index) => ({ index, text: `item ${index}` })),
+    };
+    const cleanedLarge = redact(largeError) as Error & { data: Record<string, unknown> };
+    expect(cleanedLarge).toBeInstanceOf(Error);
+    expect(JSON.stringify(cleanedLarge.data)).not.toContain(secret);
+
+    const sharedUrl = new URL(`https://example.test/?k=${encodeURIComponent(secret)}`);
+    const sharedFrozen = Object.freeze({ note: `frozen ${secret}` });
+    const repeated = redact({
+      a: sharedUrl,
+      b: sharedUrl,
+      x: sharedFrozen,
+      y: sharedFrozen,
+    }) as Record<string, unknown>;
+    expect(JSON.stringify(repeated)).not.toContain(secret);
+    expect(repeated.a).toBe(repeated.b);
+    expect(repeated.x).toBe(repeated.y);
+
+    let deepResult: Record<string, unknown> = { ok: 'preserved', leaked: secret };
+    for (let index = 0; index < 70; index++) deepResult = { next: deepResult };
+    redact(deepResult);
+    let cursor: Record<string, unknown> = deepResult;
+    for (let index = 0; index < 70; index++) cursor = cursor.next as Record<string, unknown>;
+    expect(cursor).toEqual({ ok: 'preserved', leaked: REDACTED });
   });
 });
 

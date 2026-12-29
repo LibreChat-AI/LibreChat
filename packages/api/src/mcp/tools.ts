@@ -21,6 +21,7 @@ import { STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { getMCPToolCatalogGeneration } from './toolsChanged';
 import { isMCPToolResultError } from './status';
 import { isToolHiddenFromModel } from './apps';
+import { getFilterToolName } from './clean';
 
 type DynamicStructuredToolFields = ConstructorParameters<typeof DynamicStructuredTool>[0];
 type DynamicStructuredToolFunction = DynamicStructuredToolFields['func'];
@@ -156,7 +157,7 @@ export function formatMCPServerTools(
 ): LCAvailableTools {
   const serverTools: LCAvailableTools = {};
   const allowedTools = toolFilter
-    ? tools.filter((tool) => isToolAllowed(tool.name, toolFilter))
+    ? tools.filter((tool) => isToolAllowed(getFilterToolName(tool), toolFilter))
     : tools;
   const keyServerName = normalizeServerName(serverName);
   const keyToolNames = stripServerNamePrefixes(

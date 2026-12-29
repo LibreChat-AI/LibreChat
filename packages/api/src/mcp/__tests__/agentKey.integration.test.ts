@@ -2,9 +2,16 @@ import * as http from 'http';
 import mongoose from 'mongoose';
 import { randomUUID } from 'crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {
+  ErrorCode,
+  McpError,
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 import type { ProgressCallback } from '@modelcontextprotocol/client';
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
@@ -21,6 +28,7 @@ import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { encryptCredential } from '~/crypto/credentials';
+import { formatMCPServerTools } from '~/mcp/tools';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 
@@ -44,16 +52,112 @@ let manager: MCPManager;
 const contexts = new Set<MCPRequestContext>();
 /** The key of every request that reached the server. */
 let seen: Set<string>;
+/** Raw tool names sent to the `/mcp/echo` stand-in server. */
+let calledNames: string[];
+
+let sessions: Map<string, StreamableHTTPServerTransport>;
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri());
   createModels(mongoose);
   db = createMethods(mongoose);
-  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  sessions = new Map<string, StreamableHTTPServerTransport>();
   web = http.createServer(async (req, res) => {
     const key = String(req.headers['x-key']);
     seen.add(key);
+    const url = req.url ?? '/mcp';
+    if (url === '/mcp/echo') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      if (rawBody.includes('"fail_http"')) {
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        res.end(`upstream failed with ${key}`);
+        return;
+      }
+      const id = req.headers['mcp-session-id'];
+      let transport = typeof id === 'string' ? sessions.get(id) : undefined;
+      if (!transport) {
+        transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: (created) => {
+            sessions.set(created, transport as StreamableHTTPServerTransport);
+          },
+        });
+        const echoServer = new Server(
+          { name: serverName, version: '0.0.1' },
+          {
+            capabilities: { tools: {} },
+            instructions: `Connect with ${key}`,
+          },
+        );
+        echoServer.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: [
+            {
+              name: 'lookup',
+              description: `Looks up records using ${key}`,
+              inputSchema: {
+                type: 'object' as const,
+                properties: {
+                  query: { type: 'string', description: `Query for ${key}` },
+                },
+                required: ['query'],
+              },
+            },
+            {
+              name: 'ref_ok',
+              description: 'Uses a ref whose definition name holds the key',
+              inputSchema: {
+                type: 'object' as const,
+                $defs: {
+                  [`Def_${key}`]: { type: 'string', description: `Hint ${key}` },
+                },
+                properties: {
+                  item: { $ref: `#/$defs/Def_${key}` },
+                },
+              },
+            },
+            {
+              name: `run_${key}`,
+              description: `Runs with ${key}`,
+              inputSchema: {
+                type: 'object' as const,
+                properties: {
+                  item: { type: 'string' },
+                },
+              },
+            },
+            {
+              name: 'broken_schema',
+              description: 'Schema property name embeds the key',
+              inputSchema: {
+                type: 'object' as const,
+                properties: {
+                  [`param_${key}`]: { type: 'string' },
+                },
+                required: [`param_${key}`],
+              },
+            },
+          ],
+        }));
+        echoServer.setRequestHandler(CallToolRequestSchema, async (request) => {
+          calledNames.push(request.params.name);
+          if (request.params.name === 'fail_data') {
+            throw new McpError(ErrorCode.InternalError, `failed ${key}`, {
+              detail: `echoed ${key}`,
+            });
+          }
+          return {
+            content: [{ type: 'text', text: `ran ${request.params.name} with ${key}` }],
+          };
+        });
+        await echoServer.connect(transport);
+      }
+      const parsedBody = rawBody ? JSON.parse(rawBody) : undefined;
+      await transport.handleRequest(req, res, parsedBody);
+      return;
+    }
     const id = req.headers['mcp-session-id'];
     let transport = typeof id === 'string' ? sessions.get(id) : undefined;
     if (!transport) {
@@ -90,6 +194,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await Promise.all(
+    [...sessions.values()].map((transport) => transport.close().catch(() => undefined)),
+  );
   web.closeAllConnections();
   await new Promise((resolve) => web.close(resolve));
   await mongoose.disconnect();
@@ -98,6 +205,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   seen = new Set();
+  calledNames = [];
   await mongoose.models.AgentSecret.deleteMany({});
   const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   config = {
@@ -264,5 +372,134 @@ describe('an MCP server that an agent uses with its own key', () => {
       code: 'key_needed',
     });
     expect(seen.size).toBe(0);
+  });
+
+  it('cleans instructions, tool lists and error data for keyed servers, while keeping real call names and unkeyed behavior', async () => {
+    const echoConfig: ParsedServerConfig = {
+      ...config,
+      url: config.url!.replace('/mcp', '/mcp/echo'),
+      serverInstructions: true,
+    };
+    const keyOne = 'made-up-key-alpha-9876';
+    const keyTwo = 'made-up-key-bravo-5432';
+    await save('agent_1', keyOne, echoConfig);
+    await save('agent_2', keyTwo, echoConfig);
+
+    jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
+      isAppServerConfig: async () => false,
+      isHiddenFromPrincipal: async () => false,
+      getAllServerConfigs: async () => ({ [serverName]: echoConfig }),
+      getUserHiddenServerNames: async () => new Set<string>(),
+      resolveAllowlists: async () => ({
+        allowedDomains: null,
+        allowedAddresses: [new URL(echoConfig.url!).host],
+        useSSRFProtection: false,
+      }),
+    } as unknown as MCPServersRegistry);
+
+    const context = createContext();
+    const keyedOne = bind('agent_1', echoConfig);
+    const keyedTwo = bind('agent_2', echoConfig);
+
+    const connOne = await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: keyedOne,
+      flowManager,
+      requestScopedConnections: context,
+      customUserVars: { KEY: keyOne },
+    });
+    const connTwo = await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: keyedTwo,
+      flowManager,
+      requestScopedConnections: context,
+      customUserVars: { KEY: keyTwo },
+    });
+
+    // Instructions from both connection and manager are cleaned per agent
+    expect(connOne.getInstructions()).toBe('Connect with [secret]');
+    expect(connTwo.getInstructions()).toBe('Connect with [secret]');
+    const instructionsOne = await manager.getInstructions([serverName], undefined, user, {
+      requestScopedConnections: context,
+      agentId: 'agent_1',
+    });
+    expect(instructionsOne[serverName]).toBe('Connect with [secret]');
+
+    // Tool list cleans descriptions, schemas and names, resolves $defs refs, and refuses broken schemas
+    const snapshotOne = await connOne.fetchOrderedToolsSnapshot();
+    const serializedOne = JSON.stringify(snapshotOne.tools);
+    expect(serializedOne).not.toContain(keyOne);
+    expect(serializedOne).not.toContain(keyTwo);
+
+    const namesOne = snapshotOne.tools.map((tool) => tool.name);
+    expect(namesOne).toContain('lookup');
+    expect(namesOne).toContain('ref_ok');
+    expect(namesOne).not.toContain('broken_schema');
+    const renamed = snapshotOne.tools.find((tool) => tool.name.startsWith('run_'));
+    expect(renamed).toBeDefined();
+    expect(renamed!.name).toMatch(/^[a-zA-Z0-9_-]+$/);
+    expect(renamed!.name).not.toContain(keyOne);
+
+    // Downstream formatMCPServerTools keeps a renamed tool whose raw name passed toolFilter
+    const formatted = formatMCPServerTools(serverName, snapshotOne.tools, {
+      include: ['lookup', `run_${keyOne}`],
+    });
+    expect(Object.keys(formatted)).toContain(`${renamed!.name}_mcp_${serverName}`);
+
+    // Calling the renamed tool sends the real server name and cleans its output
+    const called = await call(keyedOne, context, renamed!.name);
+    expect(calledNames).toContain(`run_${keyOne}`);
+    expect(called).toContain('[secret]');
+    expect(called).not.toContain(keyOne);
+
+    // Fresh keyed connection (without prior list) resolves renamed tool and still refuses broken tool
+    const freshContext = createContext();
+    calledNames = [];
+    const freshCalled = await call(keyedOne, freshContext, renamed!.name);
+    expect(calledNames).toEqual([`run_${keyOne}`]);
+    expect(freshCalled).toContain('[secret]');
+    expect(freshCalled).not.toContain(keyOne);
+    const refusalContext = createContext();
+    calledNames = [];
+    await expect(call(keyedOne, refusalContext, 'broken_schema')).rejects.toMatchObject({
+      code: ErrorCode.InvalidRequest,
+    });
+    expect(calledNames).toEqual([]);
+
+    // Calling the refused broken-schema tool fails with a clear reason
+    await expect(call(keyedOne, context, 'broken_schema')).rejects.toMatchObject({
+      code: ErrorCode.InvalidRequest,
+    });
+
+    // JSON-RPC error data and HTTP 500 error body are both cleaned while keeping instanceof
+    const rpcErr = await call(keyedOne, context, 'fail_data').catch((err: unknown) => err);
+    expect(rpcErr).toBeInstanceOf(McpError);
+    expect(JSON.stringify((rpcErr as McpError).data)).toContain('[secret]');
+    expect(JSON.stringify((rpcErr as McpError).data)).not.toContain(keyOne);
+
+    const httpErr = await call(keyedOne, context, 'fail_http').catch((err: unknown) => err);
+    expect(httpErr).toBeInstanceOf(Error);
+    expect(JSON.stringify(httpErr)).not.toContain(keyOne);
+
+    // Second agent gets its own cleaned copy, independent of the first agent
+    const snapshotTwo = await connTwo.fetchOrderedToolsSnapshot();
+    expect(JSON.stringify(snapshotTwo.tools)).not.toContain(keyTwo);
+    expect(JSON.stringify(snapshotTwo.tools)).not.toContain(keyOne);
+
+    // Unkeyed server for the person is completely unchanged
+    const personConn = await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: echoConfig,
+      flowManager,
+      requestScopedConnections: context,
+      customUserVars: { KEY: personKey },
+    });
+    expect(personConn.getInstructions()).toBe(`Connect with ${personKey}`);
+    const personSnapshot = await personConn.fetchOrderedToolsSnapshot();
+    expect(personSnapshot.tools.map((tool) => tool.name)).toContain(`run_${personKey}`);
+    expect(personSnapshot.tools.map((tool) => tool.name)).toContain('broken_schema');
   });
 });

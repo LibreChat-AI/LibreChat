@@ -7,6 +7,7 @@ import {
   Constants,
   Permissions,
   PermissionTypes,
+  stripAgentIdSuffix,
   DEFAULT_MCP_APPS_POLICY,
   resolveMCPFileTransferPolicy,
 } from 'librechat-data-provider';
@@ -795,7 +796,11 @@ export class MCPManager extends UserConnectionManager {
         `No connection found for server ${connectionArgs.serverName}`,
       );
     }
-    if (toolName != null && !isToolAllowed(toolName, connectionTarget.serverConfig.toolFilter)) {
+    if (
+      toolName != null &&
+      !connectionTarget.serverConfig.agentKey &&
+      !isToolAllowed(toolName, connectionTarget.serverConfig.toolFilter)
+    ) {
       const logPrefix = connectionArgs.user?.id
         ? `[MCP][User: ${connectionArgs.user.id}][${connectionArgs.serverName}]`
         : `[MCP][${connectionArgs.serverName}]`;
@@ -1194,20 +1199,37 @@ export class MCPManager extends UserConnectionManager {
 
     for (const profile of profiles) {
       const candidates: Array<{ connection: MCPConnection; durable: boolean }> = [];
+      let keyedConnection: MCPConnection | undefined;
       if (requestScopedConnections) {
+        const poolKey = getMCPUserConnectionPoolKey(userId, serverName, profile);
+        const keyedKey =
+          !config.agentKey && options?.agentId
+            ? getMCPAgentConnectionKey(
+                poolKey,
+                {
+                  ...config,
+                  agentKey: { agentId: stripAgentIdSuffix(options.agentId), allowed: true },
+                },
+                agentBody,
+              )
+            : undefined;
+        keyedConnection =
+          keyedKey != null
+            ? (requestScopedConnections.connections.get(keyedKey) as MCPConnection | undefined)
+            : undefined;
         const requestKey = getMCPAgentConnectionKey(
           getMCPUserConnectionPoolKey(userId, serverName, profile),
           config,
           agentBody,
         );
-        const requestConnection = requestScopedConnections.connections.get(requestKey) as
-          | MCPConnection
-          | undefined;
+        const requestConnection =
+          keyedConnection ??
+          (requestScopedConnections.connections.get(requestKey) as MCPConnection | undefined);
         if (requestConnection) {
           candidates.push({ connection: requestConnection, durable: false });
         }
       }
-      if (userConnections) {
+      if (userConnections && !keyedConnection) {
         const durableConnection = userConnections.get(getMCPConnectionPoolKey(serverName, profile));
         if (durableConnection) {
           candidates.push({ connection: durableConnection, durable: true });
@@ -2087,6 +2109,8 @@ export class MCPManager extends UserConnectionManager {
             if (config.agentKey) redact = createRedactor(getServerSecrets(config, customUserVars));
             options?.signal?.throwIfAborted();
           }
+        } else if (providedConfig?.agentKey && customUserVars) {
+          redact = createRedactor(getServerSecrets(providedConfig, customUserVars));
         }
         let awaitedCheckoutRecovery: Promise<void> | undefined;
         while (true) {
@@ -2167,9 +2191,14 @@ export class MCPManager extends UserConnectionManager {
             `${logPrefix} Configuration for server "${serverName}" not found.`,
           );
         }
+        const connectionFilter = connection.toolFilter;
+        if (declaredConfig.agentKey && (declaredConfig.toolFilter || connectionFilter)) {
+          await connection.ensureToolsListed?.(options?.signal);
+        }
+        const upstreamToolName = connection.resolveToolName(toolName);
         if (
-          !isToolAllowed(toolName, declaredConfig.toolFilter) ||
-          !isToolAllowed(toolName, connection.toolFilter)
+          !isToolAllowed(upstreamToolName, declaredConfig.toolFilter) ||
+          !isToolAllowed(upstreamToolName, connectionFilter)
         ) {
           throw new McpError(
             ErrorCode.InvalidRequest,
