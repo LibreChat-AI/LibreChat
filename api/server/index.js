@@ -148,6 +148,7 @@ const createSpaFallback = require('./utils/fallback');
 const {
   attachAuditPolicy,
   getAppConfig,
+  getCurrentBaseConfig,
   rederiveEndpoints,
   loadCustomConfig,
 } = require('./services/Config');
@@ -349,7 +350,7 @@ const startServer = async () => {
     enabled: appConfig?.interfaceConfig?.updateNotice !== false,
   });
   app.locals.appRevision = appRevision;
-  const rumWithhold = createRumWithholdHeader(startupPayload.rum);
+  const rumWithhold = createRumWithholdHeader(getCurrentBaseConfig);
   app.locals.rumWithhold = rumWithhold;
   indexHTML = appRevision.tag(indexHTML);
 

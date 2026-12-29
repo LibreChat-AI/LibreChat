@@ -142,7 +142,12 @@ const { checkMigrations } = require('./services/start/migration');
 const initializeMCPs = require('./services/initializeMCPs');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
-const { attachAuditPolicy, getAppConfig, loadCustomConfig } = require('./services/Config');
+const {
+  attachAuditPolicy,
+  getAppConfig,
+  getCurrentBaseConfig,
+  loadCustomConfig,
+} = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const requireJwtAuth = require('./middleware/requireJwtAuth');
@@ -666,7 +671,7 @@ if (cluster.isMaster) {
       enabled: appConfig?.interfaceConfig?.updateNotice !== false,
     });
     app.locals.appRevision = appRevision;
-    const rumWithhold = createRumWithholdHeader(startupPayload.rum);
+    const rumWithhold = createRumWithholdHeader(getCurrentBaseConfig);
     app.locals.rumWithhold = rumWithhold;
     indexHTML = appRevision.tag(indexHTML);
 

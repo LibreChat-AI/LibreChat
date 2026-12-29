@@ -33,7 +33,7 @@ export function isMessageRedactionEnabled(filters?: FiltersConfig | MessageFilte
 type RumHeaderResponse = { setHeader: (name: string, value: string) => unknown };
 type RumHeaderConfig = {
   filters?: FiltersConfig | MessageFilters;
-  config?: { filters?: FiltersConfig | MessageFilters };
+  config?: { telemetry?: TTelemetryConfig; filters?: FiltersConfig | MessageFilters };
 };
 type RumHeaderPolicy = Pick<TRumConfig, 'advancedNetworkCapture' | 'withholdMessageBodies'>;
 
@@ -51,23 +51,41 @@ export function stampRumWithholdHeader(res: RumHeaderResponse, rum?: RumHeaderPo
   );
 }
 
-/** Builds middleware and per-request stamper from the startup RUM config without reading config itself. */
-export function createRumWithholdHeader(rum?: RumHeaderPolicy): RumWithholdHeader {
-  if (!rum) {
-    return { mark: (_req, _res, next) => next(), stamp: () => undefined };
-  }
-  const advancedNetworkCapture = rum.advancedNetworkCapture === true;
+/**
+ * Builds middleware and per-request stamper backed by a live base-config reader so hot-reloaded
+ * `filters` never leave routes without `configMiddleware` stamping a stale startup `0`.
+ */
+export function createRumWithholdHeader(
+  readBaseConfig: () => RumHeaderConfig | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): RumWithholdHeader {
+  const resolve = (config: RumHeaderConfig | undefined): RumHeaderPolicy | undefined => {
+    if (!config) return undefined;
+    if (!resolveRumPolicy(config.config?.telemetry, env).enabled) return undefined;
+    return {
+      advancedNetworkCapture: isEnabled(env.RUM_ADVANCED_NETWORK_CAPTURE),
+      withholdMessageBodies: isMessageRedactionEnabled(config.filters ?? config.config?.filters),
+    };
+  };
   return {
     mark: (_req, res, next) => {
-      stampRumWithholdHeader(res, rum);
+      stampRumWithholdHeader(res, resolve(readBaseConfig()));
       next();
     },
-    stamp: (config, res) =>
+    stamp: (config, res) => {
+      const current = resolve(readBaseConfig());
+      const request = resolve(config);
+      if (!current && !request) return;
+      const withholdMessageBodies =
+        current?.withholdMessageBodies === true || request?.withholdMessageBodies === true;
+      if (!withholdMessageBodies && (!current || !request)) return;
       stampRumWithholdHeader(res, {
-        advancedNetworkCapture,
-        withholdMessageBodies:
-          config == null || isMessageRedactionEnabled(config.filters ?? config.config?.filters),
-      }),
+        advancedNetworkCapture: Boolean(
+          current?.advancedNetworkCapture || request?.advancedNetworkCapture,
+        ),
+        withholdMessageBodies,
+      });
+    },
   };
 }
 
