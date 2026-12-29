@@ -162,6 +162,8 @@ The messages of the request are stored when the model is first asked, so the
 conversation shows the question while its answer is on the way. They stay, with
 no answer, when the run fails, is stopped or loses its server. Such a run has no
 completion to read. A request refused before the model is asked stores nothing.
+A repeated request stores its messages again: in the conversation it names with
+`conversation_id`, or in a new one if it names none.
 
 The question and the answer each publish their native message references in one
 conditional conversation update. A question that cannot be stored is removed
