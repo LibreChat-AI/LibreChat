@@ -225,6 +225,18 @@ describe('the values that are taken out of a result', () => {
     expect(weakRedact({ calendar: 'my calendar entry' })).toEqual({
       calendar: `my ${REDACTED} entry`,
     });
+
+    const escapedSecret = JSON.stringify(secret).slice(1, -1);
+    const collidingError = new McpError(ErrorCode.InternalError, 'collision', {
+      [secret]: Object.freeze({ tag: 'first', value: secret }),
+      [escapedSecret]: Object.freeze({ tag: 'second', value: secret }),
+    });
+    const cleanedColliding = redact(collidingError) as McpError;
+    expect(JSON.stringify(cleanedColliding.data)).not.toContain(secret);
+    expect(cleanedColliding.data).toEqual({
+      [REDACTED]: { tag: 'first', value: REDACTED },
+      [`${REDACTED}#2`]: { tag: 'second', value: REDACTED },
+    });
   });
 });
 

@@ -57,9 +57,7 @@ const {
   RunGrantPolicyError,
   withMCPConversationId,
   withStanding,
-  resolveMCPCatalogTool,
-  resolveMCPUnavailableTool,
-  getMCPCatalogToolBinding,
+  resolveMCPToolForExecution,
   bindSavedToolAliases,
 } = require('@librechat/api');
 const {
@@ -932,82 +930,55 @@ async function createMCPToolImpl({
   }
 
   const customUserVars = userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`];
-  let catalogTools = availableTools;
-  let toolMatch = resolveMCPCatalogTool(catalogTools, toolKey, serverName);
-  if (!toolMatch) {
-    const unavailable = resolveMCPUnavailableTool(
-      catalogTools,
-      toolKey,
-      toolName,
-      serverName,
-      serverConfig,
-      customUserVars,
-    );
-    if (unavailable.refusal) {
-      logger.warn(`[MCP][${serverName}] ${unavailable.refusal}`);
-      return createUnavailableToolStub(unavailable.stubToolName, serverName, unavailable.refusal);
-    }
-    const cachedAt = useMissingToolCache ? missingToolCache.get(missingToolCacheKey) : undefined;
-    if (cachedAt && Date.now() - cachedAt < MISSING_TOOL_TTL_MS) {
-      logger.debug('[MCP] Tool is in negative cache; returning unavailable stub');
-      return createUnavailableToolStub(unavailable.stubToolName, serverName);
-    }
-
-    logger.warn('[MCP] Requested tool not found in available tools; reinitializing server');
-    const result = await reconnectServer({
-      res,
-      user,
-      index,
-      signal,
-      serverName,
-      serverConfig,
-      configServers,
-      userMCPAuthMap,
-      requestBody,
-      requestScopedConnections,
-      upstreamTokenProvider,
-      upstreamTokenProviderResolver,
-      oboIdentityContext,
-      streamId,
-      jobCreatedAt,
-      unattended,
-      ...(recoveryPolicy && { recoveryPolicy }),
-      mcpApps,
-    });
-    if (result?.availableTools) {
-      onAvailableTools?.(result.availableTools);
-      catalogTools = result.availableTools;
-    }
-    toolMatch = resolveMCPCatalogTool(catalogTools, toolKey, serverName);
-
-    if (!toolMatch && useMissingToolCache) {
+  const resolution = await resolveMCPToolForExecution({
+    availableTools,
+    toolKey,
+    toolName,
+    serverName,
+    serverConfig,
+    customUserVars,
+    isNegativelyCached: () => {
+      const cachedAt = useMissingToolCache ? missingToolCache.get(missingToolCacheKey) : undefined;
+      return Boolean(cachedAt && Date.now() - cachedAt < MISSING_TOOL_TTL_MS);
+    },
+    markNegativelyCached: () => {
+      if (!useMissingToolCache) return;
       missingToolCache.set(missingToolCacheKey, Date.now());
       evictStale(missingToolCache, MISSING_TOOL_TTL_MS);
-    }
+    },
+    reconnect: async () => {
+      const result = await reconnectServer({
+        res,
+        user,
+        index,
+        signal,
+        serverName,
+        serverConfig,
+        configServers,
+        userMCPAuthMap,
+        requestBody,
+        requestScopedConnections,
+        upstreamTokenProvider,
+        upstreamTokenProviderResolver,
+        oboIdentityContext,
+        streamId,
+        jobCreatedAt,
+        unattended,
+        ...(recoveryPolicy && { recoveryPolicy }),
+        mcpApps,
+      });
+      return result?.availableTools;
+    },
+    onAvailableTools,
+  });
+
+  if (resolution.status === 'unavailable') {
+    logger[resolution.logLevel](resolution.logMessage);
+    return createUnavailableToolStub(resolution.stubToolName, serverName, resolution.refusal);
   }
 
-  if (!toolMatch) {
-    const { stubToolName, refusal } = resolveMCPUnavailableTool(
-      catalogTools,
-      toolKey,
-      toolName,
-      serverName,
-      serverConfig,
-      customUserVars,
-    );
-    logger.warn(
-      refusal
-        ? `[MCP][${serverName}] ${refusal}`
-        : `[MCP][${serverName}][${stubToolName}] Tool definition not found, returning unavailable stub.`,
-    );
-    return createUnavailableToolStub(stubToolName, serverName, refusal);
-  }
-
-  const {
-    toolName: resolvedToolName,
-    savedAliases,
-    grantAliases,
-  } = getMCPCatalogToolBinding(toolMatch, toolKey, toolName, serverName);
+  const { match: toolMatch, binding } = resolution;
+  const { toolName: resolvedToolName, savedAliases, grantAliases } = binding;
 
   return createToolInstance({
     invokeTool,

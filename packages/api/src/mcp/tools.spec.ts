@@ -715,6 +715,61 @@ describe('resolveMCPCatalogTool and cleanMCPTools', () => {
     expect(getMCPCatalogRefusal(catalog, toolName('broken_tool', 'srv'), 'srv')).toContain(
       'property name',
     );
+
+    const siblingCleaned = cleanMCPTools(
+      [
+        {
+          name: 'srv_cal-key-42_search',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'cal-key-42_search',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+      redact,
+      '[test]',
+      { serverName: 'srv' },
+    );
+    const siblingCatalog = formatMCPServerTools('srv', siblingCleaned.tools);
+    const prefixedMatch = resolveMCPCatalogTool(
+      siblingCatalog,
+      toolName('srv_cal-key-42_search', 'srv'),
+      'srv',
+    );
+    const bareMatch = resolveMCPCatalogTool(
+      siblingCatalog,
+      toolName('cal-key-42_search', 'srv'),
+      'srv',
+    );
+    expect(prefixedMatch?.key).toBeDefined();
+    expect(bareMatch?.key).toBeDefined();
+    expect(prefixedMatch?.key).not.toBe(bareMatch?.key);
+
+    const protoProps: Record<string, object> = {};
+    Object.defineProperty(protoProps, '__proto__', {
+      value: { type: 'string', description: 'Keep proto arg' },
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    const protoCleaned = cleanMCPTools(
+      [
+        {
+          name: 'proto_tool',
+          inputSchema: { type: 'object', properties: protoProps, required: ['__proto__'] },
+        },
+      ],
+      redact,
+      '[test]',
+      { serverName: 'srv' },
+    );
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        protoCleaned.tools[0].inputSchema.properties,
+        '__proto__',
+      ),
+    ).toBe(true);
   });
 
   it('keeps tools intact when a key is an ordinary word, date, or JSON Schema keyword', () => {

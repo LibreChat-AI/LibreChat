@@ -1553,14 +1553,13 @@ export class MCPConnection extends EventEmitter {
   }
 
   public async ensureToolsListed(signal?: AbortSignal): Promise<void> {
-    if (
-      this.hasCommittedToolMap &&
-      this.handledToolListChangeGeneration >= this.toolListChangeGeneration
-    ) {
+    const listed = this.redact ? this.hasCommittedToolMap : this.hasListedTools;
+    if (listed && this.handledToolListChangeGeneration >= this.toolListChangeGeneration) {
       return;
     }
     const snapshot = await this.fetchOrderedToolsSnapshot(undefined, signal);
     signal?.throwIfAborted();
+    if (!this.redact) return;
     if (!snapshot.complete || !this.hasCommittedToolMap) {
       throw this.cleanError(
         new McpError(

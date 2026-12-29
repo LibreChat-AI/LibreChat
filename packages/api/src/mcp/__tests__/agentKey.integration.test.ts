@@ -687,5 +687,21 @@ describe('an MCP server that an agent uses with its own key', () => {
       connPaged.request({ method: 'tools/call', params: { name: aliasP2, arguments: {} } }),
     ).resolves.toMatchObject({ content: [{ type: 'text', text: 'p2-ok' }] });
     expect(sentCalls).toEqual(['sk-live-98765432_p2']);
+
+    // Connection without a redactor (e.g. non-sensitive vars + toolFilter) succeeds in ensureToolsListed
+    const connUnredacted = new MCPConnection({
+      serverName: 'srv',
+      serverConfig: { type: 'streamable-http', url: 'https://example.test/mcp' },
+    });
+    (
+      connUnredacted as unknown as {
+        client: { request: () => Promise<unknown> };
+      }
+    ).client = {
+      request: async () => ({
+        tools: [{ name: 'plain', inputSchema: { type: 'object', properties: {} } }],
+      }),
+    };
+    await expect(connUnredacted.ensureToolsListed()).resolves.toBeUndefined();
   });
 });

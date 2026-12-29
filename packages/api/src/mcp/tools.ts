@@ -326,6 +326,106 @@ export function resolveMCPUnavailableTool(
   return refusal ? { stubToolName, refusal } : { stubToolName };
 }
 
+/** Resolves an MCP tool for execution, handling refusal, negative cache, and reconnect in TS. */
+export async function resolveMCPToolForExecution(params: {
+  availableTools: LCAvailableTools | null | undefined;
+  toolKey: string;
+  toolName: string;
+  serverName: string;
+  serverConfig: ParsedServerConfig | undefined;
+  customUserVars: Record<string, string> | undefined;
+  isNegativelyCached: () => boolean;
+  markNegativelyCached: () => void;
+  reconnect: () => Promise<LCAvailableTools | null | undefined>;
+  onAvailableTools?: (tools: LCAvailableTools) => void;
+}): Promise<
+  | {
+      status: 'resolved';
+      match: ResolvedMCPCatalogTool<LCFunctionTool>;
+      binding: ReturnType<typeof getMCPCatalogToolBinding>;
+    }
+  | {
+      status: 'unavailable';
+      stubToolName: string;
+      refusal?: string;
+      logLevel: 'debug' | 'warn';
+      logMessage: string;
+    }
+> {
+  const {
+    toolKey,
+    toolName,
+    serverName,
+    serverConfig,
+    customUserVars,
+    isNegativelyCached,
+    markNegativelyCached,
+    reconnect,
+    onAvailableTools,
+  } = params;
+  let catalogTools = params.availableTools;
+  let match = resolveMCPCatalogTool(catalogTools, toolKey, serverName);
+  if (!match) {
+    const unavailable = resolveMCPUnavailableTool(
+      catalogTools,
+      toolKey,
+      toolName,
+      serverName,
+      serverConfig,
+      customUserVars,
+    );
+    if (unavailable.refusal) {
+      return {
+        status: 'unavailable',
+        stubToolName: unavailable.stubToolName,
+        refusal: unavailable.refusal,
+        logLevel: 'warn',
+        logMessage: `[MCP][${serverName}] ${unavailable.refusal}`,
+      };
+    }
+    if (isNegativelyCached()) {
+      return {
+        status: 'unavailable',
+        stubToolName: unavailable.stubToolName,
+        logLevel: 'debug',
+        logMessage: '[MCP] Tool is in negative cache; returning unavailable stub',
+      };
+    }
+    logger.warn('[MCP] Requested tool not found in available tools; reinitializing server');
+    const reconnected = await reconnect();
+    if (reconnected) {
+      onAvailableTools?.(reconnected);
+      catalogTools = reconnected;
+    }
+    match = resolveMCPCatalogTool(catalogTools, toolKey, serverName);
+    if (!match) markNegativelyCached();
+  }
+  if (!match) {
+    const { stubToolName, refusal } = resolveMCPUnavailableTool(
+      catalogTools,
+      toolKey,
+      toolName,
+      serverName,
+      serverConfig,
+      customUserVars,
+    );
+    return {
+      status: 'unavailable',
+      stubToolName,
+      ...(refusal && { refusal }),
+      logLevel: 'warn',
+      logMessage: refusal
+        ? `[MCP][${serverName}] ${refusal}`
+        : `[MCP][${serverName}][${stubToolName}] Tool definition not found, returning unavailable stub.`,
+    };
+  }
+  return {
+    status: 'resolved',
+    match,
+    binding: getMCPCatalogToolBinding(match, toolKey, toolName, serverName),
+  };
+}
+
 /** Returns the refusal reason for a selected tool left out during cleaning, without secret values. */
 export function getMCPCatalogRefusal(
   catalog: Record<string, unknown> | null | undefined,
@@ -370,6 +470,8 @@ export function formatMCPServerTools(
     if (existing === undefined) bySavedPart.set(savedPart, currentKey);
     else if (existing !== currentKey) bySavedPart.set(savedPart, null);
   };
+  const exactToolNames = new Set<string>();
+  const cleanedEntries: Array<{ currentKey: string; rawName: string; strippedRaw: string }> = [];
   for (const tool of allowedTools) {
     if (isToolHiddenFromModel(tool)) {
       continue;
@@ -391,12 +493,25 @@ export function formatMCPServerTools(
     }
     serverTools[name] = entry;
     const rawName = getFilterToolName(tool);
+    exactToolNames.add(tool.name);
+    exactToolNames.add(rawName);
     if (rawName !== tool.name) {
-      const strippedRaw = stripServerNamePrefix(rawName, keyServerName);
-      const savedParts = strippedRaw !== rawName ? [rawName, strippedRaw] : [rawName];
-      for (const savedPart of savedParts) recordSavedPart(savedPart, name);
-      savedPartsByKey.set(name, savedParts);
+      cleanedEntries.push({
+        currentKey: name,
+        rawName,
+        strippedRaw: stripServerNamePrefix(rawName, keyServerName),
+      });
     }
+  }
+  /** Reserve exact original names before adding stripped aliases so a sibling keeps its own key. */
+  for (const { currentKey, rawName } of cleanedEntries) {
+    recordSavedPart(rawName, currentKey);
+    savedPartsByKey.set(currentKey, [rawName]);
+  }
+  for (const { currentKey, rawName, strippedRaw } of cleanedEntries) {
+    if (strippedRaw === rawName || exactToolNames.has(strippedRaw)) continue;
+    recordSavedPart(strippedRaw, currentKey);
+    savedPartsByKey.get(currentKey)?.push(strippedRaw);
   }
   const sourceRefusals = getToolListRefusals(tools);
   const refusals = new Map<string, string>();

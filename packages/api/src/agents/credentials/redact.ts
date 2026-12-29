@@ -92,17 +92,17 @@ function writeField(
   to: string,
   value: unknown,
   enumerable: boolean,
-): boolean {
+): string | null {
   try {
-    if (to !== from && !Reflect.deleteProperty(target, from)) return false;
+    if (to !== from && !Reflect.deleteProperty(target, from)) return null;
     let key = to;
     for (let n = 2; to !== from && Object.prototype.hasOwnProperty.call(target, key); n++) {
       key = `${to}#${n}`;
     }
     Object.defineProperty(target, key, { value, writable: true, enumerable, configurable: true });
-    return true;
+    return key;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -228,20 +228,20 @@ export function createRedactor(values: readonly string[]): Redactor {
       to: string,
       val: unknown,
       enumerable: boolean,
-    ) => {
+    ): string => {
       markMutated(frame);
       if (from === to && from !== '__proto__' && !frame.isError) {
         try {
           (frame.target as Record<string, unknown>)[to] = val;
-          return;
+          return to;
         } catch {
           // Fall through to clone + defineProperty
         }
       }
-      if (!writeField(frame.target, from, to, val, enumerable)) {
-        ensureMutable(frame);
-        writeField(frame.target, from, to, val, enumerable);
-      }
+      const written = writeField(frame.target, from, to, val, enumerable);
+      if (written != null) return written;
+      ensureMutable(frame);
+      return writeField(frame.target, from, to, val, enumerable) ?? to;
     };
 
     const enqueue = (
@@ -420,16 +420,19 @@ export function createRedactor(values: readonly string[]): Redactor {
         continue;
       }
 
+      let destField = field;
       if (renamed) {
-        setObjectSlot(frame, field, safeField, raw, enumerable);
+        destField = setObjectSlot(frame, field, safeField, raw, enumerable);
       }
 
       if (raw != null && typeof raw === 'object') {
-        const attach = (next: unknown) =>
-          setObjectSlot(frame, renamed ? safeField : field, safeField, next, enumerable);
+        const attach = (next: unknown) => {
+          destField = setObjectSlot(frame, destField, destField, next, enumerable);
+        };
         const onMutate = isGetter
-          ? (target: object) =>
-              setObjectSlot(frame, renamed ? safeField : field, safeField, target, enumerable)
+          ? (target: object) => {
+              destField = setObjectSlot(frame, destField, destField, target, enumerable);
+            }
           : undefined;
         enqueue(raw, frame.childInError, frame.depth + 1, core, frame, attach, onMutate);
       }

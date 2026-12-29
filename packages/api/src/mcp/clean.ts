@@ -179,6 +179,15 @@ function findBrokenSchemaField(
   return null;
 }
 
+const setOwn = (target: Record<string, unknown>, key: string, value: unknown): void => {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+};
+
 function cleanTextValue(
   value: unknown,
   redact: Redactor,
@@ -197,7 +206,7 @@ function cleanTextValue(
   const out: Record<string, unknown> = {};
   seen.set(value, out);
   for (const [key, entry] of Object.entries(value)) {
-    out[String(strictRedact(key))] = cleanTextValue(entry, redact, strictRedact, seen);
+    setOwn(out, String(strictRedact(key)), cleanTextValue(entry, redact, strictRedact, seen));
   }
   return out;
 }
@@ -227,15 +236,15 @@ function cleanSchemaText(
   seen.set(schema, out);
   for (const [key, value] of Object.entries(schema)) {
     if (mode === 'schema' && TEXT_SCHEMA_KEYS.has(key)) {
-      out[key] = cleanTextValue(value, redact, strictRedact);
+      setOwn(out, key, cleanTextValue(value, redact, strictRedact));
       continue;
     }
     if (mode === 'schema' && LITERAL_KEYS.has(key)) {
-      out[key] = value;
+      setOwn(out, key, value);
       continue;
     }
     const nextMode: 'schema' | 'map' = mode === 'schema' && MAP_KEYS.has(key) ? 'map' : 'schema';
-    out[key] = cleanSchemaText(value, redact, strictRedact, nextMode, seen);
+    setOwn(out, key, cleanSchemaText(value, redact, strictRedact, nextMode, seen));
   }
   return out;
 }
@@ -257,19 +266,19 @@ function cleanToolMeta(meta: unknown, redact: Redactor, strictRedact: Redactor):
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(meta)) {
     if (key === 'ui/resourceUri') {
-      out[key] = value;
+      setOwn(out, key, value);
     } else if (key === 'ui' && ui) {
       const uiOut: Record<string, unknown> = {};
       for (const [uiKey, uiValue] of Object.entries(ui)) {
         if (uiKey === 'resourceUri' || uiKey === 'visibility') {
-          uiOut[uiKey] = uiValue;
+          setOwn(uiOut, uiKey, uiValue);
         } else {
-          uiOut[String(strictRedact(uiKey))] = redact(uiValue);
+          setOwn(uiOut, String(strictRedact(uiKey)), redact(uiValue));
         }
       }
-      out[key] = uiOut;
+      setOwn(out, key, uiOut);
     } else {
-      out[String(strictRedact(key))] = redact(value);
+      setOwn(out, String(strictRedact(key)), redact(value));
     }
   }
   return out;
@@ -518,7 +527,10 @@ function cleanStringValues(
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
     const next = cleanStringValues(record[key], redact, seen);
-    if (next !== record[key]) record[key] = next;
+    if (next !== record[key]) {
+      if (key === '__proto__') setOwn(record, key, next);
+      else record[key] = next;
+    }
   }
   return value;
 }
