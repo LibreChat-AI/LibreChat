@@ -136,6 +136,24 @@ async function host(
   return listen(app);
 }
 
+/** An address where `connect` decides what happens, so that no other program can answer there. */
+function intercept(connect: (socket: Socket) => void) {
+  const port = 9;
+  const attempt = jest.fn(connect);
+  const real = Socket.prototype.connect;
+  const spy = jest.spyOn(Socket.prototype, 'connect').mockImplementation(function (
+    this: Socket,
+    ...args: unknown[]
+  ) {
+    if (!JSON.stringify(args).includes(`"port":${port},`)) return Reflect.apply(real, this, args);
+    /** As the real one does; otherwise the first write already fails. */
+    Object.assign(this, { connecting: true });
+    attempt(this);
+    return this;
+  });
+  return { url: `http://127.0.0.1:${port}`, attempt, restore: () => spy.mockRestore() };
+}
+
 const post = (origin: string, body: unknown, init: RequestInit = {}, path = chatPath) =>
   fetch(`${origin}${path}`, {
     method: 'POST',
@@ -942,35 +960,35 @@ describe('a run on a host', () => {
   });
 
   it('says that nothing started when no host answers', async () => {
-    const gone = await listen(express());
-    await new Promise((resolve) => servers.pop()!.close(resolve));
-    const local = jest.fn();
-    const response = await post(await web({ url: gone, token }, local), {});
-    expect(response.status).toBe(503);
-    expect(response.headers.get('retry-after')).toBe('1');
-    expect(response.headers.get('x-should-retry')).toBeNull();
-    expect(response.headers.get('x-lc-run-not-taken')).toBe('1');
-    expect(await response.json()).toMatchObject({ error: { code: 'agent_host_unavailable' } });
-    expect(local).not.toHaveBeenCalled();
+    const gone = intercept((socket) => {
+      const error = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+      process.nextTick(() => socket.destroy(error));
+    });
+    try {
+      const local = jest.fn();
+      const response = await post(await web({ url: gone.url, token }, local), {});
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('1');
+      expect(response.headers.get('x-should-retry')).toBeNull();
+      expect(response.headers.get('x-lc-run-not-taken')).toBe('1');
+      expect(await response.json()).toMatchObject({ error: { code: 'agent_host_unavailable' } });
+      expect(local).not.toHaveBeenCalled();
+      expect(gone.attempt).toHaveBeenCalled();
+    } finally {
+      gone.restore();
+    }
   });
 
   it('says the same of a machine that is gone, whose connection never opens', async () => {
-    const port = 9;
-    const connect = Socket.prototype.connect;
-    const silent = jest.spyOn(Socket.prototype, 'connect').mockImplementation(function (
-      this: Socket,
-      ...args: unknown[]
-    ) {
-      if (JSON.stringify(args).includes(`"port":"${port}"`)) return this;
-      return Reflect.apply(connect, this, args);
-    });
+    const gone = intercept(() => {});
     try {
-      const origin = await web({ url: `http://127.0.0.1:${port}`, token });
+      const origin = await web({ url: gone.url, token });
       const response = await post(origin, {});
       expect(response.status).toBe(503);
       expect(response.headers.get('x-lc-run-not-taken')).toBe('1');
+      expect(gone.attempt).toHaveBeenCalled();
     } finally {
-      silent.mockRestore();
+      gone.restore();
     }
   }, 15_000);
 

@@ -391,9 +391,11 @@ afterAll(async () => {
 
 beforeEach(async () => {
   // Only the date is held still: the driver, the engine and the waits below keep their real
-  // timers. It starts at the present, because the store dates a record's expiry from it and the
-  // database expires records by its own clock.
+  // timers. It starts in the present hour, because the store dates a record's expiry from it and
+  // the database expires records by its own clock, and early in it, because the bursts move the
+  // date on and a new hour starts a new count for the cap.
   jest.useFakeTimers({
+    now: new Date().setUTCMinutes(10, 0, 0),
     doNotFake: [
       'hrtime',
       'nextTick',
