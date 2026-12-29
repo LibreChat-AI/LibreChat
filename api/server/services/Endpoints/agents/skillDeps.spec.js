@@ -49,6 +49,8 @@ jest.mock('@librechat/api', () => ({
   canAuthorSkillFiles: jest.fn(),
   checkAccess: jest.fn(),
   createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
+  createArtifactStore: jest.fn(),
+  createPluginSkills: () => ({ withSkills: (methods) => methods }),
   createDeploymentSkillMethods: (...args) => mockCreateDeploymentSkillMethods(...args),
   createSkillFileSaver: (...args) => mockCreateSkillFileSaver(...args),
   createSkillUseCheck: jest.fn(),
@@ -81,6 +83,7 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('~/server/services/PermissionService', () => ({
   checkPermission: jest.fn(),
   grantPermission: jest.fn(),
+  findAccessibleResources: jest.fn(),
 }));
 
 jest.mock('~/server/services/Skills/deletion', () => ({

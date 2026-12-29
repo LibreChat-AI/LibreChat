@@ -306,6 +306,7 @@ beforeAll(async () => {
     resolveMemoryAvailability: () => true,
     getLinkedInstructionsResolver: () => async () => undefined,
     findAccessibleResources: async () => visible,
+    findPluginSkillIds: async () => [],
     withDeploymentSkillIds: (ids: object[]) => ids,
     getTokenConfigStore: () => undefined,
     getMCPManager: () => ({}),

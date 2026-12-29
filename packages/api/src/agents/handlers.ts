@@ -539,7 +539,7 @@ interface ToolOptions {
      *  prior cache entry. */
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace' | 'plugin';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
     /** Owner-set learning mode; read by the write gate, never derived from content. */
@@ -581,7 +581,7 @@ interface ToolOptions {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace' | 'plugin';
     disableModelInvocation?: boolean;
   } | null>;
   /** Creates a skill from a tool-authored SKILL.md body. */

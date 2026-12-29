@@ -33,6 +33,7 @@ function setup({
       getUserById: step('skill states', null),
       canCreateSkill: step('skill create', false),
       findAccessibleResources: step('skills', []),
+      findPluginSkillIds: step('plugin skills', []),
       withDeploymentSkillIds: (ids) => ids,
     },
     loadTools: jest.fn(),
@@ -82,6 +83,7 @@ describe('prepareAgentRun', () => {
     expect([...calls].sort()).toEqual([
       'admit',
       'memory',
+      'plugin skills',
       'role',
       'skill create',
       'skills',
@@ -90,7 +92,7 @@ describe('prepareAgentRun', () => {
 
     release();
     await prepared;
-    expect(calls.slice(6)).toEqual(['settle', 'agent', 'tool context', 'handoffs']);
+    expect(calls.slice(7)).toEqual(['settle', 'agent', 'tool context', 'handoffs']);
   });
 
   it('gives code and file search only to a role that has them', async () => {
