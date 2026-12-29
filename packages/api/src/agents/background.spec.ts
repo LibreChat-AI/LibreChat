@@ -21,6 +21,7 @@ import {
   applyBackgroundToolCalls,
   synthesizeBackgroundToolOptions,
   registerBackgroundTaskTool,
+  letFirstAgentCollect,
   buildBackgroundCapacityContent,
   buildBackgroundHandleContent,
   runCheckBackgroundTask,
@@ -498,6 +499,34 @@ describe('registerBackgroundTaskTool', () => {
       /** OpenAI-compatible validators reject longer tool descriptions. */
       expect(description.length).toBeLessThan(1024);
     }
+  });
+});
+
+describe('letFirstAgentCollect', () => {
+  const starter = { backgroundToolNames: ['bash_tool'] };
+
+  it('gives the poll tool to a first agent whose handoffs alone start background tasks', () => {
+    const first = {
+      toolDefinitions: [{ name: 'mine' }] as LCTool[],
+      toolRegistry: new Map() as LCToolRegistry,
+      backgroundToolNames: undefined as string[] | undefined,
+    };
+    expect(letFirstAgentCollect(first, [{}, starter])).toBe(true);
+    expect(first.toolDefinitions.map(({ name }) => name)).toEqual([
+      'mine',
+      CHECK_BACKGROUND_TASK_NAME,
+    ]);
+    expect(first.toolRegistry.has(CHECK_BACKGROUND_TASK_NAME)).toBe(true);
+    expect(first.backgroundToolNames).toEqual([CHECK_BACKGROUND_TASK_NAME]);
+  });
+
+  it('leaves alone a first agent that has it, and a run that starts none', () => {
+    const own = { ...starter };
+    expect(letFirstAgentCollect(own, [starter])).toBe(false);
+    expect(own).toEqual(starter);
+    const plain = {};
+    expect(letFirstAgentCollect(plain, [{}])).toBe(false);
+    expect(plain).toEqual({});
   });
 });
 
@@ -2342,6 +2371,43 @@ describe('runCheckBackgroundTask (singleton)', () => {
       background_task_id: created.task.id,
     });
     expect(claimBackgroundToolResult).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the model of a run that ends its tasks cancel only those of this run', async () => {
+    const owner = { userId: 'run-bound-user', conversationId: 'run-bound-conversation' };
+    const requestCancellation = jest.fn();
+    const start = (messageId: string) => {
+      const created = backgroundTaskRegistry.create({
+        ...owner,
+        toolCallId: `${messageId}-call`,
+        toolName: 'bash_tool',
+        messageId,
+        requestCancellation,
+      });
+      if ('atCapacity' in created) {
+        throw new Error('unexpected capacity');
+      }
+      return created.task.id;
+    };
+    const cancel = async (id: string) =>
+      JSON.parse(
+        await runCheckBackgroundTask({
+          ...owner,
+          args: { background_task_id: id, action: 'cancel' },
+          generationId: 'this-response',
+          endsWithRun: true,
+        }),
+      );
+
+    expect(await cancel(start('an-earlier-turn'))).toMatchObject({
+      status: 'invalid',
+      message: 'Cancellation is not enabled for ordinary background tools.',
+    });
+    expect(requestCancellation).not.toHaveBeenCalled();
+    expect(await cancel(start('this-response'))).toMatchObject({
+      status: 'cancellation_requested',
+    });
+    expect(requestCancellation).toHaveBeenCalledTimes(1);
   });
 
   it('rejects an oversized task id before local or cross-replica lookup', async () => {

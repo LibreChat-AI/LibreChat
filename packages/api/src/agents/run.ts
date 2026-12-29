@@ -4136,6 +4136,7 @@ export async function createRun({
   sessionStart,
   sessionSendApproval,
   steering,
+  runEnd,
   activityLabel,
   activityPhase,
   eventActorCheckpointing = false,
@@ -4310,6 +4311,8 @@ export async function createRun({
      */
     preemption?: StreamPreemption & Partial<Pick<SteerPreemption, 'disable'>>;
   };
+  /** Decides whether the run may end once its model has answered, within `hookMs`. */
+  runEnd?: { hook: TerminalSteerHook; hookMs: number };
   /**
    * Run-scoped tool-batch summary hook (PostToolBatch). Like steering, it
    * registers independently of the approval policy and needs no checkpointer;
@@ -5666,6 +5669,10 @@ export async function createRun({
   if (activityPhase != null) {
     hooks = hooks ?? new HookRegistry();
     hooks.register('PostToolBatch', { hooks: [activityPhase.hook] });
+  }
+  if (runEnd != null) {
+    hooks = hooks ?? new HookRegistry();
+    hooks.register('StopFinalize', { hooks: [runEnd.hook], timeout: runEnd.hookMs });
   }
   if (steering != null && isSteeringSupported()) {
     hooks = hooks ?? new HookRegistry();

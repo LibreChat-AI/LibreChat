@@ -58,7 +58,7 @@ function setup({
     signal: new AbortController().signal,
     requestFiles: [],
     agentChain: true,
-    backgroundTools: true,
+    backgroundEndsWithRun: false,
     ...overrides,
   };
   return { run, host, calls };
@@ -107,14 +107,18 @@ describe('prepareAgentRun', () => {
   });
 
   it.each([
-    { entry: 'web chat', agentChain: true, backgroundTools: true, agent_ids: ['chained'] },
-    { entry: 'an API', agentChain: false, backgroundTools: false, agent_ids: undefined },
+    { entry: 'web chat', agentChain: true, backgroundEndsWithRun: false, agent_ids: ['chained'] },
+    { entry: 'an API', agentChain: false, backgroundEndsWithRun: true, agent_ids: undefined },
   ])(
     'sets up the main agent and its handoffs alike for $entry',
-    async ({ agentChain, backgroundTools, agent_ids }) => {
-      const { run, host } = setup({ agentChain, backgroundTools });
+    async ({ agentChain, backgroundEndsWithRun, agent_ids }) => {
+      const { run, host } = setup({ agentChain, backgroundEndsWithRun });
       await prepareAgentRun(run, host);
-      const alike = { backgroundToolsAvailable: backgroundTools, memoryAvailable: true };
+      const alike = {
+        backgroundToolsAvailable: true,
+        backgroundEndsWithRun,
+        memoryAvailable: true,
+      };
       expect(host.initializeAgent).toHaveBeenCalledWith(expect.objectContaining(alike));
       expect(host.discoverConnectedAgents).toHaveBeenCalledWith(
         expect.objectContaining({ ...alike, agent_ids }),
