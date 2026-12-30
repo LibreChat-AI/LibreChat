@@ -195,7 +195,7 @@ describe('area edit tool calls', () => {
 
     const call = planAreaEdit(await turn(), 'image_edit_oai', ['source']);
     const form = { append: jest.fn() };
-    await expect(appendAreaParts(form, missing(), call!)).rejects.toThrow(
+    await expect(appendAreaParts(form, async () => missing(), call!, 'local')).rejects.toThrow(
       ImageEditErrorCode.sourceNotFound,
     );
     expect(form.append).not.toHaveBeenCalled();
