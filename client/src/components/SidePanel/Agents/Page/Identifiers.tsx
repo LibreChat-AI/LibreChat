@@ -1,14 +1,27 @@
+import { useId } from 'react';
 import { useWatch, useFormContext } from 'react-hook-form';
 import type { AgentForm } from '~/common';
-import Identifier from '~/components/Workspace/Page/Identifier';
+import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import useA2ACard from '~/hooks/Agents/useA2ACard';
 import { useLocalize } from '~/hooks';
 
 function Line({ label, value, copy }: { label: string; value: string; copy: string }) {
+  const id = useId();
+  const localize = useLocalize();
   return (
-    <section data-agent-field="identifier" className="flex min-w-0 flex-col gap-1">
-      <h3 className="text-text-primary text-sm font-medium">{label}</h3>
-      <Identifier field={label} value={value} label={copy} />
+    <section data-agent-field="identifier" className="flex min-w-0 flex-col gap-2">
+      <h3 id={id} className="text-text-primary text-sm font-medium">
+        {label}
+      </h3>
+      <SharedLinkCopyButton
+        key={value}
+        sharedLink={value}
+        align="start"
+        variant="code"
+        labelledBy={id}
+        copyLabel={copy}
+        copiedMessage={localize('com_ui_copied')}
+      />
     </section>
   );
 }

@@ -18,6 +18,7 @@ import { createAuthIdentityContext } from '~/utils/identity';
 import { forwardsIdToken } from '~/middleware/openid';
 import { DEFAULT_GRAPH_SCOPES } from '~/utils/oidc';
 import { getOpenIDCredential } from '~/mcp/utils';
+import { detachOnAbort } from '~/utils/promises';
 import { digestToken } from './ticket';
 
 /** Where the web process answers a run that needs a token of its user. */
@@ -86,10 +87,22 @@ export function createRunSignInClient(
     token,
     source: () => {
       let issued: string | undefined;
-      return async ({ forceRefresh, signal } = {}) => {
-        const tokens = await token({ issued, renew: forceRefresh, signal });
+      let renewal: ReturnType<RunSignInClient['token']> | undefined;
+      const read = async (question: { renew?: boolean; signal?: AbortSignal }) => {
+        const tokens = await token({ issued, ...question });
         issued = tokens?.access_token ?? issued;
         return tokens;
+      };
+      return ({ forceRefresh, signal } = {}) => {
+        if (!forceRefresh) return read({ signal });
+        /**
+         * The web process renews a user's tokens at most once a minute, so calls that were
+         * refused together wait for one renewal. Stopping one of them does not end it.
+         */
+        renewal ??= read({ renew: true }).finally(() => {
+          renewal = undefined;
+        });
+        return detachOnAbort(renewal, signal);
       };
     },
     exchange: async (question) =>

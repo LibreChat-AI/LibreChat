@@ -11,7 +11,7 @@ import { useChatHost } from '../../chat/host';
  * Matches the active-job list's own poll interval: answering an announcement
  * faster than the list can change it would only re-read the same snapshot.
  */
-const ACTIVE_JOB_REARM_INTERVAL_MS = 5_000;
+export const ACTIVE_JOB_REARM_INTERVAL_MS = 5_000;
 
 /**
  * Re-arms the resume check when a run this pane did not start is announced (the active-job
