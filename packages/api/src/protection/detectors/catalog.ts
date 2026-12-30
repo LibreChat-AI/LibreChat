@@ -92,7 +92,18 @@ function shape(
 
 const MAX_LOCAL_PART = 64;
 const MAX_DOMAIN = 255;
+const spacelessScripts =
+  '\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Hangul}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmer}\\p{sc=Myanmar}\\u30fc';
+const spaceless = new RegExp(`[${spacelessScripts}]`, 'u');
 const localCharacter = /[\p{L}\p{N}._%+'-]/u;
+const narrowAtom = `[[\\p{L}\\p{N}]--[${spacelessScripts}]]`;
+const narrowMid = `[[\\p{L}\\p{N}\\-]--[${spacelessScripts}]]`;
+const narrowLetter = `[\\p{L}--[${spacelessScripts}]]`;
+const narrowTail = `[[\\p{L}\\p{N}_]--[${spacelessScripts}]]`;
+const narrowDomainShape = new RegExp(
+  `^(?:${narrowAtom}(?:${narrowMid}{0,61}${narrowAtom})?\\.){1,8}(${narrowLetter}{2,24})(?!${narrowTail}|-${narrowAtom}|\\.[\\p{L}\\p{N}])`,
+  'v',
+);
 const domainShape =
   /^(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.){1,8}(\p{L}{2,24})(?![\p{L}\p{N}_]|-[\p{L}\p{N}]|\.[\p{L}\p{N}])/u;
 /**
@@ -107,6 +118,42 @@ const notMailDomains = new Set(
   ).split(' '),
 );
 
+function readEmailAt(text: string, at: number, narrow: boolean): TextSpan | 'excluded' | null {
+  let start = at;
+  while (
+    start > 0 &&
+    at - start <= MAX_LOCAL_PART &&
+    localCharacter.test(text[start - 1]) &&
+    (!narrow || !spaceless.test(text[start - 1]))
+  ) {
+    start--;
+  }
+  if (at - start > MAX_LOCAL_PART) return null;
+  while (start < at && /[.'%+-]/.test(text[start])) start++;
+  if (start === at || text[at - 1] === '.') return null;
+
+  const domain = (narrow ? narrowDomainShape : domainShape).exec(
+    text.slice(at + 1, at + 1 + MAX_DOMAIN),
+  );
+  if (domain == null) return null;
+  if (notMailDomains.has(domain[1].toLowerCase())) return 'excluded';
+  /* `react@18.2.0-rc.beta` is a package version, `@scope/name@tag.next` a package. */
+  if (/^v?\d+\.\d/.test(domain[0])) return 'excluded';
+  const before = start > 0 ? text[start - 1] : '';
+  if (before === '@') return 'excluded';
+  /* `https://user@host.com` and `https://user:password@host.com` */
+  if (
+    (/[:/]/.test(before) || (narrow && spaceless.test(before))) &&
+    /:\/\/[^\s/@]*$/.test(text.slice(Math.max(0, start - 256), start))
+  ) {
+    return 'excluded';
+  }
+  const end = at + 1 + domain[0].length;
+  /* `git@github.com:owner/repo` */
+  if (text.slice(start, at) === 'git' && /[:/]/.test(text[end] ?? '')) return 'excluded';
+  return [start, end];
+}
+
 /** Looks around each `@`, which is far cheaper than trying an address at every letter. */
 function* findEmails(text: string): Iterable<TextSpan | null> {
   let limit = SEARCH_WINDOW;
@@ -115,28 +162,8 @@ function* findEmails(text: string): Iterable<TextSpan | null> {
       yield null;
       limit = at + SEARCH_WINDOW;
     }
-    let start = at;
-    while (start > 0 && at - start <= MAX_LOCAL_PART && localCharacter.test(text[start - 1])) {
-      start--;
-    }
-    if (at - start > MAX_LOCAL_PART) continue;
-    while (start < at && /[.'%+-]/.test(text[start])) start++;
-    if (start === at || text[at - 1] === '.') continue;
-
-    const domain = domainShape.exec(text.slice(at + 1, at + 1 + MAX_DOMAIN));
-    if (domain == null || notMailDomains.has(domain[1].toLowerCase())) continue;
-    /* `react@18.2.0-rc.beta` is a package version, `@scope/name@tag.next` a package. */
-    if (/^v?\d+\.\d/.test(domain[0])) continue;
-    const before = start > 0 ? text[start - 1] : '';
-    if (before === '@') continue;
-    /* `https://user@host.com` and `https://user:password@host.com` */
-    if (/[:/]/.test(before) && /:\/\/[^\s/@]*$/.test(text.slice(Math.max(0, start - 256), start))) {
-      continue;
-    }
-    const end = at + 1 + domain[0].length;
-    /* `git@github.com:owner/repo` */
-    if (text.slice(start, at) === 'git' && /[:/]/.test(text[end] ?? '')) continue;
-    yield [start, end];
+    const found = readEmailAt(text, at, true) ?? readEmailAt(text, at, false);
+    if (found != null && found !== 'excluded') yield found;
   }
 }
 
