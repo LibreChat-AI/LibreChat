@@ -1,14 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.26
 
 - An answer stays in the chat when a queued message starts right after it. It could turn blank, or leave the chat with everything above it, when the queued message was answered.
 - A reply that a person stopped before its first word reads "Stopped" in a quiet line, also after a reload. It showed the red notice of a reply that broke off.
+- An answer that another program asked for, as with a run started through the API, shows as it is written, for a host that passes `useAnswer` in its messages host. Without it the row keeps the waiting dot until the answer is there.
 - Hosts can use `bindPauseCardText` to keep typed answers and approval notes between visits without restoring decisions.
 - `ChatPanel` shows a question of the `ask_user_question` tool once. It drew the question a second time above the card that takes the answer.
 - A question of a tool that a subagent runs shows below the row of the subagent and in its opened conversation, and names the subagent. The tool was told that nobody can answer.
 - The header of a tool group shows how many calls were stopped, also when the names of its tools are long. The count was cut off.
 - The header of a titled group of steps still shows how many calls were stopped once the work ends. The count disappeared then.
+- A queued message stays in the queue when nobody can tell whether its start reached the server, and says "May already have been sent". It was lost.
+- A tool call that the rules refuse inside a running program shows as not run, with the reason, while the program still runs.
+- A tool call that a rule or a hook refused reads as not run in every place, also in the thread of a background subagent. It read as run.
+- `AnsweredQuestions` is exported from `@librechat/chat/components`: an agent's questions, each with its answer below. `ApprovalCard` takes `decision`, for a decision that was already sent.
+- A finished answer names the PDFs with more than 150 pages, from which OpenAI reads only the text after page 150. It needs a LibreChat server that counts the pages.
+- The form for a tool's input refuses times that do not exist, and treats a number field with only spaces as empty. It sent the spaces as 0.
+- Disabled entries of a menu are dimmed in the default theme too.
+- The card of a question ends before the message jump list. It ran below the list.
+- In Safari, closing an artifact that was opened with the mouse leads back to its link. The focus was lost.
 
 ## 0.1.0-next.25
 
