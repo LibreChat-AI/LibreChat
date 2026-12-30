@@ -28,14 +28,6 @@ import {
   invalidateConversationLists,
 } from './convos';
 
-jest.mock('date-fns', () => {
-  const actual = jest.requireActual('date-fns');
-  return {
-    ...actual,
-    startOfToday: jest.fn(() => new Date('2023-07-15T00:00:00Z')),
-  };
-});
-
 describe('Conversation Utilities', () => {
   describe('groupConversations', () => {
     it('groups conversations by date correctly', () => {
@@ -431,7 +423,6 @@ describe('Conversation Utilities', () => {
           pageParams: [],
         };
         const found = findConversationInInfinite(data, '2');
-        expect(found).toBeDefined();
         expect(found?.conversationId).toBe('2');
       });
 
@@ -660,23 +651,6 @@ describe('Conversation Utilities', () => {
         ]);
         expect(
           filtered!.pages[0].conversations.map((c: TConversation) => c.conversationId),
-        ).toEqual(['a']);
-      });
-
-      it('addConvoToAllQueries does not insert into a cached search result', () => {
-        queryClient.setQueryData(['allConversations', { search: 'unrelated' }], {
-          pages: [{ conversations: [convoA], nextCursor: null }],
-          pageParams: [],
-        });
-
-        addConvoToAllQueries(queryClient, convoB);
-
-        const searched = queryClient.getQueryData<InfiniteData<any>>([
-          'allConversations',
-          { search: 'unrelated' },
-        ]);
-        expect(
-          searched!.pages[0].conversations.map((c: TConversation) => c.conversationId),
         ).toEqual(['a']);
       });
 

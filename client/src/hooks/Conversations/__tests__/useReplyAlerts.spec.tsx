@@ -369,21 +369,7 @@ describe('useReplyAlerts', () => {
     expect(JSON.parse(raw as string)).toEqual([['convo-b', '2026-08-16T10:00:00.000Z']]);
   });
 
-  it('degrades quietly where the Notification constructor is unsupported', () => {
-    /* Android Chrome exposes the API and grants permission, then throws here. */
-    window.Notification = function () {
-      throw new TypeError('Illegal constructor');
-    } as unknown as typeof Notification;
-    (window.Notification as unknown as { permission: string }).permission = 'granted';
-    const { rerender } = setup({ notifications: true });
-
-    expect(() =>
-      act(() => {
-        rerender(stateOf([row('convo-b', 'Beta')]));
-      }),
-    ).not.toThrow();
-  });
-
+  /* Android Chrome can grant permission and still throw on construction. */
   /* The claim is written before construction, so a throw must hand it back: otherwise every
      tab reads the reply as already announced and nobody ever delivers it. */
   it('leaves a reply claimable when its notification could not be created', () => {

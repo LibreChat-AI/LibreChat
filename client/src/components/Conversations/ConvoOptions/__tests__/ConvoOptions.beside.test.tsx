@@ -239,24 +239,6 @@ describe('ConvoOptions open beside', () => {
     expect(store.get(sideChatAtom)).toBeNull();
   });
 
-  it('leaves the sidebar the way selecting a conversation does, then opens', async () => {
-    mockGetConversation.mockResolvedValue(record);
-    /** The row's own way out of the sidebar: on a small screen it closes the drawer first. */
-    let afterSlide: (() => void) | undefined;
-    const toggleNav = jest.fn((after?: () => void) => {
-      afterSlide = after;
-    });
-    const { store } = setup({ toggleNav });
-
-    fireEvent.click(await openBeside());
-    await waitFor(() => expect(toggleNav).toHaveBeenCalledTimes(1));
-
-    /** Not behind the drawer: nothing opens until it is out of the way. */
-    expect(store.get(sideChatAtom)).toBeNull();
-    act(() => afterSlide?.());
-    expect(store.get(sideChatAtom)).toEqual({ conversation: record });
-  });
-
   describe('while the sidebar is getting out of the way', () => {
     /** The row's way out of the sidebar, held open so the test decides when it has left. */
     const leaving = () => {
@@ -273,6 +255,15 @@ describe('ConvoOptions open beside', () => {
       await waitFor(() => expect(toggleNav).toHaveBeenCalledTimes(1));
       return view;
     };
+
+    it('leaves the sidebar the way selecting a conversation does, then opens', async () => {
+      const { toggleNav, leave } = leaving();
+      const { store } = await askAndWait(toggleNav);
+
+      expect(store.get(sideChatAtom)).toBeNull();
+      leave();
+      expect(store.get(sideChatAtom)).toEqual({ conversation: record });
+    });
 
     it('opens nothing if the reader has moved to another chat by then', async () => {
       const { toggleNav, leave } = leaving();

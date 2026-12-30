@@ -43,28 +43,12 @@ describe('createChatSearchParams', () => {
       } as TConversation);
       expect(endpointOnly.get('endpoint')).toBe(EModelEndpoint.openAI);
       expect(endpointOnly.has('model')).toBe(false);
-      expect(endpointOnly.has('endpoint')).toBe(true);
     });
 
     it('applies only the model property when other conversation fields are absent', () => {
       const modelOnly = createChatSearchParams({ model: 'gpt-4' } as TConversation);
       expect(modelOnly.has('endpoint')).toBe(false);
       expect(modelOnly.get('model')).toBe('gpt-4');
-      expect(modelOnly.has('model')).toBe(true);
-    });
-
-    it('includes agent_id when endpoint is agents', () => {
-      const withAgentId = createChatSearchParams({
-        endpoint: EModelEndpoint.agents,
-        model: 'gpt-4',
-        agent_id: 'agent_123',
-        temperature: 0.7,
-      } as TConversation);
-
-      expect(withAgentId.get('agent_id')).toBe('agent_123');
-      expect(withAgentId.has('endpoint')).toBe(false);
-      expect(withAgentId.has('model')).toBe(false);
-      expect(withAgentId.has('temperature')).toBe(false);
     });
 
     it('excludes all parameters except agent_id when endpoint is agents', () => {
@@ -76,9 +60,6 @@ describe('createChatSearchParams', () => {
       } as TConversation);
 
       expect(withAgentId.get('agent_id')).toBe('agent_123');
-      expect(withAgentId.has('endpoint')).toBe(false);
-      expect(withAgentId.has('model')).toBe(false);
-      expect(withAgentId.has('temperature')).toBe(false);
       expect([...withAgentId.entries()].length).toBe(1);
     });
 
@@ -90,7 +71,6 @@ describe('createChatSearchParams', () => {
       } as TConversation);
 
       expect(result.toString()).toBe('');
-      expect([...result.entries()].length).toBe(0);
     });
 
     it('ignores agent_id when it matches EPHEMERAL_AGENT_ID', () => {
@@ -139,7 +119,6 @@ describe('createChatSearchParams', () => {
       });
 
       expect(result.get('endpoint')).toBe(EModelEndpoint.openAI);
-      expect(result.has('stop')).toBe(true);
       expect(result.get('stop')).toBe('');
     });
 
@@ -169,7 +148,6 @@ describe('createChatSearchParams', () => {
       expect(result.get('endpoint')).toBe(EModelEndpoint.openAI);
       expect(result.get('model')).toBe('gpt-4');
       expect(result.get('temperature')).toBe('0.7');
-      expect(result.has('top_p')).toBe(true);
       expect(result.get('top_p')).toBe('[]');
     });
 
@@ -189,7 +167,6 @@ describe('createChatSearchParams', () => {
       expect(result.has('top_p')).toBe(false);
       expect(result.has('presence_penalty')).toBe(false);
       expect(result.has('frequency_penalty')).toBe(false);
-      expect(result).toBeDefined();
     });
 
     it('handles float parameter values correctly', () => {
@@ -247,9 +224,6 @@ describe('createChatSearchParams', () => {
 
       const result = createChatSearchParams(preset as TPreset);
       expect(result.get('spec')).toBe('special_spec');
-      expect(result.has('endpoint')).toBe(false);
-      expect(result.has('model')).toBe(false);
-      expect(result.has('temperature')).toBe(false);
       expect([...result.entries()].length).toBe(1);
     });
   });
@@ -290,17 +264,6 @@ describe('createChatSearchParams', () => {
       expect(result.toString().includes('extraParam')).toBe(false);
     });
 
-    it('includes valid values from Record inputs', () => {
-      const record: Record<string, any> = {
-        temperature: '0.7',
-        top_p: null,
-        frequency_penalty: undefined,
-      };
-
-      const result = createChatSearchParams(record);
-      expect(result.get('temperature')).toBe('0.7');
-    });
-
     it('excludes null or undefined values from Record inputs', () => {
       const record: Record<string, any> = {
         temperature: '0.7',
@@ -309,6 +272,7 @@ describe('createChatSearchParams', () => {
       };
 
       const result = createChatSearchParams(record);
+      expect(result.get('temperature')).toBe('0.7');
       expect(result.has('top_p')).toBe(false);
       expect(result.has('frequency_penalty')).toBe(false);
     });
