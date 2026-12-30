@@ -332,8 +332,8 @@ function UnifiedSidebar({
         if (pointerId != null && e.pointerId != null && e.pointerId !== pointerId) {
           return;
         }
-        if (e.clientX != null && (e.clientX !== startX || draftWidth !== initialWidth)) {
-          pendingClientX = e.clientX;
+        if (e.clientX != null) {
+          pendingClientX = e.clientX === startX && draftWidth === initialWidth ? null : e.clientX;
         }
         finish(true);
       };
