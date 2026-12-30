@@ -70,6 +70,13 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['<张伟.a@example.com>', '张伟.a@example.com'],
     ['a张伟@example.com', 'a张伟@example.com'],
     ['请发给alice@example.com然后访问docs.io谢谢', 'alice@example.com'],
+    ['user@メール.jp', 'user@メール.jp'],
+    ['メール@example.com', 'メール@example.com'],
+    ['お問い合わせはcontact@nic.アマゾンまでお願いします', 'contact@nic.アマゾン'],
+    ['ユーザー@例え.書籍', 'ユーザー@例え.書籍'],
+    ['oʼconnor@example.com', 'oʼconnor@example.com'],
+    ['user@グーグル.jp'.normalize('NFD'), 'user@グーグル.jp'.normalize('NFD')],
+    ['user@𠮷野家.jp', 'user@𠮷野家.jp'],
   ],
   phone_international: [
     ['tel:+4917012345678', '+4917012345678'],
