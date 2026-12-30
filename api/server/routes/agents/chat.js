@@ -8,7 +8,6 @@ const {
   generateCheckAccess,
   skipAgentCheck,
   createChatResumeContext,
-  createFixedApprovalResolver,
   GenerationJobManager,
   getSafeErrorMetadata,
   validateChatMessageIds,
@@ -18,7 +17,6 @@ const {
   createQueuedSessionMiddleware,
   createKeyRunResume,
   createImageAreaGate,
-  createOwnerTextFactory,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
@@ -45,10 +43,7 @@ const {
   getMessages,
   getRoleByName,
   getAgentWithVersionCount,
-  getFixedScheduleJob,
   getQueuedOpenIDSession,
-  getUserTextKey,
-  addUserTextKey,
 } = require('~/models');
 
 const router = express.Router();
@@ -65,12 +60,7 @@ const checkAgentResourceAccess = canAccessAgentFromBody({
 
 const restoreResumeContext = createChatResumeContext({
   jobs: GenerationJobManager,
-  resolveFixed: createFixedApprovalResolver({
-    getOwnerText: createOwnerTextFactory('schedules', { getUserTextKey, addUserTextKey }),
-    registry: { getFixedScheduleJob },
-    canAccess: require('~/server/services/Schedules/pause'),
-    jobs: GenerationJobManager,
-  }),
+  resolveFixed: require('~/server/services/Schedules/approval'),
   onError: (error) =>
     logger.warn('[agents/chat] Failed to restore resume context', getSafeErrorMetadata(error)),
 });

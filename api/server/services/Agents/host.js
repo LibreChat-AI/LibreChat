@@ -30,6 +30,7 @@ const ingress = createRunIngress({
   signingSecret,
   readGrant,
   readEventRow: createEventRowReader(GenerationJobManager),
+  readFixed: (req) => require('../Schedules/approval')(req),
   listReaders: listMessageReaders,
   jobs: GenerationJobManager,
   readTurnSignIn: createTurnSignInReader({

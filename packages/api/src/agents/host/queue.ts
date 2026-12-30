@@ -27,11 +27,11 @@ import { requireServiceToken } from './intake';
 import { createTicketLedger } from './ledger';
 import { addRunServerCalls } from './servers';
 import { addRunBindingCall } from './binding';
+import { getRecoveryTicket } from './context';
 import { addRunSignInCalls } from './signin';
 import { addRunSecretCalls } from './secret';
 import { addRunChargeCalls } from './charge';
 import { addRunAnswerCall } from './answer';
-import { getRunTicket } from './context';
 import { addRunFindCall } from './find';
 import { addRunOwnCall } from './own';
 
@@ -107,7 +107,7 @@ export function createRunQueueClient({
 
   return {
     enqueue: async (envelope, options) => {
-      const ticket = getRunTicket();
+      const ticket = getRecoveryTicket();
       if (!ticket) throw new Error('Only a run can queue work from this process');
       const response = await send(RUN_QUEUE_PATHS.queue, { ticket, envelope, options });
       if (response.ok) return receiptSchema.parse(await response.json());
@@ -199,7 +199,7 @@ export function createRunQueueRouter({
     const { envelope, options } = parsed.data;
     try {
       // Detached actions can finish after the parent run's grace period.
-      const { run } = await questions.admit(parsed.data, true);
+      const { run } = await questions.admitQueue(parsed.data);
       const { principal } = parseAgentTriggerEnvelope(envelope);
       if (principal.userId !== run.userId || principal.tenantId !== run.tenantId) {
         return refuse(res, 403, 'invalid_run_ticket');

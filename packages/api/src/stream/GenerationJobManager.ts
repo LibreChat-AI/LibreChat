@@ -138,6 +138,7 @@ import {
   TERMINAL_PERSISTENCE_TIMEOUT_MS,
 } from './internal/timing';
 import { filterPersistableAbortContent } from './abortContent';
+import { withRunRecovery } from '~/agents/host/context';
 import { toClientPendingAction } from '~/agents/hitl/policy';
 import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
@@ -1245,18 +1246,21 @@ class GenerationJobManagerClass {
 
   /** Never throws: a failed hand-off leaves the steers parked, as before. */
   private async handleInterrupted(job: SerializableJobData): Promise<void> {
-    if (this.interruptedHandler == null || !job.userId) return;
+    const handler = this.interruptedHandler;
+    if (handler == null || !job.userId) return;
     try {
-      await this.interruptedHandler({
-        streamId: job.streamId,
-        createdAt: job.createdAt,
-        conversationId: job.conversationId ?? job.streamId,
-        userId: job.userId,
-        ...(job.tenantId != null && { tenantId: job.tenantId }),
-        /** An unsaved response leaves the user message as the turn's anchor. */
-        responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
-        ...(job.ephemeralRun != null && { ephemeralRun: job.ephemeralRun }),
-      });
+      await withRunRecovery(job.runTicketId, () =>
+        handler({
+          streamId: job.streamId,
+          createdAt: job.createdAt,
+          conversationId: job.conversationId ?? job.streamId,
+          userId: job.userId,
+          ...(job.tenantId != null && { tenantId: job.tenantId }),
+          /** An unsaved response leaves the user message as the turn's anchor. */
+          responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
+          ...(job.ephemeralRun != null && { ephemeralRun: job.ephemeralRun }),
+        }),
+      );
     } catch (error) {
       logger.error(
         `[GenerationJobManager] Interrupted steer hand-off failed: ${job.streamId}`,
@@ -1559,7 +1563,10 @@ class GenerationJobManagerClass {
 
   /** Installs a durable, generation-fenced terminal lifecycle adapter. */
   setTerminalHostActionHandler(handler?: TerminalHostActionHandler): void {
-    this.terminalHostActionHandler = handler;
+    this.terminalHostActionHandler =
+      handler &&
+      ((streamId, job, steps, content) =>
+        withRunRecovery(job.runTicketId, () => handler(streamId, job, steps, content)));
   }
 
   /**

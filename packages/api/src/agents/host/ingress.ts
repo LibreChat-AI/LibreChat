@@ -46,6 +46,7 @@ export interface RunIngressDependencies {
   listReaders?: () => MessageReaders | undefined;
   /** The paused turns, which tell what their person approved for later calls. */
   jobs?: ApprovalJobs;
+  readFixed?: Parameters<typeof createApprovalReader>[1];
   /** Told what became of a run, which may ask for stored credentials until it has ended. */
   tickets?: Pick<TicketLedger, 'end' | 'follow'>;
 }
@@ -81,9 +82,10 @@ export function createRunIngress({
   readEventRow,
   listReaders,
   jobs,
+  readFixed,
   tickets = createTicketLedger(),
 }: RunIngressDependencies): RunIngress {
-  const readApproved = jobs && createApprovalReader(jobs);
+  const readApproved = jobs && createApprovalReader(jobs, readFixed);
   let target: RunHostTarget | undefined;
 
   /**
@@ -149,8 +151,8 @@ export function createRunIngress({
         return refuseQueuedSession(res);
       }
     }
-    const event = turn ? await readEventRow?.(request) : undefined;
     const approved = turn ? await readApproved?.(request) : undefined;
+    const event = turn ? await readEventRow?.(request) : undefined;
     const { balance, ...grant } = await granted;
     const ip = getBanIp(request);
     const claims = {

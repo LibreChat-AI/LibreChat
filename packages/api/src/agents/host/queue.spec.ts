@@ -10,6 +10,7 @@ import {
   AgentTriggerServiceUnavailableError,
   createAgentTriggerService,
 } from '../triggers/service';
+import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createRunQueueClient, createRunQueueRouter } from './queue';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
 import { withRunTicket } from './context';
@@ -143,6 +144,51 @@ describe('work a run queues from another process', () => {
   ])('declines work for this state (%s)', async (_name, prepare) => {
     prepare();
     await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).rejects.toThrow('403');
+  });
+
+  it('schedules a parked steer when the owner process shuts down', async () => {
+    const { ticketId } = mintRunTicket(
+      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: true },
+      secret,
+    );
+    const jobs = new GenerationJobManagerClass();
+    let delivery: string | undefined;
+    jobs.setInterruptedGenerationHandler(async () => {
+      delivery = (await client.enqueue(envelope)).deliveryKey;
+    });
+    await jobs.createJob('chat', user, 'chat', { initialMetadata: { runTicketId: ticketId } });
+    await jobs.destroy();
+    expect(delivery).toBe(receipt.deliveryKey);
+  });
+
+  it('queues a terminal action for the job’s active owner on a later pass', async () => {
+    const { ticketId } = mintRunTicket(
+      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: true },
+      secret,
+    );
+    const jobs = new GenerationJobManagerClass();
+    try {
+      const job = await jobs.createJob('chat', user, 'chat', {
+        initialMetadata: { runTicketId: ticketId, agentEventDeliveryKey: 'delivery-1' },
+      });
+      await jobs.getJobStore().transitionStatus('chat', {
+        from: 'running',
+        to: 'complete',
+        expectCreatedAt: job.createdAt,
+        patch: { providerDrained: true, terminalHostActionPending: true, completedAt: Date.now() },
+      });
+      jobs.setTerminalHostActionHandler(async () => {
+        await client.enqueue(envelope);
+      });
+      const retry = () => jobs.retryTerminalHostAction('chat', job.createdAt);
+      isActive.mockResolvedValue(false);
+      expect(await retry()).toBe(false);
+      isActive.mockResolvedValue(true);
+      expect(await retry()).toBe(true);
+      expect(await retry()).toBe(false);
+    } finally {
+      await jobs.destroy();
+    }
   });
 
   it('queues a detached completion after the original run’s grace period', async () => {
