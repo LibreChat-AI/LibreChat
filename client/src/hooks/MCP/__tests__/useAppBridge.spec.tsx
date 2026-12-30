@@ -19,7 +19,7 @@ import { useAppBridge } from '~/hooks/MCP/useAppBridge';
 import { useIsMessagesViewReadOnly } from '~/Providers';
 
 type Listener = (params: unknown) => void;
-const requestExtra = () => ({ signal: new AbortController().signal });
+const requestExtra = (signal = new AbortController().signal) => ({ mcpReq: { signal } });
 type RequestHandler = (
   params: Record<string, unknown>,
   extra: ReturnType<typeof requestExtra>,
@@ -1116,7 +1116,10 @@ describe('useAppBridge', () => {
       controller.abort();
 
       await expect(
-        latest().onopenlink?.({ url: 'https://api.example.com/x' }, { signal: controller.signal }),
+        latest().onopenlink?.(
+          { url: 'https://api.example.com/x' },
+          requestExtra(controller.signal),
+        ),
       ).resolves.toEqual({ isError: true });
       openSpy.mockImplementationOnce(() => {
         throw new Error('browser failure');
@@ -1269,7 +1272,7 @@ describe('useAppBridge', () => {
       });
       const result = await latest().onmessage?.(
         { content: [{ type: 'text', text: 'approved turn' }] },
-        { signal: controller.signal },
+        requestExtra(controller.signal),
       );
       expect(mockApproveAction).toHaveBeenCalledTimes(1);
       expect(mockAsk).toHaveBeenCalledTimes(1);
