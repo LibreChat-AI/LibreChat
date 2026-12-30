@@ -92,6 +92,7 @@ it.each([
 
 it('shows the answer as it is written, with the time since it was begun', () => {
   const useAnswer = jest.fn(() => ({
+    messageId: 'resp_1',
     content: [{ type: ContentTypes.TEXT, text: 'May closed well.' }] as TMessage['content'],
     startedAt: Date.now() - 65_000,
   }));
@@ -100,6 +101,7 @@ it('shows the answer as it is written, with the time since it was begun', () => 
   const row = screen.getByTestId('answering');
   expect(row).toHaveTextContent('May closed well.');
   expect(row).toHaveTextContent('writing');
+  expect(row).toContainElement(document.getElementById('resp_1'));
   expect(row).toHaveTextContent(/1m 5s/);
   expect(row).toHaveAttribute('aria-busy', 'true');
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
@@ -107,7 +109,7 @@ it('shows the answer as it is written, with the time since it was begun', () => 
 });
 
 it('waits as before until the first words come', () => {
-  show({ useAnswer: () => ({ content: [], startedAt: 1 }) });
+  show({ useAnswer: () => ({ messageId: 'resp_1', content: [], startedAt: 1 }) });
   expect(screen.getByRole('status')).toHaveTextContent('Ada');
   expect(screen.getByRole('img', { name: 'Thinking...' })).toBeInTheDocument();
 });

@@ -1,20 +1,35 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { QueryKeys } from 'librechat-data-provider';
 import { useFollowChat } from '@librechat/chat/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { createGenerationTransport } from '@librechat/chat';
+import { ApprovalEvents, QueryKeys } from 'librechat-data-provider';
 import type { ChatFinishResult, ChatTransport } from '@librechat/chat';
 import type { ChatEvent, TMessage } from 'librechat-data-provider';
+import type { LiveAnswer } from '@librechat/chat/react';
 import { useAnsweringRun, fetchStreamStatus } from '~/data-provider';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 
+const isQuestion = (frame: object): boolean =>
+  'event' in frame && frame.event === ApprovalEvents.ON_PENDING_ACTION;
+
 /** What such a run asks its owner is answered on the review page, so the row shows no controls. */
 function withoutQuestions(event: ChatEvent): ChatEvent | null {
   if (event.type === 'pending_action') return null;
-  if (event.type !== 'sync' || event.data.resumeState?.pendingAction == null) return event;
-  const resumeState = { ...event.data.resumeState, pendingAction: undefined };
-  return { ...event, data: { ...event.data, resumeState } };
+  if (event.type !== 'sync') return event;
+  const { resumeState, pendingEvents } = event.data;
+  return {
+    ...event,
+    data: {
+      ...event.data,
+      pendingEvents: pendingEvents?.filter((frame) => !isQuestion(frame)),
+      resumeState: resumeState && {
+        ...resumeState,
+        pendingAction: undefined,
+        replayEvents: resumeState.replayEvents?.filter((frame) => !isQuestion(frame)),
+      },
+    },
+  };
 }
 
 function readOnly(transport: ChatTransport): ChatTransport {
@@ -43,9 +58,7 @@ function readOnly(transport: ChatTransport): ChatTransport {
  * composer are left alone. When the run is over the chat's messages are read again, and the row
  * keeps the answer until they hold it.
  */
-export default function useAnswer(
-  question: TMessage,
-): { content?: TMessage['content']; startedAt?: number } | undefined {
+export default function useAnswer(question: TMessage): LiveAnswer | undefined {
   const queryClient = useQueryClient();
   const wire = useChatTransport();
   const { token } = useChatSettings().auth;
@@ -65,7 +78,8 @@ export default function useAnswer(
   const loadMessages = useCallback(async () => {
     const messages = [QueryKeys.messages, question.conversationId];
     if (over.current !== run) return [question];
-    await queryClient.invalidateQueries(messages);
+    /** A failed read throws, and the follower then keeps what it has shown. */
+    await queryClient.invalidateQueries(messages, undefined, { throwOnError: true });
     void queryClient.refetchQueries([QueryKeys.activeJobs]);
     return queryClient.getQueryData<TMessage[]>(messages) ?? [question];
   }, [question, queryClient, run]);
@@ -90,5 +104,6 @@ export default function useAnswer(
     ({ isCreatedByUser, parentMessageId }) =>
       !isCreatedByUser && parentMessageId === question.messageId,
   );
-  return answer && { content: answer.content, startedAt };
+  /** The answer is stored under the run's id, which what is opened from the row refers to. */
+  return answer && run ? { messageId: run, content: answer.content, startedAt } : undefined;
 }

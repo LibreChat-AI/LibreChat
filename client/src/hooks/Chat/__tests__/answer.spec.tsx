@@ -23,21 +23,26 @@ const STORED = {
   content: [{ type: 'text', text: 'All of it.' }],
 } as TMessage;
 
-const pause = { actionId: 'action-1', streamId: RUN, conversationId: CHAT };
+const pause = {
+  actionId: 'action-1',
+  streamId: RUN,
+  conversationId: CHAT,
+  payload: {
+    type: 'tool_approval',
+    action_requests: [{ tool_call_id: 'call_1', name: 'search', arguments: {} }],
+    review_configs: [{ tool_call_id: 'call_1', allowed_decisions: ['approve', 'reject'] }],
+  },
+};
+const resumed = {
+  runSteps: [],
+  aggregatedContent: [{ type: 'text', text: 'The first half' }],
+  userMessage: { messageId: 'question', conversationId: CHAT },
+  responseMessageId: RUN,
+  conversationId: CHAT,
+};
 const snapshot = {
   type: 'sync',
-  data: {
-    sync: true,
-    resumeState: {
-      runSteps: [],
-      aggregatedContent: [{ type: 'text', text: 'The first half' }],
-      userMessage: { messageId: 'question', conversationId: CHAT },
-      responseMessageId: RUN,
-      conversationId: CHAT,
-      pendingAction: pause,
-    },
-    pendingEvents: [],
-  },
+  data: { sync: true, resumeState: resumed, pendingEvents: [] },
 } as unknown as ChatEvent;
 
 function follow(answering?: Record<string, string[]>) {
@@ -100,6 +105,7 @@ it("reads the answer from the run's own stream and leaves the chat's messages al
   await send(snapshot);
   await waitFor(() =>
     expect(result.current).toEqual({
+      messageId: RUN,
       content: [expect.objectContaining({ text: 'The first half' })],
       startedAt: 1_000,
     }),
@@ -108,13 +114,34 @@ it("reads the answer from the run's own stream and leaves the chat's messages al
   expect(read).not.toHaveBeenCalled();
 });
 
-it('shows no controls for what the run asks its owner', async () => {
+it.each([
+  [
+    'came while it attached',
+    { pendingEvents: [{ event: 'on_pending_action', data: pause }] },
+    {},
+    null,
+  ],
+  ['is in the snapshot', {}, { pendingAction: pause }, null],
+  ['comes later', {}, {}, { type: 'pending_action', data: pause }],
+])('shows no controls when what the run asks its owner %s', async (_when, frame, state, later) => {
   const { result, streams, send } = follow({ [CHAT]: [RUN] });
   await waitFor(() => expect(streams).toHaveLength(1));
   await send({ type: 'open' } as ChatEvent);
-  await send(snapshot);
-  await send({ type: 'pending_action', data: pause } as unknown as ChatEvent);
+  const call = { type: 'tool_call', tool_call: { id: 'call_1', name: 'search', args: '{}' } };
+  const aggregatedContent = [call];
+  await send({
+    type: 'sync',
+    data: {
+      sync: true,
+      pendingEvents: [],
+      ...frame,
+      resumeState: { ...resumed, pendingAction: undefined, ...state, aggregatedContent },
+    },
+  } as unknown as ChatEvent);
+  if (later) await send(later as unknown as ChatEvent);
   await waitFor(() => expect(result.current?.content).toHaveLength(1));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(JSON.stringify(result.current)).toContain('call_1');
   expect(JSON.stringify(result.current)).not.toContain('action-1');
 });
 
@@ -133,4 +160,21 @@ it("reads the chat's messages when the run is over, and keeps the answer until t
   expect(read).toHaveBeenCalledTimes(1);
   for (const { answer, messages } of drawn)
     expect(messages.length > 1 || answer?.content?.length === 1).toBe(true);
+});
+
+it('keeps the answer when the messages cannot be read at the end', async () => {
+  const { result, streams, read, send } = follow({ [CHAT]: [RUN] });
+  await waitFor(() => expect(streams).toHaveLength(1));
+  await send({ type: 'open' } as ChatEvent);
+  await send(snapshot);
+  await waitFor(() => expect(result.current?.content).toHaveLength(1));
+  jest.spyOn(console, 'error').mockImplementation();
+  read.mockRejectedValue(new Error('offline'));
+  await send({
+    type: 'final',
+    data: { final: true, reconcile: true, terminalStatus: 'complete', generationCreatedAt: 1_000 },
+  } as unknown as ChatEvent);
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(result.current?.content).toHaveLength(1);
 });

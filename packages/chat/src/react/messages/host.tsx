@@ -218,6 +218,10 @@ export type MessageUsageProps = {
   isLast?: boolean;
 };
 
+/** The answer so far of a run that this page did not start. `messageId` is the id it is stored
+ *  under, and `startedAt` when the run began. */
+export type LiveAnswer = Pick<TMessage, 'messageId' | 'content'> & { startedAt?: number };
+
 /**
  * Everything the message list reads from the app: viewer preferences, and render slots for the
  * pieces of a row that have not moved into this package yet. Members are hooks or slots, called
@@ -268,9 +272,7 @@ export interface MessagesHost {
   useIsAnswering?: (conversationId: string | null | undefined) => boolean;
   /** The answer such a run has written so far to `question`, for a host that can follow its stream.
    *  Called only while the waiting row is shown, which then shows the answer. */
-  useAnswer?: (
-    question: TMessage,
-  ) => { content?: TMessage['content']; startedAt?: number } | undefined;
+  useAnswer?: (question: TMessage) => LiveAnswer | undefined;
   /** The conversation's cached messages, refreshed as they stream when isStreaming is set; undefined until loaded or without a conversation. */
   useIsCompactionCovered?: (
     conversationId: string | null | undefined,

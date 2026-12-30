@@ -27,14 +27,14 @@ function AnsweringRow({
   const { index, conversation } = useChatContext();
   const host = useMessagesHost();
   const { useAnswer = unfollowed } = host;
-  const { content, startedAt } = useAnswer(question) ?? {};
+  const { messageId, content, startedAt } = useAnswer(question) ?? {};
   const isWriting = content != null && content.length > 0;
   const saved = useMessagePartsHost().useAgent(conversation?.agent_id ?? '');
   const agent = isAgentsEndpoint(conversation?.endpoint) ? saved : undefined;
   const label = agent?.name ?? '';
   const message = useMemo<TMessage>(
     () => ({
-      messageId: `${question.messageId}_answering`,
+      messageId: messageId ?? `${question.messageId}_answering`,
       parentMessageId: question.messageId,
       conversationId: question.conversationId,
       sender: label,
@@ -42,7 +42,7 @@ function AnsweringRow({
       isCreatedByUser: false,
       ...(isWriting && { content }),
     }),
-    [question.messageId, question.conversationId, label, isWriting, content],
+    [question.messageId, question.conversationId, label, messageId, isWriting, content],
   );
   const iconData = useMemo(
     () => ({
