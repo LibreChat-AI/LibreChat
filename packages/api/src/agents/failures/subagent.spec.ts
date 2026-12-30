@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { ErrorTypes } from 'librechat-data-provider';
 import {
   GraphEvents,
   SubagentResolutionError,
@@ -6,20 +7,26 @@ import {
 } from '@librechat/agents';
 import type { SubagentResolutionDiagnostic } from '@librechat/agents';
 import {
+  createSubagentExecutionFailureReporter,
   describeErrorCauses,
   describeStackFrames,
   redactSubagentFailures,
   findMCPAuthenticationFailure,
   reportSubagentResolutionFailure,
 } from './subagent';
+import {
+  AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+  REASONING_TOOLS_MESSAGE,
+  TOOL_CALL_TRUNCATED_MESSAGE,
+} from '~/agents/errors';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
-import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
 import { createMCPLoad } from '~/agents/authority/readiness';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { asMCPLoadError } from '~/agents/remote/mcp';
 import { getMCPRequestContext } from '~/mcp/request';
+import { A2ARunError } from '../a2a/errors';
 
 const SECRET = 'provider-secret-value';
 
@@ -348,5 +355,130 @@ describe('redactSubagentFailures', () => {
       step(`Subagent error: ${safe}`),
     );
     expect(await relay(GraphEvents.ON_RUN_STEP_COMPLETED, step(said))).toEqual(step(said));
+  });
+});
+
+describe('createSubagentExecutionFailureReporter', () => {
+  const detail = { subagentType: 'researcher', cause: 'unavailable', childRunId: 'child-run-1' };
+  const generic = 'An error occurred while processing the request.';
+  const failed = (status: number) => Object.assign(new Error('upstream detail text'), { status });
+
+  it.each([
+    ['a rate limit', failed(429), 'The model provider is limiting requests. Try again later.'],
+    [
+      'a mid-stream rate limit',
+      Object.assign(new Error('Rate limit reached'), { code: 'rate_limit_exceeded' }),
+      'The model provider is limiting requests. Try again later.',
+    ],
+    [
+      'a reasoning tools refusal',
+      Object.assign(
+        new Error(
+          '400 Function tools with reasoning_effort are not supported for gpt-6 in /v1/chat/completions.',
+        ),
+        { status: 400 },
+      ),
+      REASONING_TOOLS_MESSAGE,
+    ],
+    ['a failed sign-in', failed(401), generic],
+    ['a provider outage', failed(503), generic],
+    ['a failure with no status', new Error('upstream detail text'), generic],
+    [
+      'a dropped model stream',
+      Object.assign(new TypeError('terminated'), { cause: { code: 'UND_ERR_SOCKET' } }),
+      'The model provider closed the connection before the response finished. Try again.',
+    ],
+    [
+      'a stalled model stream',
+      Object.assign(new TypeError('terminated'), { cause: { code: 'UND_ERR_BODY_TIMEOUT' } }),
+      'The model provider stopped sending the response, and the request timed out. Try again.',
+    ],
+    [
+      'a cut-off tool call',
+      Object.assign(new Error('truncated'), { name: 'OutputTruncationError' }),
+      TOOL_CALL_TRUNCATED_MESSAGE,
+    ],
+    [
+      'the step limit',
+      Object.assign(new Error('Recursion limit reached'), { name: 'GraphRecursionError' }),
+      'The agent reached its step limit before it finished.',
+    ],
+  ])('words %s as a failed main agent does', (_, error, message) => {
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: false });
+
+    expect(report(detail, error)).toBe(message);
+  });
+
+  const refused = 'The model provider refused the request.';
+
+  it.each([400, 413, 422])('says that a %i request was refused', (status) => {
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: false });
+
+    expect(report(detail, failed(status))).toBe(refused);
+  });
+
+  it('says that a limit of the library was reached', () => {
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: false });
+    const limit = Object.assign(new Error('Agent handoff limit (3) reached'), {
+      name: 'HandoffLimitError',
+    });
+
+    expect(report({ ...detail, cause: 'step_limit' }, limit)).toBe(
+      'The agent reached its step limit before it finished.',
+    );
+  });
+
+  it('goes by the status that the library found on a wrapped error', () => {
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: false });
+    const wrapped = new Error('upstream detail text');
+
+    expect(report({ ...detail, status: 429 }, wrapped)).toBe(
+      'The model provider is limiting requests. Try again later.',
+    );
+    expect(report({ ...detail, status: 400 }, wrapped)).toBe(refused);
+  });
+
+  it('does not report a child that was stopped on purpose as a failure', () => {
+    const warn = jest.spyOn(logger, 'warn');
+    warn.mockClear();
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: false });
+
+    expect(report({ ...detail, aborted: true }, new Error('aborted'))).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the words of an error that the host raised', () => {
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: false });
+    const remote = new A2ARunError(ErrorTypes.A2A_UNAVAILABLE);
+
+    expect(report(detail, remote)).toBe(remote.message);
+  });
+
+  it('logs a failure whose stack cannot be read', () => {
+    const warn = jest.spyOn(logger, 'warn');
+    warn.mockClear();
+    const report = createSubagentExecutionFailureReporter({ protectionEnabled: true });
+    const broken = Object.defineProperty(failed(500), 'stack', {
+      get: () => {
+        throw new Error('unreadable');
+      },
+    });
+
+    expect(report(detail, broken)).toBe(generic);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes the error text to the log only, and not under a content policy', () => {
+    const debug = jest.spyOn(logger, 'debug');
+    const warn = jest.spyOn(logger, 'warn');
+
+    createSubagentExecutionFailureReporter({ protectionEnabled: false })(detail, failed(500));
+    expect(debug.mock.calls.join(' ')).toContain('upstream detail text');
+    expect(warn.mock.calls.map(([message]) => message).join(' ')).toContain('status 500');
+
+    debug.mockClear();
+    createSubagentExecutionFailureReporter({ protectionEnabled: true })(detail, failed(500));
+    expect(debug).not.toHaveBeenCalled();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('upstream detail text');
   });
 });

@@ -160,6 +160,7 @@ import {
   bindAssistantOwner,
   protectAssistantDeltas,
   inspectAssistantHistory,
+  requiresAssistantProtection,
 } from '~/protection/assistant';
 import {
   CHECK_BACKGROUND_TASK_NAME,
@@ -194,6 +195,11 @@ import {
   agentUsesSubagentCompletionWakeups,
   usesSubagentCompletionWakeups,
 } from '~/agents/subagentDelivery';
+import {
+  redactSubagentFailures,
+  reportSubagentResolutionFailure,
+  createSubagentExecutionFailureReporter,
+} from '~/agents/failures/subagent';
 import {
   constructAzureURL,
   getAzureTargetURL,
@@ -255,10 +261,6 @@ import {
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
 } from './files/runtime';
-import {
-  redactSubagentFailures,
-  reportSubagentResolutionFailure,
-} from '~/agents/failures/subagent';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
@@ -5864,6 +5866,15 @@ export async function createRun({
     subagentTasks: activeSubagentTasks,
     // Without it a subagent that cannot start logs nothing beyond the SDK's fixed `cause`.
     onSubagentResolutionFailure: reportSubagentResolutionFailure,
+    /** A spread, so that the option can be passed to an SDK whose types do not list it yet. */
+    ...{
+      onSubagentExecutionFailure: createSubagentExecutionFailureReporter({
+        protectionEnabled:
+          requiresAssistantProtection(appConfig) ||
+          hasModelBoundContentProtection(appConfig?.filters) ||
+          hasActivePiiPatterns(appConfig?.messageFilter?.pii),
+      }),
+    },
     ...(a2aChildren.size > 0
       ? {
           subagentContext: wrapSubagentContext(
