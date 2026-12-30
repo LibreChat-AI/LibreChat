@@ -141,11 +141,13 @@ function Segment({
  * panel layout in `Sections` stays the one for a column.
  */
 export default function Packed({
+  single = false,
   sections,
   setOption,
   conversation,
   webSearchNotice,
 }: {
+  single?: boolean;
   sections: ParameterSection[];
   setOption: TSetOption;
   conversation: Values;
@@ -154,15 +156,19 @@ export default function Packed({
   const wide = useMediaQuery('(min-width: 1024px)');
   const medium = useMediaQuery('(min-width: 640px)');
   let capacity = 1;
-  if (wide) {
+  if (!single && wide) {
     capacity = 4;
-  } else if (medium) {
+  } else if (!single && medium) {
     capacity = 2;
   }
   const rows = packParameters(sections, capacity);
 
   return (
-    <div className="flex flex-col gap-5" data-testid="parameters-packed" data-columns={capacity}>
+    <div
+      className={cn('flex flex-col', single ? 'gap-3' : 'gap-5')}
+      data-testid="parameters-packed"
+      data-columns={capacity}
+    >
       {rows.map((row) => {
         const span = cellSpan(row.units, capacity);
         const showWebSearchNotice =

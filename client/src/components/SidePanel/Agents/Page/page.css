@@ -196,3 +196,9 @@
     margin-inline-end: calc(-1 * var(--agent-preview));
   }
 }
+
+/* Keep the hover card's full touch target while shrinking the glyph. */
+[data-agent-page] button.cursor-help > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}

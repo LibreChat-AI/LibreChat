@@ -500,10 +500,10 @@
   },
   "client/src/components/SidePanel/Parameters/DynamicSlider.tsx": {
     "shadcn/no-restyle": {
-      "count": 12
+      "count": 6
     },
     "shadcn/require-static-classes": {
-      "count": 4
+      "count": 2
     }
   },
   "client/src/components/SidePanel/Parameters/DynamicTags.tsx": {

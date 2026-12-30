@@ -16,6 +16,8 @@ export interface CustomMenuProps extends Ariakit.MenuButtonProps<'div'> {
    *  submenu is a `tree`; Ariakit gives the rows and the search field the matching roles. */
   listRole?: 'listbox' | 'tree';
   trigger?: Ariakit.MenuButtonProps['render'];
+  /** The trigger brings its whole look, so the root menu adds none of its own to it. */
+  styledTrigger?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Extra classes for the popover panel. Given on the root menu, it reaches the
@@ -37,6 +39,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     comboboxLabel,
     listRole = 'listbox',
     trigger,
+    styledTrigger = false,
     defaultOpen,
     onOpenChange,
     popoverClassName,
@@ -92,8 +95,10 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
         {...props}
         className={cn(
           !parent &&
+            !styledTrigger &&
             'border-border-light text-text-primary rounded-theme-control flex h-9 w-full items-center justify-center gap-2 border px-3 py-2 text-sm',
-          parent ? nestedMenuStateClass : rootMenuStateClass,
+          parent && nestedMenuStateClass,
+          !parent && !styledTrigger && rootMenuStateClass,
           props.className,
         )}
         render={parent ? <CustomMenuItem render={trigger} /> : trigger}
