@@ -1249,5 +1249,52 @@ describe('useQueryParams', () => {
       act(() => jest.advanceTimersByTime(600));
       expect(submitMessage).toHaveBeenCalledTimes(1);
     });
+
+    it('retries once and sends when the first try after target readiness is refused', () => {
+      let sent = 0;
+      const hook = mountQuery({ agent_id: 'agent_test', q: 'hi', submit: 'true' }, undefined, {
+        targetReady: false,
+      });
+      hook.mockSubmitMessage
+        .mockImplementationOnce(() => false)
+        .mockImplementation(() => {
+          sent += 1;
+        });
+      hook.updateConversation({ endpoint: EModelEndpoint.agents, agent_id: 'agent_test' });
+      hook.updateTargetReady(true);
+      hook.rerender();
+      expect(sent).toBe(0);
+      expect(hook.result.current.isPreparing).toBe(true);
+      expect(hook.mockSetSearchParams).not.toHaveBeenCalled();
+
+      act(() => jest.advanceTimersByTime(50));
+      expect(sent).toBe(1);
+      expect(hook.result.current.isPreparing).toBe(false);
+      expect(hook.mockSetSearchParams).toHaveBeenCalled();
+
+      act(() => jest.advanceTimersByTime(4000));
+      hook.rerender();
+      expect(sent).toBe(1);
+    });
+
+    it('retains the prompt and settles when both tries after target readiness are refused', () => {
+      let attempts = 0;
+      const hook = mountQuery({ agent_id: 'agent_test', q: 'hi', submit: 'true' }, undefined, {
+        targetReady: false,
+      });
+      hook.mockSubmitMessage.mockImplementation(() => {
+        attempts += 1;
+        return false;
+      });
+      hook.updateConversation({ endpoint: EModelEndpoint.agents, agent_id: 'agent_test' });
+      hook.updateTargetReady(true);
+      hook.rerender();
+      act(() => jest.advanceTimersByTime(4000));
+      hook.rerender();
+      expect(attempts).toBe(2);
+      expect(hook.textAreaRef.current.value).toBe('hi');
+      expect(hook.result.current.isPreparing).toBe(false);
+      expect(hook.mockSetSearchParams).toHaveBeenCalled();
+    });
   });
 });
