@@ -4903,7 +4903,7 @@ describe('speech.stt.openai schema', () => {
       const result = parseOpenAI({ model, url: 'http://localhost:8000/v1/audio/transcriptions' });
       expect(result.success).toBe(false);
       expect(result.error?.issues[0]).toMatchObject({
-        path: ['speech', 'stt', 'openai'],
+        path: ['speech', 'stt', 'openai', 'model'],
         message: expect.stringContaining('speech.stt.openai.url'),
       });
     },

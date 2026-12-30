@@ -4586,8 +4586,9 @@ const sttOpenaiSchema = z
     language: z.string().regex(STT_LANGUAGE_LOCALE_REGEX).optional(),
     extraParams: sttOpenaiExtraParamsSchema.optional(),
   })
-  // Report on the provider so admin validation catches overrides that supply only the URL.
+  // Report on the model, so an override that supplies only the URL still merges with a later one.
   .refine((schema) => resolveOpenAISTTModel(schema) != null, {
+    path: ['model'],
     message: 'speech.stt.openai.model is required when speech.stt.openai.url is set',
   });
 

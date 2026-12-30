@@ -90,11 +90,18 @@ describe('mergeConfigOverrides', () => {
     expect(layer.overrides).toEqual({ interface: { schedules: { projectId: ' project ' } } });
   });
 
-  it('requires a model when an override moves transcription off the default OpenAI URL', () => {
+  it('keeps a transcription URL whose model comes from a later override', () => {
     const base = { speech: { stt: { openai: { apiKey: 'test' } } } };
     const url = 'http://localhost:8000/v1/audio/transcriptions';
-    const layer = fakeConfig({ speech: { stt: { openai: { url } } } }, 1);
-    expect(resolveRawConfig(base, [layer]).speech).toEqual(base.speech);
+    const layers = [
+      fakeConfig({ speech: { stt: { openai: { url } } } }, 1),
+      fakeConfig({ speech: { stt: { openai: { model: 'local-model' } } } }, 2),
+    ];
+    expect(resolveRawConfig(base, layers).speech?.stt?.openai).toEqual({
+      apiKey: 'test',
+      url,
+      model: 'local-model',
+    });
   });
 
   it('returns base config when configs array is empty', () => {
