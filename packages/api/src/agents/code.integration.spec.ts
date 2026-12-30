@@ -10,8 +10,8 @@ import {
   createBashProgrammaticToolCallingTool,
 } from '@librechat/agents';
 import type { PreToolUseHookOutput, PostToolUseHookOutput } from '@librechat/agents';
+import type { PluginGuardFailure, PtcToolCallEvent } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
-import type { PluginGuardFailure } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
@@ -169,7 +169,9 @@ async function playTurn({
     },
     { name: INNER, description: 'Removes a note', schema },
   );
+  const trace: PtcToolCallEvent[] = [];
   const handler = createToolExecuteHandler({
+    emitPtcProgress: (event) => trace.push(event),
     loadTools: async (_names, agentId) => {
       executed.push(agentId);
       return {
@@ -226,7 +228,7 @@ async function playTurn({
     { messages },
     { configurable: { thread_id: 'thread-code' }, version: 'v2' },
   );
-  return { removed, asked: run.getInterrupt() != null, read };
+  return { removed, trace, asked: run.getInterrupt() != null, read };
 }
 
 /** A plugin whose guard answers by the arguments it is told. */
@@ -343,6 +345,21 @@ describe('a tool called from code', () => {
   it('runs where nobody has made rules', async () => {
     expect(await runTurn()).toEqual(['note-1']);
     expect(answers).toMatchObject([{ is_error: false, result: 'removed note-1' }]);
+  });
+
+  it('is on the trace of the program, whether it ran or was refused', async () => {
+    const ran = await playTurn();
+    expect(ran.trace.map(({ name, status }) => [name, status])).toEqual([
+      [INNER, 'running'],
+      [INNER, 'success'],
+    ]);
+    const { trace } = await playTurn({
+      toolApproval: { enabled: true, mode: 'bypass', deny: [INNER] },
+    });
+    expect(trace).toMatchObject([
+      { tool_call_id: 'outer-1', name: INNER, status: 'running', args: 'id=note-1' },
+      { tool_call_id: 'outer-1', name: INNER, status: 'error', refused: true },
+    ]);
   });
 
   it('is refused when the policy denies it', async () => {

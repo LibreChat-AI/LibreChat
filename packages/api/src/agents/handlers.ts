@@ -90,6 +90,7 @@ import type { CallTrack } from '~/insights/tools';
 import type { CodeToolBatch } from './hitl/code';
 import type { KeptCallFlows } from '~/mcp/kept';
 import type { ServerRequest } from '~/types';
+import type { PtcTraceParams } from './ptc';
 import type { SkillScope } from './skills';
 import type { TextEdit } from './edits';
 import {
@@ -221,6 +222,7 @@ import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { imageSaveFailure, withImageNotice } from '~/files/feedback';
+import { instrumentPtcToolMap, traceRefusedPtcCalls } from './ptc';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -252,7 +254,6 @@ import { isMCPQuestion } from '~/mcp/questions';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
 import { primeSkillFiles } from './skillFiles';
-import { instrumentPtcToolMap } from './ptc';
 import { markSandboxReady } from './prewarm';
 import { bindKeptCalls } from './hitl/kept';
 import { normalizeEditArgs } from './edits';
@@ -8426,7 +8427,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           ),
                         );
                         toolCallConfig.toolDefs = toolDefs;
-                        if (data.codeRules) toolCallConfig.hookContext = data.codeRules(tc.id);
                         toolCallConfig.disallowedToolDefs = disallowedToolDefs;
                         const eligibleNames = new Set(toolDefs.map((toolDef) => toolDef.name));
                         /* Instrument the ELIGIBLE map, never the raw one: the
@@ -8446,11 +8446,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                          * must not put their values on the wire. */
                         const ptcReq = mergedConfigurable?.req as ServerRequest | undefined;
                         const ptcArgumentPii = ptcReq?.config?.filters?.toolArguments?.pii;
-                        toolCallConfig.toolMap = instrumentPtcToolMap({
-                          toolMap: eligiblePtcToolMap,
+                        const trace: PtcTraceParams = {
                           toolCallId: tc.id,
-                          telemetry: toolTelemetryIdentity(tc, 'programmatic'),
-                          signal: runSignal,
                           runId: (metadata as Record<string, unknown>)?.run_id as
                             | string
                             | undefined,
@@ -8466,7 +8463,19 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                               emitPtcProgress?.(event);
                             }
                           },
+                        };
+                        toolCallConfig.toolMap = instrumentPtcToolMap({
+                          ...trace,
+                          toolMap: eligiblePtcToolMap,
+                          telemetry: toolTelemetryIdentity(tc, 'programmatic'),
+                          signal: runSignal,
                         });
+                        if (data.codeRules) {
+                          toolCallConfig.hookContext = {
+                            ...data.codeRules(tc.id),
+                            onDenied: traceRefusedPtcCalls(trace),
+                          };
+                        }
                       }
                     }
 

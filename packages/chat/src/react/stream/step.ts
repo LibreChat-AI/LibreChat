@@ -203,6 +203,7 @@ export function useStepHandler({
           status,
           ...(event.args ? { args: event.args } : {}),
           ...(event.error ? { error: event.error } : {}),
+          ...(event.refused ? { refused: event.refused } : {}),
           ...(event.durationMs != null ? { durationMs: event.durationMs } : {}),
         };
 
