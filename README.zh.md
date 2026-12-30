@@ -53,7 +53,7 @@
 
 ## 🚀 v0.9.0 新特性
 
-- **共享项目：** 可将项目共享给个人或群组。成员可以使用项目的说明和文件，对话在其作者共享之前保持私密。
+- **共享项目：** 可将项目共享给个人或群组。成员可以使用项目的指令和文件，对话在其作者共享之前保持私密。
 - **Slack（测试版）：** 在频道中提及某个 Agent，或直接向其发送消息。它会在对话串中回复、读取文件，并在 Slack 中请求批准。
 - **自动化（实验性）：** 可单次运行 Agent，也可按计划运行，或在 GitHub 或 Linear 中发生某些事件、或有 webhook 被调用时触发运行。
 - **Agent 密钥：** 将密钥和令牌保存在 Agent 上，并选择哪些工具可以使用它们。这些值不会被放入提示词中，保存后任何人都无法再读取。
@@ -66,7 +66,7 @@
 - **A2A 与 Agents API：** 与运行在其他系统上的 Agent 对话，也可以将您的 Agent 提供给这些系统使用，还能通过任意 OpenAI SDK 调用您的 Agent，现已支持双向传输文件。
 - **模型：** Claude Opus 5.6 和 Sonnet 5.6、GPT-6.3 Astra、GPT-6.2 Astra 和 Sol、Gemini 4 Carbon 和 Neon，以及 Gemini Helium。如果您的管理员已添加 Mistral，也可以使用 Mistral 5 Flash 和 Nano。
 
-升级之前，请先阅读[需要优先更改的内容](https://www.librechat.ai/changelog/v0.9.0#upgrade-notes)，以及 [Config v1.3.21](https://www.librechat.ai/changelog/config_v1.3.21) 中变更的设置。
+升级之前，请先阅读[需要预先更改的内容](https://www.librechat.ai/changelog/v0.9.0#upgrade-notes)，以及 [Config v1.3.21](https://www.librechat.ai/changelog/config_v1.3.21) 中变更的设置。
 
 请阅读 [v0.9.0 完整更新日志](https://www.librechat.ai/changelog/v0.9.0)。
 
@@ -91,7 +91,7 @@
   - **[LibreChat Agents](https://www.librechat.ai/docs/features/agents)**：
     - 无代码 Agent 构建器：构建由 AI 驱动的专用助手
     - Agent 市场：发现并部署社区构建的 Agent
-    - 协作共享：与特定用户和用户组共享 Agent
+    - 协作共享：与特定用户和群组共享 Agent
     - 灵活且可扩展：支持使用 MCP 服务器、工具、文件搜索、代码执行等功能
     - [Skills](https://www.librechat.ai/docs/features/skills)：创建可复用的 `SKILL.md` 指令包，用于手动、自动或始终启用的 Agent 工作流
     - [Agent 插件](https://www.librechat.ai/docs/features/agent_plugins)：实验性功能，可将部署级 Skills 和 MCP 服务器打包为启动时加载的软件包
@@ -120,7 +120,7 @@
   - 创建、保存和共享自定义预设  
   - 在对话过程中随时切换 AI 端点和预设
   - 编辑、重新提交和继续消息，并支持对话分支  
-  - 与指定用户和群组创建并共享提示词
+  - 创建提示词并与特定用户和群组共享
   - [分叉消息和对话](https://www.librechat.ai/docs/features/fork)，实现更高级的上下文控制
   - 按需压缩较长的对话，同时保留最近的上下文
 
