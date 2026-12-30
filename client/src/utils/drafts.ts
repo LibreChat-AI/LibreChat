@@ -1841,6 +1841,30 @@ export const isAskAnswerDraftId = (id?: string | null): boolean =>
 /** Where a chat remembers which pause it last showed, so typed text is found again after it. */
 export const getPauseDraftId = (conversationId: string): string => `ask-pause:${conversationId}`;
 
+const cardPrefix = (conversationId: string) =>
+  `ask-card:[${JSON.stringify(getLocalStorageItem(STORAGE_OWNER_KEY))},${JSON.stringify(conversationId)},`;
+
+/** Text only, scoped to the account that owns storage and the exact pause in this chat. */
+export function getCardDraftId(conversationId: string, actionId: string): string {
+  return `${cardPrefix(conversationId)}${JSON.stringify(actionId)}]`;
+}
+
+/** A deleted chat may have older card drafts than the last pause it displayed. */
+export function clearPauseDrafts(conversationId: string): void {
+  clearDraft(getPauseDraftId(conversationId));
+  const prefix = LocalStorageKeys.TEXT_DRAFT + cardPrefix(conversationId);
+  for (const key of unstoredDrafts.keys()) {
+    if (key.startsWith(prefix)) unstoredDrafts.delete(key);
+  }
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(prefix)) removeLocalStorageItem(key);
+    }
+  } catch {
+    // Storage can be blocked even while listing keys.
+  }
+}
+
 export type ComposerContextDraft = {
   quotes?: string[];
   manualSkills?: string[];

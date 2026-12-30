@@ -12,6 +12,7 @@ import {
 } from '~/data-provider';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { readPendingApproval } from '~/utils/draftApproval';
+import { getCardDraftId, setDraft } from '~/utils/drafts';
 import { ChatContext } from '~/Providers/ChatContext';
 
 export {
@@ -24,8 +25,16 @@ export type { ResumeSubmitTransport, ToolApprovalDecisionDraft } from '@librecha
 
 /** A decision may wait for minutes. Its outcome counts although the chat was left meanwhile, which
  *  the callbacks of `mutate` do not hear. */
-const settle = (sent: Promise<unknown>, { onSuccess, onError }: ApprovalResumeCallbacks): void => {
-  void sent.then(() => onSuccess(), onError);
+const settle = (
+  sent: Promise<unknown>,
+  { onSuccess, onError }: ApprovalResumeCallbacks,
+  pause?: { conversationId: string; actionId: string },
+): void => {
+  const id = pause && getCardDraftId(pause.conversationId, pause.actionId);
+  void sent.then(() => {
+    if (id) setDraft({ id, value: '' });
+    onSuccess();
+  }, onError);
 };
 
 /**
@@ -101,10 +110,10 @@ export function useChatApprovalHost(): ApprovalResumeHost {
         };
       },
       submitToolApproval: (body, callbacks) => {
-        settle(latest.current.approvalMutation.mutateAsync(body), callbacks);
+        settle(latest.current.approvalMutation.mutateAsync(body), callbacks, body);
       },
       submitAskAnswer: (body, callbacks) => {
-        settle(latest.current.askMutation.mutateAsync(body), callbacks);
+        settle(latest.current.askMutation.mutateAsync(body), callbacks, body);
       },
       submitToolInputs: (body, callbacks) => {
         settle(latest.current.inputMutation.mutateAsync(body), callbacks);

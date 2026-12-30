@@ -1,5 +1,5 @@
 import { useId, useContext, useEffect, useMemo } from 'react';
-import { useSetAtom } from 'jotai';
+import { useAtom } from 'jotai';
 import { cn, Button, useLocalize, TextareaAutosize } from '@librechat/client';
 import {
   X,
@@ -151,19 +151,23 @@ export default function ToolApproval({
     initialDecision?.decision === 'edit'
       ? (JSON.stringify(initialDecision.editedArguments, null, 2) ?? '{}')
       : seedArgs(args);
+  const [texts, setApprovalText] = useAtom(approvalTextAtom);
+  const notes = texts[actionId];
   const decisionDraft = getDecisionDraft(actionId, toolCallId) ?? {
     active: initialDecision?.decision ?? null,
     allowAlways: canAllowAlways && initialDecision?.scope === 'session',
-    editText: initialEditText,
+    editText: notes?.[`${toolCallId}:editText`] ?? initialEditText,
     responseText:
-      initialDecision?.decision === 'respond' ? (initialDecision.responseText ?? '') : '',
-    reason: initialDecision?.decision === 'reject' ? (initialDecision.reason ?? '') : '',
+      notes?.[`${toolCallId}:responseText`] ??
+      (initialDecision?.decision === 'respond' ? (initialDecision.responseText ?? '') : ''),
+    reason:
+      notes?.[`${toolCallId}:reason`] ??
+      (initialDecision?.decision === 'reject' ? (initialDecision.reason ?? '') : ''),
   };
   const { active, editText, responseText, reason } = decisionDraft;
   const allowAlways = canAllowAlways && active === 'approve' && decisionDraft.allowAlways === true;
   const updateDecisionDraft = (updates: Partial<typeof decisionDraft>) =>
     setDecisionDraft(actionId, toolCallId, { ...decisionDraft, ...updates });
-  const setApprovalText = useSetAtom(approvalTextAtom);
   const typeDecisionText = (field: 'editText' | 'responseText' | 'reason', value: string) => {
     updateDecisionDraft({ [field]: value });
     setApprovalText((texts) => ({
