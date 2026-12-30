@@ -412,6 +412,30 @@ describe('create_schedule', () => {
     expect((await stored())[0].endsAt?.toISOString()).toBe(`${summer}T07:00:00.000Z`);
   });
 
+  it('starts a repeating one at a local time and stops it after a number of runs', async () => {
+    const { create, stored } = await open();
+    const { created } = await create({ cron: '0 9 * * *', from: `${summer}T09:00`, max_runs: 3 });
+    expect(created).toMatchObject({
+      from: `${summer} 09:00 Europe/Berlin`,
+      runs: '0 of 3',
+      next_run: expect.stringContaining(`${summer} 09:0`),
+    });
+    const [schedule] = await stored();
+    expect(schedule).toMatchObject({ maxRuns: 3 });
+    expect(schedule.startsAt?.toISOString()).toBe(`${summer}T07:00:00.000Z`);
+  });
+
+  it.each([
+    ['repeat_only', { in_minutes: 5, max_runs: 3 }],
+    ['repeat_only', { in_minutes: 5, from: `${summer}T09:00` }],
+    ['invalid_time', { cron: '0 9 * * *', from: 'next week' }],
+    ['start_after_end', { cron: '0 9 * * *', from: `${summer}T09:00`, until: `${summer}T08:00` }],
+  ])('refuses bounds that do not fit: %s', async (code, args) => {
+    const { create, stored } = await open();
+    expect((await create(args)).error?.code).toBe(code);
+    expect(await stored()).toHaveLength(0);
+  });
+
   describe('in a channel, where results cannot go', () => {
     const recordOf = jest.mocked(getBackgroundResponseWorkerRecord);
     const slack = () =>
@@ -554,6 +578,8 @@ describe('limits', () => {
     const month = new Date(Date.now() + 40 * 1440 * MINUTE).getUTCMonth() + 1;
     const yearly = await create({ cron: `0 9 28 ${month} *` });
     expect(yearly.error?.code).toBe('too_far_ahead');
+    const from = new Date(Date.now() + 9 * 1440 * MINUTE).toISOString();
+    expect((await create({ cron: '0 9 * * *', from })).error?.code).toBe('too_far_ahead');
     const { created } = await create({ cron: '0 9 * * *' });
     expect(created?.until).toBeDefined();
     const [{ endsAt }] = await stored();

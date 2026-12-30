@@ -6,9 +6,9 @@ import type { ScheduleLimits, ScheduleUserContext } from './types';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { GrantOwner, GrantRenewal } from '~/auth/renewal';
 import type { ScheduleWriteDeps } from './write';
-import { computeNextRunAt, readCadence } from './cadence';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
+import { nextRunOf, readCadence } from './cadence';
 
 /** Whether the schedule is off only because its grant ran out: no server failed otherwise. */
 export function stoppedByExpiry({
@@ -47,11 +47,11 @@ export function createScheduleRenewal(
     if (!user) return false;
     const limits = await deps.getLimits(user);
     if (!limits.enabled) return false;
-    const { cadence, timezone, endsAt, id } = schedule;
+    const { cadence, timezone, id } = schedule;
     const wire = readCadence(cadence, timezone);
     if (!isOnceCadence(wire) && cadenceIntervalMinutes(wire, timezone) < limits.minIntervalMinutes)
       return false;
-    const nextRunAt = computeNextRunAt({ cadence, timezone, endsAt, scheduleId: id });
+    const nextRunAt = nextRunOf(schedule);
     if (nextRunAt == null) return false;
     const files = [...new Set(schedule.file_ids)];
     if (files.length > 0) {

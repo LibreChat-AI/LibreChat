@@ -9,7 +9,7 @@ import {
   createAgentTriggerEnvelope,
   getAgentTriggerIdempotencyKey,
 } from '../agents/triggers/envelope';
-import { hasEnd, onceAt, readCadence, computeNextRunAt, cadenceIntervalMinutes } from './cadence';
+import { hasEnd, onceAt, withRun, nextRunOf, readCadence, cadenceIntervalMinutes } from './cadence';
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
 import { decisionOf, latestStart, onlyUnreachable, recheckAt } from './wait';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
@@ -160,13 +160,8 @@ export async function fireSchedule(
   // occurrence index) — see LEASE_SKEW_MARGIN_MS in data-schemas for the takeover
   // margin that protects the only cross-worker clock comparison.
   const now = options?.dbNow ?? new Date();
-  const nextRunAt = computeNextRunAt({
-    cadence: schedule.cadence,
-    timezone: schedule.timezone,
-    scheduleId: schedule.id,
-    endsAt: schedule.endsAt,
-    after: new Date(Math.max(now.getTime(), scheduledFor.getTime())),
-  });
+  const after = new Date(Math.max(now.getTime(), scheduledFor.getTime()));
+  let nextRunAt = nextRunOf(schedule, after);
   // Every worker-side schedule write is fenced on the claim token so a stale
   // worker (lease expired + re-claimed, or the schedule edited/re-enabled/deleted
   // — all of which rotate the token) cannot clobber the newer authoritative state.
@@ -846,7 +841,10 @@ export async function fireSchedule(
     // a billed generation. Manual run-now still revalidates (a delete/edit can land
     // after acquireManualRunLease); it only relaxes the `enabled` check since the
     // user explicitly triggered it.
+    // One of a limited number of runs is counted by the write that makes the same check, below.
+    const maxRuns = options?.manual === true ? undefined : schedule.maxRuns;
     if (
+      maxRuns == null &&
       claimToken != null &&
       !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
     ) {
@@ -871,6 +869,18 @@ export async function fireSchedule(
       );
       await rollbackReservation(conversationId);
       return stepAsideSuperseded();
+    }
+
+    // Right before the hand-over, so nothing between the two can leave a counted run undone.
+    if (maxRuns != null) {
+      const taken =
+        claimToken != null &&
+        (await methods.takeRun(schedule.id, claimToken, scheduledFor, maxRuns));
+      if (!taken) {
+        await rollbackReservation(conversationId);
+        return stepAsideSuperseded();
+      }
+      nextRunAt = nextRunOf(withRun(schedule, scheduledFor), after);
     }
 
     try {

@@ -163,6 +163,22 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     endsAt: {
       type: Date,
     },
+    startsAt: {
+      type: Date,
+    },
+    maxRuns: {
+      type: Number,
+      min: 1,
+    },
+    /** Moved only by the write that lets a run start, and given back when that run never began. */
+    runsUsed: {
+      type: Number,
+      min: 0,
+    },
+    /** The occurrence counted last, so that a retry of it is not counted again. */
+    runsUsedFor: {
+      type: Date,
+    },
     finishedAt: {
       type: Date,
     },
@@ -310,6 +326,11 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
       default: undefined,
     },
     /** The due occurrence waits for a server that could not be reached; not claimed before. */
+    recheckAt: {
+      type: Date,
+    },
+    /** The same for a server of v0.9.0, which reads only this. It also keeps such a server from a
+     *  schedule before its start, and from one with `maxRuns` for good. */
     retryAt: {
       type: Date,
     },
@@ -402,6 +423,7 @@ scheduleSchema.index(
   { partialFilterExpression: { 'cadence.at': { $exists: true } } },
 );
 scheduleSchema.index({ endsAt: 1 }, { partialFilterExpression: { endsAt: { $exists: true } } });
+scheduleSchema.index({ maxRuns: 1 }, { partialFilterExpression: { maxRuns: { $exists: true } } });
 scheduleSchema.index(
   { finishedAt: 1 },
   { partialFilterExpression: { finishedAt: { $exists: true } } },

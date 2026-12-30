@@ -127,6 +127,7 @@ export {
   withFixedScheduleWriter,
   FixedScheduleConflict,
 } from './methods/fixedSchedule';
+export { heldUntil } from './methods/schedule';
 export { createTriggerRuns, stoppedByPerson } from './methods/triggerRun';
 export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';

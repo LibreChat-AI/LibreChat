@@ -9,8 +9,8 @@ import type {
   IScheduleRunDocument,
 } from '~/types/schedule';
 import type { ScheduleMethods } from './schedule';
+import { createScheduleMethods, heldUntil } from './schedule';
 import { tenantStorage } from '~/config/tenantContext';
-import { createScheduleMethods } from './schedule';
 import { createTriggerRuns } from './triggerRun';
 import { createModels } from '../models';
 
@@ -1531,7 +1531,7 @@ describe('deferSchedule', () => {
     expect(manual?.id).toBe(id);
     await methods.releaseLease(id, manual!.claimToken);
 
-    await Schedule.updateOne({ id }, { $set: { retryAt: new Date(Date.now() - 1) } });
+    await Schedule.updateOne({ id }, { $set: { recheckAt: new Date(Date.now() - 1) } });
     expect((await methods.claimDueSchedule({ instanceId: 'w2', leaseMs: 60_000 }))?.id).toBe(id);
   });
 });
@@ -1557,7 +1557,7 @@ describe('decideScheduleWait', () => {
 
   it('has a check already going step aside', async () => {
     const { id, user, wait } = await waiting();
-    await Schedule.updateOne({ id }, { $unset: { retryAt: 1 } });
+    await Schedule.updateOne({ id }, { $unset: { recheckAt: 1 } });
     const checking = await methods.claimDueSchedule({ instanceId: 'w1', leaseMs: 60_000 });
     await methods.decideScheduleWait(id, user, due, 'run');
     expect(await methods.revalidateClaim(id, checking!.claimToken!, true)).toBe(false);
@@ -4451,6 +4451,148 @@ describe('repeating schedules that end', () => {
       endsAt: ahead,
       finishedAt: expect.any(Date),
     });
+  });
+});
+
+describe('schedules with a number of runs', () => {
+  const due = new Date(Date.now() - 60_000);
+  const soon = new Date(Date.now() + 60_000);
+  const limited = (overrides: Partial<ISchedule> = {}) =>
+    methods.createSchedule(
+      scheduleData({
+        maxRuns: 2,
+        nextRunAt: due,
+        retryAt: heldUntil({ maxRuns: 2 }),
+        ...overrides,
+      }),
+    );
+  const claim = (instanceId = 'w1') => methods.claimDueSchedule({ instanceId, leaseMs: 60_000 });
+  const used = async (id: string) => {
+    const row = await Schedule.findOne({ id }).lean<ISchedule>();
+    return { runsUsed: row?.runsUsed, runsUsedFor: row?.runsUsedFor };
+  };
+  /** What a server of v0.9.0 asks for when it claims, and what it writes when it plans. */
+  const claimAsV090 = () => {
+    const now = new Date();
+    return Schedule.findOne({
+      enabled: true,
+      deleting: { $ne: true },
+      nextRunAt: { $lte: now },
+      retryAt: { $not: { $gt: now } },
+      $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: null }, { leaseUntil: { $lt: now } }],
+    }).lean<ISchedule>();
+  };
+
+  it('count one occurrence once, however often it is tried', async () => {
+    const { id } = await limited();
+    const { claimToken } = (await claim())!;
+    const tries = Array.from({ length: 8 }, () => methods.takeRun(id, claimToken!, due, 2));
+    expect(new Set(await Promise.all(tries))).toEqual(new Set([true]));
+    expect(await used(id)).toEqual({ runsUsed: 1, runsUsedFor: due });
+  });
+
+  it('let nothing start past the number, except the run that was counted last', async () => {
+    const { id } = await limited({ runsUsed: 2, runsUsedFor: due });
+    const { claimToken } = (await claim())!;
+    expect(await methods.takeRun(id, claimToken!, soon, 2)).toBe(false);
+    expect(await methods.takeRun(id, claimToken!, due, 2)).toBe(true);
+    expect(await used(id)).toEqual({ runsUsed: 2, runsUsedFor: due });
+  });
+
+  it.each<[string, Partial<ISchedule>]>([
+    ['was claimed by another server since', { claimToken: 'other' }],
+    ['was turned off', { enabled: false }],
+    ['is being deleted', { deleting: true }],
+    ['got another number', { maxRuns: 3 }],
+    ['lost its lease', { leaseUntil: new Date(0) }],
+  ])('count nothing for a schedule that %s', async (_name, change) => {
+    const { id } = await limited();
+    const { claimToken } = (await claim())!;
+    await Schedule.updateOne({ id }, { $set: change });
+    expect(await methods.takeRun(id, claimToken!, due, 2)).toBe(false);
+    expect(await used(id)).toEqual({});
+  });
+
+  it.each([
+    ['missed', 'not_started', 0],
+    ['error', 'no_access', 0],
+    ['error', 'The model failed', 1],
+    ['interrupted', undefined, 1],
+    ['success', undefined, 1],
+  ] as const)('keep or give back the run that ends as %s, %s', async (status, error, left) => {
+    const schedule = await limited({ runsUsed: 1, runsUsedFor: due, nextRunAt: soon });
+    await ScheduleRun.create(runData(schedule, { scheduledFor: due }));
+    const settle = () =>
+      methods.recordRunOutcome({
+        scheduleId: schedule.id,
+        scheduledFor: due,
+        status,
+        error,
+        autoDisableAfterFailures: 5,
+      });
+    await settle();
+    await settle();
+    expect((await getSchedule(schedule.id)).runsUsed).toBe(left);
+  });
+
+  it('are finished by the outcome of their last run, and not while it is going', async () => {
+    const schedule = await limited({ runsUsed: 2, runsUsedFor: due, nextRunAt: undefined });
+    const { id } = schedule;
+    await ScheduleRun.create(runData(schedule, { scheduledFor: due }));
+    expect(await methods.finishSchedule(id)).toBe(false);
+    await methods.recordRunOutcome({
+      scheduleId: id,
+      scheduledFor: due,
+      status: 'error',
+      error: 'The model failed',
+      autoDisableAfterFailures: 1,
+    });
+    const after = await getSchedule(id);
+    expect(after).toMatchObject({ enabled: false, runsUsed: 2, finishedAt: expect.any(Date) });
+    expect(after.disabledReason).toBeUndefined();
+  });
+
+  it('stay for the sweep to plan when their last run was given back', async () => {
+    const schedule = await limited({ runsUsed: 2, runsUsedFor: due, nextRunAt: undefined });
+    await ScheduleRun.create(runData(schedule, { scheduledFor: due }));
+    await methods.recordRunOutcome({
+      scheduleId: schedule.id,
+      scheduledFor: due,
+      status: 'missed',
+      error: 'not_started',
+      autoDisableAfterFailures: 5,
+    });
+    expect(await getSchedule(schedule.id)).toMatchObject({ enabled: true, runsUsed: 1 });
+    expect((await methods.getEndedSchedules(10)).map(({ id }) => id)).toEqual([schedule.id]);
+    /** The sweep for forgotten ones knows no number of runs on an older server. */
+    expect(await methods.getUnarmedSchedules(10)).toEqual([]);
+  });
+
+  it('are never claimed by a server of v0.9.0, also after waiting for a server', async () => {
+    const { id } = await limited();
+    expect(await claimAsV090()).toBeNull();
+    const { claimToken } = (await claim())!;
+    const wait = { scheduledFor: due, until: soon, servers: ['CS'] };
+    await methods.deferSchedule(id, claimToken!, new Date(Date.now() - 1000), wait);
+    expect(await claimAsV090()).toBeNull();
+    const again = await claim('w2');
+    expect(again?.id).toBe(id);
+
+    /** Such a server clears the time when its page decides for the waiting run. */
+    await Schedule.updateOne({ id }, { $unset: { retryAt: 1 } });
+    await methods.takeRun(id, again!.claimToken!, due, 2);
+    expect((await getSchedule(id)).retryAt).toEqual(heldUntil({ maxRuns: 2 }));
+  });
+
+  it('keep a server of v0.9.0 waiting until their start, and no longer', async () => {
+    const startsAt = new Date(Date.now() + 60_000);
+    const { id } = await methods.createSchedule(
+      scheduleData({ startsAt, nextRunAt: due, retryAt: heldUntil({ startsAt }) }),
+    );
+    expect(await claimAsV090()).toBeNull();
+    await Schedule.updateOne({ id }, { $set: { retryAt: due } });
+    expect((await claimAsV090())?.id).toBe(id);
+    expect(heldUntil({})).toBeUndefined();
   });
 });
 

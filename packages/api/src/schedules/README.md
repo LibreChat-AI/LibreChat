@@ -46,6 +46,22 @@ configuration-store outages are transient; they must never be treated as proof o
 Failure records contain only server names and resolution statuses, never exception
 messages or OAuth URLs. Successful dispatch records also retain the server outcomes.
 
+### A start, an end and a number of runs
+
+A repeating schedule may name `startsAt`, `endsAt` and `maxRuns`. `nextRunOf` (`cadence.ts`) is
+the one place that works out its next run from them.
+
+- `runsUsed` counts the runs handed over to start, whatever became of them. Skipped, missed and
+  manual runs are not counted, and one that never began is given back. It is not `runCount`,
+  which counts successful runs, manual ones included.
+- `takeRun` alone raises it, by one conditional write right before the hand-over. It needs the
+  claim, a count below `maxRuns`, and an occurrence other than `runsUsedFor`, the last one
+  counted. So a retry adds nothing, and a crash can cost a run but never add one.
+- After the last run none is planned, and that run's outcome finishes the schedule. One given
+  back is planned again by the engine's sweep.
+- A server of v0.9.0 knows neither a start nor a number. It claims nothing before `retryAt`,
+  which holds the start, or a date far ahead where there is a number (`heldUntil`).
+
 ### A server that is not ready
 
 By default a schedule runs with what is ready. A server its agent uses that needs sign-in, is
@@ -54,7 +70,7 @@ unavailable, is not configured or may not be used does not refuse the schedule:
 - Creating, editing and enabling it are not refused.
 - A server that cannot be reached may only be starting. The occurrence stays due and its
   servers are checked again about once a minute, for up to `interface.schedules.mcpWaitMinutes`
-  (default 5, 0 does not wait). It holds no place meanwhile (`retryAt` on the schedule keeps it
+  (default 5, 0 does not wait). It holds no place meanwhile (`recheckAt` on the schedule keeps it
   from being claimed), and Run now does not wait. `mcpWait` says which servers and until when,
   for the card. The owner can end the wait there: `POST /:id/wait` stores the decision and a new
   `claimToken`, so a check already going steps aside, and the next claim carries it out. A server the last run already went without
