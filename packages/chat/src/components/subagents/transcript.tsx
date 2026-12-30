@@ -377,6 +377,7 @@ const toContentPart = (item: ChildActivityItem): TMessageContentParts => {
         : { toolExecutionDurationMs: item.toolExecutionDurationMs }),
       ...(item.inputValidationError === true ? { inputValidationError: true } : {}),
       ...(item.approval == null ? {} : { approval: item.approval }),
+      ...(item.inputs == null ? {} : { inputs: item.inputs }),
     },
   } as TMessageContentParts;
 };

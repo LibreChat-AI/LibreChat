@@ -8,6 +8,7 @@ import { Provider as JotaiProvider, createStore, useAtomValue, useSetAtom } from
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   Agent,
+  Agents,
   TMessage,
   SubagentControlResponse,
   ToolCallPartResponse,
@@ -31,6 +32,7 @@ import { ChatSurfaceProvider } from '../../../react/subagents/provider';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { SubagentsHostProvider } from '../../../react/subagents/host';
 import { subagentPanelState } from '../../../react/subagents/runtime';
+import { pendingApprovalActionFamily } from '../../../react/approval';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { emptyToolCallChrome } from '../../../react/host';
@@ -605,6 +607,9 @@ jest.mock('lucide-react', () => ({
   Clock3: () => null,
   Feather: () => null,
   OctagonPause: () => null,
+  ExternalLink: () => null,
+  FormInput: () => null,
+  Globe: () => null,
   X: () => null,
   XCircle: () => null,
   Zap: () => null,
@@ -2869,6 +2874,62 @@ describe('SubagentThreadPanel', () => {
     expect(
       screen.queryByRole('button', { name: 'Continue in a new chat' }),
     ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['a tool of the subagent', { parent_tool_call_id: 'foreground-call' }],
+    ['a subagent below it', { parent_tool_call_id: 'in', path: ['foreground-call', 'in'] }],
+    [
+      'a subagent that another one started',
+      { parent_tool_call_id: 'foreground-call', path: ['out', 'foreground-call'] },
+    ],
+  ])('ends with what %s asks, once, also when the saved call has it', (_name, subagent) => {
+    mockUseSubagentThreadQuery.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      isReadinessPending: false,
+    });
+    const form = {
+      server: 'Calendar',
+      questions: [{ key: 'day', kind: 'form' as const, message: 'Which day?', fields: [] }],
+    };
+    const asking: ActiveSubagentPanel = {
+      host: 'conversation',
+      parentConversationId: 'parent-conversation',
+      parentMessageId: 'parent-message',
+      toolCallId: 'foreground-call',
+      partIndex: 3,
+      subagentType: 'researcher',
+      persistedContent: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { id: 'deep', name: 'book', inputs: [{ actionId: 'pause', form }] },
+        },
+      ] as unknown as ActiveSubagentPanel['persistedContent'],
+      initialProgress: 0.1,
+      isSubmitting: true,
+    };
+    const pending = {
+      actionId: 'pause',
+      payload: {
+        type: 'tool_input',
+        id: 'pause',
+        subagent,
+        requests: [{ tool_call_id: 'deep', name: 'book', arguments: {}, request: form, round: 1 }],
+      },
+    } as unknown as Agents.PendingAction;
+    render(
+      <Root
+        seed={(store) => store.set(pendingApprovalActionFamily('parent-conversation'), pending)}
+      >
+        <SubagentThreadPanel selection={asking} />
+      </Root>,
+    );
+    expect(screen.getAllByTestId('tool-input')).toHaveLength(1);
+    expect(screen.getByTestId('subagent-conversation')).not.toContainElement(
+      screen.getByTestId('tool-input'),
+    );
   });
 
   describe('a foreground call the server sent as a preview', () => {

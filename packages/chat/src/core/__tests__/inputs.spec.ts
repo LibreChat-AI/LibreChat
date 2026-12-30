@@ -68,6 +68,23 @@ describe('a pause for a question of a tool', () => {
     ]);
   });
 
+  it('is found, answered and taken back on the call of a subagent too', () => {
+    const wrap = (more: Partial<Agents.ToolCall> = {}) =>
+      call('outer', { subagent_content: [call('deep', more)] } as Partial<Agents.ToolCall>);
+    const nested = (message: TMessage | undefined) =>
+      (
+        message?.content?.[0] as unknown as {
+          tool_call: { subagent_content: ReturnType<typeof call>[] };
+        }
+      ).tool_call.subagent_content[0].tool_call.inputs;
+    const asked = placePendingAction([reply(wrap())], action('first', 'deep'))!.message;
+    expect(nested(asked)).toEqual([{ actionId: 'first', form }]);
+    expect(findPauseActionId(asked.content)).toBe('first');
+    const [answered] = markToolInputs([asked], 'first', { deep: answer });
+    expect(nested(answered)).toEqual([{ actionId: 'first', form, answer }]);
+    expect(nested(closePendingPause([asked])[0])).toEqual([]);
+  });
+
   it('is taken back when the run ends without an answer', () => {
     const inputs = [
       { actionId: 'first', form, answer },

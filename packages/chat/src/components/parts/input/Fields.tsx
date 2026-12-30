@@ -132,7 +132,7 @@ function Field({
 
   if (field.kind === 'boolean') {
     return (
-      <div className="flex flex-col gap-1.5 sm:col-span-2">
+      <div className="flex flex-col gap-1.5 @sm:col-span-2">
         <div className="text-text-primary flex items-center gap-2 text-sm">
           <Checkbox
             {...shared}
@@ -154,7 +154,7 @@ function Field({
     const chosen = Array.isArray(value) ? value : [];
     return (
       <fieldset
-        className="flex min-w-0 flex-col gap-1.5 sm:col-span-2"
+        className="flex min-w-0 flex-col gap-1.5 @sm:col-span-2"
         aria-describedby={describedBy}
       >
         <legend className="text-text-primary mb-1.5 text-xs font-medium wrap-anywhere">
@@ -197,7 +197,7 @@ function Field({
 
   const text = typeof value === 'string' ? value : '';
   return (
-    <div className={classes('flex min-w-0 flex-col gap-1.5', !isShort(field) && 'sm:col-span-2')}>
+    <div className={classes('flex min-w-0 flex-col gap-1.5', !isShort(field) && '@sm:col-span-2')}>
       <label
         id={labelId}
         htmlFor={id}
@@ -256,7 +256,7 @@ export default function Fields({
   onChange: (name: string, value: FieldDraft) => void;
 }): ReactNode {
   return (
-    <div className="grid grid-cols-1 gap-3 px-3 pt-3 sm:grid-cols-2">
+    <div className="grid grid-cols-1 gap-3 px-3 pt-3 @sm:grid-cols-2">
       {question.fields.map((field) => (
         <Field
           key={field.name}
