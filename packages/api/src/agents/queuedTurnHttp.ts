@@ -559,6 +559,7 @@ export async function handleAgentQueuedTurnCancel(
   user: SteerRequestUser,
   queuedTurnId: unknown,
   deps: AgentQueuedTurnHttpDeps,
+  resend?: unknown,
 ): Promise<AgentQueuedTurnHttpResult> {
   if (typeof queuedTurnId !== 'string' || queuedTurnId.length === 0) {
     return { status: 400, body: { code: 'INVALID_QUEUED_TURN' } };
@@ -571,6 +572,7 @@ export async function handleAgentQueuedTurnCancel(
     ...scope,
     queuedTurnId,
     settledAt: new Date(),
+    ...(resend === 'true' && { resend: true }),
   });
   if (cancelled.outcome === 'not_found') {
     return { status: 404, body: { code: 'QUEUED_TURN_NOT_FOUND' } };

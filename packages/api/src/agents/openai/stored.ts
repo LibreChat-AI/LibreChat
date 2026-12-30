@@ -58,8 +58,18 @@ export class ChatStorageError extends Error {
     this.name = 'ChatStorageError';
   }
 }
+/** A write that may have reached the database, or not. */
+class UnsettledChatError extends ChatStorageError {
+  constructor(
+    readonly target: string,
+    readonly settle: () => Promise<boolean>,
+  ) {
+    super();
+  }
+}
 type Receipt = z.infer<typeof receipt>;
 type InputLayout = z.infer<typeof layout>;
+type AnswerMessage = ChatCompletionResponse['choices'][number]['message'];
 type Part =
   | { type: 'text'; text: string }
   | { type: 'think'; think: string }
@@ -80,15 +90,29 @@ interface MessageRow {
   chatCompletionReceipt?: unknown;
   pluginContext?: PluginNote[];
 }
-type ChatReservation = { target: string; token: string; fresh: boolean; messageRefs: string[] };
+type ChatReservation = {
+  target: string;
+  token: string;
+  fresh: boolean;
+  messageRefs: string[];
+  question?: true;
+};
+type RowFields = Partial<MessageRow> & { messageId: string; sender: string };
+type SaveRow = (
+  fields: RowFields,
+  receipt?: (reservation: ChatReservation) => Record<string, unknown>,
+) => Promise<void>;
+/** A message of the request, with what plugins added to it. */
+export type StoredChatInput = ChatMessage & { pluginContext?: PluginNote[] };
 interface WriteDeps {
   reserveChatPublication(
     user: string,
     conversationId: string,
     existing: boolean,
     inputCount: number,
+    options?: { question?: true; target?: string },
   ): Promise<ChatReservation | null>;
-  acknowledgeChatPublication(token: string): Promise<void>;
+  acknowledgeChatPublication(user: string, publication: ChatReservation): Promise<void>;
   renewChatPublication(token: string): Promise<boolean>;
   reconcileChatPublication(
     user: string,
@@ -181,119 +205,226 @@ function visibleText(parts: Part[]): string {
     .join('');
 }
 
-/** Readers require the canonical assistant's trusted receipt and its live, owned conversation. */
-export async function saveStoredChatCompletion(
-  req: Parameters<typeof getConversationWriteContext>[0],
-  conversationId: string,
-  input: (ChatMessage & { pluginContext?: PluginNote[] })[],
-  response: ChatCompletionResponse,
-  deps: WriteDeps,
-  signal?: AbortSignal,
-  keyId?: string,
-  /** The context and the cost of the run. */
-  record?: UsageRecord,
-): Promise<void> {
-  if (input.length > MAX_STORED_CHAT_INPUTS) throw new ChatStorageError();
-  const context = getConversationWriteContext(req);
-  const choice = response.choices[0];
-  const assistant = choice.message;
+/** The rows of a request, and what the receipt of its answer says of them. */
+function readInputs(messages: StoredChatInput[]) {
+  if (messages.length > MAX_STORED_CHAT_INPUTS) throw new ChatStorageError();
   const chain = buildResponseInputChain(
-    input.map((message) => ({ ...message, messageId: randomUUID() })),
+    messages.map((message) => ({ ...message, messageId: randomUUID() })),
     Constants.NO_PARENT,
   );
-  const defaults = { conversationId, endpoint: 'agents', model: response.model };
+  const layout: InputLayout[] = [];
+  const rows = chain.messages.map((message): RowFields => {
+    const { content, shape, refusals } = safeInput(message);
+    layout.push({
+      id: message.messageId,
+      role: message.role,
+      shape,
+      ...(message.name && { name: message.name }),
+      ...(message.tool_call_id && { tool_call_id: message.tool_call_id }),
+      ...(refusals.length && { refusals }),
+    });
+    return {
+      messageId: message.messageId,
+      parentMessageId: message.parentMessageId,
+      isCreatedByUser: message.role === 'user',
+      isUserSubmitted: true,
+      sender: message.role,
+      text: visibleText(content),
+      content,
+      ...(message.pluginContext?.length && { pluginContext: message.pluginContext }),
+    };
+  });
+  return { rows, layout, parentMessageId: chain.parentMessageId };
+}
+
+function readAnswer({ content, reasoning, tool_calls, tool_results }: AnswerMessage): Part[] {
+  const parts: Part[] = [];
+  if (reasoning) parts.push({ type: 'think', think: reasoning });
+  if (content !== null) parts.push({ type: 'text', text: content });
+  for (const call of tool_calls ?? [])
+    parts.push(nativeCall(call.id, call.function.name, call.function.arguments));
+  for (const result of tool_results ?? [])
+    parts.push(nativeCall(result.call_id, result.name, result.arguments, result.output));
+  return parts;
+}
+
+/** The stored turn of one completion. */
+export interface StoredChat {
+  /** Shows the messages of the request in the conversation, ahead of the answer. If this fails,
+   *  `answer` stores them. */
+  ask(messages: StoredChatInput[]): Promise<void>;
+  /** Stores the answer, and the messages of the request unless `ask` did. Call it once `ask` has
+   *  settled. */
+  answer(turn: {
+    messages: StoredChatInput[];
+    response: ChatCompletionResponse;
+    signal?: AbortSignal;
+    /** The context and the cost of the run. */
+    record?: UsageRecord;
+  }): Promise<void>;
+}
+
+/** Readers require the canonical assistant's trusted receipt and its live, owned conversation. */
+export function createStoredChat({
+  req,
+  conversationId,
+  model,
+  deps,
+  keyId,
+}: {
+  req: Parameters<typeof getConversationWriteContext>[0];
+  conversationId: string;
+  model: string;
+  deps: WriteDeps;
+  /** The API key that receives the answer. */
+  keyId?: string;
+}): StoredChat {
+  const context = getConversationWriteContext(req);
+  const defaults = { conversationId, endpoint: 'agents', model };
   const options = { context: 'Chat Completions API', insertOnly: true as const };
-  const inputs: InputLayout[] = [];
-  const savedIds: string[] = [];
-  const existing =
+  const named =
     req?.resolvedConversation?.conversationId === conversationId ||
     (req?.body != null &&
       'conversation_id' in req.body &&
       req.body.conversation_id === conversationId);
-  signal?.throwIfAborted();
-  let reservation: ChatReservation | null = null;
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let renewal: Promise<void> | undefined;
-  try {
-    reservation = await deps.reserveChatPublication(
-      context.userId,
-      conversationId,
-      existing,
-      chain.messages.length,
-    );
-    if (!reservation) throw new ChatStorageError();
-    const token = reservation.token;
-    heartbeat = setInterval(() => {
-      if (renewal) return;
-      renewal = deps
-        .renewChatPublication(token)
-        .then(
-          () => undefined,
-          () => undefined,
-        )
-        .finally(() => {
-          renewal = undefined;
-        });
-    }, 60_000);
-    heartbeat.unref();
-    for (const message of chain.messages) {
-      signal?.throwIfAborted();
-      const { content, shape, refusals } = safeInput(message);
-      inputs.push({
-        id: message.messageId,
-        role: message.role,
-        shape,
-        ...(message.name && { name: message.name }),
-        ...(message.tool_call_id && { tool_call_id: message.tool_call_id }),
-        ...(refusals.length && { refusals }),
-      });
-      const saved = await requireResponseStorageWrite(
-        deps.saveMessage(
-          context,
-          {
-            ...defaults,
-            messageId: message.messageId,
-            parentMessageId: message.parentMessageId,
-            isCreatedByUser: message.role === 'user',
-            isUserSubmitted: true,
-            sender: message.role,
-            text: visibleText(content),
-            content,
-            ...(message.pluginContext?.length && { pluginContext: message.pluginContext }),
-          },
-          { ...options, chatPublicationRow: reservation.messageRefs[savedIds.length] },
-        ),
-        { conversationId, messageId: message.messageId },
-      );
-      if (!saved || typeof saved !== 'object' || !('_id' in saved)) throw new ChatStorageError();
-      savedIds.push(String(saved._id));
-    }
-    const content: Part[] = [];
-    if (assistant.reasoning) content.push({ type: 'think', think: assistant.reasoning });
-    if (assistant.content !== null) content.push({ type: 'text', text: assistant.content });
-    for (const call of assistant.tool_calls ?? [])
-      content.push(nativeCall(call.id, call.function.name, call.function.arguments));
-    for (const result of assistant.tool_results ?? [])
-      content.push(nativeCall(result.call_id, result.name, result.arguments, result.output));
+  /** The stored question, and the conversation row that lists it. */
+  let asked: (ReturnType<typeof readInputs> & { target: string }) | undefined;
+  /** A question whose own write could not tell whether it is stored. */
+  let unsettled: { inputs: NonNullable<typeof asked>; settle: () => Promise<boolean> } | undefined;
+
+  /** Shows all rows that `write` saves in the conversation at once, or none of them. Returns the
+   *  conversation row that lists them. */
+  async function publish(
+    { inputs, question, signal }: { inputs: number; question?: true; signal?: AbortSignal },
+    write: (save: SaveRow) => Promise<void>,
+  ): Promise<string> {
+    const existing = named || asked != null;
+    const savedIds: string[] = [];
     signal?.throwIfAborted();
-    const saved = await requireResponseStorageWrite(
-      deps.saveMessage(
+    let reservation: ChatReservation | null = null;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let renewal: Promise<void> | undefined;
+    try {
+      reservation = await deps.reserveChatPublication(
+        context.userId,
+        conversationId,
+        existing,
+        inputs,
+        { question, target: asked?.target },
+      );
+      if (!reservation) throw new ChatStorageError();
+      const held = reservation;
+      heartbeat = setInterval(() => {
+        if (renewal) return;
+        renewal = deps
+          .renewChatPublication(held.token)
+          .then(
+            () => undefined,
+            () => undefined,
+          )
+          .finally(() => {
+            renewal = undefined;
+          });
+      }, 60_000);
+      heartbeat.unref();
+      await write(async (fields, receipt) => {
+        signal?.throwIfAborted();
+        const saved = await requireResponseStorageWrite(
+          deps.saveMessage(
+            context,
+            { ...defaults, ...fields },
+            {
+              ...options,
+              chatPublicationRow: held.messageRefs[savedIds.length],
+              ...(receipt && { chatCompletionReceipt: receipt(held) }),
+            },
+          ),
+          { conversationId, messageId: fields.messageId },
+        );
+        if (!saved || typeof saved !== 'object' || !('_id' in saved)) throw new ChatStorageError();
+        savedIds.push(String(saved._id));
+      });
+      signal?.throwIfAborted();
+      // Appending all references is one atomic conversation update. Once handed
+      // to Mongo, cancellation no longer owns the outcome of this completed run.
+      if (!(await deps.renewChatPublication(held.token))) throw new ChatStorageError();
+      const conversation = await deps.saveConvo(
         context,
+        existing ? { conversationId } : { ...defaults, agent_id: model },
         {
-          ...defaults,
-          messageId: response.id,
-          parentMessageId: chain.parentMessageId,
-          isCreatedByUser: false,
-          isUserSubmitted: false,
-          sender: 'Assistant',
-          text: assistant.content ?? '',
-          content,
-          ...(record && { metadata: record }),
+          context: options.context,
+          initialAgentId: model,
+          noUpsert: existing,
+          chatPublication: held,
+          appendMessageIds: savedIds,
+          omitMessages: true,
         },
-        {
-          ...options,
-          chatPublicationRow: reservation.messageRefs[savedIds.length],
-          chatCompletionReceipt: {
+      );
+      await requireResponseStorageWrite(Promise.resolve(conversation), { conversationId });
+      await deps.acknowledgeChatPublication(context.userId, held);
+      return held.target;
+    } catch (error) {
+      if (reservation) {
+        const held = reservation;
+        const settle = () => deps.reconcileChatPublication(context.userId, conversationId, held);
+        try {
+          if (await settle()) return held.target;
+        } catch {
+          // The durable ticket remains available to the recovery worker.
+          throw new UnsettledChatError(held.target, settle);
+        }
+      }
+      if (signal?.aborted) throw error;
+      throw new ChatStorageError();
+    } finally {
+      if (heartbeat) clearInterval(heartbeat);
+      await renewal;
+    }
+  }
+
+  return {
+    async ask(messages) {
+      const inputs = readInputs(messages);
+      try {
+        const target = await publish(
+          { inputs: inputs.rows.length, question: true },
+          async (save) => {
+            for (const row of inputs.rows) await save(row);
+          },
+        );
+        asked = { ...inputs, target };
+      } catch (error) {
+        if (error instanceof UnsettledChatError)
+          unsettled = { inputs: { ...inputs, target: error.target }, settle: error.settle };
+        throw error;
+      }
+    },
+    async answer({ messages, response, signal, record }) {
+      if (unsettled) {
+        const stored = await unsettled.settle().catch(() => {
+          throw new ChatStorageError();
+        });
+        if (stored) asked = unsettled.inputs;
+        unsettled = undefined;
+      }
+      const { rows, layout, parentMessageId } = asked ?? readInputs(messages);
+      const missing = asked ? [] : rows;
+      const choice = response.choices[0];
+      const assistant = choice.message;
+      await publish({ inputs: missing.length, signal }, async (save) => {
+        for (const row of missing) await save(row);
+        await save(
+          {
+            messageId: response.id,
+            parentMessageId,
+            isCreatedByUser: false,
+            isUserSubmitted: false,
+            sender: 'Assistant',
+            text: assistant.content ?? '',
+            content: readAnswer(assistant),
+            ...(record && { metadata: record }),
+          },
+          (reservation) => ({
             version: 1,
             publication: reservation.token,
             target: reservation.target,
@@ -301,53 +432,17 @@ export async function saveStoredChatCompletion(
             model: response.model,
             finish: choice.finish_reason,
             usage: response.usage && { ...response.usage },
-            inputs,
+            inputs: layout,
             results: assistant.tool_results !== undefined,
             incomplete: assistant.tool_results_incomplete === true,
             nullContent: assistant.content === null,
             ...(response.mcp && { mcp: response.mcp }),
             ...(keyId && { keyId }),
-          },
-        },
-      ),
-      { conversationId, messageId: response.id },
-    );
-    if (!saved || typeof saved !== 'object' || !('_id' in saved)) throw new ChatStorageError();
-    savedIds.push(String(saved._id));
-    signal?.throwIfAborted();
-    // Appending all references is one atomic conversation update. Once handed
-    // to Mongo, cancellation no longer owns the outcome of this completed run.
-    if (!(await deps.renewChatPublication(reservation.token))) throw new ChatStorageError();
-    const conversation = await deps.saveConvo(
-      context,
-      existing ? { conversationId } : { ...defaults, agent_id: response.model },
-      {
-        context: options.context,
-        initialAgentId: response.model,
-        noUpsert: existing,
-        chatPublication: reservation,
-        appendMessageIds: savedIds,
-        omitMessages: true,
-      },
-    );
-    await requireResponseStorageWrite(Promise.resolve(conversation), { conversationId });
-    await deps.acknowledgeChatPublication(reservation.token);
-  } catch (error) {
-    if (reservation) {
-      try {
-        if (await deps.reconcileChatPublication(context.userId, conversationId, reservation))
-          return;
-      } catch {
-        // The durable ticket remains available to the recovery worker.
-        throw new ChatStorageError();
-      }
-    }
-    if (signal?.aborted) throw error;
-    throw new ChatStorageError();
-  } finally {
-    if (heartbeat) clearInterval(heartbeat);
-    await renewal;
-  }
+          }),
+        );
+      });
+    },
+  };
 }
 function validRow(row: MessageRow, userId: string, tenantId?: string | null): boolean {
   return (

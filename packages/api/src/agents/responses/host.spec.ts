@@ -2567,8 +2567,13 @@ it('names a server for a run only once the record of that server is stored', asy
 });
 
 it('renews a record that has run out before a new run names it', async () => {
+  const renewals: Array<Promise<boolean>> = [];
   const presence = createProcessPresence({
-    renewProcessPresence: db.renewProcessPresence,
+    renewProcessPresence: (...args) => {
+      const renewal = db.renewProcessPresence(...args);
+      renewals.push(renewal);
+      return renewal;
+    },
     hasLiveProcess: db.hasLiveProcess,
     isProcessGone: db.isProcessGone,
     listGoneProcesses: db.listGoneProcesses,
@@ -2579,6 +2584,8 @@ it('renews a record that has run out before a new run names it', async () => {
   });
   cleanup.push(async () => presence.stop());
   const id = (await presence.id())!;
+  // The first call also starts the beats, whose own renewal may still be on its way.
+  await Promise.all(renewals);
   // Two hours pass at once, for the server and for its record.
   const later = performance.now() + 7_200_000;
   jest.spyOn(performance, 'now').mockReturnValue(later);

@@ -3913,6 +3913,47 @@ describe('agent trigger delivery methods', () => {
     ).resolves.toMatchObject({ status: 'pending', laneSequence: 1 });
   });
 
+  it('numbers every entry of a lane once when two servers write to it at the same time', async () => {
+    const chains = 8;
+    const length = 5;
+    const other = new mongoose.Mongoose();
+    await other.connect(mongoServer.getUri());
+    try {
+      createAgentTriggerDeliveryModel(other);
+      createAgentTriggerLaneSequenceModel(other);
+      createAgentTriggerUserPurgeModel(other);
+      const writers = [methods, createAgentTriggerDeliveryMethods(other)];
+      const user = new mongoose.Types.ObjectId();
+      const written = await Promise.all(
+        Array.from({ length: chains }, async (_, chain) => {
+          const inputs = Array.from({ length }, () => enqueueInput({ user }));
+          const numbers: number[] = [];
+          for (const [index, input] of inputs.entries()) {
+            const writer = writers[(chain + index) % writers.length];
+            const { delivery } = await writer.enqueueAgentTriggerDelivery(input);
+            numbers.push(delivery.laneSequence);
+          }
+          return numbers;
+        }),
+      );
+
+      const count = chains * length;
+      const all = written.flat().sort((a, b) => a - b);
+      expect(all).toEqual(Array.from({ length: count }, (_, index) => index + 1));
+      for (const numbers of written) {
+        expect(numbers).toEqual([...numbers].sort((a, b) => a - b));
+      }
+      const rows = await Delivery.find({}).sort({ laneSequence: 1 }).lean();
+      expect(rows.map((row) => row.laneSequence)).toEqual(all);
+      expect(new Set(rows.map((row) => row.status))).toEqual(new Set(['pending']));
+      const lane = await LaneSequence.findById('ordering-1').lean();
+      expect(lane).toMatchObject({ value: count, tailDeliveryId: rows[count - 1]._id });
+      expect(lane?.publisherDeliveryId).toBeUndefined();
+    } finally {
+      await other.disconnect();
+    }
+  });
+
   it('abandons a lane acquired concurrently with a new purge marker', async () => {
     const user = new mongoose.Types.ObjectId();
     const orderingKey = 'purge-race-staging';

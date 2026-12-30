@@ -653,11 +653,15 @@ export async function answerKeptCall(
 }
 
 /** Ends a call whose question or answer goes no further, in this process or another one. */
-export function dropKeptCall(state: string | undefined, flows: KeptCallFlows | undefined): void {
+export function dropKeptCall(
+  state: string | undefined,
+  flows: KeptCallFlows | undefined,
+  reason = 'because LibreChat did not pass its question on',
+): void {
   const [, id, number] = NAME.exec(state ?? '') ?? [];
   if (!id) return;
   const call = kept.get(id);
-  if (call) return call.endBecause('because LibreChat did not pass its question on');
+  if (call) return call.endBecause(reason);
   if (flows) void leaveStop(flows, `${id}:${number}`);
 }
 

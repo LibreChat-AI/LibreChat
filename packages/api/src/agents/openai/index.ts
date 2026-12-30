@@ -40,7 +40,7 @@ export { createServerToolResults } from './results';
 export {
   ChatStorageError,
   createStoredChatReader,
-  saveStoredChatCompletion,
+  createStoredChat,
   createChatContinuationCheck,
 } from './stored';
 

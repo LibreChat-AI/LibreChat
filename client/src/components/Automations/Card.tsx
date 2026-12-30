@@ -6,6 +6,7 @@ import type { AutomationItem } from './items';
 import type { EntryProps } from './Menu';
 import { Tile } from '~/components/Workspace/Tile';
 import { useLocalize } from '~/hooks';
+import { noteWarns } from './items';
 import Menu from './Menu';
 import Fix from './Fix';
 
@@ -20,6 +21,7 @@ function tileIcon(item: AutomationItem): LucideIcon {
 }
 
 function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
+  if (item.note != null) return null;
   if (item.attention != null) {
     return (
       <Chip tone={item.attention.tone} className="shrink-0">
@@ -39,6 +41,12 @@ function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
       {item.next ?? localize('com_ui_automations_state_on')}
     </span>
   );
+}
+
+/** Room for what sits beside the menu: the step that gets a server back, or Tool access. */
+function actionsGutter({ kind, missing, attention }: AutomationItem): string {
+  if (missing?.step != null) return 'pe-20';
+  return kind === 'event' && attention != null ? 'pe-12' : 'pe-2';
 }
 
 /** One schedule or event trigger on the page's grid. The card opens it; its menu is the row's. */
@@ -65,9 +73,12 @@ export default function Card({
         title={item.name}
         description={[item.when, agentName].filter(Boolean).join(' · ')}
         badge={renderTileBadge(item, localize)}
+        note={item.note}
+        warning={noteWarns(item)}
+        actionsGutter={actionsGutter(item)}
         onClick={onOpen}
         actions={
-          <div className="flex items-center gap-1">
+          <div className="flex items-end gap-1">
             {canWrite && item.schedule != null && item.missing?.step != null && (
               <Fix
                 schedule={item.schedule}

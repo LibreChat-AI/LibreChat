@@ -264,6 +264,46 @@ test.each([false, true])(
   },
 );
 
+test.each([false, true])(
+  'ends open and late pages once when the failed turn cannot be stored (stale recovery wins: %s)',
+  async (staleWins) => {
+    const id = `unstored-error-${staleWins}`;
+    const message = 'provider failed';
+    const { job, provider, options } = await start(id);
+    const live = { done: jest.fn(), error: jest.fn() };
+    const late = { done: jest.fn(), error: jest.fn() };
+    const sub = await manager.subscribe(id, () => undefined, live.done, live.error);
+    try {
+      await manager.completeJob(id, message, job.createdAt, {
+        ...options,
+        beforeErrorPublication: async () => {
+          if (staleWins) {
+            const key = `stream:{${id}}:job`;
+            await redis.hset(key, 'terminalPersistenceStartedAt', String(Date.now() - 31_000));
+            await manager.getCleanupJob(id);
+          }
+          throw new Error('message store unavailable');
+        },
+      });
+      const replay = await manager.subscribe(id, () => undefined, late.done, late.error);
+      try {
+        await waitUntil(() => live.done.mock.calls.length + live.error.mock.calls.length > 0);
+        await waitUntil(() => late.done.mock.calls.length + late.error.mock.calls.length > 0);
+        await sleep(200);
+        expect(live.error.mock.calls).toEqual(staleWins ? [] : [[message]]);
+        expect(live.done).toHaveBeenCalledTimes(staleWins ? 1 : 0);
+        expect(late.done.mock.calls.length + late.error.mock.calls.length).toBe(1);
+        if (!staleWins) expect(late.error).toHaveBeenCalledWith(message);
+      } finally {
+        replay?.unsubscribe();
+      }
+    } finally {
+      sub?.unsubscribe();
+      await manager.markProviderExecutionDrained(id, job.createdAt, provider);
+    }
+  },
+);
+
 test('a later provider drain does not get a fresh retry window', async () => {
   const id = 'shared-retry-window';
   const { job, provider, options } = await start(id, 350);

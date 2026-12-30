@@ -49,6 +49,8 @@ export interface RunHostDependencies {
   /** Stops what the app opened as it loaded, at shutdown and when the start fails. */
   close: () => Promise<void>;
   redis: RedisReadinessClients;
+  /** Resolves when the database answers in time. */
+  pingDatabase: (limitMs: number) => Promise<unknown>;
   env: NodeJS.ProcessEnv;
 }
 
@@ -76,7 +78,12 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   app.get('/livez', (_req, res) => void res.status(200).send('OK'));
   app.get(
     '/readyz',
-    createReadinessHandler(() => ready, deps.redis, { isDraining: isShutdownInProgress }),
+    createReadinessHandler(() => ready, deps.redis, {
+      checks: { database: config.config?.server?.readiness?.checks?.database },
+      silentMs: config.config?.server?.readiness?.silentMs,
+      isDraining: isShutdownInProgress,
+      pingDatabase: deps.pingDatabase,
+    }),
   );
   app.use('/metrics', metricsRouter);
   app.use(requireServiceToken(settings.tokens));

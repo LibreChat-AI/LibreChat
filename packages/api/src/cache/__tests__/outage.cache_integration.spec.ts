@@ -261,7 +261,7 @@ describe.each([false, true])('Redis outage recovery (cluster=%s)', (cluster) => 
     expect(
       isRedisReady({
         useRedis: true,
-        ioredis: { status: 'ready' },
+        ioredis: { status: 'ready', ping: async () => 'PONG' },
         keyv: clients!.keyvRedisClient,
       }),
     ).toBe(false);
