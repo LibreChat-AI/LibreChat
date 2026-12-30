@@ -42,6 +42,7 @@ import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentF
 import { RowsContext, SpotContext, usePanel, useThread, useWithin } from './context';
 import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
+import { LiveAskPausesContext, useDrawnAskPauses } from '../../react/parts/ask';
 import useMessageScrolling from '../../react/messages/useMessageScrolling';
 import { shouldShowUnfinishedNotice } from '../../core/parts/unfinished';
 import { DisclosureReportContext } from '../../react/parts/disclosure';
@@ -359,6 +360,8 @@ function Column({
     autoScroll: false,
     holdEnd: true,
   });
+  /** The questions that wait for an answer here. Each is drawn once, by the card that takes it. */
+  const pauses = useDrawnAskPauses(messages);
   const scrollToEnd = useCallback(() => followBottom('smooth'), [followBottom]);
   const tail = rows[rows.length - 1]?.message.messageId;
   /** Where the reader last was while nothing ran, and where a turn that branched off took them from:
@@ -433,19 +436,21 @@ function Column({
               {localize('com_ui_nothing_found')}
             </div>
           ) : (
-            <ConversationFilesProvider messages={messages}>
-              {rows.map((row, index) => (
-                <Row
-                  key={row.message.messageId}
-                  row={row}
-                  isLast={index === last}
-                  isSubmitting={running && index === last && !row.message.isCreatedByUser}
-                  editing={editing === row.message.messageId}
-                  setEditing={setEditing}
-                  extended={extended}
-                />
-              ))}
-            </ConversationFilesProvider>
+            <LiveAskPausesContext.Provider value={pauses}>
+              <ConversationFilesProvider messages={messages}>
+                {rows.map((row, index) => (
+                  <Row
+                    key={row.message.messageId}
+                    row={row}
+                    isLast={index === last}
+                    isSubmitting={running && index === last && !row.message.isCreatedByUser}
+                    editing={editing === row.message.messageId}
+                    setEditing={setEditing}
+                    extended={extended}
+                  />
+                ))}
+              </ConversationFilesProvider>
+            </LiveAskPausesContext.Provider>
           )}
           <div ref={messagesEndRef} className="h-0 w-full shrink-0" />
         </div>
