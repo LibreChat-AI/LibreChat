@@ -1,12 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import {
-  EModelEndpoint,
-  Constants,
-  ContentTypes,
-  subagentActivityConfigSchema,
-} from 'librechat-data-provider';
-import {
   mapChatMessagesToStoredMessages,
   mapStoredMessagesToChatMessages,
 } from '@librechat/agents/langchain/messages';
@@ -16,6 +10,13 @@ import {
   InMemorySubagentTaskStore,
   SubagentResolutionError,
 } from '@librechat/agents';
+import {
+  EModelEndpoint,
+  Constants,
+  ContentTypes,
+  SubagentNotice,
+  subagentActivityConfigSchema,
+} from 'librechat-data-provider';
 import type {
   InMemorySubagentTaskStoreOptions,
   SubagentTaskClaim,
@@ -660,8 +661,14 @@ function childAgentId(request: SubagentTaskStartRequest): string | undefined {
   return request.subagentType === 'self' ? request.parentAgentId : request.subagentType;
 }
 
-/** A subagent that could not start says why in the SDK's fixed, model-facing wording. */
+/** A detached failure can reach the model in a later answer. */
 function publicFailureDetail(error: unknown): string {
+  if (
+    error instanceof SubagentResolutionError &&
+    error.resolutionCause === 'configuration_changed'
+  ) {
+    return SubagentNotice.detached;
+  }
   return error instanceof SubagentThreadPublicError || error instanceof SubagentResolutionError
     ? error.message.slice(0, 2_000)
     : 'The child run could not be completed.';

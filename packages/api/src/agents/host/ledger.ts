@@ -4,12 +4,13 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Keyv } from 'keyv';
 import type { TurnGeneration } from './context';
 import { firstTimestampCache, standardCache } from '~/cache';
+import { EARLY_RENEWAL_INTERVAL_MS } from '~/mcp/oauth/obo';
 import { RUN_TICKET_LIFETIME_MS } from './ticket';
 import { withKeyLock } from '~/utils/keylock';
 
 const NAMESPACE = 'AGENT_HOST_TICKETS';
 /** Forced renewals of one user's tokens are at least this far apart, whatever their runs ask for. */
-const RENEWAL_INTERVAL_MS = 60 * 1000;
+const RENEWAL_INTERVAL_MS = EARLY_RENEWAL_INTERVAL_MS;
 
 export const turnSchema: z.ZodType<TurnGeneration> = z.object({
   streamId: z.string().min(1),

@@ -2529,7 +2529,7 @@ describe('User parameter passing tests', () => {
           },
         ),
       ).rejects.toThrow(
-        '[MCP][test-server][test-tool] OAuth authentication required. Please check the server logs for the authentication URL.',
+        '[MCP][test-server][test-tool] the server did not accept the sign-in of this person',
       );
     });
 

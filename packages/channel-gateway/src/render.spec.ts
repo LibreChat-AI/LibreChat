@@ -1164,6 +1164,8 @@ it.each([
 it.each([
   ['user_key', 'failed', /^Your API key/, true],
   ['tool_sign_in', 'failed', /needs your sign-in.*Open Acme/, true],
+  ['tool_company_sign_in', 'failed', /company sign-in.*Ask the agent in Acme/, true],
+  ['tool_company_sign_in', 'completed', /^I answered without.*company sign-in/, true],
   ['insufficient_quota', 'failed', /Acme balance is used up/, false],
   ['tool_sign_in', 'completed', /^I answered without a tool that needs your sign-in/, true],
 ] as const)('tells the sender alone about %s on a %s run', (code, status, sentence, button) => {

@@ -25,6 +25,7 @@ import {
   validateOAuthSession,
 } from '~/oauth/csrf';
 import { isPullRequestFeatureActive, resolvePullRequestOAuth } from './settings';
+import { normalizeOAuthErrorCode } from '~/mcp/oauth/errors';
 import { createTermsRouteGate } from '~/middleware/terms';
 import { readPullRequestSettings } from './handler';
 import { getSafeErrorMetadata } from '~/utils';
@@ -155,7 +156,7 @@ export function createPullRequestConnectionHandlers(deps: {
         return;
       }
       if (typeof error === 'string' && error !== '') {
-        fail(res, 'callback_failed', claims.flowId);
+        fail(res, normalizeOAuthErrorCode(error) ?? 'callback_failed', claims.flowId);
         return;
       }
       if (typeof code !== 'string' || code === '') {

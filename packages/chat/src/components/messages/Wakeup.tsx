@@ -13,6 +13,7 @@ import { useSubagentTaskPanel } from '../../react/subagents/task';
 import { getToolDisplayLabel } from '../../core/parts/toolLabels';
 import BackgroundTaskCard from '../parts/BackgroundTaskCard';
 import useExpandCollapse from '../parts/useExpandCollapse';
+import { localizeTaskResult } from '../subagents/notice';
 import StackedToolIcons from '../parts/StackedToolIcons';
 import { useMessagePartsHost } from '../../react/host';
 import useServerIcons from '../../react/parts/icons';
@@ -94,7 +95,7 @@ function WakeupTaskCard({
       {hasResult && (
         <div className="markdown prose prose-sm message-content light text-text-primary mt-2 max-h-96 w-full max-w-none overflow-y-auto pe-1 break-words">
           {renderMarkdown({
-            content: task.result,
+            content: localizeTaskResult(task.result, localize),
             variant: 'lite',
             isLatestMessage: false,
             codeExecution: false,

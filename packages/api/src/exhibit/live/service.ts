@@ -66,6 +66,7 @@ const KINDS: readonly ToolKind[] = ['reads', 'silent'];
 const REFUSED_EXCHANGE = new Set<OboTokenResolutionReason>([
   'exchange_failed',
   'empty_exchange_response',
+  'setup_required',
 ]);
 
 type Failed = Extract<TLiveAnswer, { ok: false }>;

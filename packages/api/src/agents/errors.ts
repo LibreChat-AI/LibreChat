@@ -28,6 +28,19 @@ import { A2ARunError } from './a2a/errors';
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
 export const AGENT_ATTACHMENT_LIMIT_EXCEEDED = 'AGENT_ATTACHMENT_LIMIT_EXCEEDED';
 
+export class SubagentRefusal extends Error {
+  constructor(
+    id: string,
+    readonly reason: 'changed' | 'access',
+  ) {
+    super(
+      reason === 'access'
+        ? `You no longer have access to subagent ${id}.`
+        : `Subagent ${id} changed before it could be initialized.`,
+    );
+  }
+}
+
 export class AgentModelPolicyError extends Error {
   readonly status = 403;
   readonly code = 'model_not_allowed';
@@ -558,6 +571,13 @@ export function getAgentErrorMetadata(
   // The code names the servers' state, never anything submitted, so a content policy keeps it.
   if (error instanceof PreflightError) {
     return { status: error.status, code: error.code };
+  }
+  if (error instanceof OboTokenResolutionError && error.reason === 'setup_required') {
+    return {
+      status: 403,
+      ...(!protectionEnabled && { code: MCPErrorCodes.SETUP_REQUIRED }),
+      retryable: false,
+    };
   }
   if (error instanceof OboTokenResolutionError) {
     return {

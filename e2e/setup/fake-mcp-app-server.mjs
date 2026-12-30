@@ -5,15 +5,19 @@ import http from 'node:http';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import { createMcpHandler } from '@modelcontextprotocol/server';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import {
-  RESOURCE_MIME_TYPE,
-  registerAppResource,
-  registerAppTool,
-} from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod/v4';
 import { keepIdleConnections } from './keepalive.js';
+
+/** `1`: a server and an App as they were made before version 2 of the libraries. */
+const isPrevious = process.env.E2E_MCP_APP_LIBRARY === '1';
+const APPS = isPrevious ? 'mcp-apps-v1' : '@modelcontextprotocol/ext-apps';
+const { McpServer, ResourceTemplate } = await import(
+  isPrevious ? '@modelcontextprotocol/sdk/server/mcp.js' : '@modelcontextprotocol/server'
+);
+const { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } = await import(`${APPS}/server`);
 
 const require = createRequire(import.meta.url);
 const HOST = '127.0.0.1';
@@ -25,7 +29,7 @@ const LINK_APP_URI = 'ui://e2e/link-app.html';
 const LEGACY_URI = 'ui://e2e/legacy.html';
 const LEGACY_MIMELESS_URI = 'ui://e2e/legacy-mimeless.html';
 const DETAIL_URI = 'ui://e2e/details/current';
-const SDK_PATH = require.resolve('@modelcontextprotocol/ext-apps/app-with-deps');
+const SDK_PATH = require.resolve(`${APPS}/app-with-deps`);
 const SDK_SOURCE = fs.readFileSync(SDK_PATH, 'utf8');
 const SDK_PACKAGE = JSON.parse(
   fs.readFileSync(path.resolve(path.dirname(SDK_PATH), '../../package.json'), 'utf8'),
@@ -74,10 +78,12 @@ const appHtml = `<!doctype html>
       <p data-testid="capabilities"></p>
       <button data-testid="call-tool" type="button">Call follow-up tool</button>
       <button data-testid="call-two-tools" type="button">Call two follow-up tools</button>
+      <button data-testid="withdraw-tool" type="button">Call a tool and withdraw it</button>
       <button data-testid="read-resource" type="button">Read resource</button>
       <button data-testid="list-resources" type="button">List resources</button>
       <button data-testid="send-message" type="button">Send message</button>
       <button data-testid="open-link" type="button">Open permitted link</button>
+      <button data-testid="report-size" type="button">Report the size of its window</button>
       <button data-testid="detach-view" type="button">Send pagehide signal</button>
       <button data-testid="navigate-view" type="button">Navigate away from App</button>
       <output data-testid="operation"></output>
@@ -127,6 +133,7 @@ const appHtml = `<!doctype html>
 
       byTestId('call-tool').disabled = !capabilities.serverTools;
       byTestId('call-two-tools').disabled = !capabilities.serverTools;
+      byTestId('withdraw-tool').disabled = !capabilities.serverTools;
       byTestId('read-resource').disabled = !capabilities.serverResources;
       byTestId('list-resources').disabled = !capabilities.serverResources;
       byTestId('send-message').disabled = !capabilities.message;
@@ -145,6 +152,11 @@ const appHtml = `<!doctype html>
         ));
         return results.map((result) => result.structuredContent);
       }));
+      byTestId('withdraw-tool').addEventListener('click', () => run(async () => {
+        const signal = AbortSignal.timeout(3000);
+        await app.callServerTool({ name: 'follow_up', arguments: { label: 'withdrawn' } }, { signal });
+        return 'not withdrawn';
+      }));
       byTestId('read-resource').addEventListener('click', () => run(async () => {
         const result = await app.readServerResource({ uri: '${DETAIL_URI}' });
         return result.contents[0]?.text;
@@ -160,6 +172,10 @@ const appHtml = `<!doctype html>
         });
         return 'message-sent';
       }));
+      byTestId('report-size').addEventListener('click', () => {
+        app.setupSizeChangedNotifications();
+        write('operation', 'reports-size');
+      });
       byTestId('detach-view').addEventListener('click', () =>
         dispatchEvent(new PageTransitionEvent('pagehide')),
       );
@@ -238,7 +254,7 @@ function registerFixtureApp(server, { toolName, uri, meta, resultText }) {
     toolName,
     {
       description: 'Shows the deterministic LibreChat MCP App integration fixture.',
-      inputSchema: { label: z.string() },
+      inputSchema: z.object({ label: z.string() }),
       _meta: { ui: { resourceUri: uri, visibility: ['model', 'app'] } },
     },
     async ({ label }) => {
@@ -289,7 +305,7 @@ function createMcpServer() {
     'show_legacy',
     {
       description: 'Shows the deterministic legacy inline HTML compatibility fixture.',
-      inputSchema: { label: z.string() },
+      inputSchema: z.object({ label: z.string() }),
     },
     async ({ label }) => {
       record('tools/call:show_legacy', { label });
@@ -313,7 +329,7 @@ function createMcpServer() {
     'show_legacy_mimeless',
     {
       description: 'Shows a legacy inline HTML resource whose optional MIME is omitted.',
-      inputSchema: { label: z.string() },
+      inputSchema: z.object({ label: z.string() }),
     },
     async ({ label }) => {
       record('tools/call:show_legacy_mimeless', { label });
@@ -336,7 +352,7 @@ function createMcpServer() {
     'legacy_action',
     {
       description: 'Records a benign action from the legacy inline HTML fixture.',
-      inputSchema: { label: z.string() },
+      inputSchema: z.object({ label: z.string() }),
     },
     async ({ label }) => {
       record('tools/call:legacy_action', { label });
@@ -351,7 +367,7 @@ function createMcpServer() {
     'follow_up',
     {
       description: 'Returns a deterministic result to the fixture View.',
-      inputSchema: { label: z.string() },
+      inputSchema: z.object({ label: z.string() }),
       _meta: { ui: { visibility: ['app'] } },
     },
     async ({ label }) => {
@@ -383,6 +399,7 @@ function createMcpServer() {
 }
 
 const sessions = new Map();
+const handle = isPrevious ? null : toNodeHandler(createMcpHandler(() => createMcpServer()));
 
 const httpServer = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', ORIGIN);
@@ -411,6 +428,11 @@ const httpServer = http.createServer(async (req, res) => {
   if (url.pathname !== '/mcp') {
     res.writeHead(404);
     res.end();
+    return;
+  }
+
+  if (handle) {
+    await handle(req, res);
     return;
   }
 

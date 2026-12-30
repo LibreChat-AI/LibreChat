@@ -1,3 +1,4 @@
+import { MessageSquarePlus } from 'lucide-react';
 import type { SaveState } from '~/components/Workspace/Page/Status';
 import Status from '~/components/Workspace/Page/Status';
 import { useUnsaved } from './unsaved';
@@ -23,15 +24,10 @@ export function FormStatus({
 export function StartLabel() {
   const localize = useLocalize();
   const unsaved = useUnsaved();
-  // Reserve the longer label so the first edit cannot move the toolbar to a second line.
   return (
-    <span className="inline-grid justify-items-center">
-      <span className="col-start-1 row-start-1">
-        {localize(unsaved ? 'com_agents_editor_save_and_chat' : 'com_agents_start_chat')}
-      </span>
-      <span aria-hidden="true" className="invisible col-start-1 row-start-1">
-        {localize(unsaved ? 'com_agents_start_chat' : 'com_agents_editor_save_and_chat')}
-      </span>
-    </span>
+    <>
+      <MessageSquarePlus className="size-theme-icon" aria-hidden="true" />
+      {localize(unsaved ? 'com_agents_editor_save_and_chat' : 'com_agents_start_chat')}
+    </>
   );
 }
