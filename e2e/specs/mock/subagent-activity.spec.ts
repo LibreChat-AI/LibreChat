@@ -14,7 +14,7 @@ import {
   waitForConversationId,
   waitForDetachedSubagentsToSettle,
 } from './agents.helpers';
-import { openChatHistory } from './scenarios/sidebar';
+import { clickRowMenu, openChatHistory } from './scenarios/sidebar';
 import { ACTIVITY_PATH, createAgent, childActivityPanel, selectAgent } from './subagents.helpers';
 import { expect, test } from './fixtures';
 
@@ -620,8 +620,7 @@ test.describe('detached subagent activity', () => {
               page,
               `${new URL(page.url()).origin}/c/${sideConversationId}`,
             );
-            await row.hover();
-            await row.getByRole('button', { name: 'Conversation menu options' }).click();
+            await clickRowMenu(row);
             await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
             await expect(sideChat).toBeVisible();
           }
@@ -649,8 +648,7 @@ test.describe('detached subagent activity', () => {
               page,
               `${new URL(page.url()).origin}/c/${sideConversationId}`,
             );
-            await row.hover();
-            await row.getByRole('button', { name: 'Conversation menu options' }).click();
+            await clickRowMenu(row);
             await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
             await expect(sideChat.getByRole('textbox', { name: 'Message input' })).toHaveValue('');
           }
