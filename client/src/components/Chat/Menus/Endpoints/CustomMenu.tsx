@@ -47,6 +47,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
   },
   ref,
 ) {
+  const listRef = React.useRef<HTMLDivElement>(null);
   const parent = Ariakit.useMenuContext();
   const inheritedPopoverClass = React.useContext(PopoverClassContext);
   const popoverClass = popoverClassName ?? inheritedPopoverClass;
@@ -115,11 +116,11 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
         className={cn(
           parent ? 'animate-popover-left ms-3' : 'animate-popover',
           'z-40 flex max-h-[min(28.125rem,var(--popover-available-height))] w-full outline-hidden!',
-          'border-border-menu rounded-theme-menu-panel w-[var(--menu-width,auto)] min-w-[min(18.75rem,90vw)] flex-col overflow-auto border',
+          'border-border-menu rounded-theme-menu-panel w-[var(--menu-width,auto)] min-w-[min(18.75rem,90vw)] flex-col border',
           'bg-surface-menu text-text-primary text-sm shadow-lg',
           parent ? 'px-0.5 py-0.5' : 'px-3 py-2',
           'max-w-[calc(100vw-4rem)] sm:max-h-[calc(65vh)] sm:max-w-[25rem]',
-          searchable && 'p-0',
+          searchable ? 'overflow-clip p-0' : '[scrollbar-gutter:stable_both-edges] overflow-y-auto',
           popoverClass,
         )}
       >
@@ -128,9 +129,17 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
             {searchable ? (
               <>
                 <ClearSearch onSearch={onSearch} />
-                <div className="sticky top-0 z-10 bg-inherit p-1">
+                <div className="shrink-0 [scrollbar-gutter:stable_both-edges] overflow-hidden p-1">
                   <Ariakit.Combobox
                     autoSelect
+                    /** Mounting a new window while dragging the scrollbar must not select
+                     * its first item and scroll the menu back to the start of that group. */
+                    getAutoSelectId={() => (listRef.current?.scrollTop ? null : undefined)}
+                    onChangeCapture={() => {
+                      if (listRef.current) {
+                        listRef.current.scrollTop = 0;
+                      }
+                    }}
                     render={combobox}
                     aria-label={comboboxLabel}
                     placeholder={comboboxLabel}
@@ -142,7 +151,11 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
                     )}
                   />
                 </div>
-                <Ariakit.ComboboxList role={listRole} className="p-0.5 pt-0">
+                <Ariakit.ComboboxList
+                  ref={listRef}
+                  role={listRole}
+                  className="relative min-h-0 [scrollbar-gutter:stable_both-edges] overflow-y-auto p-0.5 pt-0"
+                >
                   {children}
                 </Ariakit.ComboboxList>
               </>
@@ -220,7 +233,7 @@ export const CustomMenuItem = React.forwardRef<HTMLDivElement, CustomMenuItemPro
          *  bg-presentation, which resolves to the same value as
          *  surface-secondary in dark and within 3/255 of it in light, so an
          *  active item styled that way cannot render against its own popover. */
-        'relative flex w-full min-w-0 cursor-default scroll-m-1 scroll-mt-[calc(var(--combobox-height,0px)+var(--label-height,0.25rem))] items-center gap-2 rounded-lg px-2 py-1 outline-hidden! hover:bg-surface-hover aria-disabled:opacity-25 aria-selected:bg-surface-hover data-[active-item]:bg-surface-hover data-[active-item]:text-text-primary sm:text-sm before:absolute before:bottom-1 before:inset-s-0 before:top-1 before:w-0.5 before:rounded-full before:bg-transparent data-[active-item]:before:bg-text-primary',
+        'relative flex w-full min-w-0 cursor-default scroll-m-1 scroll-mt-[var(--label-height,0.25rem)] items-center gap-2 rounded-lg px-2 py-1 outline-hidden! hover:bg-surface-hover aria-disabled:opacity-25 aria-selected:bg-surface-hover data-[active-item]:bg-surface-hover data-[active-item]:text-text-primary sm:text-sm before:absolute before:bottom-1 before:inset-s-0 before:top-1 before:w-0.5 before:rounded-full before:bg-transparent data-[active-item]:before:bg-text-primary',
         props.className,
       ),
     };
