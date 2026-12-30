@@ -3,6 +3,7 @@ import { initReactI18next } from 'react-i18next';
 import type { SupportedLocale } from './resolve';
 import { resolveLocale, supportedLocales } from './resolve';
 import translationEn from './en/translation.json';
+import { readStoredLanguage } from './storage';
 
 export { supportedLocales };
 export type { SupportedLocale };
@@ -83,24 +84,6 @@ function readCookie(name: string) {
     ?.slice(prefix.length);
 }
 
-function readStoredLanguage() {
-  if (typeof localStorage === 'undefined') {
-    return undefined;
-  }
-
-  const raw = localStorage.getItem('lang');
-  if (!raw) {
-    return undefined;
-  }
-
-  try {
-    const parsed = JSON.parse(raw);
-    return typeof parsed === 'string' ? parsed : raw;
-  } catch {
-    return raw;
-  }
-}
-
 function getNavigatorLanguage() {
   if (typeof navigator === 'undefined') {
     return 'en';
@@ -122,11 +105,7 @@ export function detectInitialLanguage() {
 export async function ensureLocale(locale?: string | null): Promise<SupportedLocale> {
   const normalized = normalizeLocale(locale);
 
-  if (normalized === 'en') {
-    return normalized;
-  }
-
-  if (loadedLocales.has(normalized)) {
+  if (normalized === 'en' || loadedLocales.has(normalized)) {
     return normalized;
   }
 

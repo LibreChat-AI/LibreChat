@@ -25,8 +25,7 @@ export function atomWithLocalStorage<T>(
           if (!Object.is(normalizedDefault, defaultValue)) {
             setSelf(normalizedDefault);
           }
-        }
-        if (savedValue !== null) {
+        } else {
           try {
             const parsedValue = JSON.parse(savedValue) as T;
             const normalizedValue = normalizeSavedValue(parsedValue);
