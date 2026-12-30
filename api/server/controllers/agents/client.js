@@ -179,6 +179,7 @@ const {
   collectFileIds,
   dedupeDocumentNames,
   limitRequestPages,
+  collectPdfImageLimitNote,
   processTextWithTokenLimit,
   logAgentMemorySnapshot,
   createAgentMemoryCallback,
@@ -2618,6 +2619,9 @@ class AgentClient extends BaseClient {
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
     limitRequestPages(payload, agentsById.values());
+    this.pdfImageLimitMetadata = collectPdfImageLimitNote(payload, orderedMessages, {
+      replacingMessageId: this.responseMessageId,
+    });
     const memoryPayload = history.memory(payload);
     if (memoryPayload != null) {
       /** The memory copy feeds `processMemory` through the same
@@ -3202,6 +3206,7 @@ class AgentClient extends BaseClient {
      *   usage?: import('librechat-data-provider').TResponseUsage,
      *   promptCacheReset?: string[],
      *   mcpRefused?: string[],
+     *   pdfImageLimit?: import('@librechat/api').PdfImageLimitFile[],
      * }} */
     const metadata = {};
     const signatures = this.collectedThoughtSignatures;
@@ -3220,7 +3225,12 @@ class AgentClient extends BaseClient {
         stoppedAtToolLimit: this.stepLimitReached === true,
       }),
     );
-    Object.assign(metadata, this.turnContextMetadata, getMCPNote(this.options?.req));
+    Object.assign(
+      metadata,
+      this.turnContextMetadata,
+      getMCPNote(this.options?.req),
+      this.pdfImageLimitMetadata,
+    );
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }
 

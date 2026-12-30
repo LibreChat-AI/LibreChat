@@ -28,6 +28,7 @@ import type { ReachableAgent } from '~/agents/traversal';
 import type { TurnCaller } from '~/agents/scope';
 import {
   pdfPages,
+  pdfImageLimit,
   countPdfPages,
   validatePdf,
   validateBedrockDocument,
@@ -433,7 +434,9 @@ export function formatToolResultDocument(block: DocumentBlock, filename?: string
     return block;
   }
   const shared = formatSharedDocumentBlock(block.source.media_type, block.source.data, filename);
-  return pdfPages in block ? Object.assign(shared, { [pdfPages]: block[pdfPages] }) : shared;
+  if (pdfPages in block) Object.assign(shared, { [pdfPages]: block[pdfPages] });
+  if (pdfImageLimit in block) Object.assign(shared, { [pdfImageLimit]: block[pdfImageLimit] });
+  return shared;
 }
 
 /**
@@ -547,8 +550,9 @@ async function validateForReaders(
   buffer?: Buffer,
   pdfPageCount?: PdfPageCountConfig,
   vertex?: boolean,
-): Promise<number | undefined> {
+): Promise<{ pageCount?: number; imagePageLimitExceeded: boolean }> {
   let pages: number | undefined;
+  let imagePageLimitExceeded = false;
   const isPdf = mimeType === 'application/pdf';
   for (const { provider, endpoint, model, fileSizeLimit } of checks) {
     let validation: ValidationResult | undefined;
@@ -564,6 +568,9 @@ async function validateForReaders(
         route,
       );
       pages ??= pdf.pageCount;
+      if (pdf.imagePageLimitExceeded) {
+        imagePageLimitExceeded = true;
+      }
       validation = pdf;
     } else if (provider === Providers.BEDROCK) {
       validation = await validateBedrockDocument(size, mimeType, buffer, fileSizeLimit, model);
@@ -578,7 +585,7 @@ async function validateForReaders(
       );
     }
   }
-  return pages;
+  return { pageCount: pages, imagePageLimitExceeded };
 }
 
 /**
@@ -974,7 +981,7 @@ export async function encodeAndFormatDocuments(
       if (!validation.isValid) {
         throw new DocumentValidationError(`Document validation failed: ${validation.error}`);
       }
-      const readerPages = await validateForReaders(
+      const readerValidation = await validateForReaders(
         readerChecks,
         mimeType,
         fileBuffer.length,
@@ -986,8 +993,13 @@ export async function encodeAndFormatDocuments(
       const block = shared
         ? formatSharedDocumentBlock(mimeType, content, file.filename, isGeneratedFile(file))
         : formatBedrockDocument(mimeType, content, file.filename);
-      pages ??= readerPages;
+      pages ??= readerValidation.pageCount;
       if (pages) Object.assign(block, { [pdfPages]: pages });
+      if (mimeType === 'application/pdf' && readerValidation.imagePageLimitExceeded) {
+        Object.assign(block, {
+          [pdfImageLimit]: { file_id: file.file_id, filename: file.filename || 'document.pdf' },
+        });
+      }
       result.documents.push(block);
       onSentFile?.(metadata);
       result.files.push(metadata);
@@ -1007,7 +1019,7 @@ export async function encodeAndFormatDocuments(
       if (!validation.isValid) {
         throw new DocumentValidationError(`PDF validation failed: ${validation.error}`);
       }
-      const readerPages = await validateForReaders(
+      const readerValidation = await validateForReaders(
         readerChecks,
         mimeType,
         pdfBuffer.length,
@@ -1018,9 +1030,14 @@ export async function encodeAndFormatDocuments(
 
       const block = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
       if (block) {
-        pages ??= validation.pageCount ?? readerPages;
+        pages ??= validation.pageCount ?? readerValidation.pageCount;
         if (pages) {
           Object.assign(block, { [pdfPages]: pages });
+        }
+        if (validation.imagePageLimitExceeded || readerValidation.imagePageLimitExceeded) {
+          Object.assign(block, {
+            [pdfImageLimit]: { file_id: file.file_id, filename: file.filename || 'document.pdf' },
+          });
         }
         result.documents.push(block);
         onSentFile?.(metadata);

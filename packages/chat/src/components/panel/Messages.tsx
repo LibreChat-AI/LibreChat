@@ -39,6 +39,7 @@ import {
   resolveMessageActions,
 } from '../pane/actions';
 import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentFilterNotice';
+import PdfImageLimitNotice, { getPdfImageLimitFiles } from '../parts/PdfImageLimitNotice';
 import { RowsContext, SpotContext, usePanel, useThread, useWithin } from './context';
 import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
@@ -672,17 +673,20 @@ const Row = memo(function Row({
           /* The row draws a user's files above the prompt; a reply's stored files follow its body,
              whether that is text or content parts. */
           const showFiles = !message.isCreatedByUser && Boolean(message.files?.length);
+          const showPdfImageLimit =
+            !message.isCreatedByUser && getPdfImageLimitFiles(shown).length > 0;
           const pending = isSubmitting || actions?.busy === true;
           const showUnfinished =
             shown.content != null && !editing && !pending && shouldShowUnfinishedNotice(shown);
           const showFiltered =
             shown.content != null && !pending && !showUnfinished && isContentFilteredMessage(shown);
-          if (!showFiles && !showUnfinished && !showFiltered) {
+          if (!showFiles && !showPdfImageLimit && !showUnfinished && !showFiltered) {
             return undefined;
           }
           return (
             <>
               {showFiles && message.files && <StoredFiles files={message.files} />}
+              {showPdfImageLimit && <PdfImageLimitNotice message={shown} />}
               {showUnfinished && <UnfinishedMessage message={shown} />}
               {showFiltered && <ContentFilterNotice message={shown} />}
             </>

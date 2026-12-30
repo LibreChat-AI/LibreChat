@@ -1,17 +1,19 @@
 import { Providers } from '@librechat/agents';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { DocumentRecipient, PayloadContentPart } from './document';
+import type { PdfImageLimitFile } from '~/files/validation';
 import {
   CONTENT_TRAVERSAL_MAX_DEPTH,
   CONTENT_TRAVERSAL_MAX_NODES,
   ContentTraversalLimitError,
 } from '~/protection/adapters/nested';
-import { getAnthropicPdfPageLimit, pdfPages } from '~/files/validation';
+import { getAnthropicPdfPageLimit, pdfImageLimit, pdfPages } from '~/files/validation';
 import { someReachableAgent } from '~/agents/traversal';
 
 /** A part of a formatted message that may carry a PDF's page count. */
 export interface PagedContentPart extends PayloadContentPart {
   [pdfPages]?: number;
+  [pdfImageLimit]?: PdfImageLimitFile;
   metadata?: { name?: string; filename?: string };
   media?: PagedContentPart[];
   /** The note that stands in for a PDF left out. */
@@ -155,4 +157,137 @@ export function limitRequestPages(
   recipients: Iterable<DocumentRecipient>,
 ): void {
   limitDocumentPages(messages, documentPageLimit(recipients));
+}
+
+export interface PdfImageLimitNote {
+  pdfImageLimit: PdfImageLimitFile[];
+}
+
+export interface BranchMetadataMessage {
+  messageId?: string;
+  isCreatedByUser?: boolean;
+  metadata?: { pdfImageLimit?: unknown } | null;
+}
+
+const pdfLimitKey = (entry: PdfImageLimitFile): string =>
+  entry.file_id ? `id:${entry.file_id}` : `name:${entry.filename}`;
+
+function notedPdfKeys(
+  branchMessages?: readonly BranchMetadataMessage[],
+  replacingMessageId?: string,
+): Set<string> {
+  const noted = new Set<string>();
+  for (const msg of branchMessages ?? []) {
+    if (
+      msg?.isCreatedByUser !== false ||
+      (replacingMessageId && msg.messageId === replacingMessageId)
+    )
+      continue;
+    const list = msg.metadata?.pdfImageLimit;
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item) noted.add(`name:${item}`);
+      else if (item && typeof item === 'object') {
+        const { file_id, filename } = item as { file_id?: unknown; filename?: unknown };
+        if (typeof file_id === 'string' && file_id) noted.add(`id:${file_id}`);
+        else if (typeof filename === 'string' && filename) noted.add(`name:${filename}`);
+      }
+    }
+  }
+  return noted;
+}
+
+function collectMarkedPdfs(
+  parts: readonly PagedContentPart[],
+  noted: Set<string>,
+  entries: PdfImageLimitFile[],
+  budget: { nodes: number },
+  depth = 0,
+): void {
+  if (depth > CONTENT_TRAVERSAL_MAX_DEPTH || parts.length > budget.nodes) return;
+  budget.nodes -= parts.length;
+  for (const part of parts) {
+    const marked = part?.[pdfImageLimit];
+    if (marked?.filename) {
+      const key = pdfLimitKey(marked);
+      if (!noted.has(key)) {
+        noted.add(key);
+        entries.push(
+          marked.file_id
+            ? { file_id: marked.file_id, filename: marked.filename }
+            : { filename: marked.filename },
+        );
+      }
+    } else if (Array.isArray(part?.media)) {
+      collectMarkedPdfs(part.media, noted, entries, budget, depth + 1);
+    }
+  }
+}
+
+/**
+ * Collects PDFs in `messages` whose page images direct OpenAI drops past page 150, skipping any
+ * file already noted on an earlier assistant answer in the branch. Call after {@link limitRequestPages}.
+ */
+export function collectPdfImageLimitNote(
+  messages: ReadonlyArray<{ content?: string | readonly PagedContentPart[] | null }>,
+  branchMessages?: readonly BranchMetadataMessage[],
+  options?: { replacingMessageId?: string; existing?: PdfImageLimitNote },
+): PdfImageLimitNote | undefined {
+  const noted = notedPdfKeys(branchMessages, options?.replacingMessageId);
+  const entries: PdfImageLimitFile[] = [];
+  for (const entry of options?.existing?.pdfImageLimit ?? []) {
+    noted.add(pdfLimitKey(entry));
+    entries.push(entry);
+  }
+  for (const message of messages) {
+    if (!Array.isArray(message?.content)) continue;
+    collectMarkedPdfs(message.content, noted, entries, { nodes: CONTENT_TRAVERSAL_MAX_NODES - 1 });
+  }
+  return entries.length > 0 ? { pdfImageLimit: entries } : undefined;
+}
+
+export interface PdfImageLimitClient {
+  branchRows?: readonly BranchMetadataMessage[];
+  responseMessageId?: string;
+  pdfImageLimitMetadata?: PdfImageLimitNote;
+}
+
+type JobMetadataUpdater = {
+  updateMetadata(
+    streamId: string,
+    updates: PdfImageLimitNote,
+    createdAt?: number,
+  ): Promise<unknown>;
+};
+
+/** Merges over-limit OpenAI PDFs from live-steered media onto the active reply client. */
+export function recordPdfImageLimitNote(
+  client: PdfImageLimitClient,
+  media?: readonly PagedContentPart[] | null,
+): void {
+  if (!media?.length) return;
+  client.pdfImageLimitMetadata = collectPdfImageLimitNote([{ content: media }], client.branchRows, {
+    replacingMessageId: client.responseMessageId,
+    existing: client.pdfImageLimitMetadata,
+  });
+}
+
+/** Persists PDF image-limit metadata onto a paused job so HITL resume keeps the note. */
+export async function persistPdfImageLimitMetadata(
+  jobManager: JobMetadataUpdater,
+  streamId: string,
+  metadata?: PdfImageLimitNote | null,
+  createdAt?: number,
+): Promise<void> {
+  if (!metadata?.pdfImageLimit?.length) return;
+  await jobManager.updateMetadata(streamId, { pdfImageLimit: metadata.pdfImageLimit }, createdAt);
+}
+
+/** Restores persisted PDF image-limit metadata onto the rebuilt client on HITL resume. */
+export function restorePdfImageLimitMetadata(
+  client: Pick<PdfImageLimitClient, 'pdfImageLimitMetadata'>,
+  jobMetadata?: PdfImageLimitNote | null,
+): void {
+  if (!jobMetadata?.pdfImageLimit?.length) return;
+  client.pdfImageLimitMetadata = { pdfImageLimit: jobMetadata.pdfImageLimit };
 }

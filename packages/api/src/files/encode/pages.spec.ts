@@ -1,12 +1,16 @@
 import { Providers } from '@librechat/agents';
 import { ErrorTypes } from 'librechat-data-provider';
+import type { PagedContentPart, PdfImageLimitClient } from './pages';
 import type { DocumentRecipient } from './document';
-import type { PagedContentPart } from './pages';
 import {
   limitRequestPages,
   documentPageLimit,
   limitDocumentPages,
   DocumentPageLimitError,
+  recordPdfImageLimitNote,
+  collectPdfImageLimitNote,
+  persistPdfImageLimitMetadata,
+  restorePdfImageLimitMetadata,
 } from './pages';
 import { getUserFacingGenerationError } from '~/agents/failures/terminal';
 import { countFormattedMessageTokens } from '~/agents/client';
@@ -224,5 +228,121 @@ describe('the error a reader sees', () => {
     const error = new DocumentPageLimitError(130, 100);
     const shown = getUserFacingGenerationError(error, null, 'fallback');
     expect(JSON.parse(shown)).toEqual({ type: 'document_page_limit', pages: 130, limit: 100 });
+  });
+});
+
+describe('collectPdfImageLimitNote', () => {
+  it('notes >150-page OpenAI PDFs once per branch, repeats on regenerate, and combines multiple files', async () => {
+    const pdf151 = createPdf(151);
+    const pdf160 = createPdf(160);
+    const first = {
+      file_id: 'f1',
+      filename: 'scan-a.pdf',
+      filepath: '/uploads/scan-a.pdf',
+      source: 'local',
+      bytes: pdf151.length,
+      type: 'application/pdf',
+    };
+    const second = {
+      file_id: 'f2',
+      filename: 'scan-b.pdf',
+      filepath: '/uploads/scan-b.pdf',
+      source: 'local',
+      bytes: pdf160.length,
+      type: 'application/pdf',
+    };
+    const { documents } = await encodeAndFormatDocuments(
+      {},
+      [first, second],
+      {
+        provider: Providers.OPENAI,
+        useResponsesApi: true,
+        inlineContent: new Map([
+          [first, pdf151.toString('base64')],
+          [second, pdf160.toString('base64')],
+        ]),
+      },
+      jest.fn(),
+    );
+
+    const payload = [{ content: [...documents, text('Read both')] }];
+    const firstTurn = collectPdfImageLimitNote(payload, [
+      { messageId: 'u1', isCreatedByUser: true },
+    ]);
+    expect(firstTurn).toEqual({
+      pdfImageLimit: [
+        { file_id: 'f1', filename: 'scan-a.pdf' },
+        { file_id: 'f2', filename: 'scan-b.pdf' },
+      ],
+    });
+
+    // Second answer in the same branch skips files already noted on an earlier answer.
+    const secondTurn = collectPdfImageLimitNote(payload, [
+      { messageId: 'u1', isCreatedByUser: true },
+      { messageId: 'a1', isCreatedByUser: false, metadata: firstTurn },
+      { messageId: 'u2', isCreatedByUser: true },
+    ]);
+    expect(secondTurn).toBeUndefined();
+
+    // Regenerating replaces a1, so a1 is not in the branch ancestors and the note shows again.
+    const regenerated = collectPdfImageLimitNote(payload, [
+      { messageId: 'u1', isCreatedByUser: true },
+    ]);
+    expect(regenerated).toEqual(firstTurn);
+  });
+
+  it('notes a >150-page PDF when a handoff or added-convo recipient is direct OpenAI', async () => {
+    const pdf151 = createPdf(151);
+    const file = {
+      file_id: 'f3',
+      filename: 'handoff.pdf',
+      filepath: '/uploads/handoff.pdf',
+      source: 'local',
+      bytes: pdf151.length,
+      type: 'application/pdf',
+    };
+    const { documents } = await encodeAndFormatDocuments(
+      {},
+      [file],
+      {
+        provider: Providers.GOOGLE,
+        recipients: [{ provider: Providers.OPENAI, endpoint: Providers.OPENAI }],
+        inlineContent: new Map([[file, pdf151.toString('base64')]]),
+      },
+      jest.fn(),
+    );
+    expect(collectPdfImageLimitNote([{ content: documents }], [])).toEqual({
+      pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }],
+    });
+
+    // Live steering merges onto the client and HITL pause/resume round-trips the metadata.
+    const client: PdfImageLimitClient = { branchRows: [] };
+    recordPdfImageLimitNote(client, documents);
+    expect(client.pdfImageLimitMetadata).toEqual({
+      pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }],
+    });
+
+    const updates: unknown[] = [];
+    await persistPdfImageLimitMetadata(
+      {
+        updateMetadata: async (streamId, u, createdAt) => {
+          updates.push({ streamId, u, createdAt });
+        },
+      },
+      'stream-1',
+      client.pdfImageLimitMetadata,
+      42,
+    );
+    expect(updates).toEqual([
+      {
+        streamId: 'stream-1',
+        u: { pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }] },
+        createdAt: 42,
+      },
+    ]);
+
+    const resumed: PdfImageLimitClient = {};
+    restorePdfImageLimitMetadata(resumed, client.pdfImageLimitMetadata);
+    expect(resumed.pdfImageLimitMetadata).toEqual(client.pdfImageLimitMetadata);
   });
 });

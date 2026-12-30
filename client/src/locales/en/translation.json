@@ -4195,6 +4195,8 @@
   "com_ui_pasted_text_save_error": "Could not save the edited text",
   "com_ui_pasted_text_unavailable": "This pasted text is no longer available to edit",
   "com_ui_path": "Path",
+  "com_ui_pdf_image_page_limit_note": "\"{{0}}\" has more than 150 pages. From page 151 on, the model reads only text, not scans or pictures.",
+  "com_ui_pdf_image_page_limit_note_many": "{{0}} have more than 150 pages. From page 151 on, the model reads only text, not scans or pictures.",
   "com_ui_permissions_audit_unavailable": "Permissions could not be updated because the audit log is unavailable. Please try again shortly.",
   "com_ui_permissions_busy": "Another change to these permissions is in progress. Please try again in a moment.",
   "com_ui_permissions_directory_verification_unavailable": "The directory is unavailable. Please try again shortly.",

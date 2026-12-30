@@ -57,4 +57,10 @@ describe('AgentClient.buildResponseMetadata', () => {
     ]);
     expect(build({ options: { req } })).toEqual({ mcpRefused: ['sales'] });
   });
+
+  it('includes the OpenAI PDF image page-limit note when collected', () => {
+    mockBuildUsageRecord.mockReturnValue({});
+    const pdfImageLimit = [{ file_id: 'f1', filename: 'scan.pdf' }];
+    expect(build({ pdfImageLimitMetadata: { pdfImageLimit } })).toEqual({ pdfImageLimit });
+  });
 });

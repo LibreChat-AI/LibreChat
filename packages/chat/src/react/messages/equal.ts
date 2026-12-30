@@ -59,6 +59,7 @@ export function areMessageFieldsEqual(
     prevMsg.metadata?.usage === nextMsg.metadata?.usage &&
     prevMsg.metadata?.promptCacheReset === nextMsg.metadata?.promptCacheReset &&
     prevMsg.metadata?.mcpRefused === nextMsg.metadata?.mcpRefused &&
+    prevMsg.metadata?.pdfImageLimit === nextMsg.metadata?.pdfImageLimit &&
     areMessageFilesEqual(prevMsg.files, nextMsg.files) &&
     (prevMsg.attachments?.length ?? 0) === (nextMsg.attachments?.length ?? 0) &&
     (prevMsg.manualSkills?.length ?? 0) === (nextMsg.manualSkills?.length ?? 0) &&
