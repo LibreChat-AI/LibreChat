@@ -104,6 +104,23 @@ describe('applyTurnDelivery', () => {
   };
   const pdf = { file_id: 'pdf', type: 'application/pdf', llmDeliveryPath: 'provider' };
 
+  it('says that a PDF has no readable text, also when it was stored as another type', () => {
+    const routing = { ...resolveTurnDeliveryRouting({ agent }), pdfAsText: true };
+    const converted = {
+      file_id: 'converted',
+      type: 'text/plain',
+      llmDeliveryPath: 'provider',
+      metadata: { destinationChosen: false, routingMimeType: 'application/pdf' },
+    };
+
+    expect(materializeTurnDelivery([converted], { routing, consumers: noReader })).toEqual([
+      expect.objectContaining({
+        llmDeliveryPath: 'text',
+        text: expect.stringContaining('searchable copy'),
+      }),
+    ]);
+  });
+
   it('does not request another PDF for generated files or files a tool can read', () => {
     const routing = { ...resolveTurnDeliveryRouting({ agent }), pdfAsText: true };
     const held = [
