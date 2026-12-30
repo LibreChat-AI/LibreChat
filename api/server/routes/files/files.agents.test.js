@@ -545,7 +545,7 @@ describe('File Routes - Agent Files Endpoint', () => {
           otherUserId,
           SystemRoles.USER,
           { fileConfig: { endpoints: { bedrock: { legacyFileUploadUX: true } } } },
-          { originalname: 'plot.json', mimetype: 'application/json' },
+          { originalname: 'plot.zip', mimetype: 'application/zip' },
         );
         const response = await request(testApp).post('/files').set('Accept', accept).send({
           endpoint: 'bedrock',
