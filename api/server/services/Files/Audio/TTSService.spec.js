@@ -65,13 +65,25 @@ it.each(['openai', 'azureOpenAI', 'elevenlabs', 'localai'])(
     await expect(select(['fallback', 'ALL'], 'chosen')).resolves.toBe('chosen');
     await expect(select(['fallback', 'ALL'], 'ALL')).resolves.toBe('fallback');
     await expect(select(['fallback'], 'chosen')).resolves.toBe('fallback');
-    await expect(select(['ALL'], undefined)).rejects.toThrow(/voice/i);
-    await expect(select(['ALL'], 'ALL')).rejects.toThrow(/voice/i);
+    const schema = { voices: ['ALL'] };
+    await expect(service.getVoice(schema, undefined, provider)).resolves.toBeUndefined();
+    await expect(service.getVoice(schema, 'ALL', provider)).resolves.toBeUndefined();
     if (provider === 'elevenlabs') {
-      await expect(select(['ALL'], 'invalid/voice')).rejects.toThrow(/voice/i);
+      await expect(service.getVoice(schema, 'invalid/voice', provider)).resolves.toBeUndefined();
     }
   },
 );
+
+it('sends an OpenAI-compatible request without a voice when ALL is the only choice', async () => {
+  const service = new TTSService();
+  const schema = { voices: ['ALL'], model: 'tts-1' };
+  axios.post.mockResolvedValueOnce({ data: {} });
+
+  const voice = await service.getVoice(schema, undefined, 'openai');
+  await service.ttsRequest('openai', schema, { input: 'hello', voice });
+
+  expect(axios.post.mock.calls.at(-1)[1]).toStrictEqual({ input: 'hello', model: 'tts-1' });
+});
 
 describe('TTSService provider header construction with an undecryptable apiKey', () => {
   let service;

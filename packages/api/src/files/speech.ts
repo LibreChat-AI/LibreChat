@@ -31,12 +31,6 @@ import { resolveConfigSecret } from '~/admin/secrets';
 
 const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
 
-class VoiceSelectionError extends Error {
-  constructor() {
-    super('Choose an available voice for text-to-speech.');
-  }
-}
-
 export function selectTTSVoice(
   voices: string[],
   requested: unknown,
@@ -60,21 +54,7 @@ export function selectTTSVoice(
     }
   }
   const choices = voices.filter(concrete);
-  if (!choices.length) {
-    throw new VoiceSelectionError();
-  }
-  return pick(choices);
-}
-
-export function sendVoiceSelectionError(error: unknown, res: Response): boolean {
-  if (!(error instanceof VoiceSelectionError) || res.headersSent) {
-    return false;
-  }
-  res
-    .status(400)
-    .type('application/json')
-    .json({ code: 'TTS_VOICE_REQUIRED', error: error.message });
-  return true;
+  return choices.length ? pick(choices) : undefined;
 }
 
 type SpeechHost = { url?: string; instanceName?: string };
@@ -171,9 +151,9 @@ export function prepareOpenAITTSRequest(
   return [url, data, headers];
 }
 
-/** Handles invalid voices, expired OpenID tokens and operational TTS failures. */
+/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for TTS failures. */
 export function handleTTSServiceError(error: unknown, res: Response, message: string): void {
-  if (sendVoiceSelectionError(error, res) || sendOpenIDReauthResponse(error, res)) {
+  if (sendOpenIDReauthResponse(error, res)) {
     return;
   }
   logAxiosError({ message, error });
