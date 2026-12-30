@@ -4,21 +4,23 @@ import type { PiiRegexMetrics } from 'librechat-data-provider';
 const MAX_CACHE_ENTRIES = 512;
 const PROGRAM_METRICS_CACHE = new Map<string, PiiRegexMetrics | null>();
 
-/** Maximal satisfiable RE2 empty-width bitmask after a word character (`END_LINE | END_TEXT | WORD_BOUNDARY`). */
-const END_WORD_BOUNDARY_MASK = 2 | 8 | 16;
+const EMPTY_BEGIN_LINE = 1;
+const EMPTY_END_LINE = 2;
+const EMPTY_BEGIN_TEXT = 4;
+const EMPTY_END_TEXT = 8;
+const EMPTY_WORD_BOUNDARY = 16;
+const EMPTY_NO_WORD_BOUNDARY = 32;
+
+/** Maximal satisfiable RE2 empty-width bitmask after a word character (at end of text). */
+const END_WORD_BOUNDARY_MASK = EMPTY_END_LINE | EMPTY_END_TEXT | EMPTY_WORD_BOUNDARY;
 
 /** Satisfiable RE2 empty-width bitmasks before a word character (start of text and start of line). */
-const BEGIN_WORD_BOUNDARY_MASKS = [1 | 4 | 16, 1 | 16] as const;
+const BEGIN_WORD_BOUNDARY_MASKS = [
+  EMPTY_BEGIN_LINE | EMPTY_BEGIN_TEXT | EMPTY_WORD_BOUNDARY,
+  EMPTY_BEGIN_LINE | EMPTY_WORD_BOUNDARY,
+] as const;
 
-/** ASCII `\w` code points (`0-9`, `A-Z`, `_`, `a-z`) that RE2 treats as word runes for `\b`. */
-const WORD_CHAR_CODES: readonly number[] = (() => {
-  const codes: number[] = [];
-  for (let code = 48; code <= 57; code++) codes.push(code);
-  for (let code = 65; code <= 90; code++) codes.push(code);
-  codes.push(95);
-  for (let code = 97; code <= 122; code++) codes.push(code);
-  return codes;
-})();
+const MAX_DFA_STATES = 2_048;
 
 interface ProgOps {
   readonly ALT: number;
@@ -34,6 +36,7 @@ interface ProgInst {
   readonly op: number;
   readonly out: number;
   readonly arg: number;
+  readonly runes?: ArrayLike<number> | null;
   readonly constructor?: Partial<ProgOps>;
   matchRune?(rune: number): boolean;
 }
@@ -47,6 +50,10 @@ interface CompiledProg {
 interface ProgInspection {
   readonly prog: CompiledProg;
   readonly ops: ProgOps;
+}
+
+function isWordRune(cp: number): boolean {
+  return (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || cp === 95 || (cp >= 97 && cp <= 122);
 }
 
 function canReachMatchWithoutConsuming(
@@ -87,129 +94,226 @@ function canReachMatchWithoutConsuming(
   return false;
 }
 
-/** Builds reverse epsilon adjacency lists (`target -> sources`) for transitions valid under `mask`. */
-function buildReverseEpsilon({ prog, ops }: ProgInspection, mask: number): number[][] {
-  const count = prog.numInst();
-  const reverse: number[][] = Array.from({ length: count }, () => []);
-  const add = (from: number, to: number): void => {
-    if (to >= 0 && to < count) {
-      reverse[to].push(from);
+/**
+ * Partitions Unicode code points into exact equivalence classes with respect to empty-width
+ * assertions (`\n`, ASCII `\w`) and every rune instruction in `prog`, returning one representative
+ * code point per class.
+ */
+function alphabetRepresentatives({ prog, ops }: ProgInspection): number[] {
+  const bounds = new Set<number>([0, 10, 11, 48, 58, 65, 91, 95, 96, 97, 123, 0x110000]);
+  const addPoint = (cp: number): void => {
+    if (cp >= 0 && cp <= 0x10ffff) {
+      bounds.add(cp);
+      bounds.add(cp + 1);
     }
   };
+  const count = prog.numInst();
   for (let pc = 0; pc < count; pc++) {
     const inst = prog.getInst(pc);
+    if (!ops.isRuneOp(inst.op) || inst.runes == null) {
+      continue;
+    }
+    const { runes } = inst;
+    if (runes.length === 1) {
+      const r = runes[0];
+      addPoint(r);
+      if ((inst.arg & 1) !== 0) {
+        if (r >= 65 && r <= 90) addPoint(r + 32);
+        else if (r >= 97 && r <= 122) addPoint(r - 32);
+        if (r >= 0 && r <= 0x10ffff) {
+          const ch = String.fromCodePoint(r);
+          for (const folded of [ch.toLowerCase(), ch.toUpperCase()]) {
+            const pts = [...folded];
+            if (pts.length === 1) {
+              const foldedCp = pts[0].codePointAt(0);
+              if (foldedCp != null) addPoint(foldedCp);
+            }
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i + 1 < runes.length; i += 2) {
+        bounds.add(runes[i]);
+        bounds.add(runes[i + 1] + 1);
+      }
+    }
+  }
+  const sorted = [...bounds].filter((b) => b >= 0 && b <= 0x110000).sort((a, b) => a - b);
+  const reps: number[] = [];
+  for (let i = 0; i + 1 < sorted.length; i++) {
+    if (sorted[i] < sorted[i + 1]) {
+      reps.push(sorted[i]);
+    }
+  }
+  return reps;
+}
+
+/**
+ * Leftmost-first epsilon closure from `prog.start` under `preMask`. Returns `null` when no
+ * zero-width `MATCH` is reachable; otherwise returns the `RUNE` instructions with strictly higher
+ * priority than that first zero-width `MATCH`.
+ */
+function higherPriorityRunesBeforeEmptyMatch(
+  { prog, ops }: ProgInspection,
+  preMask: number,
+): number[] | null {
+  const count = prog.numInst();
+  const visited = new Uint8Array(count);
+  const stack = [prog.start];
+  const higherRunes: number[] = [];
+  while (stack.length > 0) {
+    const pc = stack.pop();
+    if (pc == null || pc < 0 || pc >= count || visited[pc] !== 0) {
+      continue;
+    }
+    visited[pc] = 1;
+    const inst = prog.getInst(pc);
+    if (inst.op === ops.MATCH) {
+      return higherRunes;
+    }
+    if (ops.isRuneOp(inst.op)) {
+      higherRunes.push(pc);
+      continue;
+    }
     switch (inst.op) {
       case ops.ALT:
       case ops.ALT_MATCH:
-        add(pc, inst.out);
-        add(pc, inst.arg);
+        stack.push(inst.arg, inst.out);
         break;
       case ops.CAPTURE:
       case ops.NOP:
-        add(pc, inst.out);
+        stack.push(inst.out);
         break;
       case ops.EMPTY_WIDTH:
-        if ((inst.arg & ~mask) === 0) {
-          add(pc, inst.out);
+        if ((inst.arg & ~preMask) === 0) {
+          stack.push(inst.out);
         }
         break;
       default:
         break;
     }
   }
-  return reverse;
+  return null;
 }
 
-/** Marks every instruction that can reach one of `seeds` via reverse epsilon edges in O(V + E). */
-function propagateReverse(reverse: readonly (readonly number[])[], seeds: number[]): Uint8Array {
-  const reachable = new Uint8Array(reverse.length);
-  const stack = [...seeds];
-  for (const seed of seeds) {
-    if (seed >= 0 && seed < reachable.length) {
-      reachable[seed] = 1;
-    }
-  }
+/** Epsilon closure of `pcs` under `mask`; returns `null` if any thread reaches `MATCH`. */
+function closeThreads(
+  { prog, ops }: ProgInspection,
+  pcs: readonly number[],
+  mask: number,
+): number[] | null {
+  const count = prog.numInst();
+  const visited = new Uint8Array(count);
+  const stack = [...pcs];
+  const runes: number[] = [];
   while (stack.length > 0) {
     const pc = stack.pop();
-    if (pc == null) {
+    if (pc == null || pc < 0 || pc >= count || visited[pc] !== 0) {
       continue;
     }
-    for (const prev of reverse[pc]) {
-      if (reachable[prev] === 0) {
-        reachable[prev] = 1;
-        stack.push(prev);
-      }
+    visited[pc] = 1;
+    const inst = prog.getInst(pc);
+    if (inst.op === ops.MATCH) {
+      return null;
+    }
+    if (ops.isRuneOp(inst.op)) {
+      runes.push(pc);
+      continue;
+    }
+    switch (inst.op) {
+      case ops.ALT:
+      case ops.ALT_MATCH:
+        stack.push(inst.arg, inst.out);
+        break;
+      case ops.CAPTURE:
+      case ops.NOP:
+        stack.push(inst.out);
+        break;
+      case ops.EMPTY_WIDTH:
+        if ((inst.arg & ~mask) === 0) {
+          stack.push(inst.out);
+        }
+        break;
+      default:
+        break;
     }
   }
-  return reachable;
+  return runes;
+}
+
+function stepRunes({ prog }: ProgInspection, runePcs: readonly number[], cp: number): number[] {
+  const next = new Set<number>();
+  for (const pc of runePcs) {
+    const inst = prog.getInst(pc);
+    if (inst.matchRune?.(cp) === true) {
+      next.add(inst.out);
+    }
+  }
+  return [...next].sort((a, b) => a - b);
 }
 
 /**
- * Checks whether a zero-width match is reachable under a start-of-word mask (`preMask`) for at
- * least one next word character, respecting RE2 leftmost-first `ALT` priority so greedy branches
- * that unconditionally consume the next word character (such as `^\b\w*`) shadow their empty
- * fallback branch. Runs in O(N) per word character via reverse-epsilon propagation.
+ * Decides via subset-construction DFA exploration whether some finite string starting with an
+ * ASCII word character fails every thread in `higherRunes` (causing RE2 to fall back to the
+ * lower-priority zero-length match). Fails closed if the state cap is exceeded.
  */
-function canReachEmptyAtBeginWord(
+function canEmptyEscapeHigherPriority(
   inspection: ProgInspection,
-  preMask: number,
-  matchAfterConsume: Uint8Array,
+  higherRunes: readonly number[],
+  reps: readonly number[],
 ): boolean {
-  const { prog, ops } = inspection;
-  const count = prog.numInst();
-  const reversePre = buildReverseEpsilon(inspection, preMask);
-  const runePcs: number[] = [];
-  for (let pc = 0; pc < count; pc++) {
-    const inst = prog.getInst(pc);
-    if (
-      ops.isRuneOp(inst.op) &&
-      inst.out >= 0 &&
-      inst.out < count &&
-      matchAfterConsume[inst.out] === 1
-    ) {
-      runePcs.push(pc);
+  if (higherRunes.length === 0) {
+    return true;
+  }
+  const seen = new Set<string>();
+  const queue: Array<{ pcs: number[]; prevWord: boolean; prevNl: boolean }> = [];
+  const enqueue = (pcs: number[], prevWord: boolean, prevNl: boolean): void => {
+    const key = `${(prevWord ? 2 : 0) + (prevNl ? 1 : 0)}:${pcs.join(',')}`;
+    if (seen.has(key)) {
+      return;
     }
+    seen.add(key);
+    queue.push({ pcs, prevWord, prevNl });
+  };
+
+  for (const rep of reps) {
+    if (!isWordRune(rep)) {
+      continue;
+    }
+    const nextPcs = stepRunes(inspection, higherRunes, rep);
+    if (nextPcs.length === 0) {
+      return true;
+    }
+    enqueue(nextPcs, true, false);
   }
 
-  for (const charCode of WORD_CHAR_CODES) {
-    const seeds: number[] = [];
-    for (const pc of runePcs) {
-      if (prog.getInst(pc).matchRune?.(charCode) === true) {
-        seeds.push(pc);
-      }
+  let head = 0;
+  while (head < queue.length) {
+    if (seen.size > MAX_DFA_STATES) {
+      return true;
     }
-    const consumes = propagateReverse(reversePre, seeds);
-    const visited = new Uint8Array(count);
-    const stack = [prog.start];
-    while (stack.length > 0) {
-      const pc = stack.pop();
-      if (pc == null || pc < 0 || pc >= count || visited[pc] !== 0) {
+    const { pcs, prevWord, prevNl } = queue[head++];
+    const eofMask =
+      EMPTY_END_LINE | EMPTY_END_TEXT | (prevWord ? EMPTY_WORD_BOUNDARY : EMPTY_NO_WORD_BOUNDARY);
+    if (closeThreads(inspection, pcs, eofMask) !== null) {
+      return true;
+    }
+    for (const rep of reps) {
+      const nextWord = isWordRune(rep);
+      const nextNl = rep === 10;
+      const stepMask =
+        (prevNl ? EMPTY_BEGIN_LINE : 0) |
+        (nextNl ? EMPTY_END_LINE : 0) |
+        (prevWord !== nextWord ? EMPTY_WORD_BOUNDARY : EMPTY_NO_WORD_BOUNDARY);
+      const activeRunes = closeThreads(inspection, pcs, stepMask);
+      if (activeRunes === null) {
         continue;
       }
-      visited[pc] = 1;
-      const inst = prog.getInst(pc);
-      switch (inst.op) {
-        case ops.MATCH:
-          return true;
-        case ops.ALT:
-        case ops.ALT_MATCH:
-          stack.push(inst.out);
-          if (inst.out < 0 || inst.out >= count || consumes[inst.out] === 0) {
-            stack.push(inst.arg);
-          }
-          break;
-        case ops.CAPTURE:
-        case ops.NOP:
-          stack.push(inst.out);
-          break;
-        case ops.EMPTY_WIDTH:
-          if ((inst.arg & ~preMask) === 0) {
-            stack.push(inst.out);
-          }
-          break;
-        default:
-          break;
+      const nextPcs = stepRunes(inspection, activeRunes, rep);
+      if (nextPcs.length === 0) {
+        return true;
       }
+      enqueue(nextPcs, nextWord, nextNl);
     }
   }
   return false;
@@ -269,23 +373,23 @@ function matchesEmpty(compiled: RE2JS, pattern: string): boolean {
     if (canReachMatchWithoutConsuming(inspection, inspection.prog.start, END_WORD_BOUNDARY_MASK)) {
       return true;
     }
-    const matchingBeginMasks = BEGIN_WORD_BOUNDARY_MASKS.filter((mask) =>
-      canReachMatchWithoutConsuming(inspection, inspection.prog.start, mask),
-    );
-    if (matchingBeginMasks.length === 0) {
-      return false;
-    }
-    const { prog, ops } = inspection;
-    const matchSeeds: number[] = [];
-    for (let pc = 0; pc < prog.numInst(); pc++) {
-      if (prog.getInst(pc).op === ops.MATCH) {
-        matchSeeds.push(pc);
+    let reps: number[] | null = null;
+    for (const mask of BEGIN_WORD_BOUNDARY_MASKS) {
+      const higher = higherPriorityRunesBeforeEmptyMatch(inspection, mask);
+      if (higher === null) {
+        continue;
+      }
+      if (higher.length === 0) {
+        return true;
+      }
+      if (reps === null) {
+        reps = alphabetRepresentatives(inspection);
+      }
+      if (canEmptyEscapeHigherPriority(inspection, higher, reps)) {
+        return true;
       }
     }
-    const matchAfterConsume = propagateReverse(buildReverseEpsilon(inspection, 0), matchSeeds);
-    return matchingBeginMasks.some((mask) =>
-      canReachEmptyAtBeginWord(inspection, mask, matchAfterConsume),
-    );
+    return false;
   }
   if (!pattern.includes('\\b')) {
     return false;
