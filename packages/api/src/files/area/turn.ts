@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import {
   Constants,
   FileSources,
@@ -40,6 +40,7 @@ export interface AreaSourceFile {
   tenantId?: string | null;
   source?: string | null;
   expiredAt?: Date | string | null;
+  storageOperations?: { deleting?: unknown; deletionPending?: unknown } | null;
 }
 
 export interface ImageAreaDeps {
@@ -102,6 +103,7 @@ export async function checkImageArea(
   if (
     !file ||
     (file.tenantId ?? undefined) !== (user.tenantId ?? undefined) ||
+    isFileDeleting(file) ||
     (file.expiredAt != null && new Date(file.expiredAt).getTime() <= Date.now())
   ) {
     return { ok: false, code: ImageEditErrorCode.sourceNotFound };

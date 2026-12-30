@@ -1,6 +1,7 @@
 import type { ClientSession, Model } from 'mongoose';
 import type {
   IAgent,
+  IAgentQueuedTurn,
   IMessage,
   IMongoFile,
   IConversation,
@@ -26,14 +27,18 @@ type Due = Pick<IMongoFile, '_id' | 'file_id' | 'tenantId' | 'expiredAt' | 'rete
 export const BATCH = 256;
 export type ReleaseResult = { examined: number; released: number };
 
+const ACTIVE_QUEUED_TURN_STATUSES = ['reserving', 'queued', 'claimed'] as const;
+
 /**
- * Calls `visit` for everything that still references one of `ids`: the conversations, messages and
- * shared links that outlast `after` or never end, and the chat projects, schedules and agents,
- * which never end.
+ * Calls `visit` for everything that still references one of `ids`: the conversations, messages,
+ * waiting queued turns and shared links that outlast `after` or never end, and the chat projects,
+ * schedules and agents, which never end.
  *
  * Not every record that carries a file ID is a holder:
- * - A queued turn's `files` are not read. The turn lives and dies with its conversation, and
- *   `deleteConvos` removes the queue with it.
+ * - A settled queued turn (`admitted`, `cancelled`, `dead`) is not read: an admitted turn hands
+ *   ownership to its saved message, and a cancelled or failed turn stops holding its files.
+ * - A waiting queued turn (`reserving`, `queued`, `claimed`) holds its files for as long as its
+ *   conversation lives, using that conversation's `expiredAt`.
  * - Skill files are not read. A skill's `file_id` names its own stored blob, written under context
  *   `skill_file`, which `UNHELD_CONTEXTS` keeps out of every hold and conversion, so retention
  *   never marks one.
@@ -58,6 +63,7 @@ export async function scan(
 ): Promise<void> {
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
+  const AgentQueuedTurn = mongoose.models.AgentQueuedTurn as Model<IAgentQueuedTurn> | undefined;
   const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument> | undefined;
   const Schedule = mongoose.models.Schedule as Model<IScheduleDocument> | undefined;
   const Agent = mongoose.models.Agent as Model<IAgent> | undefined;
@@ -135,6 +141,58 @@ export async function scan(
         .cursor();
       for await (const row of cursor ?? []) {
         for (const key of TOOL_RESOURCE_KEYS) visit(row.tool_resources?.[key]?.file_ids ?? []);
+      }
+    },
+    async () => {
+      if (!AgentQueuedTurn) return;
+      const rows = await AgentQueuedTurn.find({
+        tenantId,
+        'files.0': { $exists: true },
+        'files.file_id': found,
+        status: { $in: ACTIVE_QUEUED_TURN_STATUSES },
+        ...(exclude &&
+          mongoose.isObjectIdOrHexString(exclude.user) && {
+            $nor: [
+              {
+                user: new mongoose.Types.ObjectId(exclude.user),
+                conversationId: exclude.conversationId,
+              },
+            ],
+          }),
+      })
+        .select('user conversationId files.file_id')
+        .session(session ?? null)
+        .lean<Pick<IAgentQueuedTurn, 'user' | 'conversationId' | 'files'>[]>();
+      if (!rows.length) return;
+      const scopes = [
+        ...new Map(
+          rows.map((r) => [
+            `${String(r.user)}\0${r.conversationId}`,
+            { user: String(r.user), conversationId: r.conversationId },
+          ]),
+        ).values(),
+      ];
+      const live = new Map<string, Date | null | undefined>();
+      for (let start = 0; start < scopes.length; start += BATCH) {
+        const convos = await Conversation.find({
+          tenantId,
+          $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: after } }] }],
+          $or: scopes.slice(start, start + BATCH),
+        })
+          .select('user conversationId expiredAt')
+          .session(session ?? null)
+          .lean<Pick<IConversation, 'user' | 'conversationId' | 'expiredAt'>[]>();
+        for (const convo of convos) {
+          live.set(`${String(convo.user)}\0${convo.conversationId}`, convo.expiredAt);
+        }
+      }
+      for (const row of rows) {
+        const key = `${String(row.user)}\0${row.conversationId}`;
+        if (live.has(key))
+          visit(
+            (row.files ?? []).map((f) => f.file_id),
+            live.get(key),
+          );
       }
     },
   ];
@@ -261,6 +319,21 @@ export async function retainConversationFiles(
     .lean<Pick<IMongoFile, 'file_id'>[]>()
     .cursor();
   for await (const file of owned) await add([file.file_id]);
+  const AgentQueuedTurn = mongoose.models.AgentQueuedTurn as Model<IAgentQueuedTurn> | undefined;
+  if (AgentQueuedTurn && mongoose.isObjectIdOrHexString(scope.user)) {
+    const turns = AgentQueuedTurn.find({
+      user: new mongoose.Types.ObjectId(scope.user),
+      tenantId: scope.tenantId,
+      conversationId: scope.conversationId,
+      'files.0': { $exists: true },
+      status: { $in: ACTIVE_QUEUED_TURN_STATUSES },
+    })
+      .select('files.file_id')
+      .session(session ?? null)
+      .lean<Pick<IAgentQueuedTurn, 'files'>[]>()
+      .cursor();
+    for await (const turn of turns) await add((turn.files ?? []).map((file) => file.file_id));
+  }
   await flush();
 }
 

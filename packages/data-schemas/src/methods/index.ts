@@ -290,6 +290,7 @@ import {
   createAgentQueuedTurnMethods,
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
   type AgentQueuedTurnMethods,
 } from './queuedTurn';
@@ -408,6 +409,7 @@ export type {
 export {
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
 };
 

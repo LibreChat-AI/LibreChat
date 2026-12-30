@@ -38,6 +38,7 @@ import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { fileContentUpdate, writesFileContent } from './fileContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { escapeRegExp, matchStoredURL } from '~/utils/string';
+import { holdFiles, NOT_DELETING_FILTER } from './fileHolds';
 import { readResponseArtifactCatalog } from './artifacts';
 import { detachPurgedMessageFile } from './messageFiles';
 import { createFileTrashMethods } from './fileTrash';
@@ -375,7 +376,7 @@ const DETACH_ATTEMPTS = 8;
 const FILE_USAGE_BATCH_SIZE = 100;
 
 function fileUsageFilter(file_id: string, owner?: FileOwnerScope): QueryFilter<IMongoFile> {
-  return withOwnerScope({ file_id, trashedAt: null }, owner);
+  return withOwnerScope({ file_id, trashedAt: null, ...NOT_DELETING_FILTER }, owner);
 }
 
 function fileUsageUpdate(inc: number) {
@@ -578,6 +579,11 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   getExpiredFiles: (limit?: number, options?: ExpiredFileQueryOptions) => Promise<IMongoFile[]>;
   incrementFileDeletionAttempts: (file_id: string) => Promise<number>;
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
+  holdFiles: (
+    fileIds: string[],
+    scope: { user: string; tenantId?: string | null },
+    holder?: { expiredAt?: Date | null },
+  ) => Promise<number>;
   releaseHeldFiles: (limit?: number, options?: ExpiredFileQueryOptions) => Promise<ReleaseResult>;
   getToolFilesByIds: (
     fileIds: string[],
@@ -1656,6 +1662,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     file_id: { $in: fileIds },
     user: owner.userId,
     $and: [{ tenantId: owner.tenantId ?? null }],
+    ...NOT_DELETING_FILTER,
   });
 
   /**
@@ -2626,6 +2633,8 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     const filter = withOwnerScope(
       {
         file_id: { $in: [...new Set(fileIds)] },
+        trashedAt: null,
+        ...NOT_DELETING_FILTER,
         expiresAt: { $exists: true },
         createdAt: { $exists: true },
       },
@@ -2646,7 +2655,12 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       return [
         {
           updateOne: {
-            filter: { _id: file._id, expiresAt: { $exists: true, $lt: next } },
+            filter: {
+              _id: file._id,
+              trashedAt: null,
+              ...NOT_DELETING_FILTER,
+              expiresAt: { $exists: true, $lt: next },
+            },
             update: { $set: { expiresAt: next } },
           },
         },
@@ -2712,6 +2726,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     getExpiredFiles,
     incrementFileDeletionAttempts,
     deferExpiredFile,
+    holdFiles: (fileIds, scope, holder = {}) => holdFiles(mongoose, fileIds, scope, holder),
     releaseHeldFiles: (limit, options) => releaseHeldFiles(mongoose, { limit, now: options?.now }),
     getToolFilesByIds,
     getAgentUploadIds,

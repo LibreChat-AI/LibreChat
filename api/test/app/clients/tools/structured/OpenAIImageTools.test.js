@@ -15,6 +15,7 @@ const VALID_JPEG_B64 =
 jest.mock('axios');
 jest.mock('openai');
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     warn: jest.fn(),
     error: jest.fn(),
