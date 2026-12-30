@@ -2327,6 +2327,36 @@ describe('useResumeOnLoad', () => {
       expect(historyReads(invalidate)).toBe(0);
     });
 
+    it('refreshes an already loaded reply when the status read found an expired approval', async () => {
+      mockUseStreamStatus.mockReturnValue(
+        inactive({
+          createdAt: 7000,
+          status: 'aborted',
+          approvalExpired: true,
+          userMessageId: 'event-turn-1',
+          responseMessageId: EVENT_REPLY_ID,
+        }),
+      );
+      const invalidate = jest.fn().mockResolvedValue(undefined);
+      renderUseResumeOnLoad({
+        messages: [
+          {
+            ...buildUserMessage(CONVERSATION_ID),
+            messageId: EVENT_REPLY_ID,
+            isCreatedByUser: false,
+            unfinished: true,
+          },
+        ],
+        seedQueryClient: (client) => {
+          client.invalidateQueries = invalidate;
+        },
+      });
+      await settle();
+      expect(invalidate).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: [QueryKeys.messages, CONVERSATION_ID] }),
+      );
+    });
+
     it('does not read a run that failed or was stopped as a missed reply', async () => {
       mockUseStreamStatus.mockReturnValue(
         inactive({

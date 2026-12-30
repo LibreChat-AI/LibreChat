@@ -40,6 +40,7 @@ export namespace Agents {
   export interface TerminalOutcome {
     createdAt: number;
     status: 'complete' | 'aborted' | 'error';
+    approvalExpired?: true;
     userMessageId: string;
     responseMessageId: string;
     clientRequestId?: string;

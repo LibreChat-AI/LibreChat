@@ -998,6 +998,25 @@ export function attachAskUserQuestionAnswers<
   return next ?? content;
 }
 
+/** Collect the child transcripts before recording an ask that may never reach resume. */
+export function stampPausedQuestion(
+  client: { contentParts: TMessageContentParts[]; finalizeSubagentContent(): void },
+  payload?: Agents.HumanInterruptPayload,
+): void {
+  if (payload?.type !== 'ask_user_question' || !Array.isArray(client.contentParts)) return;
+  client.finalizeSubagentContent();
+  const content = client.contentParts;
+  const stamped = attachAskUserQuestionArgs(
+    content,
+    Array.isArray(payload.questions) ? { questions: payload.questions } : payload.question,
+    payload.tool_call_id,
+  );
+  if (stamped !== content) {
+    content.length = 0;
+    content.push(...stamped);
+  }
+}
+
 /**
  * Stamp the question onto the paused `ask_user_question` tool-call part's args
  * at PAUSE time (no answer yet). Companion to
@@ -1011,7 +1030,13 @@ export function attachAskUserQuestionAnswers<
 export function attachAskUserQuestionArgs<
   TPart extends {
     type?: string;
-    tool_call?: { id?: string; name?: string; args?: unknown; output?: unknown };
+    tool_call?: {
+      id?: string;
+      name?: string;
+      args?: unknown;
+      output?: unknown;
+      subagent_content?: unknown;
+    };
   },
 >(
   content: TPart[],
@@ -1019,7 +1044,20 @@ export function attachAskUserQuestionArgs<
   toolCallId?: string,
 ): TPart[] {
   const index = findAskUserQuestionContentIndex(content, toolCallId, request);
-  if (index < 0) {
+  // Only an exact call id can place a pause inside a child transcript.
+  if (index < 0 && toolCallId) {
+    for (const [i, part] of content.entries()) {
+      const call = part?.tool_call;
+      const children = call?.subagent_content;
+      if (part?.type !== 'tool_call' || !Array.isArray(children)) continue;
+      const nested = attachAskUserQuestionArgs(children, request, toolCallId);
+      if (nested === children) continue;
+      const next = [...content];
+      next[i] = { ...part, tool_call: { ...call, subagent_content: nested } };
+      return next;
+    }
+  }
+  if (index < 0 || content[index].tool_call?.output) {
     return content;
   }
   const part = content[index];

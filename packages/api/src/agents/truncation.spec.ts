@@ -1,4 +1,5 @@
 import { AIMessageChunk } from '@langchain/core/messages';
+import { APPROVAL_EXPIRED_ERROR } from 'librechat-data-provider';
 import type { OutputTruncationSink, TruncationContentPart } from './truncation';
 import {
   isModelTruncated,
@@ -19,6 +20,28 @@ function streamed(chunks: ConstructorParameters<typeof AIMessageChunk>[0][]): AI
 
 const code = JSON.stringify({ type: 'output_budget_exhausted' });
 const think: TruncationContentPart = { type: 'think', think: 'Reasoning so far' };
+
+it('explains an unanswered call on replay without changing a real empty result or stored history', () => {
+  const call = { type: 'tool_call', tool_call: { id: 'waiting', name: 'shell', args: '{}' } };
+  const done = { type: 'tool_call', tool_call: { id: 'done', name: 'shell', output: '' } };
+  const notice = { type: 'error', error: APPROVAL_EXPIRED_ERROR };
+  const child = {
+    type: 'tool_call',
+    tool_call: { id: 'parent', name: 'subagent', subagent_content: [done] },
+  };
+  const content = [done, call, child, notice];
+  const message = { content };
+  dropUnresolvedToolCallParts(message);
+  expect(message.content[1]).toMatchObject({
+    tool_call: { output: 'The tool did not run because nobody answered in time' },
+  });
+  expect(message.content[2]).toMatchObject({
+    tool_call: { output: expect.stringContaining('Some steps may have run') },
+  });
+  expect(message.content[0]).toEqual(done);
+  expect(call.tool_call).not.toHaveProperty('output');
+  expect(stripUnresolvedToolCallParts([{ content }])[0].content).toEqual(message.content);
+});
 
 describe('isModelTruncated', () => {
   it('reads the Google AI Studio finish reason', () => {

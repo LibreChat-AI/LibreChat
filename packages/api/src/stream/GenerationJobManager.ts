@@ -4018,11 +4018,15 @@ class GenerationJobManagerClass {
   }
 
   getJobTerminalOutcome(job: t.GenerationJob): Agents.TerminalOutcome | undefined {
-    return terminalOutcome(
+    const outcome = terminalOutcome(
       job.status,
       { ...job.metadata, createdAt: job.createdAt, completedAt: job.completedAt },
       job.finalEvent,
     );
+    if (outcome?.status === 'aborted' && job.error === APPROVAL_EXPIRED_ERROR) {
+      outcome.approvalExpired = true;
+    }
+    return outcome;
   }
 
   async getGenerationEpoch(streamId: string): Promise<number> {
@@ -10720,6 +10724,8 @@ class GenerationJobManagerClass {
     streamId: string,
     expectedCreatedAt?: number,
     options?: {
+      /** Authorized status reads must settle an expired pause before history is reloaded. */
+      forStatus?: boolean;
       durableOnly?: boolean;
       validateEarlyBufferRecovery?: boolean;
       /**
@@ -10914,6 +10920,20 @@ class GenerationJobManagerClass {
       options?.readIf?.(verifiedJob) === false
     ) {
       return null;
+    }
+    const pending = verifiedJob.pendingAction;
+    if (
+      options?.forStatus &&
+      expectedCreatedAt != null &&
+      verifiedJob.status === 'requires_action' &&
+      pending?.actionId &&
+      pending.actionId === verifiedJob.pendingActionId &&
+      Number.isFinite(pending.expiresAt) &&
+      isPendingActionExpired(verifiedJob)
+    ) {
+      // The route reads the job again after this snapshot. A concurrent answer or new
+      // pause wins over expiry through the action and generation checks in the store.
+      await this.expireApproval(streamId, pending.actionId, expectedCreatedAt);
     }
     /** Redis reconstruction has no completion event for ask_user_question or an approval.
      * Apply their stamps from the generation-fenced job read so reload,
