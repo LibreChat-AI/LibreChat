@@ -23,6 +23,45 @@ const TYPE_OPTIONS = [
 
 const DEFAULT_TYPE = 'markdown';
 
+type Checked = boolean | 'indeterminate';
+
+function ExportOption({
+  id,
+  label,
+  supported = true,
+  checked,
+  onCheckedChange,
+}: {
+  id: string;
+  label: string;
+  supported?: boolean;
+  checked: Checked;
+  onCheckedChange: (checked: Checked) => void;
+}) {
+  const localize = useLocalize();
+  const hintId = `${id}-hint`;
+  return (
+    <div className="grid w-full grid-cols-[auto_1fr] items-start gap-x-3 gap-y-1">
+      <Checkbox
+        id={id}
+        disabled={!supported}
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        aria-labelledby={`${id}-label`}
+        aria-describedby={supported ? undefined : hintId}
+      />
+      <Label id={`${id}-label`} htmlFor={id} className="text-sm leading-none font-medium">
+        {label}
+      </Label>
+      {!supported && (
+        <p id={hintId} className="text-text-secondary col-start-2 text-xs">
+          {localize('com_nav_not_supported')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function ExportModal({
   open,
   onOpenChange,
@@ -41,9 +80,9 @@ export default function ExportModal({
   const [filename, setFileName] = useState('');
   const [type, setType] = useState<string>(DEFAULT_TYPE);
 
-  const [includeOptions, setIncludeOptions] = useState<boolean | 'indeterminate'>(true);
-  const [exportBranches, setExportBranches] = useState<boolean | 'indeterminate'>(false);
-  const [recursive, setRecursive] = useState<boolean | 'indeterminate'>(true);
+  const [includeOptions, setIncludeOptions] = useState<Checked>(true);
+  const [exportBranches, setExportBranches] = useState<Checked>(false);
+  const [recursive, setRecursive] = useState<Checked>(true);
 
   useEffect(() => {
     if (!open && triggerRef && triggerRef.current) {
@@ -116,76 +155,28 @@ export default function ExportModal({
                 />
               </div>
             </div>
-            <div className="grid w-full gap-6 sm:grid-cols-2">
-              <div className="col-span-1 flex flex-col items-start justify-start gap-2">
-                <div className="grid w-full items-center gap-2">
-                  <Label htmlFor="includeOptions" className="text-start text-sm font-medium">
-                    {localize('com_nav_export_include_endpoint_options')}
-                  </Label>
-                  <div className="flex h-[2.5rem] w-full items-center space-x-3">
-                    <Checkbox
-                      id="includeOptions"
-                      disabled={!exportOptionsSupport}
-                      checked={includeOptions}
-                      onCheckedChange={setIncludeOptions}
-                      aria-labelledby="includeOptions-label"
-                    />
-                    <Label
-                      id="includeOptions-label"
-                      htmlFor="includeOptions"
-                      className="text-sm leading-none font-medium"
-                    >
-                      {exportOptionsSupport
-                        ? localize('com_nav_export_include_endpoint_options')
-                        : localize('com_nav_not_supported')}
-                    </Label>
-                  </div>
-                </div>
-              </div>
-              <div className="grid w-full items-center gap-2">
-                <Label htmlFor="exportBranches" className="text-start text-sm font-medium">
-                  {localize('com_nav_export_all_message_branches')}
-                </Label>
-                <div className="flex h-[2.5rem] w-full items-center space-x-3">
-                  <Checkbox
-                    id="exportBranches"
-                    disabled={!exportBranchesSupport}
-                    checked={exportBranches}
-                    onCheckedChange={setExportBranches}
-                    aria-labelledby="exportBranches-label"
-                  />
-                  <Label
-                    id="exportBranches-label"
-                    htmlFor="exportBranches"
-                    className="text-sm leading-none font-medium"
-                  >
-                    {exportBranchesSupport
-                      ? localize('com_nav_export_all_message_branches')
-                      : localize('com_nav_not_supported')}
-                  </Label>
-                </div>
-              </div>
+            <div className="grid w-full gap-4 sm:grid-cols-2 sm:gap-6">
+              <ExportOption
+                id="includeOptions"
+                label={localize('com_nav_export_include_endpoint_options')}
+                supported={exportOptionsSupport}
+                checked={includeOptions}
+                onCheckedChange={setIncludeOptions}
+              />
+              <ExportOption
+                id="exportBranches"
+                label={localize('com_nav_export_all_message_branches')}
+                supported={exportBranchesSupport}
+                checked={exportBranches}
+                onCheckedChange={setExportBranches}
+              />
               {type === 'json' ? (
-                <div className="grid w-full items-center gap-2">
-                  <Label htmlFor="recursive" className="text-start text-sm font-medium">
-                    {localize('com_nav_export_recursive_or_sequential')}
-                  </Label>
-                  <div className="flex h-[2.5rem] w-full items-center space-x-3">
-                    <Checkbox
-                      id="recursive"
-                      checked={recursive}
-                      onCheckedChange={setRecursive}
-                      aria-labelledby="recursive-label"
-                    />
-                    <Label
-                      id="recursive-label"
-                      htmlFor="recursive"
-                      className="text-sm leading-none font-medium"
-                    >
-                      {localize('com_nav_export_recursive')}
-                    </Label>
-                  </div>
-                </div>
+                <ExportOption
+                  id="recursive"
+                  label={localize('com_nav_export_recursive')}
+                  checked={recursive}
+                  onCheckedChange={setRecursive}
+                />
               ) : null}
             </div>
           </div>

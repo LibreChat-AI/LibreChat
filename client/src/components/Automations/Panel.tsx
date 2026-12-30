@@ -656,11 +656,7 @@ function AvailableAutomations({
           />
           <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
             <LoadError
-              title={localize(
-                editor.id === 'new'
-                  ? 'com_ui_automations_load_error'
-                  : 'com_ui_automations_item_load_error',
-              )}
+              title={localize('com_ui_automations_item_load_error')}
               failure={editorFailure}
             />
           </PanelContent>
