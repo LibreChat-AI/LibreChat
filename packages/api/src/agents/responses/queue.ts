@@ -2,11 +2,16 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
 } from '@librechat/data-schemas';
-import type { ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
+import type {
+  IUser,
+  ResponseOwner,
+  ResponseStorage,
+  StoredResponseRecord,
+} from '@librechat/data-schemas';
 import type { AgentTriggerService, AgentTriggerSourceDispatcher } from '../triggers/service';
+import type { AgentTriggerEnvelope, AgentFireTriggerEnvelope } from '../triggers/envelope';
 import type { AgentTriggerDeliveryFailure } from '../triggers/engine';
 import type { AgentTriggerExecutionHost } from '../triggers/host';
-import type { AgentTriggerEnvelope } from '../triggers/envelope';
 import {
   createAgentTriggerEnvelope,
   getAgentTriggerIdempotencyKey,
@@ -39,6 +44,18 @@ function createDeliverySettlement(
     )
       await refuse(record, failure);
   };
+}
+
+/** The response a delivery names and its owner, as they are now. */
+async function readQueued(
+  { storage, findUser }: Pick<BackgroundResponseQueueDependencies, 'storage' | 'findUser'>,
+  { principal, event, run }: AgentFireTriggerEnvelope,
+) {
+  const [record, user] = await Promise.all([
+    storage.read({ ...principal, conversationId: run?.conversationId }, event.source.id),
+    findUser(principal),
+  ]);
+  return record && user && { record, user };
 }
 
 /** A saved decision selects this identity once; HTTP/queue retries reuse it verbatim. */
@@ -89,9 +106,10 @@ export function createResponseResumeQueue(
       envelope.mode !== 'fire'
     )
       throw invalid();
-    const record = await deps.storage.read(envelope.principal, envelope.event.source.id);
-    if (!record?.resume) throw invalid();
-    const policy = await deps.authorize(record);
+    const queued = await readQueued(deps, envelope);
+    if (!queued?.record.resume) throw invalid();
+    const { record, user } = queued;
+    const policy = await deps.authorize(record, user);
     if (!policy) throw invalid();
     if (
       prepareAgentTriggerDelivery(envelope).fingerprint !==
@@ -179,7 +197,9 @@ export interface BackgroundResponseQueueDependencies {
   storage: ResponseStorage;
   enqueue: AgentTriggerService['enqueue'];
   /** The policy to start it by, or `false` when its owner may no longer run it. */
-  authorize: (record: StoredResponseRecord) => Promise<ResponseStartPolicy | false>;
+  authorize: (record: StoredResponseRecord, user: IUser) => Promise<ResponseStartPolicy | false>;
+  /** The owner's account, or `null` for an owner who can have no responses. */
+  findUser: (owner: ResponseOwner) => Promise<IUser | null>;
   /** Execute the persisted Responses payload with its exact stable identity.
    * Admission MUST be idempotent: a repeated delivery attaches rather than starting a second run.
    * The runtime also owns cancellation-before-start and already terminal reconciliation. */
@@ -216,9 +236,10 @@ export function createBackgroundResponseQueue(
       });
     if (envelope.event.source.type !== BACKGROUND_RESPONSE_SOURCE || envelope.mode !== 'fire')
       throw invalid();
-    const record = await deps.storage.read(envelope.principal, envelope.event.source.id);
-    if (!record) throw invalid();
-    const policy = await deps.authorize(record);
+    const queued = await readQueued(deps, envelope);
+    if (!queued) throw invalid();
+    const { record, user } = queued;
+    const policy = await deps.authorize(record, user);
     if (!policy) throw invalid();
     const expected = createBackgroundResponseEnvelope(record);
     if (
