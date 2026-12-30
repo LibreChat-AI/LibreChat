@@ -138,6 +138,7 @@ test('validate lets inline code change order within one block', () => {
     ['| Use `a` before `b` |\n| --- |', '| 在 `b` 之前使用 `a` |\n| --- |'],
     ['Use **`a`** before **`b`**.', '在 **`b`** 之前使用 **`a`**。'],
     ['Read [docs](x.md) about `a`.', '关于 `a`，请阅读[文档](x.md)。'],
+    ['<b>New</b><br>Use `a` before `b`.', '<b>新</b><br>在 `b` 之前使用 `a`。'],
   ];
   for (const [source, translated] of pairs) {
     assert.deepEqual(validate(source, translated, 'zh'), [], source);
@@ -167,10 +168,15 @@ test('validate names missing or repeated inline code of the source, never code o
     ['在 `b` 之前使用 `a`，`secret`。', 'inline code added that is not in the source'],
     ['在 `b` 之前使用 **`a`**。', 'structure differs near </paragraph>'],
     ['在 `b` 之前使用 `a`。\n\nsecret', 'structure differs near </root>'],
+    ['在 `b` 之前使用 `a`。\n\n</root>\n\nsecret', 'structure differs near </root>'],
   ];
   for (const [translated, problem] of cases) {
     assert.deepEqual(validate(source, translated, 'zh'), [problem]);
   }
+  assert.deepEqual(
+    validate('Use this\n\n`a`', '使用\n\n<paragraph>\n\n</paragraph>\n\n`a`', 'zh'),
+    ['structure differs near <paragraph>'],
+  );
   assert.deepEqual(validate('Use **`a` or** `b`.', '使用 `a` **或 `b`**。', 'zh'), [
     'inline code missing: strong `a`',
   ]);
@@ -179,11 +185,12 @@ test('validate names missing or repeated inline code of the source, never code o
   ]);
 });
 
-test('validate keeps links, images and code blocks in order, with the code of each link label', () => {
+test('validate keeps links, images and code blocks in order, with the code inside links and HTML', () => {
   const pairs = [
     ['[`a`](a.md) and [`b`](b.md)', '[`b`](a.md) 和 [`a`](b.md)'],
     ['[`a`](a.md) and [`b`](b.md)', '[`b`](b.md) 和 [`a`](a.md)'],
     ['[`a`](a.md) and `b`', '[`b`](a.md) 和 `a`'],
+    ['Use <del>`a`</del> then `b`', '使用 <del>`b`</del> 然后 `a`'],
     ['<a href="a.md">`a`</a> and `b`', '<a href="a.md">`b`</a> 和 `a`'],
     ['See ![A](a.svg) and ![B](b.svg)', '见 ![乙](b.svg) 和 ![甲](a.svg)'],
     ['Text\n\n```sh\na\n```\n\n```sh\nb\n```', '文字\n\n```sh\nb\n```\n\n```sh\na\n```'],

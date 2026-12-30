@@ -123,6 +123,14 @@ const rawCodeDelta = (html) =>
   (html.match(/<(?:code|pre)[\s>]/gi) ?? []).length -
   (html.match(/<\/(?:code|pre)>/gi) ?? []).length;
 
+const VOID_TAG = /^<(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b|\/>$/i;
+
+/** Change in the number of open HTML elements that an HTML fragment causes. */
+const elementDelta = (html) =>
+  (html.match(HTML_PIECE) ?? [])
+    .filter((tag) => !tag.startsWith('<!--') && !VOID_TAG.test(tag))
+    .reduce((delta, tag) => delta + (tag.startsWith('</') ? -1 : 1), 0);
+
 function walk(node, visit) {
   visit(node);
   for (const child of node.children ?? []) walk(child, visit);
@@ -197,7 +205,6 @@ function htmlTokens(raw) {
 /** The Markdown blocks that hold running text; a list item keeps its text in paragraphs. */
 const TEXT_BLOCKS = new Set(['paragraph', 'heading', 'tableCell']);
 const LINKS = new Set(['link', 'linkReference']);
-const ANCHOR = /<(\/?)a[\s>]/gi;
 const MARKS = new Set(['strong', 'emphasis', 'delete']);
 
 /**
@@ -206,14 +213,15 @@ const MARKS = new Set(['strong', 'emphasis', 'delete']);
  * code and emphasis (a verb-final language puts text after a trailing link).
  *
  * `tokens` must match in order. `blocks` lists the inline code of each text block, which word order
- * may rearrange within that block; code in a link label belongs to its link and stays in `tokens`.
+ * may rearrange within that block; code in a link label or an HTML element belongs to it and stays
+ * in `tokens`.
  */
 function skeleton(markdown) {
   const tokens = [];
   const blocks = [];
   const marks = [];
   let inLink = false;
-  let inAnchor = false;
+  let elements = 0;
   const push = (token) => {
     if (token !== 'T') tokens.push(token);
   };
@@ -226,14 +234,17 @@ function skeleton(markdown) {
       return emoji && push(`emoji:${emoji.join('')}`);
     }
     if (node.type === 'inlineCode') {
-      if (inLink || inAnchor) return push(`code:${node.value}`);
+      if (inLink || elements > 0) return push(`code:${node.value}`);
       return blocks.at(-1).push([...marks, `\`${node.value}\``].join(' '));
     }
     if (node.type === 'code') return push(`fence:${node.lang ?? ''}:${node.value}`);
     if (node.type === 'html') {
       rawCode = Math.max(rawCode + rawCodeDelta(node.value), 0);
-      for (const [, closing] of node.value.matchAll(ANCHOR)) inAnchor = closing === '';
-      return htmlTokens(node.value).forEach(push);
+      elements = Math.max(elements + elementDelta(node.value), 0);
+      // The prefix keeps a raw `</root>` or `<paragraph>` apart from the tokens of the tree itself.
+      return htmlTokens(node.value).forEach((token) =>
+        push(token === 'T' ? token : `html:${token}`),
+      );
     }
     if (node.type === 'image') {
       return push(`image:${node.url}:${node.title ? 'titled' : ''}:${node.alt ? 'alt' : ''}`);
@@ -285,7 +296,8 @@ function surplus(pieces, others) {
 function difference(source, translated) {
   const at = source.tokens.findIndex((token, index) => token !== translated.tokens[index]);
   if (at !== -1) return `structure differs near ${source.tokens[at].slice(0, MAX_NAMED_LENGTH)}`;
-  // Both lists end with the closing root token, so they are equal here and the blocks pair up.
+  // Only the tree's own closing root token ends a list, so equal tokens up to there mean equal
+  // lengths and equal text blocks, and the blocks pair up by position.
   const known = new Set(source.blocks.flat());
   for (const [index, pieces] of source.blocks.entries()) {
     const [missing] = surplus(pieces, translated.blocks[index]);
