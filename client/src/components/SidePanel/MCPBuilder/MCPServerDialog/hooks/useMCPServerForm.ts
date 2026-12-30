@@ -1,4 +1,5 @@
 import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
+import axios from 'axios';
 import { useForm } from 'react-hook-form';
 import { useToastContext } from '@librechat/client';
 import type { MCPServerCreateParams, TokenExchangeMethodEnum } from 'librechat-data-provider';
@@ -221,10 +222,12 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
     inFlight.current = true;
     setIsSubmitting(true);
     setFailed(false);
+    const url =
+      server && formData.url === defaultValues.url ? formData.url : normalizeUrl(formData.url);
     try {
       const config: Record<string, unknown> = {
         type: formData.type,
-        url: formData.url,
+        url,
         title: formData.title,
         ...(formData.description && { description: formData.description }),
         ...(formData.icon && { iconPath: formData.icon }),
@@ -279,11 +282,36 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
       setFailed(true);
       let errorMessage = localize('com_ui_error');
 
-      if (error && typeof error === 'object' && 'response' in error) {
-        const axiosError = error as { response?: { data?: { error?: string } } };
-        const errorCode = axiosError.response?.data?.error;
+      if (
+        axios.isAxiosError<{ error?: string; errors?: { path: string[]; message: string }[] }>(
+          error,
+        )
+      ) {
+        const { error: errorCode, errors } = error.response?.data ?? {};
+        const issue = Array.isArray(errors) && errors.find((item) => item?.path?.[0] === 'url');
         if (errorCode) {
           errorMessage = getMCPServerErrorMessage(errorCode, localize);
+        }
+        if (issue) {
+          errorMessage = localize(
+            issue.message === 'Environment variable references are not allowed in URLs'
+              ? 'com_ui_mcp_url_no_variables'
+              : 'com_ui_auth_invalid_url',
+          );
+        }
+        if (
+          issue ||
+          errorCode === 'MCP_DOMAIN_NOT_ALLOWED' ||
+          errorCode === 'MCP_INSPECTION_FAILED'
+        ) {
+          if (getValues('url') === formData.url) {
+            methods.setError(
+              'url',
+              { type: 'server', message: errorMessage },
+              { shouldFocus: true },
+            );
+          }
+          return;
         }
       } else if (error instanceof Error) {
         errorMessage = error.message;
