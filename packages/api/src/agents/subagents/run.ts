@@ -39,12 +39,12 @@ import {
   withRequestCodeInputs,
   resolveAgentCodeExecution,
 } from '~/code/agent';
+import { isFatalAgentInitializationError, SubagentRefusal } from '~/agents/errors';
 import { resolveSubagentCodeWorkspaceInheritance } from '~/code/inheritance';
 import { resolveCodeExecutionWorkspaceSelections } from '~/agents/execution';
 import { copyToolApprovalAdmissionMetadata } from '~/agents/hitl/admission';
 import { resolveCodeExecutionWorkspaceContext } from '~/code/capabilities';
 import { createLazyAgentHistoryResolver } from '~/agents/lazyHistory';
-import { isFatalAgentInitializationError } from '~/agents/errors';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { guardRoutableSubagent } from '~/code/targets';
 import { agentHasInlineMemoryTools } from '../memory';
@@ -151,8 +151,6 @@ export interface SubagentHost<TContext> {
   ) => Promise<CodeEnvFile[]>;
   /** Facts of its own for a listed child. Throws when the child may not be listed. */
   describeAgent?: (agent: Agent) => { author?: Agent['author']; learningAclId?: Agent['_id'] };
-  /** The error of a call whose child is not what was listed, or is no longer shared. */
-  refuse: (agentId: string, reason: 'changed' | 'access') => Error;
   /** What may be logged of an error. */
   describeError?: (error: unknown) => unknown;
 }
@@ -527,8 +525,8 @@ export async function setUpSubagents<TContext>(
   /** Reads an agent again for a call. It has to be the one that was listed. */
   const select = async (id: string, configId: string, callSignal: AbortSignal): Promise<Agent> => {
     const agent = await loadAgent(id, callSignal);
-    if (!agent || getLazySubagentConfigId(agent) !== configId) throw host.refuse(id, 'changed');
-    if (!(await canView(agent, callSignal))) throw host.refuse(id, 'access');
+    if (!agent || !(await canView(agent, callSignal))) throw new SubagentRefusal(id, 'access');
+    if (getLazySubagentConfigId(agent) !== configId) throw new SubagentRefusal(id, 'changed');
     return agent;
   };
 
@@ -541,6 +539,7 @@ export async function setUpSubagents<TContext>(
     if (config && !loadedById.has(config.id)) loadedById.set(config.id, config);
   };
 
+  const editedMembers = new Set<string>();
   /** A member that a call loads is held to what was listed for it. */
   const setUpMember = createGraphMemberInitializer<
     Agent,
@@ -551,7 +550,10 @@ export async function setUpSubagents<TContext>(
     getPin: (id) => descriptions.get(id),
     getFlags: getCodeFlags,
     initialize: async ({ agentId, configId, ...input }) => {
-      if (getLazySubagentConfigId(input.agent) !== configId) throw host.refuse(agentId, 'changed');
+      if (getLazySubagentConfigId(input.agent) !== configId) {
+        editedMembers.add(agentId);
+        throw new SubagentRefusal(agentId, 'changed');
+      }
       /** The agents of a team share one graph, where only models of ours can take a turn. */
       if (input.agent.sdk_runtime) {
         throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
@@ -633,7 +635,12 @@ export async function setUpSubagents<TContext>(
       callSignal.throwIfAborted();
       const memberConfigs = members.filter(isPresent);
       if (memberConfigs.length === ids.length) teams.push({ definition, memberConfigs });
-      else logSkippedTeam(config.id, definition.type, ids.length, memberConfigs.length);
+      else {
+        if (call && ids.some((id, index) => !members[index] && editedMembers.has(id))) {
+          config.skippedEditedTeam = true;
+        }
+        logSkippedTeam(config.id, definition.type, ids.length, memberConfigs.length);
+      }
     }
     return teams;
   };

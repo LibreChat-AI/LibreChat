@@ -6,6 +6,16 @@ export const ImageDelivery = {
     'The tool ran. Image delivery is unconfirmed at dispatch. Check the live poll result. Do not retry the tool automatically.',
 } as const;
 
+export const SubagentNotice = {
+  sdkChanged: 'Subagent error: Subagent configuration changed. Start a new execution.',
+  changed:
+    'Subagent error: Subagent configuration changed. The settings of this subagent or a team member changed during this answer. Do not call it again in this answer. Ask the user to send a new message after this answer ends.',
+  detached:
+    'Subagent error: Subagent configuration changed. This subagent or a team member was edited before the task could start. Do not retry in the answer that started this task. A new answer can use the updated settings.',
+  skipped:
+    'A team was left out after a member was edited. Do not retry that team in the answer that started this task. A new answer will check the team again.',
+} as const;
+
 const TOOL_CALL_ERROR_PREFIX = /^Error:\s*(?:\[[^\]]*\]\s*)*tool call failed:\s*/i;
 
 export function hasToolCallErrorPrefix(text: string): boolean {
