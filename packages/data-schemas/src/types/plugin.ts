@@ -36,7 +36,6 @@ export interface PluginSummary {
   label?: string;
 }
 
-/** Never changed after writing. */
 /** A remote server of a version, by the name that sign-ins are stored under. */
 export interface PluginServerRecord {
   name: string;
@@ -44,6 +43,7 @@ export interface PluginServerRecord {
   url: string;
 }
 
+/** Never changed after writing. */
 export interface PluginVersionRecord {
   pluginId: string;
   number: number;
