@@ -551,6 +551,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       const callbacks = {
         onSuccess: () => {
           setAskStatus(actionId, 'submitted');
+          takePauseCardText(jotaiStore, actionId);
           if (!transport && resumeHost) {
             // Only the ordinary chat transport owns synthetic timeline question parts.
             const thread = resumeHost.readMessages();

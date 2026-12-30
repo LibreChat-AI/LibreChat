@@ -13,12 +13,15 @@ export const approvalTextAtom: PrimitiveAtom<Record<string, Record<string, strin
 
 type CardText = { questions: Record<string, string>; notes: Record<string, string> };
 
+// A field map is replaced on edit. Rebinding the same map after navigation is not an edit.
+const bound = new WeakSet<object>();
+
 /** Restore only words, never a choice or a decision. A tab with edits keeps its own copy. */
 export function bindPauseCardText(
   store: ReturnType<typeof useStore>,
   actionId: string,
   initial: CardText | undefined,
-  save: (text: CardText) => void,
+  save: (text: CardText, before: CardText) => void,
 ): () => void {
   const form = askQuestionsFormFamily(actionId);
   if (initial) {
@@ -29,23 +32,28 @@ export function bindPauseCardText(
       store.set(approvalTextAtom, (all) => ({ ...all, [actionId]: initial.notes }));
     }
   }
-  let questions = store.get(form).text;
-  let notes = store.get(approvalTextAtom)[actionId];
-  // Saving may have been switched on after the first edit.
-  if (
-    (questions !== initial?.questions && Object.values(questions).some(Boolean)) ||
-    (notes && notes !== initial?.notes && Object.values(notes).some(Boolean))
-  ) {
-    save({ questions, notes: notes ?? {} });
-  }
-  const changed = () => {
-    const next = store.get(form).text;
-    const fields = store.get(approvalTextAtom)[actionId];
-    if (questions === next && notes === fields) return;
-    questions = next;
-    notes = fields;
-    save({ questions, notes: notes ?? {} });
+  const empty = {};
+  const read = () => ({
+    questions: store.get(form).text,
+    notes: store.get(approvalTextAtom)[actionId] ?? empty,
+  });
+  // An edit made while saving was off has never been bound to storage.
+  const baseline = (fields: Record<string, string>, restored?: Record<string, string>) =>
+    fields === restored || bound.has(fields) || !Object.keys(fields).length ? fields : empty;
+  const local = read();
+  let current = {
+    questions: baseline(local.questions, initial?.questions),
+    notes: baseline(local.notes, initial?.notes),
   };
+  const changed = () => {
+    const next = read();
+    bound.add(next.questions).add(next.notes);
+    if (current.questions === next.questions && current.notes === next.notes) return;
+    const before = current;
+    current = next;
+    save(next, before);
+  };
+  changed();
   const stopQuestions = store.sub(form, changed);
   const stopNotes = store.sub(approvalTextAtom, changed);
   return () => {

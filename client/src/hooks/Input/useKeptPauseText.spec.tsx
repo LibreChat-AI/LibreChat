@@ -332,7 +332,7 @@ describe('useKeptPauseText', () => {
     expect(open().answer).toHaveValue('São Paulo');
   });
 
-  it('recovers card text in a fresh tab and releases it on expiry', async () => {
+  it('does not resurrect a note erased by the last tab to edit it', async () => {
     const tab = mount();
     const other = createStore();
     other.set(pendingApprovalActionFamily('chat-1'), action);
@@ -345,10 +345,9 @@ describe('useKeptPauseText', () => {
     store = createStore();
     store.set(pendingApprovalActionFamily('chat-1'), action);
     const { composer } = mount();
-    expect(store.get(approvalTextAtom).a1?.['call:reason']).toBe('wrong folder');
-    await expire();
-    expect(composer).toHaveValue('wrong folder');
     expect(store.get(approvalTextAtom)).toEqual({});
+    await expire();
+    expect(composer).toHaveValue('');
   });
 
   it('keeps text already typed when saving drafts becomes enabled', () => {
@@ -392,17 +391,38 @@ describe('useKeptPauseText', () => {
     });
   });
 
-  it('keeps the newer note when a tab with an old copy sees expiry first', async () => {
+  it.each([
+    ['a', 'b', 'a\n\nb'],
+    ['longer', 'long', 'longer'],
+    ['long', 'longer', 'longer'],
+  ])('keeps distinct words on expiry of %s and %s', async (local, shared, expected) => {
     const first = mount();
-    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'old' } }));
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': local } }));
     const other = createStore();
     other.set(pendingApprovalActionFamily('chat-1'), action);
     const second = mount({ own: other });
-    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': 'new' } }));
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': shared } }));
     second.unmount();
     await expire();
-    expect(first.composer).toHaveValue('new');
-    expect(getDraft('chat-1')).toBe('new');
+    expect(first.composer).toHaveValue(expected);
+    expect(getDraft('chat-1')).toBe(expected);
+  });
+
+  it('leaves the other tab’s edit alone when returning to the pause', () => {
+    const first = mount();
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'a' } }));
+    first.unmount();
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': 'b' } }));
+    second.unmount();
+    mount().unmount();
+    expect(store.get(approvalTextAtom).a1?.['call:reason']).toBe('a');
+    const fresh = createStore();
+    fresh.set(pendingApprovalActionFamily('chat-1'), action);
+    mount({ own: fresh });
+    expect(fresh.get(approvalTextAtom).a1?.['call:reason']).toBe('b');
   });
 
   it('hands over the notes typed into approval cards', async () => {
