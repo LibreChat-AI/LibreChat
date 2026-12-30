@@ -289,15 +289,16 @@ export const useDeleteAgentMutation = (
  */
 export const useDuplicateAgentMutation = (
   options?: t.DuplicateAgentMutationOptions,
-): UseMutationResult<{ agent: t.Agent; actions: t.Action[] }, Error, t.DuplicateAgentBody> => {
+): UseMutationResult<t.DuplicateAgentResponse, Error, t.DuplicateAgentBody> => {
   const queryClient = useQueryClient();
 
-  return useMutation<{ agent: t.Agent; actions: t.Action[] }, Error, t.DuplicateAgentBody>(
+  return useMutation<t.DuplicateAgentResponse, Error, t.DuplicateAgentBody>(
     (params: t.DuplicateAgentBody) => dataService.duplicateAgent(params),
     {
       onMutate: options?.onMutate,
       onError: options?.onError,
-      onSuccess: ({ agent, actions }, variables, context) => {
+      onSuccess: (data, variables, context) => {
+        const { agent, actions } = data;
         ((keys: t.AgentListParams[]) => {
           keys.forEach((key) => {
             const listRes = getAgentListQueryData(queryClient, [QueryKeys.agents, key]);
@@ -318,7 +319,7 @@ export const useDuplicateAgentMutation = (
         queryClient.setQueryData<t.Action[]>([QueryKeys.actions], existingActions.concat(actions));
         invalidateAgentMarketplaceQueries(queryClient);
 
-        return options?.onSuccess?.({ agent, actions }, variables, context);
+        return options?.onSuccess?.(data, variables, context);
       },
     },
   );

@@ -41,7 +41,9 @@ const {
   marketplaceMineFilter,
   resolveMarketplaceListQuery,
   mapMarketplaceListError,
+  omitInaccessibleLink,
   instructionsContentForScan,
+  checkInstructionsPromptRestore,
   authorizeAgentRestore,
   getSafeAgentHandlerErrorResponse,
   getSafeErrorText,
@@ -543,8 +545,6 @@ const duplicateAgentHandler = async (req, res) => {
       });
     }
 
-    // The duplicate carries the source agent's link verbatim: no ACL VIEW, PROMPTS
-    // USE, or resolvability check.
     const {
       id: _id,
       _id: __id,
@@ -565,8 +565,19 @@ const duplicateAgentHandler = async (req, res) => {
 
     cloneData.tool_resources = resolveDuplicateToolResources(_tool_resources);
 
+    const linked = await omitInaccessibleLink({
+      access: instructionsPromptAccess,
+      user: req.user,
+      data: cloneData,
+      logger,
+      req,
+    });
+    if (!linked.ok) {
+      return res.status(linked.error.status).json(linked.error.body);
+    }
+
     const newAgentId = `agent_${nanoid()}`;
-    const newAgentData = Object.assign(cloneData, {
+    const newAgentData = Object.assign(linked.data, {
       id: newAgentId,
       author: userId,
     });
@@ -763,7 +774,7 @@ const duplicateAgentHandler = async (req, res) => {
       );
     }
 
-    // The link copies verbatim; same EDIT-scoped restricted-stub treatment as GET and update.
+    // Same EDIT-scoped restricted-stub treatment as GET and update.
     const presentedAgent = await instructionsPromptAccess.presentForEditor({
       user: req.user,
       agent: newAgent,
@@ -772,6 +783,7 @@ const duplicateAgentHandler = async (req, res) => {
     return res.status(201).json({
       agent: sanitizeAzureAgent(presentedAgent),
       actions: newActionsList,
+      ...(linked.omitted && { instructionsPromptOmitted: true }),
     });
   } catch (error) {
     logger.error('[/Agents/:id/duplicate] Error duplicating Agent', getSafeErrorMetadata(error));
@@ -1035,7 +1047,7 @@ const uploadAgentAvatarHandler = avatarForm(
  * @param {ServerResponse} res - Express Response object
  * @returns {Promise<Agent>} 200 - The updated agent after reverting to the specified version
  * @throws {Error} 400 - If version_index is missing
- * @throws {Error} 403 - If user doesn't have permission to modify the agent
+ * @throws {Error} 403 - If user doesn't have permission to modify the agent, or to use the prompt the version links
  * @throws {Error} 404 - If agent not found
  * @throws {Error} 404 - If version not found
  * @throws {Error} 500 - If there's an internal server error during the reversion process
@@ -1058,6 +1070,17 @@ const revertAgentVersionHandler = async (req, res) => {
     const revertVersion = existingAgent.versions?.[version_index];
     if (!revertVersion) {
       return res.status(404).json({ error: `Version ${version_index} not found` });
+    }
+    const linkError = await checkInstructionsPromptRestore({
+      access: instructionsPromptAccess,
+      user: req.user,
+      current: existingAgent,
+      version: revertVersion,
+      logger,
+      req,
+    });
+    if (linkError) {
+      return res.status(linkError.status).json(linkError.body);
     }
     applySdkAgentBindingWrite(
       revertVersion,
