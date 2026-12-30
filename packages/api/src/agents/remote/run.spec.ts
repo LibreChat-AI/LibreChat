@@ -22,6 +22,7 @@ import { updateChatTurnState } from '../chat/state';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
 import { createUsageMeter } from '../meter';
+import { createLiveAnswer } from './live';
 import { answerTasks } from './preview';
 
 type RunInput = { customHandlers: RemoteRunParams['handlers'] };
@@ -67,6 +68,11 @@ function createStep(
     execution: {
       signal,
       isOver: async () => false,
+      live: createLiveAnswer({
+        manager: { emitChunk: async () => {}, setContentParts: () => {} },
+        runId: 'run-1',
+        createdAt: 1,
+      }),
       track: (write) => {
         tracked.push(write);
         return write;

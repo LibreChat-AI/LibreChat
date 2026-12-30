@@ -194,7 +194,10 @@ async function hostAgentRun<Result>(
       executionError ??= settled.persistenceError;
       if (execution.ownsSettlement) {
         if (execution.isPaused) await afterPause?.(execution);
-        else status = await afterSettle?.(execution, executionError);
+        else {
+          status = await afterSettle?.(execution, executionError);
+          execution.endAnswer();
+        }
       }
       if (settlementFailure != null) throw settlementFailure;
     } catch (error) {

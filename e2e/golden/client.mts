@@ -36,7 +36,11 @@ interface Options {
   headers?: Record<string, string>;
   /** Names the steps this request adds to the timeline. */
   step?: string;
+  /** Which event of a stream carries text, for its `first text` step. Unset: the web chat's. */
+  isText?: (data: unknown) => boolean;
 }
+
+const isChatText = (data: unknown): boolean => at(data, 'event') === 'on_message_delta';
 
 /** Calls the server the way a caller outside it does. */
 export class Client {
@@ -68,6 +72,7 @@ export class Client {
     const response = await this.request(path, options, controller.signal);
     if (options.step) this.timeline.add('client', `${options.step} opened`);
     const frames: Frame[] = [];
+    const isText = options.isText ?? isChatText;
     let texted = false;
     const read = async () => {
       if (!response.body) return;
@@ -82,7 +87,7 @@ export class Client {
           if (!frame) continue;
           if (options.step && frames.length === 0)
             this.timeline.add('client', `${options.step} first event`);
-          if (options.step && !texted && at(frame.data, 'event') === 'on_message_delta') {
+          if (options.step && !texted && isText(frame.data)) {
             texted = true;
             this.timeline.add('client', `${options.step} first text`);
           }

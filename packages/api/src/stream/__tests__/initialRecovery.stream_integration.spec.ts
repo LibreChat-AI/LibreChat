@@ -265,6 +265,7 @@ describe('initial cross-replica durable recovery', () => {
       const abort = new AbortController();
       const subscription = await attachReplayStream({
         jobs: viewer.manager,
+        job,
         streamId,
         isResume: false,
         res: { writableEnded: false },
@@ -329,6 +330,7 @@ describe('initial cross-replica durable recovery', () => {
         const frames: AssistantReplayFrame[] = [];
         const subscription = await attachReplayStream({
           jobs: manager,
+          job,
           streamId,
           isResume,
           res: { writableEnded: false },
@@ -413,6 +415,7 @@ describe('initial cross-replica durable recovery', () => {
         const abort = new AbortController();
         const subscription = await attachReplayStream({
           jobs: viewer.manager,
+          job,
           streamId,
           isResume: false,
           res: { writableEnded: false },

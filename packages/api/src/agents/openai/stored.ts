@@ -273,7 +273,7 @@ function readAnswer(
 export interface StoredChat {
   /** Shows the messages of the request in the conversation, ahead of the answer. If this fails,
    *  `answer` stores them. */
-  ask(messages: StoredChatInput[]): Promise<void>;
+  ask(messages: StoredChatInput[]): Promise<string | undefined>;
   /** Stores the answer, and the messages of the request unless `ask` did. Call it once `ask` has
    *  settled. */
   answer(turn: {
@@ -416,6 +416,7 @@ export function createStoredChat({
           },
         );
         asked = { ...inputs, target };
+        return inputs.rows.length ? inputs.parentMessageId : undefined;
       } catch (error) {
         if (error instanceof UnsettledChatError)
           unsettled = { inputs: { ...inputs, target: error.target }, settle: error.settle };

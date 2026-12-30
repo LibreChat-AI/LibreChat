@@ -70,6 +70,7 @@ const EventTypes = {
   ABORT: 'abort',
   ABORT_ACK: 'abort_ack',
   PREEMPT: 'preempt',
+  WATCH: 'watch',
 } as const;
 
 interface PubSubMessage {
@@ -131,6 +132,10 @@ interface AbortAckWaiter {
   generationId: number;
   resolve: (acknowledged: boolean) => void;
   timeout: ReturnType<typeof setTimeout>;
+}
+
+interface WatchRegistration {
+  callback: (generationId: number) => void;
 }
 
 interface PreemptRegistration {
@@ -292,6 +297,7 @@ interface StreamSubscribers {
   /** Replacement aborts awaiting the exact generation owner's acknowledgement. */
   abortAckWaiters: Map<string, AbortAckWaiter>;
   preemptCallbacks: Set<PreemptRegistration>;
+  watchCallbacks: Set<WatchRegistration>;
   /** Reorder buffer for handling out-of-order delivery in Redis Cluster */
   reorderBuffer: ReorderBuffer;
 }
@@ -351,6 +357,7 @@ export class RedisEventTransport implements IEventTransport {
       abortCallbacks: new Set(),
       abortAckWaiters: new Map(),
       preemptCallbacks: new Set(),
+      watchCallbacks: new Set(),
       reorderBuffer: {
         nextSeq: 0,
         pending: new Map(),
@@ -783,7 +790,8 @@ export class RedisEventTransport implements IEventTransport {
       (streamState.count > 0 ||
         streamState.abortCallbacks.size > 0 ||
         streamState.abortAckWaiters.size > 0 ||
-        streamState.preemptCallbacks.size > 0);
+        streamState.preemptCallbacks.size > 0 ||
+        streamState.watchCallbacks.size > 0);
     if (hasOwner) {
       /** Re-track the active channel so its surviving owner can release it normally. */
       this.channelSubscriptions.set(channel, {
@@ -978,14 +986,15 @@ export class RedisEventTransport implements IEventTransport {
         else handlers.onReplayMessage(parsed);
       }
       if (replayOnly) return;
-      /** Aborts, preempts, and abort acknowledgements are consumed by
+      /** Aborts, preempts, watches, and abort acknowledgements are consumed by
        *  transport-internal waiters (e.g. pending-ack resolution), not SSE
        *  subscribers, so they must flow even with zero local subscribers. */
       if (
         streamState.count === 0 &&
         parsed.type !== EventTypes.ABORT &&
         parsed.type !== EventTypes.ABORT_ACK &&
-        parsed.type !== EventTypes.PREEMPT
+        parsed.type !== EventTypes.PREEMPT &&
+        parsed.type !== EventTypes.WATCH
       ) {
         return;
       }
@@ -1217,6 +1226,7 @@ export class RedisEventTransport implements IEventTransport {
         case EventTypes.ABORT_ACK:
           break;
         case EventTypes.PREEMPT:
+        case EventTypes.WATCH:
           break;
       }
     }
@@ -1267,6 +1277,16 @@ export class RedisEventTransport implements IEventTransport {
         }
       }
     }
+
+    if (message.type === EventTypes.WATCH && message.generationId != null) {
+      for (const registration of streamState.watchCallbacks) {
+        try {
+          registration.callback(message.generationId);
+        } catch (err) {
+          logger.error(`[RedisEventTransport] Error in watch callback:`, err);
+        }
+      }
+    }
   }
 
   private detachStreamSubscribers(streamId: string, state: StreamSubscribers): void {
@@ -1289,7 +1309,8 @@ export class RedisEventTransport implements IEventTransport {
       state.count > 0 ||
       state.abortCallbacks.size > 0 ||
       state.abortAckWaiters.size > 0 ||
-      state.preemptCallbacks.size > 0
+      state.preemptCallbacks.size > 0 ||
+      state.watchCallbacks.size > 0
     ) {
       return;
     }
@@ -1977,6 +1998,31 @@ export class RedisEventTransport implements IEventTransport {
     };
   }
 
+  async emitWatch(streamId: string, generationId: number): Promise<void> {
+    const message: PubSubMessage = { type: EventTypes.WATCH, generationId };
+    await this.publisher.publish(CHANNELS.events(streamId), JSON.stringify(message));
+  }
+
+  /** Shares the channel a run already listens on for its abort, so it sends Redis nothing more. */
+  async onWatch(streamId: string, callback: (generationId: number) => void): Promise<() => void> {
+    const state = this.getOrCreateStreamState(streamId);
+    const registration = { callback };
+    state.watchCallbacks.add(registration);
+    try {
+      await this.ensureChannelSubscription(streamId);
+    } catch (error) {
+      state.watchCallbacks.delete(registration);
+      this.unsubscribeUnusedChannel(streamId, state);
+      throw error;
+    }
+    return () => {
+      if (this.streams.get(streamId) !== state || !state.watchCallbacks.delete(registration)) {
+        return;
+      }
+      this.unsubscribeUnusedChannel(streamId, state);
+    };
+  }
+
   /**
    * Get all tracked stream IDs (for orphan cleanup)
    */
@@ -2014,6 +2060,7 @@ export class RedisEventTransport implements IEventTransport {
       }
       state.abortAckWaiters.clear();
       state.preemptCallbacks.clear();
+      state.watchCallbacks.clear();
     }
 
     this.resetReorderBuffer(streamId);

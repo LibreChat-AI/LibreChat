@@ -93,6 +93,7 @@ function begin({ store = true, aborted = false, responseId = 'resp_turn' } = {})
       return write;
     },
     trackCompletionWrite: jest.fn(),
+    openAnswer: jest.fn(),
     announceChat: jest.fn(async () => {}),
   };
   const run = { getInterrupt: () => undefined };
