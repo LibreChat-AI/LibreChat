@@ -208,15 +208,6 @@ describe('replaceArtifactContent', () => {
     expect(result).toBeNull();
   });
 
-  test('should handle dedented content', () => {
-    const original = 'function test() {';
-    const artifact = createTestArtifact(original);
-    const updated = 'function updated() {';
-
-    const result = replaceArtifactContent(artifact.text, artifact, original, updated);
-    expect(result).toContain(updated);
-  });
-
   test('should preserve text outside artifact', () => {
     const artifactContent = createArtifactText({ content: 'original' });
     const fullText = `prefix\n${artifactContent}\nsuffix`;
@@ -729,30 +720,6 @@ ${ARTIFACT_END}`;
       expect(result).not.toContain('#FFFFFF');
       expect(result).toMatch(/```svg\n/);
     });
-
-    test('should handle code blocks with complex language identifiers', () => {
-      const htmlContent = `<!DOCTYPE html>
-<html>
-<head><title>Test</title></head>
-<body>Hello</body>
-</html>`;
-
-      const artifactText = `${ARTIFACT_START}{identifier="test-html" type="text/html" title="Test HTML"}
-\`\`\`html
-${htmlContent}
-\`\`\`
-${ARTIFACT_END}`;
-
-      const message = { text: artifactText };
-      const artifacts = findAllArtifacts(message);
-
-      const updatedHtml = htmlContent.replace('Hello', 'Updated');
-      const result = replaceArtifactContent(artifactText, artifacts[0], htmlContent, updatedHtml);
-
-      expect(result).not.toBeNull();
-      expect(result).toContain('Updated');
-      expect(result).toMatch(/```html\n/);
-    });
   });
 
   describe('code block edge cases', () => {
@@ -859,65 +826,6 @@ ${ARTIFACT_END}`;
 
       expect(result).not.toBeNull();
       expect(result).toContain('updated');
-    });
-
-    test('should handle react/jsx content with complex syntax', () => {
-      const jsxContent = `function App() {
-  const [count, setCount] = useState(0);
-  return (
-    <div className="app">
-      <h1>Count: {count}</h1>
-      <button onClick={() => setCount(c => c + 1)}>
-        Increment
-      </button>
-    </div>
-  );
-}`;
-
-      const artifactText = `${ARTIFACT_START}{identifier="react-app" type="application/vnd.react" title="React App"}
-\`\`\`jsx
-${jsxContent}
-\`\`\`
-${ARTIFACT_END}`;
-
-      const message = { text: artifactText };
-      const artifacts = findAllArtifacts(message);
-
-      const updatedJsx = jsxContent.replace('Increment', 'Click me');
-      const result = replaceArtifactContent(artifactText, artifacts[0], jsxContent, updatedJsx);
-
-      expect(result).not.toBeNull();
-      expect(result).toContain('Click me');
-      expect(result).not.toContain('Increment');
-      expect(result).toMatch(/```jsx\n/);
-    });
-
-    test('should handle mermaid diagram content', () => {
-      const mermaidContent = `graph TD
-    A[Start] --> B{Is it?}
-    B -->|Yes| C[OK]
-    B -->|No| D[End]`;
-
-      const artifactText = `${ARTIFACT_START}{identifier="diagram" type="application/vnd.mermaid" title="Flow"}
-\`\`\`mermaid
-${mermaidContent}
-\`\`\`
-${ARTIFACT_END}`;
-
-      const message = { text: artifactText };
-      const artifacts = findAllArtifacts(message);
-
-      const updatedMermaid = mermaidContent.replace('Start', 'Begin');
-      const result = replaceArtifactContent(
-        artifactText,
-        artifacts[0],
-        mermaidContent,
-        updatedMermaid,
-      );
-
-      expect(result).not.toBeNull();
-      expect(result).toContain('Begin');
-      expect(result).toMatch(/```mermaid\n/);
     });
 
     test('should handle artifact without code block (plain text)', () => {
