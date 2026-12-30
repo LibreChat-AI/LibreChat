@@ -31,7 +31,7 @@ let key = '';
 async function watch<T>(
   send: (agent: string) => Promise<T>,
   tools = [TOOL],
-  call: ToolUse = { name: TOOL, args: { value: 'one' } },
+  calls: ToolUse[] = [{ name: TOOL, args: { value: 'one' } }],
   hold?: Gate,
 ) {
   harness.provider.clear();
@@ -50,7 +50,7 @@ async function watch<T>(
     },
   });
   const agent = text(await made.json(), 'id');
-  own.script('main', { tools: [call], hold }, { text: ['Done'] });
+  own.script('main', { tools: calls, hold }, { text: ['Done'] });
   const reply = await send(agent);
   return {
     reply,
@@ -144,6 +144,32 @@ test('a chat uses the token of the browser session it was sent from', async () =
   assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
 });
 
+test('a token the provider ended early is renewed once for calls made together', async () => {
+  const { bearers: before } = await watch(say);
+  assert.equal(before.length, 1);
+
+  const { reply, tools, bearers, grants } = await watch(
+    (agent) => {
+      /* The provider ends the token of the sign-in, and the server what was made from it. */
+      harness.identity.endAccess();
+      harness.mcp.refused.add(before[0]);
+      harness.mcp.together = 2;
+      return say(agent);
+    },
+    [TOOL],
+    [
+      { name: TOOL, args: { value: 'one' } },
+      { name: TOOL, args: { value: 'two' } },
+    ],
+  );
+  assert.equal(reply.status, 200, JSON.stringify(reply.answer));
+  assert.deepEqual(tools, ['echo', 'echo']);
+  assert.equal(grants.filter(({ type }) => type === 'refresh_token').length, 1);
+  assert.equal(bearers.length, 1);
+  assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
+  assert.notEqual(bearers[0], before[0]);
+});
+
 test('a chat keeps it when the answer that says it has begun is lost', async (t) => {
   if (!HOSTED) return t.skip('one process answers the browser itself');
   const hold = new Gate();
@@ -171,7 +197,7 @@ test('a chat keeps it when the answer that says it has begun is lost', async (t)
 });
 
 test('an artifact with live data is published, whose server needs the sign-in', async () => {
-  const { reply, bearers } = await watch(say, [TOOL, 'artifact_tools'], {
+  const publish: ToolUse = {
     name: 'create_artifact',
     args: {
       title: 'Sales',
@@ -179,7 +205,8 @@ test('an artifact with live data is published, whose server needs the sign-in', 
       files: [{ path: 'index.html', content: '<h1>Sales</h1>' }],
       live: [{ name: 'sales', tool: TOOL, arguments: { value: 'one' } }],
     },
-  });
+  };
+  const { reply, bearers } = await watch(say, [TOOL, 'artifact_tools'], [publish]);
   assert.equal(reply.status, 200, JSON.stringify(reply.answer));
   const answer = at(harness.provider.attempts[1]?.messages, 2, 'content');
   assert.deepEqual(at(parse(String(answer)), 'live'), [['exchanged', 'echo']], String(answer));
