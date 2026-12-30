@@ -3,13 +3,7 @@ import { duplicateKeyFields } from './duplicateKey';
 
 const ATTEMPTS = 3;
 const INSTALLED = Symbol.for('librechat.upsert.retry');
-const SINGLE = [
-  'updateOne',
-  'updateMany',
-  'replaceOne',
-  'findOneAndUpdate',
-  'findOneAndReplace',
-] as const;
+const SINGLE = ['updateOne', 'replaceOne', 'findOneAndUpdate', 'findOneAndReplace'] as const;
 
 type Mongoose = typeof import('mongoose');
 type Options = {
@@ -70,9 +64,9 @@ function lostRace(error: unknown, filter: unknown): boolean {
   return index.length === 0 || fields.every((field) => index.includes(field));
 }
 
+/** The filter of an upsert that may run again. `updateMany` may not, as it can fail after some rows changed. */
 function upsertFilter(operation: AnyBulkWriteOperation): unknown {
   if ('updateOne' in operation) return operation.updateOne.upsert && operation.updateOne.filter;
-  if ('updateMany' in operation) return operation.updateMany.upsert && operation.updateMany.filter;
   if ('replaceOne' in operation) return operation.replaceOne.upsert && operation.replaceOne.filter;
   return undefined;
 }
@@ -101,7 +95,8 @@ function add(
  * Runs an upsert again when another writer made its row first, for every collection of this
  * driver. MongoDB does so inside the server when the filter names exactly the fields of the index.
  * Amazon DocumentDB never does, and gives the caller a duplicate-key error instead. A refused
- * upsert changed nothing, so running it again is the same as having asked a moment later. A
+ * upsert of one row changed nothing, so running it again is the same as having asked a moment
+ * later. `updateMany` can be refused after it changed some rows, and never runs again. A
  * transaction ends with the refusal, and is left to its owner.
  */
 export function retryUpserts(mongoose: Mongoose): void {
@@ -171,6 +166,7 @@ export function retryUpserts(mongoose: Mongoose): void {
           for (const refusal of [failure.writeErrors].flat()) {
             refusal.err.index = at(refusal.index);
           }
+          add(error.result, failure.result, at);
         }
         throw failure;
       }

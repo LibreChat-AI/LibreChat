@@ -81,7 +81,6 @@ describe.each([
 
   it.each([
     ['updateOne', () => rows.updateOne(row, { $inc: { count: 1 } }, { upsert: true })],
-    ['updateMany', () => rows.updateMany(row, { $inc: { count: 1 } }, { upsert: true })],
     ['replaceOne', () => rows.replaceOne(row, { ...row, count: 1 }, { upsert: true })],
     [
       'findOneAndUpdate',
@@ -129,6 +128,25 @@ describe.each([
       code: 11000,
     });
     expect(calls).toBe(1);
+  });
+
+  it('never repeats an update of many rows, some of which may have changed', async () => {
+    for (const place of [1, 4, 5]) await insert({ user: 'ada', name: `at ${place}`, place });
+    const move = { $inc: { place: 1 } };
+    const places = async () => (await rows.find().sort({ place: 1 }).toArray()).map((r) => r.place);
+
+    await expect(rows.updateMany({ user: 'ada' }, move, { upsert: true })).rejects.toMatchObject({
+      code: 11000,
+    });
+    expect(calls).toBe(1);
+    expect(await places()).toEqual([2, 4, 5]);
+
+    const many = { updateMany: { filter: { user: 'ada' }, update: move, upsert: true } };
+    await rows.updateOne({ place: 2 }, { $set: { place: 1 } });
+    calls = 0;
+    await expect(rows.bulkWrite([many])).rejects.toMatchObject({ code: 11000 });
+    expect(calls).toBe(1);
+    expect(await places()).toEqual([2, 4, 5]);
   });
 
   it('leaves a transaction to its owner', async () => {
@@ -192,15 +210,24 @@ describe('a bulk write with an upsert that another writer overtakes', () => {
     expect(calls).toBe(1);
   });
 
-  it('names the place of a later refusal in the list it was given', async () => {
-    await insert({ user: 'ada', name: 'c' });
+  it('tells of a later refusal where it was and what was written before it', async () => {
+    await insert({ user: 'ada', name: 'd' });
     overtake('b');
     const error = await rows
-      .bulkWrite([create('a'), upsert('b'), create('c')])
+      .bulkWrite([create('a'), upsert('b'), upsert('c'), create('d')])
       .catch((failure: unknown) => failure);
-    expect(error).toMatchObject({ code: 11000 });
+    expect(error).toMatchObject({
+      code: 11000,
+      insertedCount: 1,
+      matchedCount: 1,
+      modifiedCount: 1,
+      upsertedCount: 1,
+    });
+    const { insertedIds, upsertedIds } = (error as MongoBulkWriteError).result;
+    expect(Object.keys(insertedIds)).toContain('0');
+    expect(Object.keys(upsertedIds)).toEqual(['2']);
     expect([(error as MongoBulkWriteError).writeErrors].flat().map(({ index }) => index)).toEqual([
-      2,
+      3,
     ]);
     expect(await stored()).toContainEqual(['b', 1]);
   });
