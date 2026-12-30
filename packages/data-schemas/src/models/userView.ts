@@ -74,6 +74,8 @@ const codeOf = (error: unknown) => (error as { code?: number }).code;
 
 /** Each attempt loses only to another server that made the view in the same moment. */
 const ATTEMPTS = 5;
+/** How long a view that another server creates may look like a collection. */
+const SETTLE_MS = 100;
 
 /** Drops the view. Another server may have done so first. */
 async function dropUserView(db: Db): Promise<void> {
@@ -108,16 +110,21 @@ export async function buildUserView(mongoose: typeof import('mongoose')): Promis
       await db.command({ collMod: USER_VIEW, viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
       return;
     } catch (error) {
-      if (codeOf(error) !== UNSUPPORTED || stored.viewOn == null) throw error;
+      if (codeOf(error) !== UNSUPPORTED || attempt === ATTEMPTS) throw error;
     }
     /**
-     * Amazon DocumentDB has views and cannot change one. Only a view is dropped, never a collection
-     * of that name. Until it is back, a run finds no user. Another server may put its own view here
-     * first, so the next attempt compares that one with all that was left out so far.
+     * Amazon DocumentDB has views and cannot change one, so it is dropped and made again. Until it
+     * is back, a run finds no user. Another server may put its own view here first, so the next
+     * attempt compares that one with all that was left out so far. Only a view is ever dropped: one
+     * that is just being created looks like a collection for a moment, and is read again.
      */
-    await dropUserView(db);
+    if (stored.viewOn == null) {
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+    } else {
+      await dropUserView(db);
+    }
   }
-  throw new Error(`The view ${USER_VIEW} was changed by other servers ${ATTEMPTS} times`);
+  throw new Error(`Other servers dropped the view ${USER_VIEW} ${ATTEMPTS} times`);
 }
 
 const UNAUTHORIZED = 13;

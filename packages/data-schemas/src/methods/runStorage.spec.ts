@@ -290,6 +290,43 @@ describe('the view of the users', () => {
     }
   });
 
+  it('stays when other servers put theirs in its place every time', async () => {
+    const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
+    const db = mongoose.connection.db!;
+    await create(hide('password'));
+    const command = refuseChanges();
+    const drop = db.dropCollection.bind(db);
+    const dropped = jest.spyOn(db, 'dropCollection').mockImplementation(async (name) => {
+      const done = await drop(name);
+      await create(hide('password'));
+      return done;
+    });
+    try {
+      await methods.buildRunStorage();
+      expect(error).toHaveBeenCalled();
+      expect(await db.listCollections({ name: USER_VIEW }).toArray()).toHaveLength(1);
+    } finally {
+      dropped.mockRestore();
+      command.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('is renewed although it looks like a collection for a moment', async () => {
+    const db = mongoose.connection.db!;
+    await create(hide('password'));
+    const command = refuseChanges();
+    const listed = jest.spyOn(db, 'listCollections').mockImplementationOnce((() => ({
+      toArray: async () => [{ name: USER_VIEW, type: 'collection' }],
+    })) as unknown as typeof db.listCollections);
+    try {
+      expect(await rebuild({})).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+    } finally {
+      listed.mockRestore();
+      command.mockRestore();
+    }
+  });
+
   it('is made when another server drops the old one in between', async () => {
     const db = mongoose.connection.db!;
     await create(hide('password'));
