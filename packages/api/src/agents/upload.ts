@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { logger } from '@librechat/data-schemas';
-import { CacheKeys, mergeFileConfig } from 'librechat-data-provider';
+import { CacheKeys, fileConfig, FileSources, mergeFileConfig } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
+import type { AgentAvatar } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { StoredAgentAvatar } from '~/storage/replaced';
+import type { Readable } from 'node:stream';
+import type { AgentPictures, StoredAgentAvatar } from '~/storage/replaced';
 import {
   hasActiveFileFieldPolicy,
   contentFilterUninspectableResponse,
@@ -13,6 +15,7 @@ import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { getAgentListAvatarRefreshKey } from './listingAvatars';
 import { replaceAgentAvatar } from '~/storage/replaced';
+import { isMissingStorageError } from '~/files/storage';
 import { inspectContent } from '~/protection/runtime';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { removeStagedUpload } from '~/files/staging';
@@ -108,7 +111,7 @@ export function avatarForm(
 type Replacement = Parameters<typeof replaceAgentAvatar>[0];
 type User = { id: string; tenantId?: string };
 
-export function createAgentSaver(deps: {
+type Storage = {
   getFileStrategy: (req: Request, options: { isAvatar: true }) => string;
   getStrategyFunctions: (source: string) => {
     processAvatar: (params: {
@@ -118,18 +121,25 @@ export function createAgentSaver(deps: {
       agentId: string;
       manual: 'false';
     }) => Promise<string>;
+    getDownloadStream: (req: Request, path: string) => Promise<Readable>;
     deleteFile: ReturnType<Replacement['getDeleter']>;
   };
-  getAgent: (id: string) => Promise<{ avatar?: StoredAgentAvatar } | null>;
-  deleteFileByFilter: Replacement['deleteFileByFilter'];
+  getAgent: (id: string) => ReturnType<Replacement['getAgent']>;
   getLogStores: (key: string) => { delete(key: string): Promise<unknown> };
-}) {
+};
+
+/** The manual flag belongs to user pictures. A second question mark makes it part of the Firebase token. */
+function agentURL(source: string, url: string): string {
+  return source === FileSources.firebase ? url.replace(/\?manual=false$/, '') : url;
+}
+
+export function createAgentSaver(deps: Storage) {
   return async function saveAgent<T>(
     req: Request & { user: User },
     buffer: Buffer | undefined,
     agentId: string,
     fields: Record<string, unknown>,
-    save: (data: Record<string, unknown>) => Promise<T>,
+    save: (data: Record<string, unknown> & { avatar?: AgentAvatar }) => Promise<T>,
     previous?: StoredAgentAvatar | null,
   ): Promise<T> {
     if (!buffer) return save(fields);
@@ -141,13 +151,12 @@ export function createAgentSaver(deps: {
       req,
       agentId,
       previous,
-      next: { filepath, source },
+      next: { filepath: agentURL(source, filepath), source },
       userId,
       tenantId,
       updateAgent: (data) => save({ ...fields, ...data }),
       getAgent: () => deps.getAgent(agentId),
       getDeleter: (source) => deps.getStrategyFunctions(source)?.deleteFile,
-      deleteFileByFilter: deps.deleteFileByFilter,
     });
     try {
       const cache = deps.getLogStores(CacheKeys.S3_EXPIRY_INTERVAL);
@@ -160,4 +169,64 @@ export function createAgentSaver(deps: {
     }
     return updated;
   };
+}
+
+/** Gone or refused: the copy goes without a picture. An outage may pass, so it stays an error. */
+function isUnreadable(error: unknown): boolean {
+  if (isMissingStorageError(error)) return true;
+  if (error == null || typeof error !== 'object') return false;
+  const { name, status, statusCode, response, $metadata } = error as {
+    name?: string;
+    status?: number;
+    statusCode?: number;
+    response?: { status?: number };
+    $metadata?: { httpStatusCode?: number };
+  };
+  if (name === 'NoSuchKey' || name === 'NotFound') return true;
+  if ($metadata?.httpStatusCode === 404) return true;
+  return [status, statusCode, response?.status, $metadata?.httpStatusCode].includes(403);
+}
+
+/** Use the saved source for reads and the current avatar destination for the new agent. */
+export async function persistAgentWithCopiedAvatar<T>(
+  req: Request & { user: User; config?: AppConfig },
+  {
+    avatar,
+    sourceAgentId,
+    agentId,
+  }: { avatar?: AgentAvatar | null; sourceAgentId: string; agentId: string },
+  deps: Storage & {
+    pictures: Pick<AgentPictures, 'find'>;
+    resizeAvatar: Parameters<typeof avatarForm>[2];
+  },
+  persist: (avatar: AgentAvatar | null | undefined) => Promise<T>,
+): Promise<T> {
+  const file = await deps.pictures.find(sourceAgentId, avatar, req.user.tenantId);
+  if (!file) return persist(avatar);
+  /* Bounds memory only: a limit lowered since the upload must not cost the copy its picture. */
+  const limit = Math.max(
+    mergeFileConfig(req.config?.fileConfig).avatarSizeLimit ?? 0,
+    fileConfig.avatarSizeLimit,
+  );
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    const { getDownloadStream } = deps.getStrategyFunctions(file.source);
+    const stream = await getDownloadStream(req, agentURL(file.source, file.filepath));
+    for await (const chunk of stream) {
+      size += chunk.length;
+      if (size > limit) return persist(null);
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    if (isUnreadable(error)) return persist(null);
+    throw error;
+  }
+  let buffer: Buffer;
+  try {
+    buffer = await deps.resizeAvatar({ userId: req.user.id, input: Buffer.concat(chunks, size) });
+  } catch {
+    return persist(null);
+  }
+  return createAgentSaver(deps)(req, buffer, agentId, {}, (data) => persist(data.avatar));
 }

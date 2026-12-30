@@ -241,6 +241,7 @@ export { default as PausedQuestion } from './components/parts/ask/Paused';
 export type { PausedQuestionProps } from './components/parts/ask/Paused';
 export { default as AskUserQuestions } from './components/parts/ask/Questions';
 export { default as AskUserQuestionCall } from './components/parts/ask/Call';
+export { default as AnsweredQuestions } from './components/parts/ask/Answers';
 export { default as AskUserQuestionProgress } from './components/parts/ask/Progress';
 export type { AskCardMode } from './components/parts/ask/Question';
 export { default as SkillPills } from './components/parts/SkillPills';

@@ -23,7 +23,7 @@ export default function Card({
       aria-labelledby={title && id}
       data-agent-grow={grow ? '' : undefined}
       className={cn(
-        'border-border-light flex min-w-0 flex-col gap-4 rounded-xl border p-4',
+        'border-border-light flex min-w-0 flex-col gap-2 rounded-xl border p-4',
         grow && 'flex-1',
       )}
     >

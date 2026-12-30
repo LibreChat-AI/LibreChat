@@ -103,33 +103,23 @@ const { level: consoleLogLevel, silent: consoleSilent } = resolveConsoleLevel(
 );
 
 // Add console transport
-if (useDebugConsole) {
-  transports.push(
-    new winston.transports.Console({
-      level: consoleLogLevel,
-      silent: consoleSilent,
-      format: useConsoleJson
-        ? winston.format.combine(baseLogFormat, jsonTruncateFormat(), winston.format.json())
-        : winston.format.combine(baseLogFormat, debugTraverse),
-    }),
+let selectedFormat = consoleFormat;
+if (useConsoleJson) {
+  selectedFormat = winston.format.combine(
+    baseLogFormat,
+    jsonTruncateFormat(),
+    winston.format.json(),
   );
-} else if (useConsoleJson) {
-  transports.push(
-    new winston.transports.Console({
-      level: consoleLogLevel,
-      silent: consoleSilent,
-      format: winston.format.combine(baseLogFormat, jsonTruncateFormat(), winston.format.json()),
-    }),
-  );
-} else {
-  transports.push(
-    new winston.transports.Console({
-      level: consoleLogLevel,
-      silent: consoleSilent,
-      format: consoleFormat,
-    }),
-  );
+} else if (useDebugConsole) {
+  selectedFormat = winston.format.combine(baseLogFormat, debugTraverse);
 }
+transports.push(
+  new winston.transports.Console({
+    level: consoleLogLevel,
+    silent: consoleSilent,
+    format: selectedFormat,
+  }),
+);
 
 const splat = Symbol.for('splat');
 /** Match logform's format tokens. Without one, splat() treats a string as

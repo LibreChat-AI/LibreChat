@@ -2551,6 +2551,94 @@ describe('useResumeOnLoad', () => {
     jest.useRealTimers();
   });
 
+  /** The real history query with the app's retries, wired to the hook as the session wires it. */
+  describe('a run that answers a message the history lacks', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const question = buildUserMessage(CONVERSATION_ID);
+    const key = [QueryKeys.messages, CONVERSATION_ID];
+    const elapse = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+
+    const arrive = async (read: () => Promise<TMessage[]>) => {
+      let attached: TSubmission | null = null;
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: true,
+          status: 'running',
+          createdAt: 4242,
+          streamId: CONVERSATION_ID,
+          resumeState: {
+            aggregatedContent: [],
+            responseMessageId: 'next-answer',
+            userMessage: {
+              messageId: 'next-question',
+              parentMessageId: 'answer-before-it',
+              conversationId: CONVERSATION_ID,
+            },
+          },
+        },
+      });
+      const history = jest.fn(read);
+      const client = new QueryClient();
+      client.setQueryData(key, [question]);
+      const observer = new QueryObserver(client, {
+        queryKey: key,
+        queryFn: history,
+        staleTime: Infinity,
+      });
+      const { rerender, queryClient, unmount } = renderUseResumeOnLoad({
+        getMessages: () => client.getQueryData<TMessage[]>(key),
+        seedQueryClient: (seeded) => {
+          seeded.invalidateQueries = client.invalidateQueries.bind(client);
+        },
+        onSubmission: (current) => {
+          attached = current;
+        },
+      });
+      const stop = observer.subscribe(({ isFetching }) =>
+        act(() => rerender({ conversationId: CONVERSATION_ID, messagesLoaded: !isFetching })),
+      );
+      await elapse(0);
+      return {
+        history,
+        attached: () => attached,
+        end: () => {
+          stop();
+          unmount();
+          client.clear();
+          queryClient.clear();
+        },
+      };
+    };
+
+    it('is attached to as soon as the read is over, though it brought the same rows', async () => {
+      const { history, attached, end } = await arrive(
+        () => new Promise((resolve) => setTimeout(() => resolve([question]), 300)),
+      );
+      await elapse(290);
+      expect(attached()).toBeNull();
+      await elapse(20);
+      expect(attached()).toMatchObject({ resumeStreamId: CONVERSATION_ID });
+      expect(history).toHaveBeenCalledTimes(1);
+      end();
+    });
+
+    it.each([
+      ['fails', () => Promise.reject(new Error('HTTP 503'))],
+      ['never answers', () => new Promise<TMessage[]>(() => undefined)],
+    ])('is attached to within a heartbeat when the read %s', async (_state, read) => {
+      const { attached, end } = await arrive(read);
+      await elapse(4_900);
+      expect(attached()).toBeNull();
+      await elapse(200);
+      expect(attached()).toMatchObject({ resumeStreamId: CONVERSATION_ID });
+      end();
+    });
+  });
+
   it('does not replace a null-conversation submission when stream status matches its resume state', async () => {
     const submission = buildSubmission(null);
     const observedSubmissions: Array<TSubmission | null> = [];

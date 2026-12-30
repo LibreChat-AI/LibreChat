@@ -16,6 +16,7 @@ import {
   readCompletion,
   renderSwitcher,
   reusable,
+  serialize,
   splitChunks,
   validate,
 } from './lib.mjs';
@@ -105,7 +106,7 @@ const units = splitChunks(source);
 const chunks = units.map((unit) => unit.text);
 const context = definitions(source);
 const stored = JSON.parse((await readIfExists(CACHE)) ?? '{}');
-const cache = { version: 1 };
+const cache = {};
 const outputs = {};
 const runs = [];
 const available = await Promise.all(
@@ -168,5 +169,5 @@ if (switcher && switcher !== renderSwitcher('en', available)) {
 }
 
 for (const [file, content] of Object.entries(outputs)) await writeFile(file, content);
-await writeFile(CACHE, `${JSON.stringify(cache, null, 2)}\n`);
+await writeFile(CACHE, serialize(cache));
 if (summary) await writeFile(summary, describe(runs, force));

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import {
   Constants,
@@ -37,6 +37,7 @@ import {
   resolveCodeApprovalModes,
 } from '../../core';
 import { getReasoningStateKey, pendingReasoningOverrideFamily } from '../composer';
+import { useComposerRestoreHost } from '../steer/restore';
 import { stopRequestedByConvoId } from '../steer/queue';
 import { useBranchTailSelect } from '../latest';
 import { useIsAnswered } from '../parts/inputs';
@@ -195,6 +196,11 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
     ...codeApprovalInputs,
     codeEnvironmentMode,
   }).selected;
+  const { publishApprovalMode } = useComposerRestoreHost();
+  useEffect(
+    () => publishApprovalMode(codeApprovalMode ?? null),
+    [codeApprovalMode, publishApprovalMode],
+  );
   const endpoint = conversation?.endpointType ?? conversation?.endpoint;
   const steerable =
     !isRetiredEndpoint(conversation?.endpoint) && !isRetiredEndpoint(conversation?.endpointType);

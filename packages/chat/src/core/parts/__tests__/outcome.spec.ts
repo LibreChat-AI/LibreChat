@@ -101,7 +101,7 @@ describe('a call the reviewer kept from running', () => {
     ['edit', undefined],
     [undefined, undefined],
   ] as const)('reads the decision %s as notRun %s', (decision, notRun) => {
-    expect(getToolMeta(decided(decision))?.notRun).toBe(notRun);
+    expect(getToolMeta(decided(decision, { output: 'no' }))?.notRun).toBe(notRun);
   });
 
   it('counts it apart from the failed calls, whatever its output reads like', () => {
@@ -112,6 +112,20 @@ describe('a call the reviewer kept from running', () => {
     ]);
     expect(summary).toMatchObject({ total: 3, notRun: 2, failed: 0, cancelled: 0 });
   });
+
+  it.each([undefined, 'approve'] as const)(
+    'tells a call that a rule refused from one that ran (decision %s)',
+    (decision) => {
+      const approval = decision && { actionId: 'a', allowed_decisions: [], decision };
+      const refused = { approval, output: 'Blocked: Approval required for "lookup"' };
+      expect(isNotRun(refused)).toBe(true);
+      expect(isNotRun({ ...refused, runStepStatus: 'completed' })).toBe(true);
+      expect(isNotRun({ ...refused, runStepStatus: 'failed' })).toBe(false);
+      expect(isNotRun({ ...refused, toolDispatchedAt: 1 })).toBe(false);
+      expect(isNotRun({ ...refused, toolExecutionDurationMs: 0 })).toBe(false);
+      expect(isNotRun({ ...refused, output: 'Roads: Blocked: 3' })).toBe(false);
+    },
+  );
 
   it('waits for the call to end, and leaves a stopped or failed one to its status', () => {
     const approval = { actionId: 'a', allowed_decisions: [], decision: 'reject' as const };

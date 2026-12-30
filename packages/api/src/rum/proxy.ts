@@ -22,10 +22,6 @@ const OTLP_CONTENT_TYPES = new Set([
 ]);
 
 function normalizeBasePath(pathname: string): string {
-  if (pathname === '/') {
-    return '';
-  }
-
   return pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
 }
 

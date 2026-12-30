@@ -10,6 +10,11 @@ import type { TChatProject, TConversation } from 'librechat-data-provider';
 import ProjectDeleteDialog from '../ProjectDeleteDialog';
 import store from '~/store';
 
+jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
+  __esModule: true,
+  default: () => ({ canUse: true }),
+}));
+
 const project: TChatProject = {
   _id: 'proj-1',
   name: 'Alpha Project',
@@ -33,10 +38,10 @@ function ActiveConversationObserver() {
   return <div data-testid="active-project-id">{conversation?.chatProjectId ?? 'none'}</div>;
 }
 
-function renderDialog(initialPath = '/workspace/projects/proj-1') {
+function renderDialog(initialPath = '/workspace/projects/proj-1', shown: TChatProject = project) {
   const showToast = jest.fn();
   const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false } },
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const onOpenChange = jest.fn();
   const utils = render(
@@ -54,7 +59,7 @@ function renderDialog(initialPath = '/workspace/projects/proj-1') {
               <Route
                 path="/workspace/projects/:projectId"
                 element={
-                  <ProjectDeleteDialog open={true} onOpenChange={onOpenChange} project={project} />
+                  <ProjectDeleteDialog open={true} onOpenChange={onOpenChange} project={shown} />
                 }
               />
               <Route path="/workspace/projects" element={<div data-testid="projects-index" />} />
@@ -67,11 +72,63 @@ function renderDialog(initialPath = '/workspace/projects/proj-1') {
   return { ...utils, onOpenChange, queryClient, showToast };
 }
 
+const chat = (chatId: string) => ({ chatId, title: chatId, author: 'Olga', mine: false });
+const page = (ids: string[], nextCursor: string | null = null) => ({
+  chats: ids.map(chat),
+  nextCursor,
+});
+
+/** Answers who has the project, and the chats shared with it. */
+function answer(chats: () => Promise<unknown>) {
+  jest
+    .spyOn(axios, 'get')
+    .mockImplementation(async (url) =>
+      url.includes('/chats')
+        ? { data: await chats() }
+        : { data: { principals: [{ id: 'me' }, { id: 'olga' }], public: false } },
+    );
+}
+
 describe('ProjectDeleteDialog', () => {
+  const empty = { ...project, conversationCount: 0, sharedWith: 1 };
+  const path = '/workspace/projects/proj-1';
+
+  it.each([
+    [['a'], '1 chat is shared with this project. That sharing ends.'],
+    [['a', 'b', 'c'], '3 chats are shared with this project. That sharing ends.'],
+  ])('counts the chats shared with it when the owner has none (%j)', async (ids, sentence) => {
+    answer(async () => page(ids));
+    renderDialog(path, empty);
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('You have no chats in this project.');
+    expect(dialog).not.toHaveTextContent('This project has no chats');
+  });
+
+  it.each([
+    ['are still loading', () => new Promise(() => undefined)],
+    ['could not be loaded', () => Promise.reject(new Error('down'))],
+    ['are more than one page', async () => page(['a', 'b'], '2')],
+  ])('gives no number while the shared chats %s', async (_state, chats) => {
+    answer(chats);
+    renderDialog(path, empty);
+    const sentence = 'If chats are shared with this project, that sharing ends.';
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    await screen.findByText(/The people it is shared with lose the project/);
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent(/\d/);
+  });
+
+  it('says nothing about shared chats when there are none', async () => {
+    answer(async () => page([]));
+    renderDialog(path, empty);
+    await screen.findByText(/The people it is shared with lose the project/);
+    await waitFor(() =>
+      expect(screen.getByRole('alertdialog')).not.toHaveTextContent('sharing ends'),
+    );
+  });
+
   it('says what it means for the people it is shared with, as a sentence of its own', async () => {
-    jest.spyOn(axios, 'get').mockResolvedValue({
-      data: { principals: [{ id: 'me' }, { id: 'olga' }], public: false },
-    });
+    answer(async () => page([]));
     renderDialog();
     const sentence = await screen.findByText(/The people it is shared with lose the project/);
     expect(sentence).not.toHaveTextContent('Its 2 chats stay');

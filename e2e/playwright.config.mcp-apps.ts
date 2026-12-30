@@ -6,13 +6,15 @@ if (process.env.E2E_MCP_APPS !== 'true') {
 }
 
 const phase = process.env.E2E_MCP_APPS_PHASE ?? 'standalone';
-if (!['standalone', 'true', 'false', 'omitted', 'quota'].includes(phase)) {
+if (!['standalone', 'previous', 'true', 'false', 'omitted', 'quota'].includes(phase)) {
   throw new Error(`Unsupported E2E_MCP_APPS_PHASE: ${phase}`);
 }
 
 export default defineConfig({
   ...mockConfig,
-  globalSetup: phase === 'standalone' || phase === 'true' ? mockConfig.globalSetup : undefined,
+  globalSetup: ['standalone', 'previous', 'true'].includes(phase)
+    ? mockConfig.globalSetup
+    : undefined,
   globalTeardown:
     phase === 'standalone' || phase === 'quota' ? mockConfig.globalTeardown : undefined,
   testMatch: /mcp-apps\.spec\.ts/,

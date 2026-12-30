@@ -1,4 +1,9 @@
-import { isFailedToolOutput, hasToolCallErrorPrefix, stripToolCallErrorPrefix } from './errors';
+import {
+  isFailedToolOutput,
+  isBlockedToolOutput,
+  hasToolCallErrorPrefix,
+  stripToolCallErrorPrefix,
+} from './errors';
 
 describe('tool call errors', () => {
   test.each([
@@ -26,6 +31,18 @@ describe('tool call errors', () => {
     expect(stripToolCallErrorPrefix('Error: [agent] [search] tool call failed: unavailable')).toBe(
       'unavailable',
     );
+  });
+});
+
+describe('isBlockedToolOutput', () => {
+  test.each([
+    ['Blocked: Approval required for "lookup"', true],
+    ['Roads: Blocked: 3', false],
+    ['Blocked', false],
+    [undefined, false],
+    [{ text: 'Blocked: no' }, false],
+  ])('reads %j as refused: %s', (output, blocked) => {
+    expect(isBlockedToolOutput(output)).toBe(blocked);
   });
 });
 
