@@ -53,6 +53,11 @@ jobs:
       - name: Run programs the way the chart does
         run: |
           ln -s "$RUNNER_TEMP/yaml/node_modules" node_modules
-          kind create cluster --wait 120s
+          kind create cluster --wait 120s --config - <<'YAML'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          networking:
+            ipFamily: dual
+          YAML
           kind load docker-image localhost/librechat:ci
           node .github/scripts/chart-programs.mjs localhost/librechat:ci

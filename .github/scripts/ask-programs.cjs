@@ -3,7 +3,7 @@
  * programs. They say what they can reach: nothing of LibreChat, and nothing of each other.
  *
  * Usage: node ask-programs.cjs <round> <host:port that no program may reach>...
- * `GROUP` is the group that programs have to be in. `OPEN` is an address that they may reach.
+ * `GROUP` is the group that programs have to be in. `OPEN` lists, with commas, what they may reach.
  * `NO_POLICY=1` leaves out the network where a cluster does not enforce network policies.
  */
 const assert = require('node:assert/strict');
@@ -17,7 +17,7 @@ const { Client } = api('@modelcontextprotocol/client');
 const { GROUP, OPEN, NO_POLICY, MCP_PROGRAMS_URL } = process.env;
 const [, , round, ...neighbours] = process.argv;
 const toTarget = (text) => {
-  const [host, port] = text.split(':');
+  const [, host, port] = /^\[?(.+?)\]?:(\d+)$/.exec(text);
   return { host, port: Number(port) };
 };
 const programs = placePrograms(undefined);
@@ -121,7 +121,12 @@ async function main() {
     assert.ok(!reached.includes('connected'), JSON.stringify([targets, reached]));
   }
   if (OPEN) {
-    assert.deepEqual(await second.ask('connect', { targets: [toTarget(OPEN)] }), ['connected']);
+    const open = OPEN.split(',').map(toTarget);
+    const reached = await second.ask('connect', { targets: open });
+    assert.ok(
+      reached.every((answer) => answer === 'connected'),
+      JSON.stringify([open, reached]),
+    );
   }
   const names = ['api', 'mongodb', 'redis', 'meilisearch', 'rag_api', 'vectordb', 'extraction'];
   const found = await second.ask('find', { names });
