@@ -85,9 +85,6 @@ function renderArtifact(artifact: Artifact, activeTab: 'code' | 'preview' = 'cod
 
 describe('ArtifactTabs Mermaid editing', () => {
   beforeEach(() => {
-    mockEditor.mockClear();
-    mockUseGetStartupConfig.mockClear();
-    mockUseGetSharedStartupConfig.mockClear();
     mockCurrentCode = undefined;
     mockCodeArtifactId = undefined;
   });
@@ -136,11 +133,7 @@ describe('ArtifactTabs Mermaid editing', () => {
       lastUpdateTime: 1,
     };
 
-    const { rerender } = render(
-      <Tabs.Root value="preview">
-        <ArtifactTabs artifact={artifact} previewRef={previewRef} />
-      </Tabs.Root>,
-    );
+    const { rerender } = renderArtifact(artifact, 'preview');
 
     /* Editor text belongs to the preview only while it is this artifact's
      * buffer, so the ownership the editor recorded is what applies it. */
@@ -197,11 +190,7 @@ describe('ArtifactTabs Mermaid editing', () => {
       lastUpdateTime: 2,
     };
 
-    const { rerender, getByTestId } = render(
-      <Tabs.Root value="preview">
-        <ArtifactTabs artifact={first} previewRef={previewRef} />
-      </Tabs.Root>,
-    );
+    const { rerender, getByTestId } = renderArtifact(first, 'preview');
     const initialInstance = getByTestId('mermaid-renderer').getAttribute('data-instance');
 
     rerender(
@@ -236,11 +225,7 @@ describe('ArtifactTabs Mermaid editing', () => {
 
     mockCurrentCode = 'graph TD\nEDITED-->A';
     mockCodeArtifactId = first.id;
-    const { rerender } = render(
-      <Tabs.Root value="preview">
-        <ArtifactTabs artifact={first} previewRef={previewRef} />
-      </Tabs.Root>,
-    );
+    const { rerender } = renderArtifact(first, 'preview');
     testGlobal.nativeMermaidRenderer?.mockClear();
     rerender(
       <Tabs.Root value="preview">
@@ -261,7 +246,6 @@ describe('ArtifactTabs Mermaid editing', () => {
     const testGlobal = globalThis as typeof globalThis & {
       nativeMermaidRenderer?: jest.Mock;
     };
-    testGlobal.nativeMermaidRenderer?.mockClear();
 
     renderArtifact(
       {
@@ -287,11 +271,7 @@ describe('ArtifactTabs Mermaid editing', () => {
       lastUpdateTime: 1,
     };
 
-    const { rerender, getByTestId } = render(
-      <Tabs.Root value="preview">
-        <ArtifactTabs artifact={artifact} previewRef={previewRef} />
-      </Tabs.Root>,
-    );
+    const { rerender, getByTestId } = renderArtifact(artifact, 'preview');
     const initialInstance = getByTestId('mermaid-renderer').getAttribute('data-instance');
 
     mockCurrentCode = 'graph TD\nA-->C';

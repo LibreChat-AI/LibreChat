@@ -140,30 +140,16 @@ describe('PullRequestChip', () => {
     expect(screen.queryByTestId('pull-request-ci-dot')).not.toBeInTheDocument();
   });
 
-  it('keeps the card closed until the chip is hovered or focused', async () => {
+  it('opens the card on hover and closes it when the pointer leaves', async () => {
     mockGet.mockResolvedValue({ pullRequest: pr });
     renderChip();
     const button = await screen.findByTestId('header-pull-request-button');
     expect(screen.queryByTestId('pull-request-card')).not.toBeInTheDocument();
     expect(button).toHaveAttribute('aria-expanded', 'false');
-  });
-
-  it('opens the card on hover and says so on the chip', async () => {
-    mockGet.mockResolvedValue({ pullRequest: pr });
-    renderChip();
-    const button = await screen.findByTestId('header-pull-request-button');
     movePointerOver(button);
     const card = await screen.findByTestId('pull-request-card');
     expect(card.closest('[role="dialog"]')).toHaveAccessibleName('com_ui_pull_request');
     expect(button).toHaveAttribute('aria-expanded', 'true');
-  });
-
-  it('closes the card when the pointer leaves', async () => {
-    mockGet.mockResolvedValue({ pullRequest: pr });
-    renderChip();
-    const button = await screen.findByTestId('header-pull-request-button');
-    movePointerOver(button);
-    await screen.findByTestId('pull-request-card');
     movePointerAway(button);
     await waitFor(() => expect(screen.queryByTestId('pull-request-card')).not.toBeInTheDocument());
     expect(button).toHaveAttribute('aria-expanded', 'false');

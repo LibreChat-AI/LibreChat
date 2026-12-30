@@ -124,7 +124,6 @@ describe('collectFiles', () => {
       }),
     ]);
 
-    expect(rows).toHaveLength(2);
     expect(rows.map((row) => [row.id, row.name])).toEqual([
       ['photo', 'photo.png'],
       ['chart', 'chart.png'],
