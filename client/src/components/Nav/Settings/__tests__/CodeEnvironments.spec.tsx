@@ -56,6 +56,34 @@ describe('CodeEnvironments', () => {
     expect(await screen.findByRole('button', { name: 'Connect VM' })).toBeInTheDocument();
   });
 
+  async function pair(endpoint: string) {
+    jest.spyOn(axios, 'get').mockResolvedValue({
+      data: { controlPlanes: planes, environments: [] },
+    });
+    jest.spyOn(axios, 'post').mockResolvedValueOnce({
+      data: {
+        pairing: {
+          workerId: 'worker-1',
+          code: 'pair-code',
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          endpoint,
+        },
+      },
+    });
+    renderCodeEnvironments();
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'VM' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect VM' }));
+    return screen.findByText('One-time worker command');
+  }
+
+  test.each([
+    ['http://192.168.1.20:3112/v1', 1],
+    ['https://code.example.com/v1', 0],
+  ])('warns about the pairing address %s this many times: %i', async (endpoint, count) => {
+    await pair(endpoint);
+    expect(screen.queryAllByText(/only use this on a network you trust/)).toHaveLength(count);
+  });
+
   test('keeps only the pairing form when approval in the browser is off', async () => {
     jest
       .spyOn(axios, 'get')

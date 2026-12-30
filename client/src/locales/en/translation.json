@@ -5171,6 +5171,7 @@
   "com_ui_code_environment_load_error": "Code environments could not be loaded. Try again shortly.",
   "com_ui_code_environment_pairing_ready": "One-time worker command",
   "com_ui_code_environment_pairing_description": "Run these commands on your machine to pair the worker and start a persistent default workspace with the native sandbox. The pairing code expires shortly and is shown only once.",
+  "com_ui_code_environment_pairing_http": "The address is not encrypted: only use this on a network you trust.",
   "com_ui_code_environment_shell": "Command shell",
   "com_ui_code_environment_shell_posix": "macOS / Linux / WSL2",
   "com_ui_code_environment_shell_powershell": "Windows PowerShell",
