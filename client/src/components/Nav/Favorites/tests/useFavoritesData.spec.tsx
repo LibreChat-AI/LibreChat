@@ -94,6 +94,36 @@ describe('useFavoritesData', () => {
     expect(mockReorderFavorites).not.toHaveBeenCalled();
   });
 
+  it('keeps shorter names when removed specs and agents contain commas', async () => {
+    mockFavorites = [{ spec: 'A' }, { spec: 'A,B' }, { agentId: 'old,id' }];
+    mockGetAgentById.mockRejectedValue({ response: { status: 404 } });
+    mockAgentsMap = undefined;
+    mockStartupConfigData = undefined;
+    const client = createClient();
+    const probe = () => (
+      <QueryClientProvider client={client}>
+        <Probe />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(probe());
+    await waitFor(() => expect(latest?.isAgentsLoading).toBe(false));
+
+    mockAgentsMap = {};
+    mockStartupConfigData = { modelSpecs: { list: [{ name: 'A', label: 'A', preset: {} }] } };
+    rerender(probe());
+    expect(mockReorderFavorites).toHaveBeenCalledWith([{ spec: 'A' }], true);
+
+    // A failed save restores both entries while the missing agent is fetched again.
+    const original = mockFavorites;
+    mockFavorites = [{ spec: 'A' }];
+    rerender(probe());
+    mockReorderFavorites.mockClear();
+    mockGetAgentById.mockReturnValue(new Promise(() => {}));
+    mockFavorites = original;
+    rerender(probe());
+    expect(mockReorderFavorites).not.toHaveBeenCalled();
+  });
+
   it('removes favorites whose spec is no longer in the startup config', async () => {
     mockFavorites = [{ spec: 'gone-spec' }, { model: 'gpt-4o', endpoint: 'openAI' }];
     renderProbe();
