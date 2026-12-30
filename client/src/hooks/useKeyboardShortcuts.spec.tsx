@@ -12,7 +12,7 @@ import {
   fireEvent,
   screen,
 } from '@testing-library/react';
-import type { SettingDefinition, TConversation } from 'librechat-data-provider';
+import type { SettingDefinition, TConversation, TFile } from 'librechat-data-provider';
 import type { MutableSnapshot } from 'recoil';
 import type { ReactNode } from 'react';
 import type * as ReasoningModule from '~/components/Chat/Input/Reasoning';
@@ -151,6 +151,9 @@ function renderHarness(
 
 beforeEach(() => {
   queryClient = new QueryClient();
+  /* `useNewChat` reads the file list and file config on mount; answer both from cache. */
+  queryClient.setQueryData<TFile[]>([QueryKeys.files], []);
+  queryClient.setQueryData([QueryKeys.fileConfig], {});
   window.localStorage.clear();
   mockCopy.mockClear();
   mockReachRow.mockReset();
