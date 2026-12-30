@@ -206,7 +206,7 @@ it('scrolls to a note that is chosen, and opens the version that it is on', asyn
   );
   expect(onVersion).not.toHaveBeenCalled();
   await press(/Note b/);
-  expect(onVersion).toHaveBeenCalledWith(1);
+  expect(onVersion).toHaveBeenCalledWith(1, expect.any(Function));
 });
 
 it('goes back to a note that is chosen again after the page was scrolled', async () => {
