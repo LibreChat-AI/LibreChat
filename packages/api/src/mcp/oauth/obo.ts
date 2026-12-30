@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IUser, OIDCTokens } from '@librechat/data-schemas';
@@ -220,15 +221,30 @@ export class OboTokenResolutionError extends Error {
 /** The answer of the protocol to a token that the provider no longer takes (RFC 6749, 5.2). */
 export const REFUSED_GRANT = 'invalid_grant';
 
+/** What Entra adds in `suberror` when the person or an administrator has to do something first. */
+const NEEDS_PERSON = new Set<unknown>([
+  'consent_required',
+  'basic_action',
+  'additional_action',
+  'message_only',
+  'user_password_expired',
+]);
+
 /**
- * Whether the identity provider turned down the sign-in token itself. The client keeps the code of
- * the answer in `error`. In a process that asks the web process it is what that one passed on.
+ * Whether the identity provider turned down the sign-in token itself, so that a new one can help.
+ * The client keeps the code of the answer in `error` and the whole answer in `cause`. In a process
+ * that asks the web process it is what that one passed on.
  */
 export function isRefusedGrant(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  return (
-    ('error' in error && error.error === REFUSED_GRANT) ||
-    ('oboFailureReason' in error && error.oboFailureReason === REFUSED_GRANT)
+  if ('oboFailureReason' in error && error.oboFailureReason === REFUSED_GRANT) return true;
+  if (!('error' in error) || error.error !== REFUSED_GRANT) return false;
+  const answer = 'cause' in error ? error.cause : undefined;
+  return !(
+    answer &&
+    typeof answer === 'object' &&
+    'suberror' in answer &&
+    NEEDS_PERSON.has(answer.suberror)
   );
 }
 
@@ -315,21 +331,39 @@ async function readUpstreamTokens(
   }
 }
 
+/** A sign-in token is renewed early at most this often, however many exchanges are refused. */
+export const EARLY_RENEWAL_INTERVAL_MS = 60_000;
+
+/** By digest, until when a token that came from an early renewal is not replaced by another one. */
+const renewedEarly = new Map<string, number>();
+
+const digestOf = (token: string): string => createHash('sha256').update(token).digest('hex');
+
+function noteEarlyRenewal(token: string): void {
+  const now = Date.now();
+  for (const [digest, until] of renewedEarly) {
+    if (until <= now) renewedEarly.delete(digest);
+  }
+  renewedEarly.set(digestOf(token), now + EARLY_RENEWAL_INTERVAL_MS);
+}
+
 /**
  * What to use instead of a sign-in token that the provider has ended before its time. Another call
  * may have renewed it already, so the source is read before it is told to renew. Undefined when
- * there is no other token, as for an API caller, whose bearer only the caller can replace.
+ * there is no other token, as for an API caller, whose bearer only the caller can replace, and when
+ * the refused one was itself renewed a moment ago: the provider then refuses for another reason.
  */
 async function replaceUpstreamToken(
   provide: UpstreamTokenProvider,
   refused: string,
 ): Promise<string | undefined> {
   const held = await readUpstreamTokens(provide);
-  const tokens =
-    held?.access_token === refused
-      ? await readUpstreamTokens(provide, { forceRefresh: true })
-      : held;
-  return tokens?.access_token === refused ? undefined : tokens?.access_token;
+  if (held?.access_token !== refused) return held?.access_token;
+  if ((renewedEarly.get(digestOf(refused)) ?? 0) > Date.now()) return undefined;
+  const renewed = (await readUpstreamTokens(provide, { forceRefresh: true }))?.access_token;
+  if (!renewed || renewed === refused) return undefined;
+  noteEarlyRenewal(renewed);
+  return renewed;
 }
 
 /**
@@ -351,7 +385,8 @@ async function replaceUpstreamToken(
  * this fallback with a stale strategy-time snapshot.
  *
  * A provider can end the upstream token before its time. When it refuses the exchange for that
- * reason, the token is renewed and exchanged once more; a second refusal is final.
+ * reason, the token is renewed and exchanged once more; a second refusal is final, and a token
+ * that was just renewed for this is not renewed again for a minute.
  *
  * @param forceRefresh Bypasses the resolver's token cache. Set it when the downstream
  * server has rejected the current credential: a revoked or scope-invalidated token is
