@@ -92,377 +92,20 @@ function shape(
 
 const MAX_LOCAL_PART = 64;
 const MAX_DOMAIN = 255;
-const MAX_LABEL = 63;
-const MAX_DOMAIN_DOTS = 8;
-const MIN_TLD = 2;
-const MAX_TLD = 24;
-const anyLetter = /\p{L}/u;
-const anyNumber = /\p{N}/u;
-const combiningMark = /\p{M}/u;
-const commonScript = /\p{sc=Common}/u;
-/** Scripts written without word spaces (or with attached particles). */
-const spacelessScript =
-  /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Bopomofo}\p{sc=Yi}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}\p{sc=Tibetan}\p{sc=Javanese}\p{sc=Balinese}\p{sc=Sundanese}\p{sc=Tai_Le}\p{sc=New_Tai_Lue}\p{sc=Tai_Tham}\p{sc=Tai_Viet}]/u;
-const spacelessExtension =
-  /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Yi}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}\p{scx=Tibetan}\p{scx=Javanese}\p{scx=Balinese}\p{scx=Sundanese}\p{scx=Tai_Le}\p{scx=New_Tai_Lue}\p{scx=Tai_Tham}\p{scx=Tai_Viet}]/u;
-const latinOrCyrillicExtension = /[\p{scx=Latin}\p{scx=Cyrillic}]/u;
-
-/** Lazy BMP char-kind cache: 0 unseen, 1 none, 2 spaced letter, 3 spaceless letter/number, 4 spaced number, 5 spaceless mark. */
-const bmpCharKind = new Uint8Array(0x10000);
-
-interface SpacelessTldEntry {
-  readonly nfc: string;
-  readonly parts: readonly (readonly [composed: string, decomposed: string])[] | null;
-}
-
-/** IANA top-level domains in scripts written without spaces, indexed by NFC and NFD first code unit. */
-const spacelessTldsByFirst = new Map<string, SpacelessTldEntry[]>();
-for (const tld of (
-  '中国 中國 香港 台湾 台灣 臺灣 澳门 澳門 新加坡 公司 网络 網路 集团 机构 政府 政务 公益 组织机构 ' +
-  '网址 网店 商城 在线 中文网 移动 佛山 广东 我爱你 八卦 世界 企业 信息 娱乐 新闻 时尚 游戏 招聘 ' +
-  '健康 慈善 手机 餐厅 购物 商店 网站 商标 电器 食品 书籍 書籍 珠宝 汽车 家电 家電 微博 联通 谷歌 亚马逊 ' +
-  '诺基亚 飞利浦 淡马锡 香格里拉 大众汽车 电讯盈科 電訊盈科 嘉里大酒店 嘉里 中信 工行 天主教 点看 大拿 ' +
-  'みんな セール ファッション ストア ポイント クラウド コム グーグル アマゾン 通販 ' +
-  '한국 삼성 닷컴 닷넷 ไทย คอม ລາວ'
-).split(' ')) {
-  const nfd = tld.normalize('NFD');
-  const entry: SpacelessTldEntry = {
-    nfc: tld,
-    parts: nfd === tld ? null : [...tld].map((ch) => [ch, ch.normalize('NFD')] as const),
-  };
-  const keys = nfd[0] === tld[0] ? [tld[0]] : [tld[0], nfd[0]];
-  for (const key of keys) {
-    const group = spacelessTldsByFirst.get(key);
-    if (group == null) spacelessTldsByFirst.set(key, [entry]);
-    else group.push(entry);
-  }
-}
-for (const group of spacelessTldsByFirst.values()) {
-  group.sort((left, right) => right.nfc.length - left.nfc.length);
-}
-
-function isLocalPunct(code: number): boolean {
-  return code === 46 || code === 95 || code === 37 || code === 43 || code === 39 || code === 45;
-}
-
-/** Code-unit length of the code point starting at `pos` (2 for a surrogate pair, else 1). */
-function nextStep(text: string, pos: number): 1 | 2 {
-  const code = text.charCodeAt(pos);
-  if (code >= 0xd800 && code <= 0xdbff && pos + 1 < text.length) {
-    const low = text.charCodeAt(pos + 1);
-    if (low >= 0xdc00 && low <= 0xdfff) return 2;
-  }
-  return 1;
-}
-
-/** Code-unit length of the code point ending at `end` (2 for a surrogate pair, else 1). */
-function prevStep(text: string, end: number): 1 | 2 {
-  const code = text.charCodeAt(end - 1);
-  if (code >= 0xdc00 && code <= 0xdfff && end >= 2) {
-    const high = text.charCodeAt(end - 2);
-    if (high >= 0xd800 && high <= 0xdbff) return 2;
-  }
-  return 1;
-}
-
-type CharKind = 0 | 1 | 2 | 3 | 4;
-
-function classifyChar(char: string): CharKind {
-  if (anyNumber.test(char)) return spacelessScript.test(char) ? 2 : 3;
-  if (anyLetter.test(char)) {
-    if (
-      spacelessScript.test(char) ||
-      (commonScript.test(char) &&
-        spacelessExtension.test(char) &&
-        !latinOrCyrillicExtension.test(char))
-    ) {
-      return 2;
-    }
-    return 1;
-  }
-  if (
-    combiningMark.test(char) &&
-    spacelessExtension.test(char) &&
-    !latinOrCyrillicExtension.test(char)
-  ) {
-    return 4;
-  }
-  return 0;
-}
-
-/** 1 spaced letter, 2 spaceless letter/number, 3 spaced number, 4 spaceless mark, 0 other. */
-function charKind(code: number): CharKind {
-  if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) return 1;
-  if (code >= 48 && code <= 57) return 3;
-  if (code < 128) return 0;
-  if (code < 0x10000) {
-    const cached = bmpCharKind[code];
-    if (cached !== 0) return (cached - 1) as CharKind;
-    const kind = classifyChar(String.fromCharCode(code));
-    bmpCharKind[code] = kind + 1;
-    return kind;
-  }
-  return classifyChar(String.fromCodePoint(code));
-}
-
-function matchSpacelessTld(text: string, start: number, limit: number): number {
-  const group = spacelessTldsByFirst.get(text[start]);
-  if (group == null) return 0;
-  for (const { nfc, parts } of group) {
-    let matchedEnd = -1;
-    if (start + nfc.length <= limit && text.startsWith(nfc, start)) {
-      matchedEnd = start + nfc.length;
-    } else if (parts != null) {
-      let pos = start;
-      let ok = true;
-      for (const [composed, decomposed] of parts) {
-        if (pos + composed.length <= limit && text.startsWith(composed, pos)) {
-          pos += composed.length;
-        } else if (
-          decomposed !== composed &&
-          pos + decomposed.length <= limit &&
-          text.startsWith(decomposed, pos)
-        ) {
-          pos += decomposed.length;
-        } else {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) matchedEnd = pos;
-    }
-    if (matchedEnd > start) {
-      if (matchedEnd < text.length && charKind(text.codePointAt(matchedEnd)!) === 4) {
-        continue;
-      }
-      return matchedEnd - start;
-    }
-  }
-  return 0;
-}
-
-/** End offset of a mixed or spaceless label that ends at a dot before another label, or 0. */
-function mixedMiddleLabelEnd(
-  text: string,
-  start: number,
-  limit: number,
-  allowSpaced: boolean,
-): number {
-  let pos = start;
-  let lastEnd = start;
-  let chars = 0;
-  while (pos < limit && chars < MAX_LABEL) {
-    const step = nextStep(text, pos);
-    const cp = step === 2 ? text.codePointAt(pos)! : text.charCodeAt(pos);
-    if (cp === 45) {
-      if (pos === start) return 0;
-      pos++;
-      chars++;
-      continue;
-    }
-    const kind = charKind(cp);
-    const ok =
-      kind === 2 ||
-      (allowSpaced ? kind === 1 || kind === 3 : kind === 3) ||
-      (pos > start && kind === 4);
-    if (!ok) break;
-    pos += step;
-    chars++;
-    lastEnd = pos;
-  }
-  if (lastEnd === start || lastEnd >= text.length || text.charCodeAt(lastEnd) !== 46) return 0;
-  if (lastEnd + 1 >= text.length) return 0;
-  const afterStep = nextStep(text, lastEnd + 1);
-  const afterCp = afterStep === 2 ? text.codePointAt(lastEnd + 1)! : text.charCodeAt(lastEnd + 1);
-  const afterKind = charKind(afterCp);
-  return afterKind === 1 || afterKind === 2 || afterKind === 3 ? lastEnd : 0;
-}
-
-/** Reads a dotted domain ending in a TLD of 2 to 24 spaced-script letters or a known IDN TLD. */
-function readDomain(text: string, start: number): { end: number; tldStart: number } | null {
-  const limit = Math.min(text.length, start + MAX_DOMAIN);
-  let pos = start;
-  let dots = 0;
-  let labelStart = start;
-  let labelChars = 0;
-  let hasLetter = false;
-  let hasDigit = false;
-  let hasHyphen = false;
-
-  while (pos < limit) {
-    labelStart = pos;
-    labelChars = 0;
-    hasLetter = false;
-    hasDigit = false;
-    hasHyphen = false;
-
-    const firstStep = nextStep(text, pos);
-    const firstCp = firstStep === 2 ? text.codePointAt(pos)! : text.charCodeAt(pos);
-    const firstKind = charKind(firstCp);
-    if (firstKind === 0 || firstKind === 4) return null;
-    if (firstKind === 2) {
-      const midEnd = mixedMiddleLabelEnd(text, pos, limit, dots <= 1);
-      if (midEnd > 0) {
-        if (dots >= MAX_DOMAIN_DOTS || midEnd + 1 >= limit) return null;
-        dots++;
-        pos = midEnd + 1;
-        continue;
-      }
-      if (dots === 0) return null;
-      const tldLen = matchSpacelessTld(text, pos, limit);
-      if (tldLen === 0) return null;
-      return { end: pos + tldLen, tldStart: pos };
-    }
-    if (firstKind === 3) hasDigit = true;
-    else hasLetter = true;
-
-    pos += firstStep;
-    labelChars = 1;
-    let lastEnd = pos;
-    let lastChars = 1;
-    let sawHyphen = false;
-    while (pos < limit && labelChars < MAX_LABEL) {
-      const step = nextStep(text, pos);
-      const cp = step === 2 ? text.codePointAt(pos)! : text.charCodeAt(pos);
-      if (cp === 45) {
-        sawHyphen = true;
-        pos++;
-        labelChars++;
-        continue;
-      }
-      const kind = charKind(cp);
-      if (kind !== 1 && kind !== 3) {
-        /* A first label (before any dot) may mix spaced and spaceless characters if a dot follows. */
-        if (dots === 0 && (kind === 2 || kind === 4)) {
-          const midEnd = mixedMiddleLabelEnd(text, labelStart, limit, true);
-          if (midEnd > 0 && midEnd + 1 < limit) {
-            dots++;
-            pos = midEnd + 1;
-            lastEnd = -1;
-            break;
-          }
-        }
-        break;
-      }
-      if (kind === 3) hasDigit = true;
-      else hasLetter = true;
-      if (sawHyphen) hasHyphen = true;
-      pos += step;
-      labelChars++;
-      lastEnd = pos;
-      lastChars = labelChars;
-    }
-    if (lastEnd === -1) continue;
-    pos = lastEnd;
-    labelChars = lastChars;
-
-    if (pos < text.length && text.charCodeAt(pos) === 46 && pos + 1 < text.length) {
-      const nextPos = pos + 1;
-      const afterStep = nextStep(text, nextPos);
-      const afterCp = afterStep === 2 ? text.codePointAt(nextPos)! : text.charCodeAt(nextPos);
-      const afterKind = charKind(afterCp);
-      const nextContinues =
-        afterKind === 1 ||
-        afterKind === 3 ||
-        (afterKind === 2 &&
-          (mixedMiddleLabelEnd(text, nextPos, limit, dots === 0) > 0 ||
-            matchSpacelessTld(text, nextPos, limit) > 0));
-      if (nextContinues) {
-        if (dots >= MAX_DOMAIN_DOTS || nextPos >= limit) return null;
-        dots++;
-        pos = nextPos;
-        continue;
-      }
-    }
-    break;
-  }
-
-  if (
-    dots === 0 ||
-    !hasLetter ||
-    hasDigit ||
-    hasHyphen ||
-    labelChars < MIN_TLD ||
-    labelChars > MAX_TLD
-  ) {
-    return null;
-  }
-
-  if (pos < text.length) {
-    const nextStepLen = nextStep(text, pos);
-    const nextCp = nextStepLen === 2 ? text.codePointAt(pos)! : text.charCodeAt(pos);
-    const nextKind = charKind(nextCp);
-    if (nextCp === 95 || nextKind === 1 || nextKind === 3) {
-      return null;
-    }
-    if ((nextCp === 45 || nextCp === 46) && pos + 1 < text.length) {
-      const afterStep = nextStep(text, pos + 1);
-      const afterCp = afterStep === 2 ? text.codePointAt(pos + 1)! : text.charCodeAt(pos + 1);
-      const afterKind = charKind(afterCp);
-      if (afterKind === 1 || afterKind === 3) {
-        return null;
-      }
-    }
-  }
-
-  return { end: pos, tldStart: labelStart };
-}
-
-function trimLocalLeading(text: string, start: number, at: number): number {
-  let pos = start;
-  while (pos < at) {
-    const step = nextStep(text, pos);
-    const cp = step === 2 ? text.codePointAt(pos)! : text.charCodeAt(pos);
-    if (/[.'%+-]/.test(text[pos]) || charKind(cp) === 4) {
-      pos += step;
-      continue;
-    }
-    break;
-  }
-  return pos;
-}
-
-/**
- * When a spaced-script local part stops at a spaceless character inside an explicit address
- * delimiter (`<...>`, `"..."`, or `mailto:`), extends the local part back to that delimiter.
- */
-function extendDelimitedLocal(
-  text: string,
-  at: number,
-  start: number,
-  localChars: number,
-  end: number,
-): number {
-  if (start === 0) return start;
-  const prevStepLen = prevStep(text, start);
-  const prevCp = prevStepLen === 2 ? text.codePointAt(start - 2)! : text.charCodeAt(start - 1);
-  const prevKind = charKind(prevCp);
-  if (prevKind !== 2 && prevKind !== 4) return start;
-
-  let ext = start;
-  let chars = localChars;
-  while (ext > 0 && chars <= MAX_LOCAL_PART) {
-    const step = prevStep(text, ext);
-    const cp = step === 2 ? text.codePointAt(ext - 2)! : text.charCodeAt(ext - 1);
-    if (charKind(cp) !== 0 || isLocalPunct(cp)) {
-      ext -= step;
-      chars++;
-      continue;
-    }
-    break;
-  }
-  if (chars > MAX_LOCAL_PART) return start;
-  const opener = ext > 0 ? text[ext - 1] : '';
-  const closer = text[end] ?? '';
-  const delimited =
-    (opener === '<' && closer === '>') ||
-    (opener === '"' && closer === '"') ||
-    (ext >= 7 && text.slice(ext - 7, ext).toLowerCase() === 'mailto:');
-  if (!delimited) return start;
-  ext = trimLocalLeading(text, ext, at);
-  return ext < at ? ext : start;
-}
-
+const spacelessScripts =
+  '\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Hangul}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmer}\\p{sc=Myanmar}\\u30fc';
+const spaceless = new RegExp(`[${spacelessScripts}]`, 'u');
+const localCharacter = /[\p{L}\p{N}._%+'-]/u;
+const narrowAtom = `[[\\p{L}\\p{N}]--[${spacelessScripts}]]`;
+const narrowMid = `[[\\p{L}\\p{N}\\-]--[${spacelessScripts}]]`;
+const narrowLetter = `[\\p{L}--[${spacelessScripts}]]`;
+const narrowTail = `[[\\p{L}\\p{N}_]--[${spacelessScripts}]]`;
+const narrowDomainShape = new RegExp(
+  `^(?:${narrowAtom}(?:${narrowMid}{0,61}${narrowAtom})?\\.){1,8}(${narrowLetter}{2,24})(?!${narrowTail}|-${narrowAtom}|\\.${narrowAtom})`,
+  'v',
+);
+const domainShape =
+  /^(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.){1,8}(\p{L}{2,24})(?![\p{L}\p{N}_]|-[\p{L}\p{N}]|\.[\p{L}\p{N}])/u;
 /**
  * Endings of file names (`icon@2x.png`) and of hosts that receive no mail (`root@db.internal`).
  * One that is also a country or another domain with mail, such as `rs` or `sh`, is not listed.
@@ -475,6 +118,39 @@ const notMailDomains = new Set(
   ).split(' '),
 );
 
+function readEmailAt(text: string, at: number, narrow: boolean): TextSpan | 'excluded' | null {
+  let start = at;
+  while (
+    start > 0 &&
+    at - start <= MAX_LOCAL_PART &&
+    localCharacter.test(text[start - 1]) &&
+    (!narrow || !spaceless.test(text[start - 1]))
+  ) {
+    start--;
+  }
+  if (at - start > MAX_LOCAL_PART) return null;
+  while (start < at && /[.'%+-]/.test(text[start])) start++;
+  if (start === at || text[at - 1] === '.') return null;
+
+  const domain = (narrow ? narrowDomainShape : domainShape).exec(
+    text.slice(at + 1, at + 1 + MAX_DOMAIN),
+  );
+  if (domain == null) return null;
+  if (notMailDomains.has(domain[1].toLowerCase())) return 'excluded';
+  /* `react@18.2.0-rc.beta` is a package version, `@scope/name@tag.next` a package. */
+  if (/^v?\d+\.\d/.test(domain[0])) return 'excluded';
+  const before = start > 0 ? text[start - 1] : '';
+  if (before === '@') return 'excluded';
+  /* `https://user@host.com` and `https://user:password@host.com` */
+  if (/[:/]/.test(before) && /:\/\/[^\s/@]*$/.test(text.slice(Math.max(0, start - 256), start))) {
+    return 'excluded';
+  }
+  const end = at + 1 + domain[0].length;
+  /* `git@github.com:owner/repo` */
+  if (text.slice(start, at) === 'git' && /[:/]/.test(text[end] ?? '')) return 'excluded';
+  return [start, end];
+}
+
 /** Looks around each `@`, which is far cheaper than trying an address at every letter. */
 function* findEmails(text: string): Iterable<TextSpan | null> {
   let limit = SEARCH_WINDOW;
@@ -483,60 +159,8 @@ function* findEmails(text: string): Iterable<TextSpan | null> {
       yield null;
       limit = at + SEARCH_WINDOW;
     }
-    let start = at;
-    let localChars = 0;
-    while (start > 0 && localChars <= MAX_LOCAL_PART) {
-      const step = prevStep(text, start);
-      const cp = step === 2 ? text.codePointAt(start - 2)! : text.charCodeAt(start - 1);
-      const kind = charKind(cp);
-      if (kind === 1 || kind === 3 || isLocalPunct(cp)) {
-        start -= step;
-        localChars++;
-        continue;
-      }
-      break;
-    }
-    if (start === at) {
-      while (start > 0 && localChars <= MAX_LOCAL_PART) {
-        const step = prevStep(text, start);
-        const cp = step === 2 ? text.codePointAt(start - 2)! : text.charCodeAt(start - 1);
-        if (charKind(cp) !== 0 || isLocalPunct(cp)) {
-          start -= step;
-          localChars++;
-          continue;
-        }
-        break;
-      }
-    }
-    if (localChars > MAX_LOCAL_PART) continue;
-    const rawStart = start;
-    start = trimLocalLeading(text, start, at);
-    if (start === at || text[at - 1] === '.') continue;
-
-    const domain = readDomain(text, at + 1);
-    if (domain == null) continue;
-    if (notMailDomains.has(text.slice(domain.tldStart, domain.end).toLowerCase())) continue;
-    /* `react@18.2.0-rc.beta` is a package version, `@scope/name@tag.next` a package. */
-    if (/^v?\d+\.\d/.test(text.slice(at + 1, domain.end))) continue;
-    const { end } = domain;
-    const delimitedStart = extendDelimitedLocal(text, at, rawStart, localChars, end);
-    if (delimitedStart < rawStart) start = delimitedStart;
-    const before = start > 0 ? text[start - 1] : '';
-    if (before === '@') continue;
-    /* `https://user@host.com` and `https://user:password@host.com` */
-    if (start > 3) {
-      const prefix = text.slice(Math.max(0, start - 256), start);
-      if (
-        prefix.includes('://') &&
-        ((/[:/]/.test(before) && /:\/\/[^\s/@]*$/.test(prefix)) ||
-          /:\/\/[^\s/@]*:[^\s/@]*$/.test(prefix))
-      ) {
-        continue;
-      }
-    }
-    /* `git@github.com:owner/repo` */
-    if (text.slice(start, at) === 'git' && /[:/]/.test(text[end] ?? '')) continue;
-    yield [start, end];
+    const found = readEmailAt(text, at, true) ?? readEmailAt(text, at, false);
+    if (found != null && found !== 'excluded') yield found;
   }
 }
 
