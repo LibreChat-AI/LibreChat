@@ -42,7 +42,12 @@ import {
   selectRegistrationAuthMethod,
   inferClientAuthMethod,
 } from './methods';
-import { getSafeOAuthError, getSafeOAuthErrorCode, isExpiredGrantMessage } from './errors';
+import {
+  getSafeOAuthError,
+  getSignInFailure,
+  getSafeOAuthErrorCode,
+  isExpiredGrantMessage,
+} from './errors';
 import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
 import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
 import { MCPTokenStorage, MCPTokenRefreshUnavailableError } from './tokens';
@@ -1806,7 +1811,7 @@ export class MCPOAuthHandler {
           this.FLOW_TYPE,
           observedFlowState.createdAt,
           typeof observedMetadata?.state === 'string' ? observedMetadata.state : '',
-          errorCode === 'invalid_scope' ? errorCode : (error as Error),
+          getSignInFailure(error),
         );
       }
       throw error;
