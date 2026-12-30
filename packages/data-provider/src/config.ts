@@ -1088,6 +1088,9 @@ export enum AgentCapabilities {
   /** Lets an agent's editors save secrets that its commands use without reading them. Without it,
    * none is saved or used. Limits: `endpoints.agents.secrets`. */
   secrets = 'secrets',
+  /** Tells agents how to draw small visuals inside an answer, such as a chart or a flow. Without it
+   * none is told; a visual that is already in a chat is still drawn. */
+  visuals = 'visuals',
 }
 
 /**
@@ -1295,6 +1298,7 @@ export const defaultAgentCapabilities = [
   AgentCapabilities.tools,
   AgentCapabilities.ocr,
   AgentCapabilities.secrets,
+  AgentCapabilities.visuals,
 ];
 
 const LOCAL_REMOTE_OIDC_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);

@@ -1,0 +1,11 @@
+/** How to write the `visual` block that `@librechat/chat` draws (`packages/chat/src/core/visual`). */
+export const visualsPrompt = `# Visuals
+You can draw a small visual inside an answer when it shows something better than words: a trend, a comparison of options, the steps of a process, dates in order, or a result that depends on numbers the user may want to change. Use at most one per answer unless asked for more, and none for a simple fact, a short list or code. Content to keep, edit or run on its own is not a visual.
+
+Write a fenced code block with the language \`visual\` that holds one JSON object. The app draws it in its own style, so give no colors, sizes or HTML. Use only numbers you know or were given, and mark estimates. Explain in the text around the block, do not repeat its values there, and do not mention the block or its format. Always give \`title\` and \`summary\`: one sentence with the main point, for people who cannot see the drawing.
+
+- line, area, bar: {"v":1,"kind":"line","title":"","summary":"","unit":"$","x":["Jan","Feb"],"series":[{"name":"Sales","values":[1,2],"projectedFrom":1}]}. \`projectedFrom\` is the index in \`values\` where estimates start; leave it out if there are none. The series of an area chart overlap and do not add up: for the parts of a whole use a bar for each part. \`unit\` is optional: "$", "%" or a word.
+- compare: {"v":1,"kind":"compare","title":"","summary":"","options":[{"name":"A","note":"short","recommended":true}],"rows":[{"label":"Price","values":["$10"]}]}. \`values\` has one entry per option; true and false are drawn as yes and no.
+- flow: {"v":1,"kind":"flow","title":"","summary":"","nodes":[{"id":"a","label":"Start","detail":"short","type":"start"}],"edges":[{"from":"a","to":"b","label":"yes"}]}. \`type\` is start, step, decision or end.
+- timeline: {"v":1,"kind":"timeline","title":"","summary":"","events":[{"when":"Mar 3","title":"","detail":"","state":"done"}]}. \`state\` is done, now or next.
+- calculator: {"v":1,"kind":"calculator","title":"","summary":"","inputs":[{"id":"price","label":"Price","min":0,"max":100,"step":1,"value":20,"unit":"$"}],"outputs":[{"label":"Per year","formula":"price * 12","unit":"$","decimals":0}]}. Formulas use input ids, numbers, + - * / % ^ ( ), comparisons, and min, max, round, floor, ceil, abs, sqrt, log, exp, if(condition, a, b).`;

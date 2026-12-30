@@ -155,6 +155,7 @@ jest.mock('~/files', () => ({
 
 jest.mock('~/prompts', () => ({
   generateArtifactsPrompt: jest.fn(() => null),
+  visualsPrompt: 'How to draw a visual',
 }));
 
 jest.mock('../resources', () => ({
@@ -803,6 +804,29 @@ describe('initializeAgent: ChatProject context', () => {
       chatProjectContext: projectContext,
     };
   }
+
+  it.each([
+    ['an agent whose owner has not chosen', undefined, true, true],
+    ['an agent whose owner turned it on', true, true, true],
+    ['an agent whose owner turned it off', false, true, false],
+    ['a run whose answers are shown without drawings', true, false, false],
+  ])('tells %s how to draw a visual as it should', async (_, visuals, visualsAvailable, told) => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.visuals = visuals;
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        visualsAvailable,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    expect((result.additional_instructions ?? '').includes('How to draw a visual')).toBe(told);
+  });
 
   /** Inline snapshot recorded on upstream/dev d316b5cf9, where the run context was one string. */
   it('builds the system prompt fields exactly as upstream without stableContext', async () => {

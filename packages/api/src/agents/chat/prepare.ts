@@ -493,6 +493,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       conversationId,
       agentChain: true,
       backgroundEndsWithRun: false,
+      drawsVisuals: true,
       user: { id: user.id, role: user.role },
     },
     {
@@ -526,6 +527,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     pluginServers,
     fileSearchAvailable,
     toolIntentsAvailable,
+    visualsAvailable,
     defaultActiveOnShare,
     ephemeralSkillsToggle,
     skillsCapabilityEnabled,
@@ -561,6 +563,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     recordLinkedPromptUsage,
     backgroundToolsAvailable,
     toolIntentsAvailable,
+    visualsAvailable,
     statefulSessionsAvailable,
     memoryAvailable,
     signal,

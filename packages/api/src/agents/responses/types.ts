@@ -393,6 +393,8 @@ export interface ResponseRequest {
   timezone?: string;
   /** Keeps the person's memories out of this run, for reading and writing (LibreChat extension). */
   memory?: 'none';
+  /** The caller draws `visual` blocks, so the agent may write them (LibreChat extension). */
+  visuals?: boolean;
   /** Model/agent ID to use */
   model: string;
 

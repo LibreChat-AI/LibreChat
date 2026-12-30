@@ -110,6 +110,7 @@ const fields = [
   'memory_access',
   'allow_parameter_overrides',
   'allow_caller_instructions',
+  'visuals',
   ...objects,
   ...booleans,
   ...agentVersionLists,
