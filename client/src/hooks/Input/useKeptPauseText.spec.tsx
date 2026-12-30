@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { RecoilRoot } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { MemoryRouter } from 'react-router-dom';
+import { AskUserQuestions } from '@librechat/chat/components';
 import { atom, createStore, Provider, useAtomValue } from 'jotai';
 import { render, act, fireEvent, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -290,6 +291,73 @@ describe('useKeptPauseText', () => {
     await settle(() => other.set(pendingApprovalActionFamily('chat-1'), null));
 
     expect(second.composer).toHaveValue('wrong folder');
+  });
+
+  it('restores typed batch answers in the same account only, without sending', () => {
+    const open = () => {
+      const own = createStore();
+      own.set(pendingApprovalActionFamily('chat-1'), action);
+      const tab = mount({ own });
+      const card = render(
+        <Provider store={own}>
+          <AskUserQuestions
+            actionId="a1"
+            questions={[
+              { id: 'where', question: 'Where?' },
+              { id: 'when', question: 'When?' },
+            ]}
+          />
+        </Provider>,
+      );
+      return {
+        answer: within(card.container).getByRole('textbox'),
+        close: () => {
+          card.unmount();
+          tab.unmount();
+        },
+      };
+    };
+    const first = open();
+    fireEvent.change(first.answer, { target: { value: 'São Paulo' } });
+    first.close();
+    localStorage.setItem('librechat-storage-owner', 'another');
+    const other = open();
+    expect(other.answer).toHaveValue('');
+    other.close();
+    localStorage.removeItem('librechat-storage-owner');
+    expect(open().answer).toHaveValue('São Paulo');
+  });
+
+  it('recovers card text in a fresh tab and releases it on expiry', async () => {
+    const tab = mount();
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } }));
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': 'x' } }));
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': '' } }));
+    second.unmount();
+    tab.unmount();
+    store = createStore();
+    store.set(pendingApprovalActionFamily('chat-1'), action);
+    const { composer } = mount();
+    expect(store.get(approvalTextAtom).a1?.['call:reason']).toBe('wrong folder');
+    await expire();
+    expect(composer).toHaveValue('wrong folder');
+    expect(store.get(approvalTextAtom)).toEqual({});
+  });
+
+  it('keeps the newer note when a tab with an old copy sees expiry first', async () => {
+    const first = mount();
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'old' } }));
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': 'new' } }));
+    second.unmount();
+    await expire();
+    expect(first.composer).toHaveValue('new');
+    expect(getDraft('chat-1')).toBe('new');
   });
 
   it('hands over the notes typed into approval cards', async () => {

@@ -1841,6 +1841,11 @@ export const isAskAnswerDraftId = (id?: string | null): boolean =>
 /** Where a chat remembers which pause it last showed, so typed text is found again after it. */
 export const getPauseDraftId = (conversationId: string): string => `ask-pause:${conversationId}`;
 
+/** Text only, scoped to the account that owns storage and the exact pause in this chat. */
+export function getCardDraftId(conversationId: string, actionId: string): string {
+  return `ask-card:${JSON.stringify([getLocalStorageItem(STORAGE_OWNER_KEY), conversationId, actionId])}`;
+}
+
 export type ComposerContextDraft = {
   quotes?: string[];
   manualSkills?: string[];

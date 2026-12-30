@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
+import { z } from 'zod';
 import { useAtomValue, useStore } from 'jotai';
 import { findPauseActionId } from '@librechat/chat';
 import { APPROVAL_EXPIRED_ERROR, Constants, ContentTypes } from 'librechat-data-provider';
 import {
   useAskAnswerHost,
   takePauseCardText,
+  bindPauseCardText,
   askAnswerTextAtom,
   expandedAskActionsAtom,
   pendingApprovalActionFamily,
@@ -17,11 +19,35 @@ import {
   keepDraft,
   forceResize,
   getPauseDraftId,
+  getCardDraftId,
   getAskAnswerDraftId,
 } from '~/utils';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { useOptionalChatFormContext } from '~/Providers';
 import { useCachedMessages } from '~/data-provider';
+
+const cards = z.object({
+  questions: z.record(z.string(), z.string()),
+  notes: z.record(z.string(), z.string()),
+});
+
+function readCards(saved: string | null) {
+  if (!canWriteAccountStorage()) return;
+  try {
+    return saved ? cards.parse(JSON.parse(saved)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function cardText(saved: string | null): string {
+  const values = readCards(saved);
+  if (!values) return '';
+  return [...Object.values(values.questions), ...Object.values(values.notes)]
+    .filter((value) => value.trim())
+    .join('\n\n');
+}
 
 /** A pause by the request it made and the reply it was made on. */
 type Pause = { actionId: string; reply: string };
@@ -92,6 +118,7 @@ export default function useKeptPauseText(
   const store = useStore();
   /** The saved record is shared by every tab on this chat; each tab keeps its own as well, so
    *  the first one to take the text does not leave the others holding theirs. */
+  const lastCard = useRef<{ id: string; value: string | null } | null>(null);
   const seen = useRef<(Pause & { scope: string }) | null>(null);
 
   useEffect(() => {
@@ -107,6 +134,20 @@ export default function useKeptPauseText(
     if (waiting && !expired?.includes(waiting.reply)) {
       seen.current = { scope, ...waiting };
       setDraft({ id: pauseId, value: `${waiting.actionId}\n${waiting.reply}` });
+      if (saveDrafts && !temporary) {
+        const id = getCardDraftId(scope, waiting.actionId);
+        if (lastCard.current?.id !== id) lastCard.current = { id, value: getDraft(id) };
+        const previous = lastCard.current;
+        return bindPauseCardText(store, waiting.actionId, readCards(previous.value), (text) => {
+          // A different tab has edited or sent this draft since we opened it.
+          if (getDraft(id) !== previous.value) return;
+          const filled = [...Object.values(text.questions), ...Object.values(text.notes)].some(
+            Boolean,
+          );
+          previous.value = filled ? JSON.stringify(text) : '';
+          setDraft({ id, value: previous.value });
+        });
+      }
       return;
     }
     /** The notice can be drawn a render before the pause is cleared. Acting then would write into
@@ -145,9 +186,21 @@ export default function useKeptPauseText(
       store.set(askAnswerTextAtom, others);
     }
 
-    const kept = [answer, takePauseCardText(store, actionId)]
-      .filter((text) => text.trim().length > 0)
-      .join('\n\n');
+    const cardId = getCardDraftId(scope, actionId);
+    const stored = saveDrafts && !temporary ? getDraft(cardId) : null;
+    const previous =
+      saveDrafts && !temporary && lastCard.current?.id === cardId ? lastCard.current.value : null;
+    lastCard.current = null;
+    const typed = takePauseCardText(store, actionId);
+    // A tab still showing the previous saved copy must hand back the newer one.
+    let recovered = typed || cardText(stored);
+    if (typed && stored !== previous) {
+      const newer = cardText(stored);
+      recovered =
+        typed === cardText(previous) ? newer : [typed, newer].filter(Boolean).join('\n\n');
+    }
+    if (stored && getDraft(cardId) === stored) setDraft({ id: cardId, value: '' });
+    const kept = [answer, recovered].filter((text) => text.trim().length > 0).join('\n\n');
     const current = formContext?.getValues('text') ?? '';
     if (!kept || holds(current, kept)) {
       return;
