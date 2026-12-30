@@ -11,7 +11,6 @@ import { FileSources } from 'librechat-data-provider';
 import {
   S3Client,
   UploadPartCommand,
-  CopyObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   CreateMultipartUploadCommand,
@@ -20,6 +19,7 @@ import {
   DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import type { TFile } from 'librechat-data-provider';
+import type { AgentPictureStorage } from '~/storage/replaced';
 import type { S3FileRef } from '~/storage/types';
 import type { ServerRequest } from '~/types';
 
@@ -1793,64 +1793,34 @@ describe('S3 CRUD', () => {
     });
   });
 
-  describe('persistAgentWithCopiedS3Avatar', () => {
-    const input = {
-      avatar: {
-        source: FileSources.s3,
-        filepath:
-          'https://bucket.s3.amazonaws.com/t/tenant-1/avatars/editor/agent-original-avatar-123.png',
-      },
-      sourceAgentId: 'original',
-      agentId: 'copy',
-      userId: 'new-owner',
-      tenantId: 'tenant-1',
-    };
+  describe('duplicating an agent with an S3 picture', () => {
+    const key = 't/tenant-1/avatars/editor/agent-original-avatar-123.png';
+    const url = `https://test-bucket.s3.us-east-1.amazonaws.com/${key}`;
 
-    it('persists the signed URL for the new agent key', async () => {
-      const { persistAgentWithCopiedS3Avatar } = await import('../crud');
-      s3Mock.on(CopyObjectCommand).resolves({});
-      const persist = jest.fn(async (avatar) => avatar);
-
-      await expect(persistAgentWithCopiedS3Avatar(input, persist)).resolves.toEqual(
-        expect.objectContaining({ filepath: expect.stringContaining('signed=true') }),
-      );
-      expect(s3Mock.commandCalls(CopyObjectCommand)[0]?.args[0].input).toEqual({
-        Bucket: 'test-bucket',
-        CopySource: 'test-bucket/t/tenant-1/avatars/editor/agent-original-avatar-123.png',
-        Key: 't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
-      });
-      expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(0);
-    });
-
-    it.each(['copy', 'persistence'])(
-      'cleans up after a %s failure and propagates the error',
-      async (stage) => {
-        const { persistAgentWithCopiedS3Avatar } = await import('../crud');
-        const error = new Error('fixture failure');
-        const persist = jest.fn(async () => {
-          throw error;
-        });
-        if (stage === 'copy') s3Mock.on(CopyObjectCommand).rejects(error);
-        else s3Mock.on(CopyObjectCommand).resolves({});
-
-        await expect(persistAgentWithCopiedS3Avatar(input, persist)).rejects.toBe(error);
-
-        expect(persist).toHaveBeenCalledTimes(stage === 'copy' ? 0 : 1);
-        expect(s3Mock.commandCalls(DeleteObjectCommand)[0]?.args[0].input.Key).toBe(
-          't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
-        );
-      },
-    );
-
-    it('never copies an avatar from an unrelated agent', async () => {
-      const { persistAgentWithCopiedS3Avatar } = await import('../crud');
-      const persist = jest.fn(async (avatar) => avatar);
+    it.each([
+      ['another agent', url, 'unrelated', 'tenant-1'],
+      ['another tenant', url, 'original', 'tenant-2'],
+      ['another bucket', url.replace('test-bucket', 'other-bucket'), 'original', 'tenant-1'],
+    ])('never reads a picture of %s', async (_, filepath, sourceAgentId, tenantId) => {
+      const { persistAgentWithCopiedAvatar } = await import('~/agents/upload');
+      const { createAgentPictures } = await import('~/storage/replaced');
+      const { getAgentS3AvatarKey } = await import('../crud');
+      const pictures = createAgentPictures({
+        s3: { AWS_BUCKET_NAME: 'test-bucket', AWS_REGION: 'us-east-1' },
+        getS3AvatarKey: getAgentS3AvatarKey,
+      } as unknown as AgentPictureStorage);
+      const avatar = { source: FileSources.s3, filepath };
+      const getDownloadStream = jest.fn();
 
       await expect(
-        persistAgentWithCopiedS3Avatar({ ...input, sourceAgentId: 'unrelated' }, persist),
-      ).resolves.toEqual(input.avatar);
-      expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
-      expect(getSignedUrl).not.toHaveBeenCalled();
+        persistAgentWithCopiedAvatar(
+          { user: { id: 'new-owner', tenantId } } as never,
+          { avatar, sourceAgentId, agentId: 'copy' },
+          { pictures, getStrategyFunctions: () => ({ getDownloadStream }) } as never,
+          async (saved) => saved,
+        ),
+      ).resolves.toEqual(avatar);
+      expect(getDownloadStream).not.toHaveBeenCalled();
     });
   });
 

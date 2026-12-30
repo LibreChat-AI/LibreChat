@@ -12,6 +12,7 @@ import type {
 import { AVATAR_BASE_PATH, DEFAULT_BASE_PATH as defaultBasePath } from '~/storage/constants';
 import { prepareImageUpload } from '~/files/format';
 import { sniffImageMimeType } from '~/files/mime';
+import { avatarFileName } from './avatar';
 
 export interface ImageServiceDeps {
   updateUser: (userId: string, update: { avatar: string }) => Promise<IUser | null>;
@@ -127,11 +128,7 @@ export class ImageService {
   }: ProcessAvatarParams): Promise<string> {
     try {
       const extension = sniffImageMimeType(buffer)?.split('/')[1] ?? 'png';
-      const timestamp = new Date().getTime();
-
-      const fileName = agentId
-        ? `agent-${agentId}-avatar-${timestamp}.${extension}`
-        : `avatar-${timestamp}.${extension}`;
+      const fileName = avatarFileName(agentId, extension);
 
       const downloadURL = await this.saveBuffer({ userId, buffer, fileName, basePath, tenantId });
 

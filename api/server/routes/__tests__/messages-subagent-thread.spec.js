@@ -1,23 +1,15 @@
 const express = require('express');
 const request = require('supertest');
 
-jest.mock('@librechat/agents', () => ({
-  ...jest.requireActual('@librechat/agents'),
-  sleep: jest.fn(),
-}));
-
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('../__test-utils__/playground'),
   handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
     .handleArtifactEdit,
-  prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   handleDeleteMessage: jest.requireActual('@librechat/api').handleDeleteMessage,
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createAcceptRatingHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   rejectToolCallPreviewWrites: (_req, _res, next) => next(),
-  withMessageToolCallPreviews: (_req, message) => message,
-  withoutServerRecords: jest.fn((message) => message),
   createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
   createContentFilter: jest.fn(() => (_req, _res, next) => next()),
   unescapeLaTeX: jest.fn((value) => value),
@@ -46,10 +38,6 @@ jest.mock('@librechat/data-schemas', () => ({
   },
 }));
 
-jest.mock('librechat-data-provider', () => ({
-  ...jest.requireActual('librechat-data-provider'),
-}));
-
 jest.mock('~/models', () => ({
   getConvo: jest.fn(),
   getMessage: jest.fn(),
@@ -58,9 +46,6 @@ jest.mock('~/models', () => ({
   saveMessage: jest.fn(),
   updateMessage: jest.fn(),
   deleteMessage: jest.fn(),
-  getConvosQueried: jest.fn(),
-  searchMessages: jest.fn(),
-  getMessagesByCursor: jest.fn(),
 }));
 
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
@@ -78,7 +63,6 @@ jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, _res, next) => next(),
   validateMessageReq: (req, _res, next) => next(),
   configMiddleware: (req, _res, next) => next(),
-  sendValidationResponse: jest.fn(),
   prepareMessageRequestValidation: jest.fn(),
 }));
 
@@ -159,7 +143,6 @@ describe('message mutation policy for durable subagent threads', () => {
   });
 
   it('authorizes edits against the message owner conversation, not a writable URL', async () => {
-    db.getConvo.mockResolvedValue({ subagentThread: {} });
     db.getMessages.mockResolvedValue([
       {
         messageId: 'message-1',

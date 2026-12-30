@@ -107,13 +107,13 @@ function PendingSteers({
     isAnswered,
   );
 
-  const queueSteer = async (steer: (typeof steers)[number]) => {
+  const runAction = async (steer: (typeof steers)[number], action: typeof cancelSteer) => {
     if (movingId != null) {
       return;
     }
     setMovingId(steer.steerId);
     try {
-      const outcome = await moveToQueue(steer);
+      const outcome = await action(steer);
       if (outcome === 'applied') {
         showToast({ message: localize('com_ui_steer_already_applied'), status: 'info' });
       } else if (outcome === 'failed') {
@@ -140,22 +140,6 @@ function PendingSteers({
     return localize(
       deliveryUncertain === true ? 'com_ui_steer_delivery_uncertain' : 'com_ui_steer_failed_inline',
     );
-  };
-  const cancelPendingSteer = async (steer: (typeof steers)[number]) => {
-    if (movingId != null) {
-      return;
-    }
-    setMovingId(steer.steerId);
-    try {
-      const outcome = await cancelSteer(steer);
-      if (outcome === 'applied') {
-        showToast({ message: localize('com_ui_steer_already_applied'), status: 'info' });
-      } else if (outcome === 'failed') {
-        showToast({ message: localize('com_ui_steer_cancel_failed'), status: 'error' });
-      }
-    } finally {
-      setMovingId(null);
-    }
   };
 
   return (
@@ -272,7 +256,7 @@ function PendingSteers({
                         variant="message-action"
                         aria-label={localize('com_ui_convert_to_queue')}
                         disabled={movingId != null}
-                        onClick={() => void queueSteer(steer)}
+                        onClick={() => void runAction(steer, moveToQueue)}
                       >
                         <Clock className="h-[19px] w-[19px]" aria-hidden="true" />
                       </Button>
@@ -295,7 +279,7 @@ function PendingSteers({
                           cancelButtonRefs.current.set(steer.steerId, node);
                         }}
                         disabled={movingId != null}
-                        onClick={() => void cancelPendingSteer(steer)}
+                        onClick={() => void runAction(steer, cancelSteer)}
                       >
                         <X className="h-[19px] w-[19px]" aria-hidden="true" />
                       </Button>

@@ -693,7 +693,7 @@ export const DEFAULT_PPTX_METAFILE_LIMITS = {
 } as const;
 
 export const fileConfig = {
-  retainedFileCleanup: false,
+  retainedFileCleanup: true,
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
   vectorUploadSettleHours: 24,
@@ -976,7 +976,7 @@ export const fileConfigSchema = z.object({
         }, 'Provide a canonical HTTPS origin without a path, credentials or query.'),
     )
     .optional(),
-  /** Enable only after every replica and rollback target reads retained file destinations. */
+  /** Set false to keep files with vector or code copies. */
   retainedFileCleanup: z.boolean().optional(),
   /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
   deletionRetryLimit: z.number().int().positive().optional(),

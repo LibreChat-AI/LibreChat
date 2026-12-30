@@ -14,10 +14,15 @@ import type { TurnGeneration } from './context';
 import type { TicketLedger } from './ledger';
 import type { RunTicket } from './ticket';
 import {
+  isRefusedGrant,
+  REFUSED_GRANT,
+  getOboFailureReason,
+  isRetryableOboExchangeError,
+} from '~/mcp/oauth/obo';
+import {
   BACKGROUND_SIGN_IN_REQUIRED_CODE,
   BackgroundSignInRequiredError,
 } from '~/auth/background/errors';
-import { getOboFailureReason, isRetryableOboExchangeError } from '~/mcp/oauth/obo';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunTicket, getRunTurn } from './context';
 import { generationKey, turnSchema } from './ledger';
@@ -246,7 +251,10 @@ export function createRunAnswers(
     }
     logger.error('[agent host] A run got no answer', getSafeErrorMetadata(error));
     const retryable = isRetryableOboExchangeError(error);
-    const code = getOboFailureReason(error) ?? 'token_unavailable';
+    /** The run renews a sign-in token that the provider has ended, so it is told this apart. */
+    const code = isRefusedGrant(error)
+      ? REFUSED_GRANT
+      : (getOboFailureReason(error) ?? 'token_unavailable');
     refuse(res, retryable ? 503 : 502, { code, retryable });
   }
 

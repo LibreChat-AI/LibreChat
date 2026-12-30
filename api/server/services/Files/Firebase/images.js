@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { prepareImageUpload, sniffImageMimeType } = require('@librechat/api');
+const { avatarFileName, prepareImageUpload, sniffImageMimeType } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { updateUser, updateFile } = require('~/models');
 const { saveBufferToFirebase } = require('./crud');
@@ -82,12 +82,7 @@ async function prepareImageURL(req, file) {
 async function processFirebaseAvatar({ buffer, userId, manual, agentId }) {
   try {
     const extension = sniffImageMimeType(buffer) === 'image/gif' ? 'gif' : 'png';
-    const timestamp = new Date().getTime();
-
-    /** Unique filename with timestamp and optional agent ID */
-    const fileName = agentId
-      ? `agent-${agentId}-avatar-${timestamp}.${extension}`
-      : `avatar-${timestamp}.${extension}`;
+    const fileName = avatarFileName(agentId, extension);
 
     const downloadURL = await saveBufferToFirebase({
       userId,

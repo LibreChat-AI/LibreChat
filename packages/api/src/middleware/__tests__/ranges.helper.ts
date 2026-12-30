@@ -27,8 +27,8 @@ export const inRange = (n: number, range = '2001:db8:1:2'): string =>
 
 const hex = (n: number): string => n.toString(16);
 
-export const forwarded = (app: Server, ip: string, status: number, delay = 0): request.Test =>
-  request(app).post('/').set('X-Forwarded-For', ip).send({ status, delay });
+export const forwarded = (app: Server, ip: string, status: number): request.Test =>
+  request(app).post('/').set('X-Forwarded-For', ip).send({ status });
 
 /** Sends one request per address, twenty at a time, and returns the statuses in order. */
 async function send(app: Server, addresses: string[], status: number): Promise<number[]> {
@@ -55,12 +55,7 @@ export async function createApp(...limiters: RequestHandler[]): Promise<Server> 
   app.set('trust proxy', 1);
   app.use(express.json());
   app.post('/', ...limiters, (req: Request, res: Response) => {
-    const answer = () => res.status(req.body.status).json({});
-    if (req.body.delay) {
-      setTimeout(answer, req.body.delay);
-      return;
-    }
-    answer();
+    res.status(req.body.status).json({});
   });
   const server = app.listen(0);
   servers.push(server);
@@ -92,6 +87,44 @@ export function describeRanges(name: string, stores: () => Stores): void {
       const deps = createDeps(env);
       return createApp(createLoginLimiter(deps), createLoginRangeLimiter(deps));
     };
+
+    /** Hold successful sign-ins until the whole batch has passed the limiters or been refused. */
+    async function signInTogether(size: number, retries = 0) {
+      const ready = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let remaining = size;
+      const arrive = () => {
+        if (--remaining === 0) {
+          ready.resolve();
+        }
+      };
+      const hold: RequestHandler = async (_req, _res, next) => {
+        if (remaining > 0) {
+          arrive();
+          await release.promise;
+        }
+        next();
+      };
+      const deps = createDeps();
+      const app = await createApp(createLoginLimiter(deps), createLoginRangeLimiter(deps), hold);
+      const batch = Promise.all(
+        addresses(size).map(async (ip) => {
+          const { status } = await forwarded(app, ip, 200);
+          if (status !== 200) {
+            arrive();
+          }
+          return status;
+        }),
+      );
+      let again: number[];
+      try {
+        await Promise.race([ready.promise, batch]);
+        again = await send(app, addresses(retries), 200);
+      } finally {
+        release.resolve();
+      }
+      return { app, statuses: await batch, again };
+    }
 
     let warn: jest.SpyInstance;
     beforeEach(() => {
@@ -185,25 +218,17 @@ export function describeRanges(name: string, stores: () => Stores): void {
     });
 
     it('counts a sign-in until its password has been checked', async () => {
-      const app = await createLogin();
-      const people = addresses(100).map((ip) => forwarded(app, ip, 200, 500));
-      const statuses = (await Promise.all(people)).map((response) => response.status);
+      const { app, statuses } = await signInTogether(100);
       expect(count(statuses, 200)).toBe(70);
       expect(count(statuses, 429)).toBe(30);
-      await new Promise((resolve) => setTimeout(resolve, 100));
       /** Neither the 70 successful tries nor the 30 refused ones stay counted. */
       expect(count(await send(app, addresses(45), 404), 404)).toBe(45);
     });
 
     it('keeps nothing of many right passwords at the same moment, refused people included', async () => {
-      const app = await createLogin();
-      const first = Promise.all(addresses(100).map((ip) => forwarded(app, ip, 200, 600)));
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      const again = await send(app, addresses(40), 200);
+      const { app, statuses, again } = await signInTogether(100, 40);
       expect(count(again, 429)).toBe(40);
-      const statuses = (await first).map((response) => response.status);
       expect(count(statuses, 200)).toBe(70);
-      await new Promise((resolve) => setTimeout(resolve, 100));
 
       expect((await forwarded(app, inRange(200), 200)).status).toBe(200);
       const failed = await send(
@@ -250,9 +275,8 @@ export function describeRanges(name: string, stores: () => Stores): void {
     }, 20000);
 
     it('logs a range once when it fills up again in the same window', async () => {
-      const app = await createLogin();
-      await Promise.all(addresses(71).map((ip) => forwarded(app, ip, 200, 300)));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const { app, statuses } = await signInTogether(71);
+      expect(count(statuses, 429)).toBe(1);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(count(await send(app, addresses(80), 404), 404)).toBe(70);
       expect(warn).toHaveBeenCalledTimes(1);

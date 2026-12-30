@@ -37,6 +37,7 @@ const getLogStores = require('~/cache/getLogStores');
 const { getAppConfig } = require('~/server/services/Config');
 const { processDeleteRequest } = require('~/server/services/Files/process');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const agentPictures = require('~/server/services/Files/pictures');
 const { invalidateCachedTools } = require('~/server/services/Config/getCachedTools');
 const { askQuestion, silentExit } = require('./helpers');
 const connect = require('./connect');
@@ -214,6 +215,7 @@ async function gracefulExit(code = 0) {
       role: user.role,
       userId: uid,
       tenantId: user.tenantId,
+      failClosed: true,
     });
     initializeFileStorage(userAppConfig);
     const fileRequest = {
@@ -246,6 +248,8 @@ async function gracefulExit(code = 0) {
             require('~/server/services/Events/tokens').removal.erase(id),
           deleteStoredFiles: (files) =>
             runInUserTenant(async () => processDeleteRequest({ req: fileRequest, files })),
+          deleteUserAgents: (id) =>
+            methods.deleteUserAgents(id, agentPictures.clean(userAppConfig)),
           deleteAvatar: () =>
             runInUserTenant(async () =>
               deleteStoredAvatar({

@@ -4858,8 +4858,9 @@ class GenerationJobManagerClass {
       jobData.status === 'requires_action' &&
       jobData.terminalPersistencePending === true
     ) {
-      jobData = await this._approvals.waitForPausePersistence(streamId, jobData.createdAt);
-      if (!jobData || (targetCreatedAt != null && jobData.createdAt !== targetCreatedAt)) {
+      const generation = jobData.createdAt;
+      jobData = await this._approvals.waitForPausePersistence(streamId, generation);
+      if (!jobData || jobData.createdAt !== generation) {
         return null;
       }
     }
@@ -8231,6 +8232,24 @@ class GenerationJobManagerClass {
       expectedCreatedAt,
     );
     return published !== false;
+  }
+
+  /** A failed live preview must not discard the tool's saved artifact. */
+  emitAttachment(
+    streamId: string,
+    attachment: Record<string, unknown>,
+    expectedCreatedAt?: number,
+  ): void {
+    void this.emitChunk(
+      streamId,
+      { event: 'attachment', data: attachment },
+      { expectedCreatedAt },
+    ).catch((error) => {
+      logger.error(
+        '[GenerationJobManager] Failed to stream attachment',
+        getSafeErrorMetadata(error),
+      );
+    });
   }
 
   async emitChunk(
@@ -11694,8 +11713,11 @@ class GenerationJobManagerClass {
 
     // Also check runStepBuffers for any orphaned entries.
     if (this.runStepBuffers) {
-      for (const streamId of this.runStepBuffers.keys()) {
-        if (!(await this.jobStore.hasJob(streamId))) {
+      for (const [streamId, buffer] of this.runStepBuffers) {
+        if (
+          !(await this.jobStore.hasJob(streamId)) &&
+          this.runStepBuffers.get(streamId) === buffer
+        ) {
           this.runStepBuffers.delete(streamId);
         }
       }

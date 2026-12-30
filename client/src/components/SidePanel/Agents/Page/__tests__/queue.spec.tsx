@@ -67,6 +67,16 @@ describe('useQueuedSave', () => {
     expect(moves).toEqual([]);
   });
 
+  it('drops the queued action when the save ends without landing', () => {
+    const { result } = setup();
+    const action = jest.fn();
+    const attempt = result.current.queued.acquire();
+    act(() => result.current.queued.queue(action));
+    act(() => attempt?.release());
+    act(() => result.current.queued.run('agent_1'));
+    expect(action).not.toHaveBeenCalled();
+  });
+
   it('runs the queued action once the save lands', () => {
     const { result } = setup();
     const action = jest.fn();

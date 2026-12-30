@@ -6,14 +6,17 @@ import type { PluginLimits } from './limits';
 import { parseGitHubSkillSource, downloadFailure } from '~/skills/githubImport';
 import { PackageError, openArchive } from './package';
 
-/**
- * Where the files come from: an address a person typed, a ZIP file (its content or its path), or
- * where they came from before.
- */
-export type PluginOrigin =
-  | { address: string }
-  | { file: Buffer | string }
-  | { source: PluginSource };
+/** An address a person typed, or where the files came from before. */
+type RemoteOrigin = { address: string } | { source: PluginSource };
+
+/** The downloaded archive of a repository. */
+interface FetchedOrigin {
+  archive: Buffer;
+  from: PluginSource;
+}
+
+/** Where the files come from: a repository, or a ZIP file (its content or its path). */
+export type PluginOrigin = RemoteOrigin | FetchedOrigin | { file: Buffer | string };
 
 export interface OpenedSource {
   files: PackageFiles;
@@ -42,39 +45,53 @@ function readAddress(address: string): PluginSource | null {
   };
 }
 
-/** Opens a ZIP file, or the archive of a public repository, at `commit` if one is given. */
-export async function openSource(
-  origin: PluginOrigin,
+export const needsDownload = (origin: PluginOrigin): origin is RemoteOrigin =>
+  'address' in origin || 'source' in origin;
+
+/** Downloads the archive of a public repository, at `commit` if one is given. */
+export async function fetchSource(
+  origin: RemoteOrigin,
   limits: PluginLimits,
   download: SkillRepoDownload,
   commit?: string,
-): Promise<OpenedSource> {
-  if ('file' in origin) {
-    const { file } = origin;
-    const archive = typeof file === 'string' ? await fs.promises.readFile(file) : file;
-    const { files } = await openArchive(archive, limits);
-    return { files, source: { type: 'upload' } };
-  }
-  const source = 'source' in origin ? origin.source : readAddress(origin.address);
-  if (!source?.repository) {
+): Promise<FetchedOrigin> {
+  const from = 'source' in origin ? origin.source : readAddress(origin.address);
+  if (!from?.repository) {
     throw new PackageError('invalid_source');
   }
-  let archive: Buffer;
   try {
-    archive = await download(
-      `${source.repository}/zip/${commit ?? source.ref ?? 'HEAD'}`,
+    const archive = await download(
+      `${from.repository}/zip/${commit ?? from.ref ?? 'HEAD'}`,
       limits.maxZipBytes,
       limits.downloadTimeoutMs,
     );
+    return { archive, from };
   } catch (error) {
     const failure = await downloadFailure(error);
     throw new PackageError(failures.get(failure.error) ?? 'github_unavailable', {
       ...(failure.retryAt !== undefined && { retryAt: failure.retryAt }),
     });
   }
-  const { files, comment } = await openArchive(archive, limits, true);
+}
+
+/** Opens a ZIP file, or a downloaded repository, which has to be at `commit` if one is given. */
+export async function openSource(
+  origin: PluginOrigin,
+  limits: PluginLimits,
+  commit?: string,
+): Promise<OpenedSource> {
+  if (needsDownload(origin)) {
+    throw new Error('[plugins] A repository is opened before it is downloaded');
+  }
+  if ('file' in origin) {
+    const { file } = origin;
+    const archive = typeof file === 'string' ? await fs.promises.readFile(file) : file;
+    const { files } = await openArchive(archive, limits);
+    return { files, source: { type: 'upload' } };
+  }
+  const { files, comment } = await openArchive(origin.archive, limits, true);
   if (!/^[a-f0-9]{40}$/.test(comment) || (commit !== undefined && commit !== comment)) {
     throw new PackageError('invalid_archive');
   }
-  return { files, source, commit: comment };
+  return { files, source: origin.from, commit: comment };
 }

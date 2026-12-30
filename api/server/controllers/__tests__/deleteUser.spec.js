@@ -117,6 +117,8 @@ jest.mock('@librechat/api', () => ({
   })),
 }));
 
+jest.mock('~/server/services/Files/pictures', () => ({ clean: () => jest.fn() }));
+
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(),
 }));
@@ -416,7 +418,7 @@ describe('deleteUserController - 2FA enforcement', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.send).toHaveBeenCalledWith({ message: 'User deleted' });
     expect(mockDeleteMessages).toHaveBeenCalled();
-    expect(mockDeleteUserAgents).toHaveBeenCalledWith(USER_ID);
+    expect(mockDeleteUserAgents).toHaveBeenCalledWith(USER_ID, expect.any(Function));
     expect(mockDeleteUserPrompts).toHaveBeenCalledWith(USER_ID);
     expect(mockDeleteUserSkills).toHaveBeenCalledWith(USER_ID);
     expect(mockDeleteUserArtifacts).toHaveBeenCalledWith(USER_ID);

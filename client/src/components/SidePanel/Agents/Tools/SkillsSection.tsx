@@ -266,7 +266,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
 
   if (workspace) {
     return (
-      <section aria-labelledby="skills-mode-label" className="flex w-full min-w-0 flex-col">
+      <section aria-labelledby="skills-mode-label" className="flex w-full min-w-0 flex-col gap-2">
         <RowHead
           id="skills-mode-label"
           label={localize('com_ui_skills')}

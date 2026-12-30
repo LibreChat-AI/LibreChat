@@ -2,6 +2,7 @@ import type { Model } from 'mongoose';
 import type { StagedTurn } from './playgroundStage';
 import type { IMessage } from '~/types';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 
 type Scope = { user: string; conversationId: string };
 
@@ -148,17 +149,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
     ).catch((error: unknown) => {
       // An ordinary send may have claimed this id after the eligibility
       // scan. No child has moved yet, so abandon only our reserved edges.
-      if (
-        insert &&
-        error instanceof Error &&
-        'code' in error &&
-        error.code === 11000 &&
-        'keyPattern' in error &&
-        error.keyPattern != null &&
-        typeof error.keyPattern === 'object' &&
-        'messageId' in error.keyPattern
-      )
-        return null;
+      if (insert && duplicateKeyFields(error)?.includes('messageId')) return null;
       throw error;
     });
     if (

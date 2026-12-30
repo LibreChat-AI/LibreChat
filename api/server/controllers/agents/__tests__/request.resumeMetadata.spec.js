@@ -8325,6 +8325,38 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockIsSubagentOwnerAdmissible).not.toHaveBeenCalled();
   });
 
+  it('does not start an event actor whose parent chat has expired', async () => {
+    const release = jest.fn();
+    const initialize = jest.fn();
+    mockAcquireEventChildGenerationLease.mockResolvedValue(release);
+    mockGetConvo.mockResolvedValue({
+      conversationId: 'parent',
+      agent_id: 'agent',
+      expiredAt: new Date(Date.now() - 1),
+    });
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: 'The parent is gone.',
+        messageId: 'user-msg',
+        conversationId: 'child-conversation',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config: {},
+      ...asTurn({ eventBinding: { parentConversationId: 'parent', parentAgentId: 'agent' } }),
+    };
+    const res = { json: jest.fn(), status: jest.fn(() => res), set: jest.fn() };
+
+    await AgentController(req, res, jest.fn(), initialize, null);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'EVENT_BINDING_PARENT_ENDED' }),
+    );
+    expect(initialize).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('releases the idempotency claim on a 429 only when it won the claim', async () => {
     mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
     mockCheckAndIncrementPendingRequest.mockResolvedValue({
@@ -8778,6 +8810,7 @@ describe('ResumableAgentController resume metadata', () => {
 
     const runFirstTurn = async ({
       run,
+      turn,
       addTitle: suppliedAddTitle,
       clientOverrides,
       databaseResult,
@@ -8833,6 +8866,7 @@ describe('ResumableAgentController resume metadata', () => {
           endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
         },
         config: {},
+        ...(turn && asTurn(turn)),
       };
 
       const res = createResumableResponse();
@@ -8948,6 +8982,21 @@ describe('ResumableAgentController resume metadata', () => {
         expect.objectContaining({ text: 'First message', client: expect.anything() }),
       );
       expect(options.immediate).toBeUndefined();
+    });
+
+    it('releases the lease of an event child once its provider has drained', async () => {
+      const release = jest.fn();
+      mockAcquireEventChildGenerationLease.mockResolvedValue(release);
+      mockGetConvo.mockResolvedValue({ conversationId: 'parent', agent_id: 'agent' });
+
+      await runFirstTurn({
+        turn: { eventBinding: { parentConversationId: 'parent', parentAgentId: 'agent' } },
+      });
+
+      expect(release).toHaveBeenCalledTimes(1);
+      const [drained] =
+        mockGenerationJobManager.markProviderExecutionDrained.mock.invocationCallOrder;
+      expect(drained).toBeLessThan(release.mock.invocationCallOrder[0]);
     });
 
     /** A follow-up turn waits on this drain, so it must never wait for the title. */

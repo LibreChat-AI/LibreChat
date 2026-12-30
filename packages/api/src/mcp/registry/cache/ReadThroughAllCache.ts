@@ -228,12 +228,7 @@ export class ReadThroughAllCache<T> {
     if ((await this.readGeneration()) !== generation) {
       return;
     }
-    this.memo.set(key, {
-      value,
-      expiresAt: Date.now() + this.ttl,
-      tenantId: this.currentTenantId(),
-    });
-    this.sweepMemo();
+    this.memoize(key, value);
   }
 
   /**

@@ -11,14 +11,15 @@ describe('createOnSearchResults', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockEmitChunk = jest.spyOn(GenerationJobManager, 'emitChunk').mockImplementation(() => {});
+    mockEmitChunk = jest.spyOn(GenerationJobManager, 'emitChunk').mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     mockEmitChunk.mockRestore();
   });
 
-  it('fences resumable search attachments to the owning generation', () => {
+  it('fences resumable search attachments to the owning generation', async () => {
+    mockEmitChunk.mockRejectedValueOnce(new Error('offline'));
     const callbacks = createOnSearchResults({ headersSent: true }, 'conversation-1', 1234);
     const runnableConfig = {
       metadata: {
@@ -46,6 +47,7 @@ describe('createOnSearchResults', () => {
     );
     callbacks.onGetHighlights('https://example.com');
 
+    await new Promise((resolve) => setImmediate(resolve));
     expect(mockEmitChunk).toHaveBeenCalledTimes(2);
     for (const call of mockEmitChunk.mock.calls) {
       expect(call).toEqual([

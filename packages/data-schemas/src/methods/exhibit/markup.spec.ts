@@ -232,6 +232,27 @@ it('keeps a drawing through deletion and expiry until the last of more than twen
   expect(await find(id)).toBeNull();
 });
 
+it('keeps a drawing whose only live copy is steered into an answer', async () => {
+  const id = await save();
+  const dead = await send(asking(id), { expiredAt: new Date(0) });
+  const live = randomUUID();
+  await methods.saveMessage(
+    { userId: me },
+    {
+      messageId: randomUUID(),
+      conversationId: live,
+      isCreatedByUser: false,
+      text: '',
+      content: [{ type: ContentTypes.STEER, [ContentTypes.STEER]: asking(id), steerId: 's' }],
+    },
+  );
+  await models.Conversation.create({ conversationId: live, user: me, endpoint });
+  // Simulate a chats list that stopped before the steered copy was recorded.
+  await Markup.updateOne({ markupId: id }, { chats: [dead], checkAt: new Date(0) });
+  await sweep();
+  expect((await find(id))?.chats).toEqual([live]);
+});
+
 it('is not touched by a message of somebody else', async () => {
   const id = await save();
   const chat = await send(asking(id), { user: other });

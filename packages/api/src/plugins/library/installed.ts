@@ -143,7 +143,7 @@ export function createPluginFinder(deps: InstalledPluginsDeps): PluginFinder {
             if (!earlier) {
               return [];
             }
-            const { contents: _contents, grants: _grants, ...version } = earlier;
+            const { contents: _contents, grants: _grants, servers: _servers, ...version } = earlier;
             return [[key, { ...version, owner, name, displayName }]];
           },
         ),

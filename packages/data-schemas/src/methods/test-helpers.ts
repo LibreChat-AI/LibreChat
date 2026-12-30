@@ -56,6 +56,17 @@ export function interceptWrites(
   };
 }
 
+/** Leaves out of duplicate-key errors what Amazon DocumentDB does not send: the clashing fields. */
+export function hideClashingFields(mongoose: typeof import('mongoose')): () => void {
+  const { prototype } = mongoose.mongo.MongoServerError;
+  const names = ['keyPattern', 'keyValue'] as const;
+  for (const name of names)
+    Object.defineProperty(prototype, name, { configurable: true, get: () => undefined, set() {} });
+  return () => {
+    for (const name of names) Reflect.deleteProperty(prototype, name);
+  };
+}
+
 /** Ends the process right behind its `last` write. False when the work made fewer writes. */
 export async function stopAfter(
   mongoose: typeof import('mongoose'),

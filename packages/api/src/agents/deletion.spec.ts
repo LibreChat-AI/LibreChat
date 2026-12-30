@@ -7,8 +7,10 @@ import {
 } from 'librechat-data-provider';
 import type { IAgent, IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import type { AgentManagementDeleteDeps } from './deletion';
-import { createAgentManagementDeleteHandler } from './deletion';
+import type { AgentFileDeletionDeps, AgentManagementDeleteDeps } from './deletion';
+import type { AgentPictureStorage } from '../storage/replaced';
+import { createAgentManagementDeleteHandler, deleteAgentWithFiles } from './deletion';
+import { createAgentPictures } from '../storage/replaced';
 
 jest.mock('@librechat/data-schemas', () => {
   const actual = jest.requireActual('@librechat/data-schemas');
@@ -187,5 +189,27 @@ describe('Agent Management delete handler', () => {
     expect(response.json).toHaveBeenCalledWith({
       error: { code: 'internal_error', message: 'Internal server error' },
     });
+  });
+});
+
+describe('deleteAgentWithFiles', () => {
+  it('removes the pictures the deleted agent uploaded itself', async () => {
+    const filepath = '/images/editor/agent-agent-existing-avatar-1234567890123456789012.png';
+    const deleteFile = jest.fn();
+    const pictures = createAgentPictures({
+      getDeleter: () => deleteFile,
+    } as unknown as AgentPictureStorage);
+    const deleteAgent = async () =>
+      ({ ...existingAgent, avatar: { source: 'local', filepath } }) as unknown as IAgent;
+
+    await deleteAgentWithFiles({ search: { id: existingAgent.id }, req: makeRequest() }, {
+      deleteAgent,
+      pictures,
+    } as unknown as AgentFileDeletionDeps);
+
+    expect(deleteFile).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ filepath, user: 'editor' }),
+    );
   });
 });

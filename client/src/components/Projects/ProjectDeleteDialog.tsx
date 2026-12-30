@@ -18,8 +18,8 @@ import {
 } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import { useDeleteProjectMutation, useProjectChatsQuery } from '~/data-provider';
 import { PROJECTS_PATH, projectIdFromPath } from './links';
-import { useDeleteProjectMutation } from '~/data-provider';
 import { NotificationSeverity } from '~/common';
 import { formatProjectCount } from './format';
 import { restoreDialogFocus } from './focus';
@@ -122,6 +122,7 @@ export default function ProjectDeleteDialog({
   });
   /** The owner is always the first of them. */
   const isShared = access != null && (access.public === true || access.principals.length > 1);
+  /** The owner's own: what members have in the project is not for the owner to know. */
   const chatCount = project.conversationCount ?? 0;
   let description: string;
   if (chatCount === 1) {
@@ -131,7 +132,25 @@ export default function ProjectDeleteDialog({
       replace: { count: formatProjectCount(chatCount, locale) },
     });
   } else {
-    description = localize('com_ui_project_delete_chats_stay_empty');
+    description = localize('com_ui_project_delete_chats_own_empty');
+  }
+
+  const shared = useProjectChatsQuery(project._id, open);
+  /** Every shared chat is counted, or none: a first page or a failed request is no number. */
+  const sharedCount =
+    shared.isSuccess && !shared.isPending && !shared.hasNextPage ? shared.chats.length : null;
+  let sharing: string | null = null;
+  if (sharedCount === 1) {
+    sharing = localize('com_ui_project_delete_sharing_ends_single');
+  } else if (sharedCount != null && sharedCount > 1) {
+    sharing = localize('com_ui_project_delete_sharing_ends', {
+      replace: { count: formatProjectCount(sharedCount, locale) },
+    });
+  } else if (
+    sharedCount == null &&
+    (shared.isError || shared.chats.length > 0 || isShared || (project.sharedWith ?? 0) > 0)
+  ) {
+    sharing = localize('com_ui_project_delete_sharing_ends_unknown');
   }
 
   const deleteLabel = localize('com_ui_delete');
@@ -168,6 +187,7 @@ export default function ProjectDeleteDialog({
           </OGDialogTitle>
           <OGDialogDescription>
             {description}
+            {sharing != null && <span className="mt-2 block">{sharing}</span>}
             {isShared && (
               <span className="mt-2 block">{localize('com_ui_project_delete_shared')}</span>
             )}

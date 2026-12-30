@@ -13,6 +13,7 @@ import type {
   IListingVersionDocument,
   IListingDocument,
 } from '~/types';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { tenantStorage } from '~/config/tenantContext';
 import { listingSearchTokens } from '~/utils/search';
 import logger from '~/config/winston';
@@ -104,15 +105,6 @@ type AudienceChoice = Required<Pick<IListingVersion, 'audience' | 'audienceSeq' 
 export type ApproveListingVersionResult =
   | { ok: true; listing: ListingRow }
   | { ok: false; code: 'version_not_pending' | 'listing_unavailable' | 'baseline_changed' };
-
-/** The unique-index error a duplicate insert raises, with the index it names when known. */
-function duplicateKey(error: unknown): { keys: string[] } | null {
-  const err = error as { code?: number; keyPattern?: Record<string, unknown> } | null;
-  if (err?.code !== 11000) {
-    return null;
-  }
-  return { keys: Object.keys(err.keyPattern ?? {}) };
-}
 
 /** States an approved version moves to `published`; an unlisted listing stays unlisted. */
 /** The default of `moderation.landingGraceMs`: an approval still moving its listing after this long is interrupted. */
@@ -480,11 +472,11 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         });
         return { ok: true, listing: doc.toObject() as unknown as ListingRow };
       } catch (error) {
-        const dup = duplicateKey(error);
-        if (!dup) {
+        const fields = duplicateKeyFields(error);
+        if (!fields) {
           throw error;
         }
-        if (dup.keys.includes('slug')) {
+        if (fields.includes('slug')) {
           continue;
         }
         return { ok: false, code: 'source_taken', existing: await getListingBySource(source) };
@@ -651,7 +643,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         });
         return doc.toObject() as unknown as VersionRow;
       } catch (error) {
-        if (!duplicateKey(error)) {
+        if (!duplicateKeyFields(error)) {
           throw error;
         }
         /** A concurrent retry stored the same content first: the unique pending index lets one in. */
