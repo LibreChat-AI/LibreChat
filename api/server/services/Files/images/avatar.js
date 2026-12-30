@@ -1,3 +1,5 @@
-const { resizeAvatar } = require('@librechat/api');
+const { resizeAvatar, getProxyUrlForUrl } = require('@librechat/api');
 
-module.exports = { resizeAvatar };
+module.exports = {
+  resizeAvatar: (params) => resizeAvatar({ ...params, resolveProxy: getProxyUrlForUrl }),
+};

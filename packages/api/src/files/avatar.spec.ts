@@ -1,7 +1,10 @@
 import sharp from 'sharp';
 import { logger } from '@librechat/data-schemas';
 import type { OverlayOptions } from 'sharp';
-import { resizeAvatar } from './avatar';
+import { resizeAvatar as resize } from './avatar';
+
+const resizeAvatar = (params: Omit<Parameters<typeof resize>[0], 'resolveProxy'>) =>
+  resize({ ...params, resolveProxy: () => undefined });
 
 const picture = (width: number, height: number) =>
   sharp({ create: { width, height, channels: 3, background: '#c33' } }).composite([

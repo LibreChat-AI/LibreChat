@@ -4,7 +4,6 @@ import { logger } from '@librechat/data-schemas';
 import { EImageOutputType } from 'librechat-data-provider';
 import { createSSRFSafeAgents, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
-import { getProxyUrlForUrl } from '~/utils/proxy';
 import { sniffImageMimeType } from './mime';
 import { readImageSize } from './resize';
 
@@ -77,16 +76,19 @@ export async function fetchAvatarBuffer(
  * format.
  *
  * @param input - The image, or the address to fetch it from.
+ * @param resolveProxy - The proxy that an address is fetched through, if any.
  * @param fetchOptions - Headers for a trusted avatar address.
  */
 export async function resizeAvatar({
   userId,
   input,
+  resolveProxy,
   desiredFormat = EImageOutputType.PNG,
   fetchOptions,
 }: {
   userId: string;
   input: string | Buffer;
+  resolveProxy: AvatarDownloadOptions['resolveProxy'];
   desiredFormat?: `${EImageOutputType}`;
   fetchOptions?: { headers?: Record<string, string> };
 }): Promise<Buffer> {
@@ -99,10 +101,7 @@ export async function resizeAvatar({
     }
     const image =
       typeof input === 'string'
-        ? await fetchAvatarBuffer(input, {
-            headers: fetchOptions?.headers,
-            resolveProxy: getProxyUrlForUrl,
-          })
+        ? await fetchAvatarBuffer(input, { headers: fetchOptions?.headers, resolveProxy })
         : input;
     const { width, height } = await readImageSize(image);
     const side = Math.min(width, height);
