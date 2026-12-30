@@ -34,6 +34,19 @@ const open = async (tab: Page, name: string, theme = 'light'): Promise<string> =
 };
 const artifact = (tab: Page): FrameLocator =>
   tab.frameLocator('section iframe').frameLocator('iframe');
+/**
+ * Waits until a click reaches the artifact. For the first frames after LibreChat uncovers it, Chrome
+ * still gives a click there to LibreChat, and it is lost.
+ */
+const uncovered = async (tab: Page): Promise<void> => {
+  await expect(tab.locator('section iframe')).not.toHaveAttribute('inert');
+  await tab.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => done()));
+      }),
+  );
+};
 const tile = (tab: Page, name: string): Locator => artifact(tab).locator(`#${name}`);
 const dialog = (tab: Page): Locator =>
   tab.getByRole('dialog', { name: 'Let this page read data for you?' });
@@ -149,8 +162,13 @@ test.describe('in Chrome', REAL, () => {
 
   test('does not take the click on another question for a yes', async ({ page: tab }) => {
     await open(tab, 'live-double');
+    await uncovered(tab);
     await artifact(tab).getByRole('button').click();
     await expect(dialog(tab)).toBeVisible();
+    /** Only now, as a script of the page would: a dialog on top hides the question from `dialog`. */
+    await artifact(tab)
+      .getByRole('link')
+      .evaluate((element: HTMLElement) => element.click());
     const link = tab.getByRole('dialog', { name: 'Open this link?' });
     await expect(link).toBeVisible();
     /** The one below has been there for longer than its button waits. */
