@@ -553,6 +553,7 @@ describe('subagent code routing', () => {
         defaultActiveOnShare: false,
         accessibleSkillIds: [],
         editableSkillIds: [],
+        pluginServers: [],
         skillCreateAllowed: false,
         ephemeralSkillsToggle: false,
         skillsCapabilityEnabled: false,

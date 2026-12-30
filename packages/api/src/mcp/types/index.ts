@@ -219,6 +219,8 @@ export type ParsedServerConfig = MCPOptions & {
   secretMarks?: { apiKey?: string; clientSecret?: string; oauthHeaders?: Record<string, string> };
   /** Origin of this server definition — determines trust level and placeholder resolution */
   source?: MCPServerSource;
+  /** The plugin this server came with. It is changed and removed only together with it. */
+  pluginId?: string;
   /** Set by the registry when `proxy` is not the value librechat.yaml gives this server. */
   storedProxy?: boolean;
   /** True if access is only via agent (not directly shared with user) */
@@ -301,6 +303,15 @@ export interface ProgramStart {
   personal: boolean;
   values: ProgramValues;
 }
+
+/**
+ * Servers a person has that are no rows of the database, such as those of their plugins. Each name
+ * has to stand for one address, since sign-ins are kept under it.
+ */
+export type FindAddedServers = (user: {
+  userId: string;
+  role?: string;
+}) => Promise<Record<string, MCPOptions & { source: 'user'; pluginId: string }>>;
 
 /** Makes the connection to a program that runs somewhere else than in this process. */
 export type ProgramStarter = (start: ProgramStart) => Transport;

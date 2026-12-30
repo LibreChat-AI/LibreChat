@@ -50,6 +50,7 @@ const {
   getSkillToolDeps,
   getSkillDbMethods,
   findPluginSkillIds,
+  findPluginServers,
   buildAgentToolContext,
   resolveMemoryAvailability,
   enrichLoadedToolsWithAgentContext,
@@ -320,6 +321,7 @@ const initializeClientWithProvider = async ({
         canCreate: () => getSkillToolDeps().canCreateSkill({ req }),
         findAccessible: findAccessibleResources,
         findPlugins: findPluginSkillIds,
+        findPluginServers,
         prime: (input) => primeInvokedSkillsForProfiles({ req, ...input, ...getSkillToolDeps() }),
       },
       resolveToolRoleGrants: () =>

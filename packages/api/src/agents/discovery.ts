@@ -89,6 +89,8 @@ export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = Ser
    * allowlist (or the full accessible set when scoping is disabled).
    */
   computeAccessibleSkillIds?: (agent: Agent) => InitializeAgentParams['accessibleSkillIds'];
+  /** The servers of the person's plugins that a sub-agent gets, see `pluginServers` there. */
+  computePluginServers?: (agent: Agent) => InitializeAgentParams['pluginServers'];
   /** Optional per-sub-agent skill authoring gate, paired with the scoped skill IDs. */
   computeSkillAuthoringAvailable?: (
     agent: Agent,
@@ -329,6 +331,7 @@ export async function initializeLoadedAgent(
         useChatProjectContext: params.useChatProjectContext,
         useProjectInstructions: callerMay(params.primaryConfig, 'instructions'),
         accessibleSkillIds: scopedSkillIds,
+        pluginServers: params.computePluginServers?.(agent),
         skillAuthoringAvailable: params.computeSkillAuthoringAvailable?.(agent, scopedSkillIds),
         skillStates: params.skillStates,
         defaultActiveOnShare: params.defaultActiveOnShare,

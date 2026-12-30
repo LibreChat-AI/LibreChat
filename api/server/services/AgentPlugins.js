@@ -14,6 +14,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { grantPermission } = require('~/server/services/PermissionService');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { getAppConfig } = require('~/server/services/Config');
+const { getMCPServersRegistry } = require('~/config');
 const db = require('~/models');
 
 const store = createArtifactStore({ getFileStrategy, getStrategyFunctions });
@@ -38,6 +39,7 @@ const pluginHandlers = createPluginHandlers({
     logger,
     hasCapability,
     grantPermission,
+    onChange: () => getMCPServersRegistry().invalidateAddedServers(),
     download: createSkillRepoDownload(createAxiosInstance()),
   }),
 });

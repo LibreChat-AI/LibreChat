@@ -14,8 +14,6 @@ const {
   readSandboxImage,
   writeSandboxFile,
 } = require('~/server/services/Files/Code/process');
-const { Types } = require('mongoose');
-const { logger } = require('@librechat/data-schemas');
 const {
   grantOwner,
   checkAccess,
@@ -33,8 +31,6 @@ const {
   getDeploymentSkillIdByName,
   createSkillStrategies,
   bindToolPlan,
-  createPluginSkills,
-  createArtifactStore,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -43,26 +39,13 @@ const {
   PermissionTypes,
   AgentCapabilities,
 } = require('librechat-data-provider');
-const {
-  checkPermission,
-  grantPermission,
-  findAccessibleResources,
-} = require('~/server/services/PermissionService');
+const { checkPermission, grantPermission } = require('~/server/services/PermissionService');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
-const { getAppConfig } = require('~/server/services/Config');
+const pluginLibrary = require('~/server/services/pluginLibrary');
 const db = require('~/models');
 const { deleteSkillForLegacy } = require('~/server/services/Skills/deletion');
 
-const pluginSkills = createPluginSkills({
-  db,
-  logger,
-  findAccessibleResources,
-  getRoleByName: db.getRoleByName,
-  toId: (id) => new Types.ObjectId(id),
-  loadConfig: () => getAppConfig({ baseOnly: true }),
-  store: createArtifactStore({ getFileStrategy, getStrategyFunctions }),
-});
-const findPluginSkillIds = pluginSkills.findSkillIds;
+const { findSkillIds: findPluginSkillIds, findServerNames: findPluginServers } = pluginLibrary;
 
 const storedSkillMethods = {
   getSkillById: db.getSkillById,
@@ -76,7 +59,7 @@ const storedSkillMethods = {
 };
 /** The operator's skills win over those of plugins, and both over stored ones. */
 const deploymentSkillMethods = createDeploymentSkillMethods(
-  pluginSkills.withSkills(storedSkillMethods),
+  pluginLibrary.withSkills(storedSkillMethods),
 );
 
 function getSkillDbMethods() {
@@ -89,7 +72,7 @@ function withDeploymentSkillIds(ids = []) {
 
 const getSkillStrategyFunctions = createSkillStrategies({
   getStrategyFunctions,
-  openPluginFile: pluginSkills.openFile,
+  openPluginFile: pluginLibrary.openFile,
 });
 
 const resolveSkillStorageForConfig = createSkillStorageResolver({
@@ -390,6 +373,7 @@ module.exports = {
   canAuthorSkillFiles,
   getSkillDbMethods,
   findPluginSkillIds,
+  findPluginServers,
   withDeploymentSkillIds,
   getSkillStrategyFunctions,
   buildAgentToolContext,
