@@ -57,8 +57,9 @@ the one place that works out its next run from them.
 - `takeRun` alone raises it, by one conditional write right before the hand-over. It needs the
   claim, a count below `maxRuns`, and an occurrence that is not in `runsUsedFor`, the latest ones
   counted. So a retry adds nothing, and a crash can cost a run but never add one.
-- `returnRun` gives one back by the same mark, once: for a run that was missed or refused, or
-  whose hand-over failed for certain. Where that is unclear the run may have begun, and counts.
+- `returnRun` gives one back by the same mark, once: for a run that was missed or refused, that
+  ended as skipped because the balance ran out, or whose hand-over failed for certain. Where that
+  is unclear the run may have begun, and counts.
 - After the last run none is planned, and that run's outcome finishes the schedule. One given
   back is planned again by the engine's sweep.
 - A server of v0.9.0 knows neither a start nor a number. It claims nothing before `retryAt`,

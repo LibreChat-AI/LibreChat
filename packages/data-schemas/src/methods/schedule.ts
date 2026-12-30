@@ -2820,6 +2820,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       params.scheduledFor,
       revisionFilter,
     );
+    // Counted where the balance ran out only after the hand-over; a skipped run is none of them.
+    await returnRun(params.scheduleId, params.scheduledFor);
     await finishSettled(params.scheduleId);
     if (params.balanceSkipDisableThreshold == null) {
       return;

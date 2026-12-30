@@ -4516,6 +4516,7 @@ describe('schedules with a number of runs', () => {
   it.each([
     ['missed', 'not_started', 0],
     ['error', 'no_access', 0],
+    ['skipped_balance', undefined, 0],
     ['error', 'The model failed', 1],
     ['interrupted', undefined, 1],
     ['success', undefined, 1],
