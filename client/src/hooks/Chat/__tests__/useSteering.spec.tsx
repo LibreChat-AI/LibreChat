@@ -50,6 +50,7 @@ import {
   activeGenerationCreatedAtByConvoId,
   activeGenerationProtocolVersionByConvoId,
   appliedSteerIdsByConvoId,
+  composerApprovalModeFamily,
   pendingSteersByConvoId,
   resetSteerFamilies,
 } from '@librechat/chat/react';
@@ -345,6 +346,20 @@ describe('useSteering', () => {
       quotes: ['preserved quote'],
       files: [expect.objectContaining({ file_id: 'file-one' })],
     });
+  });
+
+  it('tells the rows of the thread which approval mode the composer shows', () => {
+    const shown = () => getDefaultStore().get(composerApprovalModeFamily(CONVO_ID));
+    const { rerender, unmount } = setup();
+    expect(shown()).toBeNull();
+    mockApprovalMode = 'fullAccess';
+    rerender();
+    expect(shown()).toBe('fullAccess');
+    mockApprovalMode = 'ask';
+    rerender();
+    expect(shown()).toBe('ask');
+    unmount();
+    expect(shown()).toBeUndefined();
   });
 
   it.each([true, false])(

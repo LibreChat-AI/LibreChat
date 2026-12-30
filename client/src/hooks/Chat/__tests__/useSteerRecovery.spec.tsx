@@ -11,6 +11,7 @@ import {
   acceptedSteerClientIdsByConvoId,
   activeGenerationCreatedAtByConvoId,
   appliedSteerIdsByConvoId,
+  composerApprovalModeFamily,
   pendingSteersByConvoId,
   resetSteerFamilies,
 } from '@librechat/chat/react';
@@ -135,6 +136,35 @@ describe('useSteerRecovery', () => {
       expect(result.current.chips).toEqual([
         expect.objectContaining({ steerId: 'local-1', status: 'sending' }),
       ]);
+    });
+
+    it.each([
+      ['takes the mode the composer shows now', 'fullAccess', 'ask', 'ask'],
+      ['takes a mode the composer has gained', undefined, 'ask', 'ask'],
+      ['sends no mode when the composer shows none', 'fullAccess', null, undefined],
+      ['keeps its own mode while no composer is mounted', 'acceptEdits', undefined, 'acceptEdits'],
+    ] as const)('%s', async (_case, sent, shown, expected) => {
+      mockMutateAsync.mockRejectedValue(new Error('offline'));
+      const { result } = setup(() => {
+        getDefaultStore().set(composerApprovalModeFamily(CONVO_ID), shown);
+        getDefaultStore().set(pendingSteersByConvoId(CONVO_ID), [
+          {
+            steerId: 'local-1',
+            text: 'redo this',
+            status: 'failed',
+            createdAt: 5,
+            codeApprovalMode: sent,
+          },
+        ]);
+      });
+      act(() => result.current.recovery.retry('local-1'));
+      await flush();
+      expect(mockMutateAsync.mock.calls[0]?.[0].codeApprovalMode).toBe(expected);
+      /** The row keeps the mode it was last sent under. */
+      expect(result.current.chips).toEqual([
+        expect.objectContaining({ steerId: 'local-1', status: 'failed' }),
+      ]);
+      expect(result.current.chips[0].codeApprovalMode).toBe(expected);
     });
 
     it('does not retry an uncertain protocol-v1 delivery', () => {

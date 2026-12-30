@@ -42,8 +42,9 @@ export type PendingSteer = {
   preempt?: boolean;
   /** Monotonic server revision; delayed ACKs cannot undo SSE corrections. */
   preemptRevision?: number;
-  /** The code approval mode the steer was sent under. A retry repeats it, so a
-   *  turn the server promotes from this steer starts under the same mode. */
+  /** The code approval mode the steer was last sent under. A turn the server
+   *  promotes from this steer starts under it. A retry by hand takes the mode
+   *  the composer shows by then. */
   codeApprovalMode?: CodeApprovalMode;
   /** Exact server generation this steer belongs to. Conversation ids are
    * reused by later turns, so retries/arm/cancel must retain this epoch rather
