@@ -44,6 +44,26 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['ada@example.sh', 'ada@example.sh'],
     ['GET /users/ada@example.org/orders', 'ada@example.org'],
     ['?mail=ada@example.org&x=1', 'ada@example.org'],
+    ['请发邮件给alice@example.com谢谢', 'alice@example.com'],
+    [
+      'alice@example.com请尽快处理这份合同并在今天下午五点之前回复我是否同意谢谢',
+      'alice@example.com',
+    ],
+    [`${'请'.repeat(70)}alice@example.com`, 'alice@example.com'],
+    [
+      'ユーザーalice@example.comこの重要な契約書と請求書を至急プロジェクト担当へ送付して確認願います',
+      'alice@example.com',
+    ],
+    ['กรุณาติดต่อได้ที่alice@example.comขอบคุณ', 'alice@example.com'],
+    ['이메일은alice@example.com으로 보내주세요', 'alice@example.com'],
+    ['联系人123456@qq.com请查收', '123456@qq.com'],
+    ['Пишите на иван@почта.рф пожалуйста', 'иван@почта.рф'],
+    ['张伟@example.com', '张伟@example.com'],
+    ['info@例え.jp', 'info@例え.jp'],
+    ['用户@例子.公司谢谢', '用户@例子.公司'],
+    ['иванpetrov@example.com', 'иванpetrov@example.com'],
+    ['user@примерshop.com', 'user@примерshop.com'],
+    ['user١@example.com', 'user١@example.com'],
   ],
   phone_international: [
     ['tel:+4917012345678', '+4917012345678'],
@@ -135,14 +155,20 @@ const NOT_FOUND: Record<FilterPiiReadyPattern, readonly string[]> = {
   email_address: [
     'git@github.com:owner/repo.git',
     'https://user:password@example.com/x',
+    'https://user:密码abc@example.com/x',
     'https://user@example.com/x',
     'ssh://git@example.com/x',
     'icon@2x.png',
+    'icon@2x.png请查看',
     'react@18.2.0-rc.beta',
     '@scope/pkg@1.2.3',
     'https://unpkg.com/three@latest.min',
     'user@localhost',
     'a@b',
+    'ping@全体成员请打开docs.io',
+    'user@host.请注意替换',
+    `${'a'.repeat(65)}@example.com`,
+    `alice@example.${'a'.repeat(25)}`,
   ],
   phone_international: [
     '2026-01-01T00:00:00+02:00',
@@ -246,6 +272,26 @@ describe('ready-made patterns', () => {
     ]);
   });
 
+  it('stays within a generous time limit on long spaceless texts, many @ signs and near misses', () => {
+    const email = finders.get('email_address');
+    if (email == null) throw new Error('No pattern email_address');
+    const inputs = [
+      '请尽快处理这份合同并在今天下午五点之前回复'.repeat(10_000),
+      '请@处理@合同@回复@'.repeat(20_000),
+      '请发给alice@example谢谢回复'.repeat(10_000),
+      'icon@2x.png请查看'.repeat(15_000),
+      '请尽快处理这份合同alice@example.com谢谢回复'.repeat(5_000),
+    ];
+    const start = performance.now();
+    let count = 0;
+    for (const input of inputs) {
+      for (const _span of email.find(input)) count++;
+    }
+    const elapsed = performance.now() - start;
+    expect(count).toBe(5_000);
+    expect(elapsed).toBeLessThan(2_000);
+  });
+
   it.each([
     ['digits', '4'],
     ['digit groups', '4111 '],
@@ -312,6 +358,24 @@ describe('selection of ready-made patterns', () => {
       'My [PAYMENT_CARD_1] is 4242424242424242, not 4111111111111111 but 4242424242424242';
     expect(session.transform(fragment(input)).content).toBe(
       'My [PAYMENT_CARD_1] is [PAYMENT_CARD_2], not [PAYMENT_CARD_3] but [PAYMENT_CARD_2]',
+    );
+  });
+
+  it('replaces only the email address when words in spaceless scripts touch it', () => {
+    const redact = (input: string) =>
+      createPiiTextTransformer({
+        action: 'redact',
+        starterPatterns: ['email_address'],
+      })
+        .createSession()
+        .transform(fragment(input)).content;
+
+    expect(redact('请发邮件给alice@example.com谢谢')).toBe('请发邮件给[EMAIL_1]谢谢');
+    expect(redact('メールはalice@example.comまで送ってください')).toBe(
+      'メールは[EMAIL_1]まで送ってください',
+    );
+    expect(redact('กรุณาติดต่อได้ที่alice@example.comขอบคุณ')).toBe(
+      'กรุณาติดต่อได้ที่[EMAIL_1]ขอบคุณ',
     );
   });
 
