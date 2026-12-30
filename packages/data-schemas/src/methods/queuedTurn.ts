@@ -1609,13 +1609,29 @@ export function createAgentQueuedTurnMethods(
   async function getAgentQueuedTurnByClientRequestId(
     input: AgentQueuedTurnConversationScope & { clientRequestId: string },
   ): Promise<AgentQueuedTurnRecord | null> {
-    const turn = await Turn()
-      .findOne({
-        ...conversationScope(input),
-        clientRequestId: requireBoundedString(input.clientRequestId, 128),
-      })
-      .lean<IAgentQueuedTurn>();
-    return turn == null ? null : toRecord(await ensureEffectiveAdmissionBoundary(turn));
+    const filter = {
+      ...conversationScope(input),
+      clientRequestId: requireBoundedString(input.clientRequestId, 128),
+    };
+    const turn = await Turn().findOne(filter).lean<IAgentQueuedTurn>();
+    if (turn?.status !== 'reserving') {
+      return turn == null ? null : toRecord(await ensureEffectiveAdmissionBoundary(turn));
+    }
+    // Wait for the original writer, then recover an interrupted reservation just as enqueue does.
+    return serializeLocalLane(input, async () => {
+      const writer = await acquireLaneWriter(input, false);
+      try {
+        const current = await Turn().findOne(filter).lean<IAgentQueuedTurn>();
+        if (current == null) {
+          return null;
+        }
+        return current.status === 'reserving'
+          ? await finalizeVisibleReservation(current, writer)
+          : toRecord(await ensureEffectiveAdmissionBoundary(current));
+      } finally {
+        await releaseLaneWriter(input, writer.writerId);
+      }
+    });
   }
 
   async function cancelAgentQueuedTurn(
