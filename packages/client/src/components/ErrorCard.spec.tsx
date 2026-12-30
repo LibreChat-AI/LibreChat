@@ -62,4 +62,10 @@ describe('ErrorCard', () => {
     rerender(<ErrorCard message="Could not load models" manualRetryFailed />);
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_retry_refresh_hint');
   });
+
+  it('omits role="alert" when quiet is set', () => {
+    render(<ErrorCard inline quiet message="Quiet failure" />);
+    expect(screen.getByText('Quiet failure')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

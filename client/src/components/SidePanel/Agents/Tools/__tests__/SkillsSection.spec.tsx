@@ -17,9 +17,11 @@ let mockStatesResult: { isLoading: boolean; isError: boolean };
 
 let mockInfiniteResult: {
   data?: { pages: Array<{ skills: TSkillSummary[] }> };
+  error?: unknown;
   fetchNextPage: jest.Mock;
   refetch: jest.Mock;
   hasNextPage: boolean;
+  isFetching?: boolean;
   isFetchingNextPage: boolean;
   isError: boolean;
 };
@@ -570,6 +572,35 @@ describe('SkillsSection All mode body', () => {
 
     expect(mockInfiniteResult.refetch).toHaveBeenCalledTimes(1);
     expect(mockRefetchStates).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps already loaded skills visible when a later page fails and omits Retry on 403/404', () => {
+    setAvailableSkills([[makeSkill('s1', 'Loaded skill')]]);
+    mockInfiniteResult.isError = true;
+    mockInfiniteResult.error = { isAxiosError: true, response: { status: 500 } };
+    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.all, skills: [] };
+
+    const { rerender } = renderSection();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_skills_load_error');
+    expect(
+      screen.getByRole('button', { name: /com_ui_skills_available_count_one/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+
+    mockInfiniteResult.error = { isAxiosError: true, response: { status: 403 } };
+    rerender(
+      <SkillsSection items={[]} onInfo={jest.fn()} onRemove={jest.fn()} onAdd={jest.fn()} />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_skills_load_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+
+    mockInfiniteResult.error = { isAxiosError: true, response: { status: 404 } };
+    rerender(
+      <SkillsSection items={[]} onInfo={jest.fn()} onRemove={jest.fn()} onAdd={jest.fn()} />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_skills_load_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 });
 

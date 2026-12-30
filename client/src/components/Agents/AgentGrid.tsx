@@ -358,11 +358,14 @@ const AgentGrid: React.FC<AgentGridProps> = ({
            was waiting for. `cancelRefetch: false` so a click, the card's backoff and the
            query's own reconnect refetch coalesce into one request instead of each
            restarting the previous one. */
-        onRetry={() =>
+        onRetry={() => {
+          if (isFetching) {
+            return;
+          }
           void (heldFailure?.kind === 'next-page' && heldFailure.pages > 0
             ? fetchNextPage({ cancelRefetch: false })
-            : refetch({ cancelRefetch: false }))
-        }
+            : refetch({ cancelRefetch: false }));
+        }}
         isRetrying={isFetching}
         context={{
           searchQuery,

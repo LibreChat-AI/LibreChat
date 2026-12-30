@@ -1,7 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, X, ChevronDown } from 'lucide-react';
 import { Controller, useFormContext } from 'react-hook-form';
-import { Alert, Button, TooltipAnchor, disclosureChevronVariants } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  ErrorCard,
+  TooltipAnchor,
+  disclosureChevronVariants,
+} from '@librechat/client';
 import type * as t from 'librechat-data-provider';
 import type { AgentForm, AgentModelPanelProps } from '~/common';
 import { webSearchSwitchesCustomEndpoint } from '~/components/SidePanel/Parameters/routing';
@@ -12,6 +18,7 @@ import Sections from '~/components/SidePanel/Parameters/Sections';
 import Packed from '~/components/SidePanel/Parameters/Packed';
 import BackButton from '~/components/SidePanel/BackButton';
 import useModelParameters from './useModelParameters';
+import { retryAction } from '~/hooks/useLoadFailure';
 import Collapse from '~/components/ui/Collapse';
 import { useLiveAnnouncer } from '~/Providers';
 import { ToggleSetting } from './Advanced/ui';
@@ -63,8 +70,12 @@ export default function ModelPanel({
   providers,
   modelsError,
   modelsReady,
+  modelFailure,
   setActivePanel,
-}: Pick<AgentModelPanelProps, 'providers' | 'modelsError' | 'modelsReady' | 'setActivePanel'>) {
+}: Pick<
+  AgentModelPanelProps,
+  'providers' | 'modelsError' | 'modelsReady' | 'modelFailure' | 'setActivePanel'
+>) {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { announcePolite } = useLiveAnnouncer();
@@ -80,6 +91,7 @@ export default function ModelPanel({
     webSearchAllowed,
   } = useModelParameters();
   const modelsPending = !modelsReady && !modelsError;
+  const showModelError = workspace ? modelsError : modelFailure != null || modelsError;
 
   const bedrockRegions = useMemo(() => {
     return endpointsConfig?.[provider]?.availableRegions ?? [];
@@ -255,7 +267,13 @@ export default function ModelPanel({
         </div>
       )}
       {!workspace && textOnly}
-      {modelsError && <Alert variant="error">{localize('com_error_models_not_loaded')}</Alert>}
+      {showModelError && (
+        <ErrorCard
+          message={localize('com_error_models_not_loaded')}
+          manualRetryFailed={modelFailure?.manualRetryFailed}
+          action={retryAction(modelFailure, localize('com_ui_retry'))}
+        />
+      )}
       {webSearchBlocked && (
         <Alert variant="warning" role="status">
           {localize('com_ui_native_web_search_denied')}

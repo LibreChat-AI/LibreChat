@@ -21,12 +21,13 @@ import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
-import { directoryOptions, retryDirectory } from '~/components/Channels/directory';
 import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import ChannelStatus, { statusDot, needsAttention } from './ChannelStatus';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import WorkspaceChannel, { WorkspaceName } from './WorkspaceChannel';
 import { useOpenEventConnections } from '~/components/Events/state';
+import { directoryOptions } from '~/components/Channels/directory';
 import Binding from '~/components/Channels/discord/Binding';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import ActionHead, { AddLabel } from './Page/ActionHead';
@@ -619,9 +620,12 @@ function OwnedChannels({
   );
   const discordQuery = discordAccess.query;
   const canBindDiscord = discordAccess.available && !discordQuery.isLoading;
-  const retryWorkspaces = () => retryDirectory(queryClient, workspaceKey, workspaces);
-  const retryDiscord = () =>
-    retryDirectory(queryClient, [QueryKeys.discordApplications, discordPrincipal], discordQuery);
+  const workspacesFailure = useQueryFailure(workspaces, slackPrincipal, workspaceKey);
+  const discordFailure = useQueryFailure(
+    discordAccess.available ? discordQuery : {},
+    discordPrincipal,
+    [QueryKeys.discordApplications, discordPrincipal],
+  );
   const refreshingDiscord = discordQuery.isFetching && !discordQuery.isFetchedAfterMount;
   const discordReady =
     page &&
@@ -671,8 +675,8 @@ function OwnedChannels({
       (checkingSlack && workspaces.hasNextPage) ||
       (checkingDiscord &&
         (discordQuery.isLoading || refreshingDiscord || discordQuery.hasNextPage)));
-  const discordFailed = page && discordAccess.available && discordQuery.isError;
-  const slackFailed = page && workspaces.isError;
+  const discordFailed = page && discordAccess.available && discordFailure != null;
+  const slackFailed = page && workspacesFailure != null;
 
   const botName = (workspace: (typeof availableWorkspaces)[number]) =>
     workspace.appName?.trim() ||
@@ -712,6 +716,7 @@ function OwnedChannels({
     },
   );
   const reloadChannels = useReload(channels);
+  const channelsFailure = useQueryFailure(channels, agentId);
   const reloadWorkspaces = useReload(workspaces);
   const create = useMutation({
     mutationKey: [MutationKeys.agentChannels, userId, tenantId, agentId],
@@ -886,36 +891,33 @@ function OwnedChannels({
           {localize('com_ui_discord_manage_channels')}
         </Button>
       )}
-      {agentId && (channels.isLoading || pending) && (
-        <p role="status" className="text-text-secondary text-xs">
-          {localize('com_ui_channels_loading')}
-        </p>
-      )}
+      {agentId &&
+        ((channels.isLoading && channelsFailure == null) ||
+          (pending && !slackFailed && !discordFailed)) && (
+          <p role="status" className="text-text-secondary text-xs">
+            {localize('com_ui_channels_loading')}
+          </p>
+        )}
       {/* Also after a failed reload: Retry restarts the polling a failed read stops. */}
-      {channels.isError && (
+      {channelsFailure && (
         <ErrorCard
           message={localize('com_ui_channels_list_error')}
-          action={{ label: localize('com_ui_retry'), onClick: () => void channels.refetch() }}
+          manualRetryFailed={channelsFailure.manualRetryFailed}
+          action={retryAction(channelsFailure, localize('com_ui_retry'))}
         />
       )}
-      {discordFailed && (
+      {discordFailed && discordFailure && (
         <ErrorCard
           message={localize('com_ui_discord_management_error')}
-          action={{
-            label: localize('com_ui_retry'),
-            disabled: discordQuery.isFetching,
-            onClick: retryDiscord,
-          }}
+          manualRetryFailed={discordFailure.manualRetryFailed}
+          action={retryAction(discordFailure, localize('com_ui_retry'))}
         />
       )}
-      {slackFailed && (
+      {slackFailed && workspacesFailure && (
         <ErrorCard
           message={localize('com_ui_channels_workspace_load_error')}
-          action={{
-            label: localize('com_ui_retry'),
-            disabled: workspaces.isFetching,
-            onClick: retryWorkspaces,
-          }}
+          manualRetryFailed={workspacesFailure.manualRetryFailed}
+          action={retryAction(workspacesFailure, localize('com_ui_retry'))}
         />
       )}
       {page &&
@@ -923,7 +925,7 @@ function OwnedChannels({
         !slackFailed &&
         !discordFailed &&
         !hasDiscord &&
-        !channels.isError &&
+        channelsFailure == null &&
         (!agentId || connections?.length === 0) && (
           <CompactEmpty icon={MessagesSquare} title={localize('com_ui_channels_empty')} />
         )}
@@ -1051,17 +1053,20 @@ function OwnedChannels({
               {dialog === 'add' && (
                 <>
                   <div className="-m-1 min-h-0 space-y-4 overflow-y-auto p-1">
-                    {workspaces.isLoading && <Loading label="com_ui_channels_loading" />}
-                    {/* A later page that failed keeps the earlier ones and still offers Retry. */}
-                    {(failedRead(workspaces) || (workspaces.isError && workspaces.hasNextPage)) && (
-                      <ErrorCard
-                        message={localize('com_ui_channels_workspace_load_error')}
-                        action={{
-                          label: localize('com_ui_retry'),
-                          onClick: retryWorkspaces,
-                        }}
-                      />
+                    {workspaces.isLoading && workspacesFailure == null && (
+                      <Loading label="com_ui_channels_loading" />
                     )}
+                    {/* A later page that failed keeps the earlier ones and still offers Retry. */}
+                    {workspacesFailure &&
+                      (failedRead(workspaces) ||
+                        workspaces.data === undefined ||
+                        workspaces.hasNextPage) && (
+                        <ErrorCard
+                          message={localize('com_ui_channels_workspace_load_error')}
+                          manualRetryFailed={workspacesFailure.manualRetryFailed}
+                          action={retryAction(workspacesFailure, localize('com_ui_retry'))}
+                        />
+                      )}
                     {directory && useWorkspace && (
                       <div className="space-y-3">
                         <div className="flex items-center gap-1.5">

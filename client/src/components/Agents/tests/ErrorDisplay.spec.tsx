@@ -45,7 +45,7 @@ const mockLocalize = jest.fn((key: string, options?: any) => {
       'Too many requests were sent at once. Retrying shortly.',
     com_agents_search_no_results: `No agents found for "${options?.query}"`,
     com_agents_category_empty: `No agents found in the ${options?.category} category`,
-    com_agents_error_retry: 'Try Again',
+    com_ui_retry: 'Retry',
     com_agents_error_retrying: 'Retrying',
     com_agents_error_retry_countdown: `Retrying automatically in ${options?.seconds}s`,
     com_ui_refresh_page: 'Refresh page',
@@ -208,11 +208,19 @@ describe('ErrorDisplay', () => {
 
       render(<ErrorDisplay error={error} onRetry={mockRetry} />);
 
-      const retryButton = screen.getByText('Try Again');
+      const retryButton = screen.getByText('Retry');
       expect(retryButton).toBeInTheDocument();
 
       fireEvent.click(retryButton);
       expect(mockRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([403, 404])('offers no retry button for HTTP %i responses', (status) => {
+      const mockRetry = jest.fn();
+      render(<ErrorDisplay error={{ response: { status, data: {} } }} onRetry={mockRetry} />);
+
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+      expect(mockRetry).not.toHaveBeenCalled();
     });
 
     it('does not display retry button when onRetry is not provided', () => {
@@ -226,7 +234,7 @@ describe('ErrorDisplay', () => {
 
       render(<ErrorDisplay error={error} />);
 
-      expect(screen.queryByText('Try Again')).not.toBeInTheDocument();
+      expect(screen.queryByText('Retry')).not.toBeInTheDocument();
     });
 
     it('reports progress and blocks a second click while a retry runs', () => {
@@ -302,7 +310,7 @@ describe('ErrorDisplay', () => {
 
       expect(screen.queryByText(/Retrying automatically/)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Refresh page' })).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
       expect(mockRetry).toHaveBeenCalledTimes(1);
     });
 
