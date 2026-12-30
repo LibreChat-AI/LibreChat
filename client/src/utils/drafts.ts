@@ -839,6 +839,8 @@ const TAB_SESSION_STORAGE_KEY = 'librechat-tab-session';
 const TAB_HANDOFF_KEY = 'librechat-tab-handoff';
 
 let documentTabId: string | null = null;
+/** A failed write can leave a missing key or the id copied from another tab. */
+let failedSessionValue: string | null | undefined;
 
 /** Identifies this browser tab for the session. `sessionStorage` is per-tab and survives that
  * tab's reloads, which is exactly the ownership an unsaved-chat draft needs: the draft key is
@@ -875,6 +877,12 @@ const resolveBrowserTabId = (): string => {
   try {
     const stored = sessionStorage.getItem(TAB_SESSION_STORAGE_KEY);
     if (documentTabId != null && stored === documentTabId) {
+      failedSessionValue = undefined;
+      return documentTabId;
+    }
+    if (documentTabId != null && stored === failedSessionValue) {
+      sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, documentTabId);
+      failedSessionValue = undefined;
       return documentTabId;
     }
     const handoff = sessionStorage.getItem(TAB_HANDOFF_KEY);
@@ -896,7 +904,9 @@ const resolveBrowserTabId = (): string => {
       return stored;
     }
     documentTabId = mintTabId();
+    failedSessionValue = stored;
     sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, documentTabId);
+    failedSessionValue = undefined;
     return documentTabId;
   } catch {
     /** Session storage can be blocked or full while `localStorage` still works. Returning '' here
@@ -1269,6 +1279,7 @@ const startTabHeartbeat = (tabId: string): void => {
         sessionStorage.removeItem(TAB_HANDOFF_KEY);
         if (handoff != null && presence != null && presence.handoff !== handoff) {
           sessionStorage.removeItem(TAB_SESSION_STORAGE_KEY);
+          failedSessionValue = undefined;
           getBrowserTabId();
           return;
         }
