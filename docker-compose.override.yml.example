@@ -37,6 +37,14 @@
 #   extraction-init:
 #     profiles: ['off']
 
+# # FILES AND CONTAINERS FOR MCP PROGRAMS
+# # With MCP_PROGRAMS=1. A folder needs the same path as in the settings of the server and has to be
+# # open to the group GID. See docs/mcp-programs.md.
+#   mcp-programs:
+#     volumes:
+#     - ./documents:/documents
+#     networks: [mcp-programs, databases]
+
 # # HOST NETWORK
 # # `network_mode` and the networks of the service exclude each other. Also set EXTRACTION_URL=
 # # (empty) in .env, because the document service cannot be reached from there.

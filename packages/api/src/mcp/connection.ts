@@ -105,6 +105,7 @@ import { getTunnelOptions } from '~/utils/proxy';
 import { isAddressAllowed } from '~/auth/domain';
 import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
+import { isPlaceAway } from './programs/wire';
 import { withQuestions } from './questions';
 import { ChangeListener } from './listener';
 import { RESOURCE_MIME_TYPE } from './apps';
@@ -1361,6 +1362,15 @@ export class MCPConnection extends EventEmitter {
     }
   }
 
+  /** Gives the cycle of this attempt back, because it says nothing about a loop. */
+  private releaseCycle(): void {
+    if (this.cycles) {
+      this.cycles.release();
+    } else {
+      MCPConnection.decrementCycleCount(this.serverName);
+    }
+  }
+
   private recordFailedRound(): void {
     const cb = this.getCircuitBreaker();
     const now = Date.now();
@@ -1933,6 +1943,16 @@ export class MCPConnection extends EventEmitter {
     logger[this.getSignInLogLevel(error, 'error')](`${this.getLogPrefix()} ${errorContext}`);
   }
 
+  /** Without this, a program that ended counts as connected until the next health check. */
+  private watchProgram(program: Transport): Transport {
+    program.onclose = () => {
+      if (this.transport !== program) return;
+      logger.info(`${this.getLogPrefix()} Program ended`);
+      this.emit('connectionChange', 'disconnected');
+    };
+    return program;
+  }
+
   private async constructTransport(options: t.MCPOptions): Promise<Transport> {
     try {
       let type: t.MCPOptions['type'];
@@ -1956,12 +1976,14 @@ export class MCPConnection extends EventEmitter {
           if (!isStdioOptions(options)) {
             throw new Error('Invalid options for stdio transport.');
           }
-          return this.startProgram({
-            ...readProgramParameters(options),
-            ...(hasApps(this.capabilityProfile) && {
-              maxBufferSize: getMCPAppOperationLimits(this.operationLimits).maxBytes,
+          return this.watchProgram(
+            this.startProgram({
+              ...readProgramParameters(options),
+              ...(hasApps(this.capabilityProfile) && {
+                maxBufferSize: getMCPAppOperationLimits(this.operationLimits).maxBytes,
+              }),
             }),
-          });
+          );
 
         case 'websocket': {
           if (!isWebSocketOptions(options)) {
@@ -2631,11 +2653,7 @@ export class MCPConnection extends EventEmitter {
         this.reconnectAttempts = 0;
         this.resetFailedRounds();
         if (this.oauthRecovery) {
-          if (this.cycles) {
-            this.cycles.release();
-          } else {
-            MCPConnection.decrementCycleCount(this.serverName);
-          }
+          this.releaseCycle();
           this.oauthRecovery = false;
           logger.debug(
             `${this.getLogPrefix()} OAuth recovery: decremented cycle count after successful reconnect`,
@@ -2762,7 +2780,11 @@ export class MCPConnection extends EventEmitter {
 
         this.connectionState = 'error';
         this.emit('connectionChange', 'error');
-        this.recordFailedRound();
+        if (isPlaceAway(rawError)) {
+          this.releaseCycle();
+        } else {
+          this.recordFailedRound();
+        }
         throw error;
       } finally {
         this.connectPromise = null;

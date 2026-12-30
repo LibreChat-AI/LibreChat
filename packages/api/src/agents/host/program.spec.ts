@@ -11,7 +11,8 @@ import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { ProgramStart } from '~/mcp/types';
 import type { ProgramRunner } from './runner';
-import { createProgramStarter, PROGRAM_PATHS } from './program';
+import { createProgramStarter, readHostPlace } from './program';
+import { PROGRAM_PATHS } from '~/mcp/programs/wire';
 import { createProgramRunner } from './runner';
 import { requireServiceToken } from './intake';
 
@@ -132,9 +133,9 @@ const start = (
   { user, values = { signIn: {} }, server }: Partial<ProgramStart> = {},
   times = limits,
 ) => {
-  const starter = createProgramStarter({ host: { url, token }, ...times });
-  if (!starter) throw new Error('There is a host');
-  return starter({ serverName, user, values, server: { command: 'not sent', ...server } });
+  const starter = createProgramStarter(readHostPlace({ host: { url, token }, ...times }));
+  const program = { command: 'not sent', ...server };
+  return starter({ serverName, user, values, server: program, personal: false });
 };
 
 async function connect(...given: Parameters<typeof start>) {
@@ -167,10 +168,6 @@ afterEach(async () => {
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe('a program in the agent host', () => {
-  it('is there without a host only in this process', () => {
-    expect(createProgramStarter(undefined)).toBeUndefined();
-  });
-
   it('answers through any replica, in order, also with more than one request takes', async () => {
     const url = await startBalancer([await startHost(), await startHost()]);
     const { call, client } = await connect(url, 'echo');

@@ -30,6 +30,8 @@ services:
       - RAG_PORT=${RAG_PORT:-8000}
       - RAG_API_URL=http://rag_api:${RAG_PORT:-8000}
       - EXTRACTION_URL=${EXTRACTION_URL-http://extraction:8000}
+      - MCP_PROGRAMS=${MCP_PROGRAMS:-undecided}
+      - MCP_PROGRAMS_URL=${MCP_PROGRAMS_URL:-unix:/run/mcp-programs/socket}
       - PROXY=${PROXY:-}
       - HTTP_PROXY=${HTTP_PROXY:-}
       - HTTPS_PROXY=${HTTPS_PROXY:-}
@@ -48,6 +50,8 @@ services:
       - ./skill:/app/skill
       - librechat-data:/app/data
       - extraction-token:/run/extraction:ro
+      - mcp-programs-token:/run/mcp-programs-token:ro
+      - mcp-programs-socket:/run/mcp-programs:ro
     networks: [default, extraction]
 
   admin-panel:
@@ -242,12 +246,72 @@ services:
       - extraction-token:/run/extraction
       - extraction-verifier:/run/extraction-verifier
 
+  # Runs MCP servers that are programs (`type: stdio`), each as a user and in a folder of its own.
+  # Off until MCP_PROGRAMS=1 is set in .env. What a program can use then: docs/mcp-programs.md
+  mcp-programs:
+    image: registry.librechat.ai/librechat-ai/librechat-dev-api:latest
+    command: [/usr/local/libexec/librechat/node, /app/packages/api/dist/program-service.cjs]
+    restart: always
+    deploy:
+      replicas: ${MCP_PROGRAMS:-0}
+    depends_on:
+      mcp-programs-init:
+        condition: service_completed_successfully
+    init: true
+    # The service changes to the user of each program. The programs themselves have no rights.
+    user: '0:0'
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    # Has the internet and shares no network with another service. LibreChat reaches it by a socket.
+    networks: [mcp-programs]
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    environment:
+      - MCP_PROGRAMS_KEEP_HOURS=${MCP_PROGRAMS_KEEP_HOURS:-}
+      # For folders that you add for programs: this group has to have access to them.
+      - MCP_PROGRAMS_GROUP=${MCP_PROGRAMS_GROUP:-${GID:-}}
+    pids_limit: 4096
+    # mem_limit: 4g
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=1g,mode=1777
+    volumes:
+      - mcp-programs-data:/programs
+      - mcp-programs-socket:/run/mcp-programs
+      - mcp-programs-verifier:/run/mcp-programs-verifier:ro
+    healthcheck:
+      test: [CMD, node, /app/packages/api/dist/program-service.cjs, health]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+  # Creates the token between the two once. LibreChat gets the token, the service only its SHA-256.
+  mcp-programs-init:
+    image: registry.librechat.ai/librechat-ai/librechat-dev-api:latest
+    command: [node, /app/packages/api/dist/program-service.cjs, provision]
+    restart: 'no'
+    deploy:
+      replicas: ${MCP_PROGRAMS:-0}
+    user: '0:0'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    volumes:
+      - mcp-programs-token:/run/mcp-programs-token
+      - mcp-programs-verifier:/run/mcp-programs-verifier
+
 volumes:
   pgdata2:
   librechat-data:
   extraction-token:
   extraction-verifier:
+  mcp-programs-token:
+  mcp-programs-verifier:
+  mcp-programs-socket:
+  mcp-programs-data:
 
 networks:
+  mcp-programs:
   extraction:
     internal: true
