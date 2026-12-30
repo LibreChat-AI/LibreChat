@@ -198,9 +198,9 @@ const signIns = async () =>
     .sort();
 const rows = async () =>
   Promise.all(records.map((name) => mongoose.models[name].countDocuments({})));
-const clear = (region?: string) =>
+const clear = (region?: string, methods: Partial<AllMethods> = {}) =>
   createPluginCleaner({
-    db,
+    db: { ...db, ...methods },
     store,
     clearSignIns,
     logger: { error: errors },
@@ -1120,13 +1120,13 @@ describe('removing', () => {
       return jest.spyOn(Date, 'now').mockReturnValue(real + days * 86_400_000);
     };
     /** The passes of some days, with the database's own clock left alone. */
-    const pass = async (days: number) => {
+    const pass = async (days: number, methods?: Partial<AllMethods>) => {
       const time = later(days);
       await mongoose.models.Plugin.updateMany(
         { pruneAt: { $lte: new Date(Date.now()) } },
         { $set: { pruneAt: new Date(0) } },
       );
-      await clear();
+      await clear(undefined, methods);
       time.mockRestore();
     };
     const numbers = async (pluginId: string) =>
@@ -1164,7 +1164,10 @@ describe('removing', () => {
       expect(await agreedBy(owner, pluginId)).toBe(4);
 
       await join(slow, pluginId, 4);
+      /** A run of theirs may just have started with it. */
       await pass(4);
+      expect(await numbers(pluginId)).toEqual([2, -3, 4]);
+      await pass(6);
       expect(await numbers(pluginId)).toEqual([-2, -3, 4]);
       expect(await stored()).toHaveLength(1);
       expect((await db.listPluginsToPrune(9)).length).toBe(0);
@@ -1192,10 +1195,20 @@ describe('removing', () => {
         plugins: [{ id: pluginId, version: 2 }],
       });
       value(await update(owner, pluginId, at('three')));
+      await pass(0);
       await pass(2);
       expect(await numbers(pluginId)).toEqual([-1, 2, 3]);
-      await db.updateAgent({ id: agent.id }, { plugins: [{ id: pluginId, version: 3 }] });
+      const give = (version: number) =>
+        db.updateAgent({ id: agent.id }, { plugins: [{ id: pluginId, version }] });
+      await give(3);
       await pass(4);
+      /** Set back in time: the day starts anew. */
+      await give(2);
+      await pass(6);
+      await give(3);
+      await pass(8);
+      expect(await numbers(pluginId)).toEqual([-1, 2, 3]);
+      await pass(10);
       expect(await numbers(pluginId)).toEqual([-1, -2, 3]);
       const plugin = await db.getPlugin(pluginId);
       /** As an old state of the agent would ask for it. */
@@ -1219,6 +1232,7 @@ describe('removing', () => {
         });
       await keep(first);
       await keep(second);
+      await pass(0);
       await pass(2);
       expect(await numbers(pluginId)).toEqual([-2, 3]);
       expect(await signIns()).toEqual([`${reader.user.id} mcp:${second}`]);
@@ -1233,17 +1247,65 @@ describe('removing', () => {
         value(await update(owner, pluginId, at('one', 'three')));
         await remove?.(...file);
       });
+      await pass(0);
       await pass(2);
       expect(await numbers(pluginId)).toEqual([2, 3]);
       await pass(4);
+      await pass(6);
       expect(await numbers(pluginId)).toEqual([3]);
       expect(await stored()).toHaveLength(1);
+    });
+
+    it('stay for a day after an update that gave their people something newer', async () => {
+      const [owner, slow] = [caller(), caller()];
+      const { id: pluginId } = await add(owner, at('one'));
+      await share(pluginId, slow);
+      await join(slow, pluginId, 1);
+      const docs = (path: string) => ({ type: 'streamable-http', url: `${url}/${path}` });
+      const both = servers({ docs: docs('one'), more: docs('two') });
+      value(await update(owner, pluginId, { ...at('one'), 'mcp.json': both }));
+      await pass(0);
+      await pass(3);
+      expect(await agreedBy(slow, pluginId)).toBe(1);
+      /** Without what waited for a yes, so that it reaches everybody at once. */
+      value(await update(owner, pluginId, at('one', 'two')));
+      expect(await agreedBy(slow, pluginId)).toBe(3);
+      await pass(4);
+      expect((await numbers(pluginId))[0]).toBe(1);
+      await pass(6);
+      expect(await numbers(pluginId)).toEqual([3]);
+    });
+
+    it('leave the sign-ins to a server that an update brings back at that moment', async () => {
+      const owner = caller();
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('two')));
+      const [{ name }] = await db.listPluginServers(pluginId);
+      await db.createToken({
+        userId: owner.user.id,
+        type: 'mcp_oauth',
+        identifier: `mcp:${name}`,
+        token: 'x',
+        expiresIn: 600,
+      });
+      await pass(0);
+      await pass(2, {
+        setPluginVersionsUnused: async (...input) => {
+          await db.setPluginVersionsUnused(...input);
+          if (input[2]) {
+            value(await update(owner, pluginId, at('one', 'three')));
+          }
+        },
+      });
+      expect(await numbers(pluginId)).toEqual([-1, 2, 3]);
+      expect(await signIns()).toEqual([`${owner.user.id} mcp:${name}`]);
     });
 
     it('are tried again later when one cannot be cleared', async () => {
       const owner = caller();
       const { id: pluginId } = await add(owner, at('one'));
       value(await update(owner, pluginId, at('two')));
+      await pass(0);
       disk.deleteFile.mockImplementationOnce(() => Promise.reject(new Error('down')));
       await pass(2);
       expect(errors).toHaveBeenCalledTimes(1);

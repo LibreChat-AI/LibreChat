@@ -67,6 +67,12 @@ export interface PluginMethods {
   listStoredPluginVersions: (pluginId: string) => Promise<StoredPluginVersion[]>;
   /** The numbers people with this plugin agreed to, each once. */
   listInstalledNumbers: (pluginId: string) => Promise<number[]>;
+  /** Records since when nobody gets these versions, or `null` for those that somebody gets again. */
+  setPluginVersionsUnused: (
+    pluginId: string,
+    numbers: readonly number[],
+    since: Date | null,
+  ) => Promise<void>;
   /** Marks a version whose package is gone, and empties what described it. */
   clearPluginVersion: (pluginId: string, number: number) => Promise<void>;
   /** When to look again, or `null` for no need to. Does nothing after a change by somebody else. */
@@ -117,7 +123,7 @@ export function createPluginMethods(
   }
 
   async function publishPlugin(input: PublishPluginInput): Promise<PluginRecord | null> {
-    const { pluginId, number, base, info, source, pruneAt } = input;
+    const { pluginId, number, base, info, source } = input;
     const { name, displayName, description } = info;
     return plugins()
       .findOneAndUpdate(
@@ -127,6 +133,8 @@ export function createPluginMethods(
             name,
             source,
             currentVersion: number,
+            /** It may have replaced a version that nobody gets any more. */
+            ...(base > 0 && number !== base && { pruneAt: new Date() }),
             ...(displayName !== undefined && { displayName }),
             ...(description !== undefined && { description }),
           },
@@ -135,7 +143,6 @@ export function createPluginMethods(
             ...(displayName === undefined && { displayName: 1 }),
             ...(description === undefined && { description: 1 }),
           },
-          ...(pruneAt && { $min: { pruneAt } }),
         },
         { returnDocument: 'after', projection: plain },
       )
@@ -311,6 +318,20 @@ export function createPluginMethods(
     return installs().distinct('version', { pluginId });
   }
 
+  async function setPluginVersionsUnused(
+    pluginId: string,
+    numbers: readonly number[],
+    since: Date | null,
+  ): Promise<void> {
+    if (numbers.length === 0) {
+      return;
+    }
+    await versions().updateMany(
+      { pluginId, number: { $in: numbers } },
+      since ? { $set: { unusedAt: since } } : { $unset: { unusedAt: 1 } },
+    );
+  }
+
   async function clearPluginVersion(pluginId: string, number: number): Promise<void> {
     await versions().updateOne(
       { pluginId, number },
@@ -331,7 +352,7 @@ export function createPluginMethods(
     { pluginId, currentVersion, pruneAt }: PluginToPrune,
     next: Date | null,
   ): Promise<void> {
-    /** An update keeps an earlier time that is set, so only the version tells that there was one. */
+    /** An update in the meantime needs a look of its own. */
     await plugins().updateOne(
       { pluginId, currentVersion, pruneAt },
       next ? { $set: { pruneAt: next } } : { $unset: { pruneAt: 1 } },
@@ -373,6 +394,7 @@ export function createPluginMethods(
     listPluginsToPrune,
     listStoredPluginVersions,
     listInstalledNumbers,
+    setPluginVersionsUnused,
     clearPluginVersion,
     setPluginPruning,
     purgePlugin,

@@ -61,6 +61,7 @@ export const pluginVersionSchema: Schema<PluginVersionRecord> = new Schema<Plugi
       required: true,
     },
     createdBy: { type: String, required: true },
+    unusedAt: { type: Date },
     clearedAt: { type: Date },
     tenantId: { type: String },
   },

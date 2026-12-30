@@ -521,7 +521,6 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       pluginId: id,
       base: base.number,
       source: read.source,
-      pruneAt: new Date(Date.now() + pluginLimits(caller.config).keepReplacedMs),
     });
     if (!published) {
       await dropVersion(id, number);

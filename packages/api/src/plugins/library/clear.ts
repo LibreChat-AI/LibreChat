@@ -22,6 +22,7 @@ export interface PluginCleanerDeps {
     | 'listPluginsToPrune'
     | 'listStoredPluginVersions'
     | 'listInstalledNumbers'
+    | 'setPluginVersionsUnused'
     | 'clearPluginVersion'
     | 'setPluginPruning'
   > &
@@ -104,7 +105,29 @@ export function createPluginCleaner(deps: PluginCleanerDeps): () => Promise<void
     return isEmpty;
   }
 
-  /** Clears the versions of a plugin that nobody gets, and answers when to look again. */
+  /** Clears the sign-ins to servers no other version has. An update may have just brought one back. */
+  async function clearServers(
+    pluginId: string,
+    { number, servers = [], tenantId }: StoredPluginVersion,
+  ) {
+    if (servers.length === 0) {
+      return;
+    }
+    const others = (await db.listStoredPluginVersions(pluginId)).filter(
+      (version) => version.number !== number,
+    );
+    const kept = new Set(others.flatMap((version) => (version.servers ?? []).map(nameOf)));
+    await deps.clearSignIns(
+      servers.filter(({ name }) => !kept.has(name)),
+      { tenantId },
+    );
+  }
+
+  /**
+   * Clears the versions of a plugin that nobody has got for a while, and answers when to look
+   * again. The time counts from the first pass that finds a version unused, whether an update, a
+   * person or an agent was the reason, since runs that started before may still read its package.
+   */
   async function prune({ pluginId, currentVersion }: PluginToPrune): Promise<Date | null> {
     const [versions, installed, inAgents, config] = await Promise.all([
       db.listStoredPluginVersions(pluginId),
@@ -116,32 +139,33 @@ export function createPluginCleaner(deps: PluginCleanerDeps): () => Promise<void
     const region = deps.getRegion();
     const { keepReplacedMs } = pluginLimits(config);
     const { needed, chain } = findNeeded(versions, currentVersion, [...installed, ...inAgents]);
-    const left = new Map(
-      versions.filter(({ clearedAt }) => !clearedAt).map((version) => [version.number, version]),
+    /** A higher number than the current one is an update that is being stored. */
+    const earlier = versions.filter(
+      ({ number, clearedAt }) => number < currentVersion && !clearedAt,
     );
+    const numbersOf = (list: StoredPluginVersion[]) => list.map(({ number }) => number);
+    const unused = earlier.filter(({ number }) => !needed.has(number));
+    const found = unused.filter(({ unusedAt }) => !unusedAt);
+    await db.setPluginVersionsUnused(pluginId, numbersOf(found), new Date(now));
+    const wanted = earlier.filter(({ number, unusedAt }) => unusedAt && needed.has(number));
+    await db.setPluginVersionsUnused(pluginId, numbersOf(wanted), null);
+
     const again: number[] = needed.size > 1 ? [now + RECHECK_MS] : [];
-    for (const [index, version] of versions.entries()) {
-      const { number, tenantId } = version;
-      /** A higher number than the current one is an update that is being stored. */
-      if (number >= currentVersion || !left.has(number) || needed.has(number)) {
+    for (const version of unused) {
+      const due = (version.unusedAt?.getTime() ?? now) + keepReplacedMs;
+      if (!version.unusedAt || due > now) {
+        again.push(due);
         continue;
       }
-      /** Runs that started before the update may still use it. */
-      const due = versions[index + 1].createdAt.getTime() + keepReplacedMs;
-      if (due > now || isElsewhere(version, region)) {
-        again.push(Math.max(due, now + (due > now ? 0 : RETRY_MS)));
+      if (isElsewhere(version, region)) {
+        again.push(now + RETRY_MS);
         continue;
       }
-      left.delete(number);
-      const kept = new Set([...left.values()].flatMap(({ servers = [] }) => servers.map(nameOf)));
-      await deps.clearSignIns(
-        (version.servers ?? []).filter(({ name }) => !kept.has(name)),
-        { tenantId },
-      );
+      await clearServers(pluginId, version);
       await store.remove(version, config);
-      await (chain.has(number)
-        ? db.clearPluginVersion(pluginId, number)
-        : db.dropPluginVersion(pluginId, number));
+      await (chain.has(version.number)
+        ? db.clearPluginVersion(pluginId, version.number)
+        : db.dropPluginVersion(pluginId, version.number));
     }
     return again.length > 0 ? new Date(Math.min(...again)) : null;
   }

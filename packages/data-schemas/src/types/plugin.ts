@@ -65,6 +65,8 @@ export interface PluginVersionRecord {
   size: number;
   storage: ArtifactStorage;
   createdBy: string;
+  /** Since when nobody gets it, as the cleaner saw it. Unset while somebody does. */
+  unusedAt?: Date;
   /** Set once its package is gone. What it was agreed to for stays, since later versions refer to it. */
   clearedAt?: Date;
   tenantId?: string;
@@ -74,7 +76,7 @@ export interface PluginVersionRecord {
 /** What decides whether a version is still needed, and what goes with it. */
 export type StoredPluginVersion = Pick<
   PluginVersionRecord,
-  'number' | 'since' | 'before' | 'servers' | 'storage' | 'clearedAt' | 'tenantId' | 'createdAt'
+  'number' | 'since' | 'before' | 'servers' | 'storage' | 'unusedAt' | 'clearedAt' | 'tenantId'
 >;
 
 /** A version without what only its own page and the cleaner need. */
@@ -101,7 +103,7 @@ export interface CreatePluginInput {
 
 export type SavePluginVersionInput = Omit<
   PluginVersionRecord,
-  'createdAt' | 'clearedAt' | 'tenantId'
+  'createdAt' | 'unusedAt' | 'clearedAt' | 'tenantId'
 >;
 
 export interface PublishPluginInput {
@@ -111,6 +113,4 @@ export interface PublishPluginInput {
   base: number;
   info: Pick<PluginInfo, 'name' | 'displayName' | 'description'>;
   source: PluginSource;
-  /** When the version it replaces may go, if nobody needs it. An earlier time that is set stays. */
-  pruneAt?: Date;
 }
