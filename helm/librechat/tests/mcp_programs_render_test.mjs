@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { BlockList } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
@@ -32,6 +33,28 @@ const named = (list, name) => (list ?? []).find((entry) => entry.name === name);
 const namesOf = (list) => (list ?? []).map(({ name }) => name).sort();
 const matches = (selector, labels) =>
   Object.entries(selector).every(([key, value]) => labels[key] === value);
+
+/** Says which addresses these peers of a network policy take in. */
+function readPeers(peers) {
+  const family = (address) => (address.includes(':') ? 'ipv6' : 'ipv4');
+  const add = (list, range) => {
+    const [address, prefix] = range.split('/');
+    list.addSubnet(address, Number(prefix), family(address));
+    return list;
+  };
+  const rules = peers.map(({ ipBlock }) => ({
+    family: family(ipBlock.cidr),
+    range: add(new BlockList(), ipBlock.cidr),
+    except: ipBlock.except.reduce(add, new BlockList()),
+  }));
+  return (address) =>
+    rules.some(
+      (rule) =>
+        rule.family === family(address) &&
+        rule.range.check(address, rule.family) &&
+        !rule.except.check(address, rule.family),
+    );
+}
 
 const base = {
   mongodb: { enabled: false },
@@ -148,11 +171,23 @@ try {
   const web = find(docs, 'Deployment', WEB).spec.template.metadata.labels;
   assert.ok(matches(policy.ingress[0].from[0].podSelector.matchLabels, web));
   assert.equal(policy.egress.length, 2);
-  const [any] = policy.egress[1].to;
-  assert.equal(any.ipBlock.cidr, '0.0.0.0/0');
-  for (const range of ['10.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16']) {
-    assert.ok(any.ipBlock.except.includes(range));
+  const isOpen = readPeers(policy.egress[1].to);
+  const privates = ['10.0.0.1', '100.64.0.1', '127.0.0.1', '168.63.129.16', '169.254.169.254'];
+  privates.push('10.255.255.255', '100.127.255.255', '172.16.0.1', '172.31.255.255', '192.168.0.1');
+  const publics = ['8.8.8.8', '9.255.255.255', '100.63.255.255', '100.128.0.1', '168.63.129.17'];
+  publics.push('172.15.255.255', '172.32.0.1', '192.167.255.255', '192.169.0.1');
+  for (const address of privates) {
+    assert.ok(!isOpen(address), address);
+    assert.ok(!isOpen(`64:ff9b::${address}`), `translated ${address}`);
   }
+  for (const address of publics) {
+    assert.ok(isOpen(address), address);
+    assert.ok(isOpen(`64:ff9b::${address}`), `translated ${address}`);
+  }
+  for (const address of ['::1', 'fd00::1', 'fe80::1', '64:ff9b:1::1']) {
+    assert.ok(!isOpen(address), address);
+  }
+  assert.ok(isOpen('2606:4700::1111'));
 
   /** What an operator adds. */
   const database = {
