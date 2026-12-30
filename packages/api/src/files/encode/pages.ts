@@ -276,7 +276,7 @@ export function recordPdfImageLimitNote(
 export async function persistPdfImageLimitMetadata(
   jobManager: JobMetadataUpdater,
   streamId: string,
-  metadata?: PdfImageLimitNote | null,
+  metadata?: Partial<PdfImageLimitNote> | null,
   createdAt?: number,
 ): Promise<void> {
   if (!metadata?.pdfImageLimit?.length) return;
@@ -286,7 +286,7 @@ export async function persistPdfImageLimitMetadata(
 /** Restores persisted PDF image-limit metadata onto the rebuilt client on HITL resume. */
 export function restorePdfImageLimitMetadata(
   client: Pick<PdfImageLimitClient, 'pdfImageLimitMetadata'>,
-  jobMetadata?: PdfImageLimitNote | null,
+  jobMetadata?: Partial<PdfImageLimitNote> | null,
 ): void {
   if (!jobMetadata?.pdfImageLimit?.length) return;
   client.pdfImageLimitMetadata = { pdfImageLimit: jobMetadata.pdfImageLimit };

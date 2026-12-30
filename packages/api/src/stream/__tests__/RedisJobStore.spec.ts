@@ -398,6 +398,7 @@ describe('RedisJobStore', () => {
         fading: { v: 1, budgetTokens: 50_000, masked: true },
         fadingTiers: [{ agentId: 'agent-123', v: 1, budgetTokens: 50_000, masked: true }],
       },
+      pdfImageLimit: [{ file_id: 'file-pdf-1', filename: 'annual-report.pdf' }],
       compactionSemanticIndex: {
         version: 1,
         entries: [
@@ -524,6 +525,7 @@ describe('RedisJobStore', () => {
         fading: { v: 1, budgetTokens: 50_000, masked: true },
         fadingTiers: [{ agentId: 'agent-123', v: 1, budgetTokens: 50_000, masked: true }],
       },
+      pdfImageLimit: [{ file_id: 'file-pdf-1', filename: 'annual-report.pdf' }],
       compactionSemanticIndex: {
         version: 1,
         entries: [

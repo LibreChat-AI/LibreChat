@@ -81,11 +81,15 @@ import {
   parseChunkEmission,
 } from '~/stream/internal/chunkPublication';
 import {
+  parsePreviewTasks,
+  parsePdfImageLimit,
+  parseTerminalPersistenceOwner,
+} from '~/stream/metadata';
+import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
 import { CLAIM_LOST_PROVIDER_LUA, RELEASE_LOST_PROVIDER_LUA } from '../internal/lostProvider';
-import { parsePreviewTasks, parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
@@ -6542,6 +6546,7 @@ export class RedisJobStore implements IJobStoreV2 {
       /** Calibration and fading state captured at a HITL pause; without this line
        *  every Redis deployment would resume with no tier to seed. */
       contextMeta: data.contextMeta ? JSON.parse(data.contextMeta) : undefined,
+      pdfImageLimit: parsePdfImageLimit(data.pdfImageLimit),
       ...(data.assistantProtected === '1' && { assistantProtected: true }),
       ...(data.assistantBatch === '1' && { assistantBatch: true }),
       assistantPolicyDigest: data.assistantPolicyDigest,

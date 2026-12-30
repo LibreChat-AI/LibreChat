@@ -12,7 +12,10 @@ import {
   persistPdfImageLimitMetadata,
   restorePdfImageLimitMetadata,
 } from './pages';
+import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { getUserFacingGenerationError } from '~/agents/failures/terminal';
+import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { countFormattedMessageTokens } from '~/agents/client';
 import { encodeAndFormatDocuments } from './document';
 import { pdfPages } from '~/files/validation';
@@ -315,34 +318,34 @@ describe('collectPdfImageLimitNote', () => {
       pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }],
     });
 
-    // Live steering merges onto the client and HITL pause/resume round-trips the metadata.
+    // Live steering merges onto the client and HITL pause/resume round-trips through the real manager.
     const client: PdfImageLimitClient = { branchRows: [] };
     recordPdfImageLimitNote(client, documents);
     expect(client.pdfImageLimitMetadata).toEqual({
       pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }],
     });
 
-    const updates: unknown[] = [];
-    await persistPdfImageLimitMetadata(
-      {
-        updateMetadata: async (streamId, u, createdAt) => {
-          updates.push({ streamId, u, createdAt });
-        },
-      },
-      'stream-1',
-      client.pdfImageLimitMetadata,
-      42,
-    );
-    expect(updates).toEqual([
-      {
-        streamId: 'stream-1',
-        u: { pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }] },
-        createdAt: 42,
-      },
-    ]);
-
-    const resumed: PdfImageLimitClient = {};
-    restorePdfImageLimitMetadata(resumed, client.pdfImageLimitMetadata);
-    expect(resumed.pdfImageLimitMetadata).toEqual(client.pdfImageLimitMetadata);
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore(),
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+      cleanupOnComplete: false,
+    });
+    GenerationJobManager.initialize();
+    try {
+      const job = await GenerationJobManager.createJob('pdf-limit-hitl-stream', 'user-1');
+      await persistPdfImageLimitMetadata(
+        GenerationJobManager,
+        'pdf-limit-hitl-stream',
+        client.pdfImageLimitMetadata,
+        job.createdAt,
+      );
+      const loaded = await GenerationJobManager.getJob('pdf-limit-hitl-stream');
+      const resumed: PdfImageLimitClient = {};
+      restorePdfImageLimitMetadata(resumed, loaded?.metadata);
+      expect(resumed.pdfImageLimitMetadata).toEqual(client.pdfImageLimitMetadata);
+    } finally {
+      await GenerationJobManager.destroy();
+    }
   });
 });

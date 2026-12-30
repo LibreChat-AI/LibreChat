@@ -6,7 +6,7 @@ import {
 } from 'librechat-data-provider';
 import type { ChannelRunLiveTask, ChannelRunTaskStatus } from 'librechat-data-provider';
 import type { JobMetadataPatch, SerializableJobData } from './interfaces/IJobStore';
-import type { GenerationJobMetadata } from '~/types';
+import type { GenerationJobMetadata, PdfImageLimitFile } from '~/types';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { parseRunTrigger } from '~/agents/authority/trigger';
 
@@ -60,6 +60,27 @@ export function parsePreviewTasks(raw: unknown): ChannelRunLiveTask[] | undefine
     });
   }
   return tasks.length ? tasks : undefined;
+}
+
+/** Validates and normalizes OpenAI PDF page-image limit metadata from memory or Redis. */
+export function parsePdfImageLimit(raw: unknown): PdfImageLimitFile[] | undefined {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const files: PdfImageLimitFile[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const { file_id, filename } = item as { file_id?: unknown; filename?: unknown };
+    if (typeof filename !== 'string' || !filename.trim()) continue;
+    files.push(typeof file_id === 'string' && file_id ? { file_id, filename } : { filename });
+  }
+  return files.length ? files : undefined;
 }
 
 /** Trusted persisted capability, not an endpoint or caller-body inference. */
@@ -291,6 +312,10 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   }
   if (metadata.contextMeta) {
     patch.contextMeta = metadata.contextMeta;
+  }
+  const pdfImageLimit = parsePdfImageLimit(metadata.pdfImageLimit);
+  if (pdfImageLimit) {
+    patch.pdfImageLimit = pdfImageLimit;
   }
   return patch;
 }

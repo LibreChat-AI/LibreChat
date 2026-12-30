@@ -3788,6 +3788,7 @@ class GenerationJobManagerClass {
         compactionSemanticIndex: jobData.compactionSemanticIndex,
         turnContextPin: jobData.turnContextPin,
         contextMeta: jobData.contextMeta,
+        pdfImageLimit: jobData.pdfImageLimit,
         // Surface the owning replica's seal capability so the steer route can
         // honour it instead of probing its own (possibly older) SDK.
         assistantProtected: jobData.assistantProtected,
