@@ -38,19 +38,26 @@ it('has nothing where the key has changed or the value was never sealed', async 
 it.each([
   ['a shared cache, under its own name', true, 'key', 'TOKENS_SEALED', false],
   ['nothing in the memory of this process', false, 'key', 'TOKENS', true],
-  ['nothing without a key', true, undefined, 'TOKENS', true],
 ] as const)('seals %s', async (_case, shared, key, name, readable) => {
   const store = new Keyv();
   const create = jest.fn((_namespace: string, _ttl: number) => store);
-  const sealer = key && sealerOf(key);
   const cache = credentialCache('TOKENS', 1000, {
     create,
     isShared: () => shared,
-    ...(sealer && { sealer }),
+    sealer: sealerOf(key),
   });
   await cache.set('person', { access_token: 'exchanged' });
 
   expect(create.mock.calls).toEqual([[name, 1000]]);
   expect(JSON.stringify(await store.get('person')).includes('exchanged')).toBe(readable);
+  expect(await cache.get('person')).toEqual({ access_token: 'exchanged' });
+});
+
+it('puts nothing into a shared store without a key', async () => {
+  const create = jest.fn(() => new Keyv());
+  const cache = credentialCache('TOKENS', 1000, { create, isShared: () => true });
+  await cache.set('person', { access_token: 'exchanged' });
+
+  expect(create).not.toHaveBeenCalled();
   expect(await cache.get('person')).toEqual({ access_token: 'exchanged' });
 });

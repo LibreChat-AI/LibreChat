@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash, randomBytes } from 'node:crypto';
 import { Redis } from 'ioredis';
 import { MODELS, PROVIDER } from './config.mts';
 import { AUDIENCE, exchangedFor, EXCHANGE_SCOPES } from './idp.mts';
@@ -213,23 +214,60 @@ test('a schedule uses the sign-in its owner left', async () => {
   assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
 });
 
-test('no token of the sign-in can be read in Redis', async (t) => {
-  if (!HOSTED) return t.skip('one process shares nothing');
-  await watch(say);
+/** What this server keeps in Redis, and which of it names a token of the provider. */
+async function shared() {
   const redis = new Redis(REDIS_URI);
   try {
     const keys = await redis.keys(`*${harness.server.prefix}*`);
     const texts = await Promise.all(
-      keys.map(async (key) => ((await redis.type(key)) === 'string' ? redis.get(key) : '')),
+      keys.map(async (name) => ((await redis.type(name)) === 'string' ? redis.get(name) : '')),
     );
-    assert.ok(texts.some((value) => value?.includes('"sealed":"')));
-    const readable = keys.filter((_key, index) =>
-      /golden-(access|refresh)-/.test(texts[index] ?? ''),
-    );
-    assert.deepEqual(readable, []);
+    return {
+      keys,
+      sealed: texts.some((value) => value?.includes('"sealed":"')),
+      readable: keys.filter((_name, index) => /golden-(access|refresh)-/.test(texts[index] ?? '')),
+    };
   } finally {
     redis.disconnect();
   }
+}
+
+test('no token of the sign-in can be read in Redis', async (t) => {
+  if (!HOSTED) return t.skip('one process shares nothing');
+  await watch(say);
+  const { keys, sealed, readable } = await shared();
+  assert.ok(sealed);
+  assert.deepEqual(readable, []);
+  const exchanged = keys.filter((name) => name.includes('OPENID_EXCHANGED_TOKENS'));
+  assert.ok(exchanged.length > 0);
+  /* The process that executes runs has no key to seal with, and writes none of them. */
+  assert.ok(exchanged.every((name) => name.includes('OPENID_EXCHANGED_TOKENS_SEALED')));
+});
+
+test('an administrator signs in to the admin panel with a code that works once', async () => {
+  await harness.store.db
+    .collection('users')
+    .updateOne({ email: 'signed-in@example.com' }, { $set: { role: 'ADMIN' } });
+  const admin = new Browser(harness);
+  const verifier = randomBytes(32).toString('hex');
+  const challenge = createHash('sha256').update(verifier).digest('hex');
+  const start = await admin.open(`/api/admin/oauth/openid?code_challenge=${challenge}`);
+  const back = new URL(await admin.agree(start.headers.get('location')));
+  assert.equal(back.pathname, '/auth/openid/callback', back.search);
+  if (HOSTED) assert.deepEqual((await shared()).readable, []);
+
+  const exchange = (code_verifier: string) =>
+    harness.client.request('/api/admin/oauth/exchange', {
+      headers: { origin: back.origin },
+      body: { code: back.searchParams.get('code'), code_verifier },
+    });
+  const taken = await exchange(verifier);
+  const body: unknown = await taken.json();
+  assert.equal(taken.status, 200, JSON.stringify(body));
+  assert.equal(at(body, 'user', 'email'), 'signed-in@example.com');
+  const panel = await harness.client.request('/api/admin/verify', { token: text(body, 'token') });
+  assert.equal(panel.status, 200);
+  assert.equal((await exchange(verifier)).status, 401);
 });
 
 test('without that sign-in the run is refused with a code that says why', async () => {

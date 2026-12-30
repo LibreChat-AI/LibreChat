@@ -1,5 +1,5 @@
+import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
-import type { Keyv } from 'keyv';
 import type { Sealer } from '~/crypto/sealer';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -35,13 +35,15 @@ export interface CredentialCacheDependencies {
 
 /**
  * A cache of credentials. Where it is shared its values are sealed, under a name of their own: a
- * server that does not seal goes on with the old name and never reads a value it cannot use.
+ * server that does not seal goes on with the old name and never reads a value it cannot use. A
+ * process without the key, as the one that executes runs, keeps them in its own memory.
  */
 export function credentialCache(
   namespace: string,
   ttl: number,
   { create, isShared, sealer }: CredentialCacheDependencies,
 ): SealedCache {
-  if (!sealer || !isShared(namespace)) return create(namespace, ttl);
+  if (!isShared(namespace)) return create(namespace, ttl);
+  if (!sealer) return new Keyv({ namespace, ttl });
   return sealCache(create(`${namespace}_SEALED`, ttl), sealer);
 }

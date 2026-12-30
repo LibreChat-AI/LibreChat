@@ -101,3 +101,58 @@ it('leaves the store as it is without a key, and answers for an unknown session'
   const { store: sealed, read } = setup();
   expect(await read(sealed)).toBeUndefined();
 });
+
+describe('what is asked of one session at once', () => {
+  /** Sealing takes as long as the text says, so a later save could be ready first. */
+  const slow = createSealer({
+    ...code('key'),
+    encrypt: async (text) => {
+      await new Promise((resolve) => setTimeout(resolve, text.includes('first') ? 30 : 1));
+      return code('key').encrypt(text);
+    },
+  });
+  const named = (accessToken: string): Signed => ({
+    cookie,
+    openidTokens: { ...tokens, accessToken },
+  });
+  const store = () => sealSessionStore(new session.MemoryStore(), slow);
+
+  it('saves in the order in which it was asked to', async () => {
+    const { read, write } = setup();
+    const one = store();
+    await Promise.all([write(one, named('first')), write(one, named('second'))]);
+    expect((await read(one))?.openidTokens?.accessToken).toBe('second');
+  });
+
+  it('reads what is being saved', async () => {
+    const { read, write } = setup();
+    const one = store();
+    const saved = write(one, named('first'));
+    expect((await read(one))?.openidTokens?.accessToken).toBe('first');
+    await saved;
+  });
+
+  it('leaves nothing of a session that is ended while it is saved', async () => {
+    const { read, write } = setup();
+    const one = store();
+    const saved = write(one, named('first'));
+    const ended = new Promise<void>((resolve) => one.destroy('sid', () => resolve()));
+    await Promise.all([saved, ended]);
+    expect(await read(one)).toBeUndefined();
+  });
+
+  it('goes on after a save that failed', async () => {
+    const { read, write } = setup();
+    const failing = createSealer({
+      ...code('key'),
+      encrypt: async (text) => {
+        if (text.includes('first')) throw new Error('no entropy');
+        return code('key').encrypt(text);
+      },
+    });
+    const one = sealSessionStore(new session.MemoryStore(), failing);
+    await expect(write(one, named('first'))).rejects.toThrow('no entropy');
+    await write(one, named('second'));
+    expect((await read(one))?.openidTokens?.accessToken).toBe('second');
+  });
+});
