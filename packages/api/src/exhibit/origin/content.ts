@@ -16,7 +16,8 @@ export interface ContentAddress {
   isPlain: boolean;
 }
 
-export const isRead = ({ kind }: Shown): boolean => kind === 'document' || kind === 'diagram';
+export const isRead = ({ kind, entry }: Shown): boolean =>
+  kind === 'document' || (kind === 'diagram' && !/\.svg$/i.test(entry));
 
 /** `base` is the signed address of the version, with a slash at the end. */
 export const entryOf = (base: string, { entry }: Shown): string =>
