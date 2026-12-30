@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import { Button, OGDialog, OGDialogTemplate, Spinner } from '@librechat/client';
+import type { Outcome } from './slack/setup/steps';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
@@ -33,15 +34,32 @@ const POPUP_POLL_MS = 500;
 /** A finished sign-in lands on a page that severs or closes the popup just before it settles. */
 const POPUP_CLOSED_GRACE_MS = 1000;
 
+type Props = {
+  hint?: 'dialog' | 'row';
+  /** Lets a host that lists Slack only while it has something to offer keep an open dialog. */
+  onOpenChange?: (open: boolean) => void;
+};
+
 /** Org installations and personal identity links deliberately have separate ownership. */
-export default function Workspaces({ hint = 'dialog' }: { hint?: 'dialog' | 'row' }) {
+export default function Workspaces({ hint = 'dialog', onOpenChange }: Props) {
   const { user } = useAuthContext();
   if (!user) return null;
   const principalKey = JSON.stringify([user.tenantId ?? '_', user.id]);
-  return <OwnedWorkspaces hint={hint} key={principalKey} principalKey={principalKey} />;
+  return (
+    <OwnedWorkspaces
+      hint={hint}
+      key={principalKey}
+      principalKey={principalKey}
+      onOpenChange={onOpenChange}
+    />
+  );
 }
 
-function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: 'dialog' | 'row' }) {
+function OwnedWorkspaces({
+  principalKey,
+  hint = 'dialog',
+  onOpenChange,
+}: Props & { principalKey: string }) {
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
@@ -53,9 +71,12 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
   const [connection, setConnection] = useState<'pending' | 'closed' | 'cancelling' | null>(null);
   /** Finished connections; the dialog goes back to its first page at each one. */
   const [connections, setConnections] = useState(0);
+  /** How the last attempt ended without a connection; the setup says it in its step. */
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [open, setOpen] = useState(false);
   const manageRef = useRef<HTMLButtonElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   const attempt = useRef<ConnectionAttempt | null>(null);
   const connectionTrigger = useRef<HTMLElement | null>(null);
   const deadline = useRef<ReturnType<typeof setTimeout>>();
@@ -111,11 +132,20 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
     await retireAttempt(current);
     if (!mounted.current || attempt.current !== current) return;
     finish();
+    const { appId, workspaceId } = current;
+    setOutcome({ appId, workspaceId, key: 'com_ui_slack_connect_failed', tone: 'error' });
     notify.error('com_ui_slack_connect_failed');
+    /* The app or the right to use it may be what failed: read both again. */
+    void refresh();
   };
 
   const cancelled = () => {
+    const current = attempt.current;
     finish();
+    if (current) {
+      const { appId, workspaceId } = current;
+      setOutcome({ appId, workspaceId, key: 'com_ui_slack_install_cancelled', tone: 'info' });
+    }
     notify.info('com_ui_slack_connection_cancelled');
     void refresh();
   };
@@ -132,10 +162,19 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
       attempt.current = null;
       setConnection(null);
       if (data.outcome === 'failed') {
-        const reason = oauthErrorKey(typeof data.error === 'string' ? data.error : '');
-        reporter.current.error(
-          reason === 'com_ui_oauth_error_generic' ? 'com_ui_slack_connect_failed' : reason,
-        );
+        const code = typeof data.error === 'string' ? data.error : '';
+        const { appId, workspaceId } = current;
+        /* Cancel on Slack's own page is the person's choice, not a failure. */
+        if (code === 'access_denied') {
+          setOutcome({ appId, workspaceId, key: 'com_ui_slack_install_cancelled', tone: 'info' });
+          reporter.current.info('com_ui_slack_connection_cancelled');
+        } else {
+          const reason = oauthErrorKey(code);
+          const key =
+            reason === 'com_ui_oauth_error_generic' ? 'com_ui_slack_connect_failed' : reason;
+          setOutcome({ appId, workspaceId, key, tone: 'error' });
+          reporter.current.error(key);
+        }
       } else {
         setConnections((count) => count + 1);
         reporter.current.success(
@@ -179,8 +218,12 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
   };
 
   const start = (workspaceId?: string, appId?: string) => {
+    /* A second press before the page says it is busy must not open a second window. */
+    if (attempt.current) return;
     const popup = window.open('', '_blank');
+    setOutcome(null);
     if (!popup) {
+      setOutcome({ appId, workspaceId, key: 'com_ui_slack_popup_blocked', tone: 'error' });
       notify.error('com_ui_slack_popup_blocked');
       return;
     }
@@ -238,10 +281,15 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
         }
         finish();
         const key = channelErrorLabel(error, 'com_ui_slack_workspaces_error');
-        notify.error(key === 'com_ui_slack_workspaces_error' ? 'com_ui_slack_connect_failed' : key);
+        const shown = key === 'com_ui_slack_workspaces_error' ? 'com_ui_slack_connect_failed' : key;
+        setOutcome({ appId, workspaceId, key: shown, tone: 'error' });
+        notify.error(shown);
+        void refresh();
       },
     );
   };
+
+  const dismiss = useCallback(() => setOutcome(null), []);
 
   const dismissConnection = async () => {
     const current = attempt.current;
@@ -260,13 +308,19 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
     }
   };
 
+  const show = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
+
   const first = status.data?.pages[0];
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
-  if (first && !first.configured && workspaces.length === 0) return null;
-  /* A member with no workspace has nothing to set up here; an open dialog is left to say so. */
-  if (!open && first && !first.canManage && workspaces.length === 0 && !status.hasNextPage) {
-    return null;
-  }
+  /* With nothing to set up here there is no row; an open dialog is left to say why. */
+  const nothing =
+    first != null &&
+    workspaces.length === 0 &&
+    (!first.configured || (!first.canManage && !status.hasNextPage));
+  if (!open && nothing) return null;
   const busy = connection !== null || connect.isLoading || cancel.isLoading;
   const count = new Set(
     workspaces
@@ -317,7 +371,7 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
             ref={manageRef}
             variant="outline"
             disabled={status.isLoading}
-            onClick={() => setOpen(true)}
+            onClick={() => show(true)}
           >
             {localize(setsUp ? 'com_ui_slack_setup' : 'com_ui_manage')}
           </Button>
@@ -331,13 +385,16 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
         )}
         <Manage
           open={open}
-          onOpenChange={setOpen}
+          onOpenChange={show}
           triggerRef={manageRef}
           principalKey={principalKey}
           showLink={hint === 'dialog'}
           busy={busy}
           connections={connections}
+          outcome={outcome}
           titleRef={titleRef}
+          headingRef={headingRef}
+          onDismiss={dismiss}
           onInstall={start}
         />
         <OGDialog open={connection !== null} onOpenChange={() => {}} triggerRef={connectionTrigger}>
@@ -350,8 +407,10 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
             onInteractOutside={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              /* A finished connection replaces the page that held the trigger. */
+              /* A finished connection replaces the page that held the trigger; in the setup
+               * the step it led to is what to read next. */
               if (connectionTrigger.current?.isConnected) connectionTrigger.current.focus();
+              else if (headingRef.current?.isConnected) headingRef.current.focus();
               else if (titleRef.current?.isConnected) titleRef.current.focus();
               else manageRef.current?.focus();
             }}
