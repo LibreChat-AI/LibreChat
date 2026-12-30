@@ -40,6 +40,7 @@ export namespace Agents {
   export interface TerminalOutcome {
     createdAt: number;
     status: 'complete' | 'aborted' | 'error';
+    approvalExpired?: true;
     userMessageId: string;
     responseMessageId: string;
     clientRequestId?: string;
@@ -116,6 +117,8 @@ export namespace Agents {
     type?: ToolCallTypes.TOOL_CALL | 'tool_call';
     /** The name of the tool to be called */
     name: string;
+    /** The saved pause stopped this call before execution, at its permission gate. */
+    awaitingApproval?: true;
     /** Host-derived MCP server identity retained to disambiguate historical tool keys. */
     mcpServerName?: string;
 

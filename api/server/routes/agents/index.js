@@ -497,7 +497,9 @@ const chatStatus = async (req, res) => {
     }
 
     const authorizedCreatedAt = job.createdAt;
-    resumeState = await GenerationJobManager.getResumeState(conversationId, authorizedCreatedAt);
+    resumeState = await GenerationJobManager.getResumeState(conversationId, authorizedCreatedAt, {
+      forStatus: true,
+    });
     const verifiedJob = await GenerationJobManager.getJob(conversationId);
     if (!verifiedJob) {
       return sendJoblessStatus(req, res, conversationId);

@@ -108,7 +108,7 @@ const {
   LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY,
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
-  attachAskUserQuestionArgs,
+  stampPausedCalls,
   locateToolInputs,
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
@@ -3677,23 +3677,7 @@ class AgentClient extends BaseClient {
     if (resumeModelParameters) {
       resumeContext.model_parameters = resumeModelParameters;
     }
-    // Persist the question onto the paused ask tool_call's args NOW: an
-    // abandoned/expired/stopped pause never reaches the answer-resume stamp,
-    // and the streamed args were dropped (name-less chunks) — without this the
-    // unfinished turn saves an empty ask part the record card can't render.
-    if (interrupt.payload?.type === 'ask_user_question' && Array.isArray(this.contentParts)) {
-      const stamped = attachAskUserQuestionArgs(
-        this.contentParts,
-        Array.isArray(interrupt.payload.questions)
-          ? { questions: interrupt.payload.questions }
-          : interrupt.payload.question,
-        interrupt.payload.tool_call_id,
-      );
-      if (stamped !== this.contentParts) {
-        this.contentParts.length = 0;
-        this.contentParts.push(...stamped);
-      }
-    }
+    stampPausedCalls(this, interrupt.payload);
     const reachableAgents = collectReachableAgents([
       this.options.agent,
       ...(this.agentConfigs?.values() ?? []),

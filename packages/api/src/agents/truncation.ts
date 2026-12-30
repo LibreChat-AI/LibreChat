@@ -1,5 +1,11 @@
 import { GraphNodeKeys } from '@librechat/agents';
-import { A2A_STEP_TOOL, Constants, ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import {
+  APPROVAL_EXPIRED_ERROR,
+  A2A_STEP_TOOL,
+  Constants,
+  ContentTypes,
+  ErrorTypes,
+} from 'librechat-data-provider';
 import type { AssistantRun } from '../protection/assistant';
 
 /**
@@ -479,6 +485,36 @@ function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
     if (id != null) {
       droppedIds.add(id);
     }
+  }
+  // Only the final notice belongs to this turn. A rerun may retain an older notice.
+  const last = content[content.length - 1];
+  if (
+    last &&
+    typeof last === 'object' &&
+    'type' in last &&
+    last.type === ContentTypes.ERROR &&
+    'error' in last &&
+    last.error === APPROVAL_EXPIRED_ERROR
+  ) {
+    let replay: unknown[] | undefined;
+    for (let i = content.length - 2; i >= 0; i--) {
+      const part = content[i];
+      const call = readToolCall(part);
+      if (!call || !part || typeof part !== 'object') break;
+      if (!isUnexecutedToolCall(part) || isWithheldToolCall(part)) continue;
+      replay ??= [...content];
+      replay[i] = {
+        ...part,
+        tool_call: {
+          ...call,
+          output:
+            call.awaitingApproval === true && !Array.isArray(call.subagent_content)
+              ? 'The tool did not run because nobody answered in time'
+              : 'The tool stopped because nobody answered in time. Some steps may have run',
+        },
+      };
+    }
+    content = replay ?? content;
   }
   if (!hasDrop) {
     return content;
