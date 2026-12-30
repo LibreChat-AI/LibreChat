@@ -67,16 +67,35 @@ const pruneAgentEdges = (agent: t.Agent, agentId: string): t.Agent => {
   return { ...agent, edges };
 };
 
+// Write responses omit visibility. The picture endpoint returns history instead of its count.
+export function agentAfterSave(
+  saved: t.Agent & { versions?: unknown[] },
+  previous?: t.Agent,
+): t.Agent {
+  const { versions, ...agent } = saved;
+  return {
+    ...agent,
+    isPublic: saved.isPublic ?? previous?.isPublic,
+    version: saved.version ?? versions?.length ?? previous?.version,
+  };
+}
+
+function savedAgent(queryClient: QueryClient, saved: t.Agent) {
+  const key = [QueryKeys.agent, saved.id];
+  return agentAfterSave(
+    saved,
+    queryClient.getQueryData<t.Agent>([...key, 'expanded']) ??
+      queryClient.getQueryData<t.Agent>(key),
+  );
+}
+
 /**
  * Mutation responses omit list-only `isEditable`. When merging into a cached list
  * row, keep the ACL flag the list endpoint set rather than inferring it from
  * write success (`MANAGE_AGENTS` can PATCH agents the ACL marks non-editable).
  */
 const mergeAgentListRow = (previous: t.Agent, next: t.Agent): t.Agent => {
-  if (previous.isEditable === undefined) {
-    return next;
-  }
-  return { ...next, isEditable: previous.isEditable };
+  return { ...agentAfterSave(next, previous), isEditable: previous.isEditable ?? next.isEditable };
 };
 
 /**
@@ -135,7 +154,8 @@ export const useUpdateAgentMutation = (
       onError: (error, variables, context) => {
         return options?.onError?.(error, variables, context);
       },
-      onSuccess: (updatedAgent, variables, context) => {
+      onSuccess: (saved, variables, context) => {
+        const updatedAgent = savedAgent(queryClient, saved);
         queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
         ((keys: t.AgentListParams[]) => {
           keys.forEach((key) => {
@@ -321,7 +341,8 @@ export const useUploadAgentAvatarMutation = (
     mutationFn: (variables: t.AgentAvatarVariables) => dataService.uploadAgentAvatar(variables),
     onMutate: (variables) => options?.onMutate?.(variables),
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
-    onSuccess: (updatedAgent, variables, context) => {
+    onSuccess: (saved, variables, context) => {
+      const updatedAgent = savedAgent(queryClient, saved);
       queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       ((keys: t.AgentListParams[]) => {
         keys.forEach((key) => {

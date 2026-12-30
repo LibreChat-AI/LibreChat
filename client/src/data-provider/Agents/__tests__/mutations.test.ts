@@ -10,6 +10,7 @@ import {
   useDeleteAgentMutation,
   useDuplicateAgentMutation,
   useUpdateAgentMutation,
+  useUploadAgentAvatarMutation,
   invalidateAgentMarketplaceQueries,
 } from '../mutations';
 
@@ -23,6 +24,7 @@ jest.mock('librechat-data-provider', () => {
       updateAgentAction: jest.fn(),
       deleteAgent: jest.fn(),
       updateAgent: jest.fn(),
+      uploadAgentAvatar: jest.fn(),
       duplicateAgent: jest.fn(),
     },
   };
@@ -277,6 +279,22 @@ describe('useUpdateAgentMutation', () => {
       name: 'Renamed',
       isEditable: false,
     });
+  });
+
+  it('keeps visibility and counts the versions returned with a new picture', async () => {
+    const client = new QueryClient();
+    const id = 'agent_public';
+    const key = [QueryKeys.agent, id, 'expanded'];
+    client.setQueryData(key, { ...createAgent(id), isPublic: true, version: 1 });
+    const saved = { ...createAgent(id), versions: [{}, {}] };
+    jest.mocked(dataService.uploadAgentAvatar).mockResolvedValue(saved);
+    const { result } = renderHook(() => useUploadAgentAvatarMutation(), {
+      wrapper: createWrapper(client),
+    });
+    await act(async () => {
+      await result.current.mutateAsync({ agent_id: id, formData: new FormData() });
+    });
+    expect(client.getQueryData(key)).toMatchObject({ isPublic: true, version: 2 });
   });
 
   it('writes the server response straight into the expanded cache, redaction included', async () => {

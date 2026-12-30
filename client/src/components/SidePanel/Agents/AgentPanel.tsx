@@ -26,6 +26,14 @@ import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
+  agentAfterSave,
+  useCreateAgentMutation,
+  useUpdateAgentMutation,
+  useGetAgentByIdQuery,
+  useGetExpandedAgentByIdQuery,
+  useUploadAgentAvatarMutation,
+} from '~/data-provider';
+import {
   cn,
   createProviderOption,
   getAvailableAgentSelection,
@@ -34,13 +42,6 @@ import {
   getApiErrorAgentIds,
   getApiErrorMessage,
 } from '~/utils';
-import {
-  useCreateAgentMutation,
-  useUpdateAgentMutation,
-  useGetAgentByIdQuery,
-  useGetExpandedAgentByIdQuery,
-  useUploadAgentAvatarMutation,
-} from '~/data-provider';
 import {
   isRestrictedInstructionsPrompt,
   getInstructionsPromptErrorCode,
@@ -187,7 +188,7 @@ function savedOption(option: NonNullable<AgentForm['agent']>, saved: Agent) {
     context_files,
     code_files,
     isEditable,
-    ...saved,
+    ...agentAfterSave(saved, option),
     label: saved.name ?? '',
   };
 }
@@ -408,9 +409,14 @@ function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdatePa
   if (!stored) return payload;
   const changes = { ...payload };
   for (const key of Object.keys(payload) as Array<keyof AgentUpdateParams & keyof Agent>) {
-    if (payload[key] === undefined || sameField(key, payload[key], stored[key])) {
+    if (payload[key] === undefined || sameField(key, payload, stored)) {
       delete changes[key];
     }
+  }
+  // Clearing legacy picks must not turn a selected catalog into the full catalog.
+  if ('skills' in changes || 'skills_scope' in changes || 'skills_enabled' in changes) {
+    changes.skills_scope = payload.skills_scope;
+    changes.skills_enabled = payload.skills_enabled;
   }
   // A second tab may have changed the other parts of this selection.
   if ('provider' in changes || 'model' in changes || 'model_parameters' in changes) {
@@ -1070,7 +1076,6 @@ function AgentPanelBody({
     update.isLoading ||
     isAvatarUploadInFlight ||
     uploadAvatarMutation.isLoading;
-  const submitting = useRef(false);
   const save = useCallback(
     async (form: AgentForm): Promise<SubmitOutcome> => {
       if (!selectionReady || restoring) {
@@ -1246,20 +1251,6 @@ function AgentPanelBody({
     ],
   );
 
-  // Mutation state reaches React on the next render. Guard same-tick submissions too.
-  const onSubmit = useCallback(
-    async (form: AgentForm): Promise<SubmitOutcome> => {
-      if (submitting.current || isSaving) return 'pending';
-      submitting.current = true;
-      try {
-        return await save(form);
-      } finally {
-        submitting.current = false;
-      }
-    },
-    [isSaving, save],
-  );
-
   /** Selecting an agent starts a chat with it, so the host first reveals the chat (on the
    *  narrow layout, by closing the drawer this builder sits in). */
   const handleSelectAgent = useCallback(() => {
@@ -1401,32 +1392,30 @@ function AgentPanelBody({
   /** Saves, then runs `action` with the stored agent's id once the save has landed. A chat
    *  only ever runs what is stored, so this is how unsaved edits reach one. */
   const saveThen = useCallback(
-    (action: (agentId: string) => void, cancel?: () => void) => {
-      /* A save is already running: another request would store a second agent, and this
-         action would replace the one queued with it. The running save settles first. */
-      if (submitting.current || isSaving) {
+    async (action?: (agentId: string) => void, cancel?: () => void) => {
+      const attempt = !isSaving && afterSave.acquire();
+      if (!attempt) {
         cancel?.();
         return;
       }
-      afterSave.queue(action, cancel);
-      void handleSubmit(
-        async (data) => {
-          const outcome = await onSubmit(data);
-          /* An avatar-only save uploads on its own and starts no agent write to wait for; a
-             save that never started keeps the editor open and forgets what was queued. */
-          if (outcome === 'saved') {
-            runAfterSave(agent_id);
-          } else if (outcome === 'stopped') {
-            afterSave.drop();
-          }
-        },
-        () => {
-          afterSave.drop();
-        },
-      )();
+      if (action) afterSave.queue(action, cancel);
+      try {
+        await handleSubmit(async (data) => {
+          if (!attempt.active()) return;
+          const outcome = await save(data);
+          // Picture-only saves finish here. Other writes run the action in onSuccess.
+          if (attempt.active() && outcome === 'saved') runAfterSave(agent_id);
+        })();
+      } finally {
+        attempt.release();
+      }
     },
-    [afterSave, agent_id, handleSubmit, isSaving, onSubmit, runAfterSave],
+    [afterSave, agent_id, handleSubmit, isSaving, save, runAfterSave],
   );
+  const onSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void saveThen();
+  };
   const startChat = () =>
     !restoring &&
     automation.ask(() => {
@@ -1548,7 +1537,7 @@ function AgentPanelBody({
                 /* Fields validate through the form and say so beside their label; the
                  browser's own bubble would cover that message. */
                 noValidate={true}
-                onSubmit={handleSubmit(onSubmit)}
+                onSubmit={onSubmit}
                 aria-label="Agent configuration form"
                 data-page-form=""
                 inert={covered ? '' : undefined}
@@ -1651,7 +1640,7 @@ function AgentPanelBody({
       )}
       <form
         id={formId}
-        onSubmit={handleSubmit(onSubmit)}
+        onSubmit={onSubmit}
         className={cn(
           'flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3',
           secretsOpen && 'hidden',

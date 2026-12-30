@@ -469,11 +469,11 @@ const getAgentVersionsHandler = async (req, res) => {
  * @param {import('@librechat/api').AuthorizedAgent<'EDIT'>} authorized
  * @param {unknown} input - Agent update payload.
  */
-const updateAgentForRequest = (req, authorized, input) => {
+const updateAgentForRequest = (req, authorized, input, editorSave = false) => {
   /** Request-scoped, so the MCP use check and tool authorization share one context. */
   const mcpPermissionContext = createMCPPermissionContext(req);
   return updateAgent(authorized, input, {
-    hasAvatarUpload: Boolean(req.file),
+    editorSave,
     user: req.user,
     config: req.config,
     request: req,
@@ -507,7 +507,7 @@ const updateAgentForRequest = (req, authorized, input) => {
  * @route PATCH /Agents/:id
  */
 const updateAgentHandler = createAgentUpdateHandler({
-  updateAgent: updateAgentForRequest,
+  updateAgent: (req, authorized, input) => updateAgentForRequest(req, authorized, input, true),
   sanitizeAgent: sanitizeAzureAgent,
 });
 

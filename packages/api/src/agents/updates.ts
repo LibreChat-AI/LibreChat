@@ -118,6 +118,7 @@ export interface UpdateAgentDeps
     updateData: Record<string, unknown>,
     options: {
       updatingUserId: string;
+      snapshotIfMissing?: boolean;
       expectedMCPAccess: { names: string[]; updatedAt?: Date };
       /** Set when the write changes tools: the stored list must still equal the one read. */
       expectedTools?: string[];
@@ -134,8 +135,8 @@ export interface UpdateAgentDeps
 }
 
 export interface UpdateAgentContext {
-  /** The storage callback adds the uploaded picture to the validated fields. */
-  hasAvatarUpload?: boolean;
+  /** Save also records changes made outside the editor, such as attached files. */
+  editorSave?: boolean;
   user: InstructionsPromptAccessUser;
   config?: AppConfig;
   /** Forwarded to the linked-prompt check so its role lookup reuses the request cache. */
@@ -514,9 +515,10 @@ async function runUpdateAgent(
   const write = applyInstructionsPromptUnset(updateData);
 
   const saved =
-    ctx.hasAvatarUpload || Object.keys(write).length > 0
+    ctx.editorSave || Object.keys(write).length > 0
       ? await deps.updateAgent({ id }, write, {
           updatingUserId: user.id,
+          ...(ctx.editorSave && { snapshotIfMissing: true }),
           expectedMCPAccess: {
             names: existingAgent.mcpServerNames ?? [],
             updatedAt: existingAgent.updatedAt,

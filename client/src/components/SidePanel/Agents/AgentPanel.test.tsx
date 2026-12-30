@@ -317,9 +317,13 @@ jest.mock('~/components/Workspace/Page/Section', () => ({
     </section>
   ),
 }));
+let mockLeave: (leave: () => void, cancel: () => void) => void;
 jest.mock('./Page/Back', () => ({
   __esModule: true,
-  default: () => <div data-testid="agent-back" />,
+  default: ({ onSaveAndLeave }: { onSaveAndLeave: typeof mockLeave }) => {
+    mockLeave = onSaveAndLeave;
+    return <div data-testid="agent-back" />;
+  },
 }));
 jest.mock('./Page/Leaving', () => ({
   __esModule: true,
@@ -356,8 +360,9 @@ jest.mock('react-hook-form', () => {
         ...methods,
         handleSubmit: (onSubmit: any) => (e?: any) => {
           e?.preventDefault?.();
-          mockFormSubmitHandler = () => onSubmit(methods.getValues());
-          return mockFormSubmitHandler;
+          return new Promise<void>((resolve) => {
+            mockFormSubmitHandler = () => resolve(onSubmit(methods.getValues()));
+          });
         },
       };
     },
@@ -369,6 +374,7 @@ jest.mock('react-hook-form', () => {
 import {
   Providers,
   MemoryAccess,
+  SkillsScope,
   dataService,
   PermissionBits,
   PermissionTypes,
@@ -2083,6 +2089,8 @@ describe('AgentPanel - full page', () => {
       const agent = createMockAgent({
         name: 'Test Agent',
         description: 'Test description',
+        model: undefined,
+        isPublic: true,
         tools: ['web_search', 'context'],
         memory_access: MemoryAccess.none,
         tool_resources: { context: { file_ids: ['spring'] } },
@@ -2092,6 +2100,7 @@ describe('AgentPanel - full page', () => {
       mockFormDefaults = {
         agent: { ...agent, label: 'Test Agent', value: agent.id },
         tools: ['context'],
+        model: '',
         memory_access: agent.memory_access,
         support_contact: { name: '' },
         web_search: true,
@@ -2099,7 +2108,11 @@ describe('AgentPanel - full page', () => {
         hide_sequential_outputs: false,
         conversation_starters: [starter],
       };
-      mockUpdateAgent.mockResolvedValue({ ...agent, conversation_starters: [starter] });
+      mockUpdateAgent.mockResolvedValue({
+        ...agent,
+        isPublic: undefined,
+        conversation_starters: [starter],
+      });
       render(<AgentPanel />, { wrapper: createPageWrapper() });
       fireEvent.keyDown(window, { key: 's', ctrlKey: true });
       act(() => {
@@ -2107,9 +2120,37 @@ describe('AgentPanel - full page', () => {
       });
       await waitFor(() => {
         expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(expected);
+        expect(capturedFormMethods?.getValues('agent')?.isPublic).toBe(true);
       });
     },
   );
+
+  it('saves an explicit off choice for legacy skill picks and keeps chain order', async () => {
+    const { mockUpdateAgent } = setupMocks();
+    const agent = createMockAgent({
+      name: 'Test Agent',
+      description: 'Test description',
+      skills: ['garden'],
+      skills_enabled: true,
+      agent_ids: ['first', 'second'],
+    });
+    mockFormDefaults = {
+      agent: { ...agent, label: agent.name ?? '', value: agent.id },
+      skills: agent.skills,
+      skills_enabled: false,
+      skills_scope: SkillsScope.none,
+      agent_ids: ['second', 'first'],
+    };
+    mockUpdateAgent.mockResolvedValue(agent);
+    await renderAndSubmitForm();
+    await waitFor(() =>
+      expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual({
+        skills_enabled: false,
+        skills_scope: 'none',
+        agent_ids: ['second', 'first'],
+      }),
+    );
+  });
 
   it('keeps a model selection together with a picture even when only the picture is dirty', async () => {
     const { mockUpdateAgent } = setupMocks();
@@ -2174,20 +2215,26 @@ describe('AgentPanel - full page', () => {
 
     it('keeps the original save and queued chat when the form submits twice', async () => {
       const finish = pendingUpdate();
-      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      const { container } = render(<AgentPanel />, { wrapper: createPageWrapper() });
       act(() => {
         capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
       });
-      act(() => mockFooterProps?.onStartChat?.());
+      const moves: string[] = [];
       act(() => {
-        mockFormSubmitHandler?.();
-        mockFormSubmitHandler?.();
+        mockFooterProps?.onStartChat?.();
+        mockLeave(
+          () => moves.push('left'),
+          () => moves.push('stayed'),
+        );
       });
+      fireEvent.submit(container.querySelector('form')!);
+      act(() => mockFormSubmitHandler?.());
       await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
       await act(async () => {
         finish();
       });
       await waitFor(() => expect(mockRevealChat).toHaveBeenCalledTimes(1));
+      expect(moves).toEqual(['stayed']);
     });
 
     it('saves a pending starter before opening the chat even without other changes', async () => {

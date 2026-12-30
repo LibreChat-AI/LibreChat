@@ -30,6 +30,7 @@ const fields: [TranslationKeys, string[]][] = [
       'stateful_code_sessions',
     ],
   ],
+  ['com_ui_agent_chain', ['agent_ids']],
   ['com_ui_skills', ['skills', 'skills_enabled', 'skills_scope', 'skill_authoring_enabled']],
   ['com_agents_file_context_label', ['tool_resources']],
   ['com_ui_support_contact', ['support_contact']],
@@ -46,7 +47,7 @@ function changes(
     return [localize('com_ui_created')];
   }
   const labels = fields
-    .filter(([, keys]) => keys.some((key) => !sameField(key, version[key], previous[key])))
+    .filter(([, keys]) => keys.some((key) => !sameField(key, version, previous)))
     .map(([label]) =>
       label === 'com_ui_name' && version.name
         ? localize('com_agents_changed_name', { name: version.name })
