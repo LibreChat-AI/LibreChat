@@ -14,7 +14,6 @@ jest.mock('~/hooks', () => ({
   usePromptGroupsNav: () => ({}),
   useHasAccess: () => true,
   useCatalogReady: () => true,
-  activateCatalog: jest.fn(),
   useLocalize: () => (key: string) => key,
 }));
 
@@ -38,14 +37,11 @@ const mockSampleGroups: TPromptGroup[] = [
   } as TPromptGroup,
 ];
 
-let mockCapturedSelect: ((data: TPromptGroup[]) => unknown) | undefined;
-
 jest.mock('~/data-provider', () => ({
   useGetAllPromptGroups: (
     _params: unknown,
     options: { select: (data: TPromptGroup[]) => unknown },
   ) => {
-    mockCapturedSelect = options.select;
     return { data: options.select(mockSampleGroups), isLoading: false };
   },
 }));
@@ -82,13 +78,8 @@ const renderProvider = () =>
   );
 
 describe('PromptGroupsContext select mapping', () => {
-  beforeEach(() => {
-    mockCapturedSelect = undefined;
-  });
-
   it('gives a Langfuse group a Cloud icon, its bare name, and a source description', () => {
     renderProvider();
-    expect(mockCapturedSelect).toBeDefined();
     expect(screen.getByTestId('icon-lf-1')).toHaveTextContent('cloud');
     expect(screen.getByTestId('label-lf-1')).toHaveTextContent('Langfuse Group');
     expect(screen.getByTestId('description-lf-1')).toHaveTextContent(

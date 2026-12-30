@@ -34,10 +34,6 @@ function renderRevokeKeys(
 }
 
 describe('RevokeKeys', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
-
   afterEach(() => {
     jest.restoreAllMocks();
   });
