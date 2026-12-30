@@ -1,5 +1,6 @@
 import os from 'node:os';
 import JSZip from 'jszip';
+import { Keyv } from 'keyv';
 import path from 'node:path';
 import mongoose from 'mongoose';
 import { AxiosError } from 'axios';
@@ -25,8 +26,13 @@ import type { PluginDetail, PluginPreview } from 'librechat-data-provider';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { PluginCaller, PluginOutcome, PluginServiceDeps } from './service';
 import type { ArtifactStorageStrategy } from '~/exhibit/store';
+import type { SignInCleanerDeps } from './signins';
 import type { PackageRequest } from './read';
+import { cleanupMCPServerOAuth, MCPOAuthRevocationError } from '~/mcp/oauth/cleanup';
 import { createArtifactStore } from '~/exhibit/store';
+import { MCPOAuthHandler } from '~/mcp/oauth/handler';
+import { MCPTokenStorage } from '~/mcp/oauth/tokens';
+import { FlowStateManager } from '~/flow/manager';
 import { createPluginService } from './service';
 import { createSignInCleaner } from './signins';
 import { createPluginCleaner } from './clear';
@@ -109,7 +115,7 @@ const grantPermission: PluginServiceDeps['grantPermission'] = async (grant) =>
     grant.grantedBy,
   );
 /** Stands in for the part that asks the provider, with the real tokens. */
-const uninstall = jest.fn(async (userId: string, key: string, ..._rest: unknown[]) => {
+const deleteSignIn: SignInCleanerDeps['uninstallOAuthMCP'] = async (userId, key) => {
   const identifier = key.replace('mcp_', 'mcp:');
   for (const [type, end] of [
     ['mcp_oauth_client', ':client'],
@@ -118,11 +124,18 @@ const uninstall = jest.fn(async (userId: string, key: string, ..._rest: unknown[
   ]) {
     await db.deleteTokens({ userId, type, identifier: `${identifier}${end}` });
   }
-});
+};
+const uninstall = jest.fn(deleteSignIn);
 const disconnect = jest.fn(async (_userId: string, _serverName: string) => undefined);
+const invalidateTools = jest.fn(
+  async (_holder: { userId: string; serverName: string }) => undefined,
+);
+const refusals = jest.fn();
 const clearSignIns: PluginServiceDeps['clearSignIns'] = (...input) =>
   createSignInCleaner({
     disconnect,
+    invalidateTools,
+    logger: { warn: refusals },
     uninstallOAuthMCP: uninstall,
     resolveAllowlists: async () => ({}),
     findHolders: db.findMCPServerOAuthTokenUserIds,
@@ -213,6 +226,7 @@ afterAll(async () => {
 
 afterEach(async () => {
   jest.clearAllMocks();
+  uninstall.mockImplementation(deleteSignIn);
   await Promise.all([...records, 'Token'].map((name) => mongoose.models[name].deleteMany({})));
   await fs.rm(root, { recursive: true, force: true });
   await fs.mkdir(root);
@@ -464,6 +478,18 @@ describe('looking at a package', () => {
     expect(shown.map(codeOf)).toEqual(Array(5).fill('ok'));
     expect(seen).toEqual([1, 2, 3, 4, 5]);
     expect(most).toBe(2);
+  });
+
+  it('holds the limit of a person who uploads several at once', async () => {
+    const config = await AppService({
+      config: { agentPlugins: { library: { maxReadsAtOnce: 1, maxPerUser: 1 } } },
+    });
+    const who = { ...caller(), config };
+    const origin = { file: await zip(basic) };
+    const { checksum } = await look(who, { origin });
+    const library = service();
+    const added = await Promise.all([1, 2, 3].map(() => library.add(who, { origin, checksum })));
+    expect(added.map(codeOf).sort()).toEqual(['ok', 'plugin_limit', 'plugin_limit']);
   });
 
   it('stores only so many packages at once, whatever is still being downloaded', async () => {
@@ -967,6 +993,61 @@ describe('removing', () => {
         [owner.user.id, names[0]],
         [reader.user.id, names[1]],
       ]);
+      expect(invalidateTools).toHaveBeenCalledWith({
+        userId: owner.user.id,
+        serverName: names[0],
+      });
+    });
+
+    it('keep the plugin in the queue while one of them cannot be deleted', async () => {
+      const owner = caller();
+      const plugin = await add(owner, files);
+      const [{ name }] = await db.listPluginServers(plugin.id);
+      await signIn(owner, name);
+      await service().remove(owner, plugin.id);
+      const deleteTokens = jest.fn(db.deleteTokens);
+      deleteTokens.mockRejectedValueOnce(new Error('down'));
+      uninstall.mockImplementation((userId, pluginKey, _config, server, teardown) =>
+        cleanupMCPServerOAuth({
+          userId,
+          pluginKey,
+          teardown,
+          serverConfigOverride: server,
+          dependencies: {
+            deleteTokens,
+            findToken: db.findToken,
+            tokenStorage: MCPTokenStorage,
+            oauthHandler: MCPOAuthHandler,
+            flowManager: new FlowStateManager(new Keyv(), { ttl: 1000, ci: true }),
+            getServerConfig: async () => undefined,
+            ensureConfigServers: async () => ({}),
+            isRegisteredOAuthServer: async () => false,
+          },
+        }),
+      );
+      await clear();
+      expect(await signIns()).not.toEqual([]);
+      expect(await rows()).toEqual([1, 1, 1, 1]);
+      await clear();
+      expect(await signIns()).toEqual([]);
+      expect(await rows()).toEqual([0, 0, 0, 0]);
+    });
+
+    it('do not keep the plugin when a provider refuses to revoke one', async () => {
+      const owner = caller();
+      const plugin = await add(owner, files);
+      const [{ name }] = await db.listPluginServers(plugin.id);
+      await signIn(owner, name);
+      await service().remove(owner, plugin.id);
+      uninstall.mockRejectedValueOnce(new MCPOAuthRevocationError(name, ['refresh']));
+      await clear();
+      expect(await rows()).toEqual([0, 0, 0, 0]);
+      expect(errors).not.toHaveBeenCalled();
+      expect(refusals).toHaveBeenCalledWith(expect.stringContaining('did not revoke'), {
+        userId: owner.user.id,
+        serverName: name,
+        tokenTypes: ['refresh'],
+      });
     });
 
     it('are tried again before the plugin is forgotten', async () => {

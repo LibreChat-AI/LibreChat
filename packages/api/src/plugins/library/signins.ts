@@ -9,8 +9,9 @@ export interface SignInCleanerDeps {
   findHolders: (serverName: string, tenantId?: string) => Promise<string[]>;
   resolveAllowlists: CleanupParams['resolveAllowlists'];
   uninstallOAuthMCP: NonNullable<CleanupParams['uninstallOAuthMCP']>;
-  /** Ends the connection of this person and drops the tools it had. */
-  disconnect: (userId: string, serverName: string) => Promise<void>;
+  invalidateTools: (holder: { userId: string; serverName: string }) => Promise<unknown>;
+  disconnect: (userId: string, serverName: string) => Promise<unknown>;
+  logger: { warn: (...args: unknown[]) => void };
 }
 
 export interface SignInScope {
@@ -22,7 +23,8 @@ export interface SignInScope {
 
 /**
  * Removes what people have stored for the sign-in to servers of a plugin, and asks the provider to
- * revoke it. Repeating it changes nothing.
+ * revoke it. Fails if something stays stored, so that the caller keeps what names it. A provider
+ * that refuses is only logged. Repeating it changes nothing.
  */
 export type ClearSignIns = (
   servers: readonly PluginServerRecord[],
@@ -30,7 +32,13 @@ export type ClearSignIns = (
 ) => Promise<void>;
 
 export const createSignInCleaner =
-  ({ findHolders, disconnect, ...deps }: SignInCleanerDeps): ClearSignIns =>
+  ({
+    findHolders,
+    invalidateTools,
+    disconnect,
+    logger,
+    ...deps
+  }: SignInCleanerDeps): ClearSignIns =>
   async (servers, { tenantId, userId }) => {
     const clear = async () => {
       for (const { name, type, url } of servers) {
@@ -38,15 +46,26 @@ export const createSignInCleaner =
         if (holders.length === 0) {
           continue;
         }
-        await cleanupDeletedMCPServerOAuthUsers({
+        const refused = await cleanupDeletedMCPServerOAuthUsers({
           ...deps,
+          strictRevocation: true,
           serverName: name,
           /** The server is in no list any more. Only one with a sign-in has something stored. */
           serverConfig: { type, url, requiresOAuth: true },
           snapshot: { tokenUserIds: [], aclEntries: [], viewerUserIds: holders },
           getUserPrincipals: async () => [],
-          fenceAndDisconnectUser: (holder) => disconnect(holder, name),
+          fenceAndDisconnectUser: async (holder) => {
+            await invalidateTools({ userId: holder, serverName: name });
+            await disconnect(holder, name);
+          },
         });
+        for (const { userId: holder, tokenTypes } of refused) {
+          logger.warn('[plugins] A provider did not revoke a sign-in, which may stay valid there', {
+            userId: holder,
+            serverName: name,
+            tokenTypes,
+          });
+        }
       }
     };
     await (tenantId ? tenantStorage.run({ tenantId }, clear) : clear());

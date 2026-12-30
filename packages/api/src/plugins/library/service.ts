@@ -399,6 +399,10 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
 
   async function storeNew(caller: PluginCaller, input: PackageOrder): Outcome<PluginDetail> {
     const { user } = caller;
+    /** Again, since others of the same person may have been stored while this one waited. */
+    if (!(await hasRoom(caller))) {
+      return failed('plugin_limit');
+    }
     const read = await readOrdered(caller, input);
     const { info } = read.contents;
     const { source } = read;

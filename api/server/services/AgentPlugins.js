@@ -23,13 +23,13 @@ const db = require('~/models');
 const store = createArtifactStore({ getFileStrategy, getStrategyFunctions });
 
 const clearSignIns = createSignInCleaner({
+  logger,
   findHolders: db.findMCPServerOAuthTokenUserIds,
   uninstallOAuthMCP: maybeUninstallOAuthMCP,
   resolveAllowlists: (userId) => getMCPServersRegistry().resolveAllowlists({ userId }),
-  disconnect: async (userId, serverName) => {
-    await invalidateCachedTools({ userId, serverName });
-    await getMCPManager()?.disconnectUserConnection(userId, serverName);
-  },
+  invalidateTools: invalidateCachedTools,
+  disconnect: async (userId, serverName) =>
+    getMCPManager()?.disconnectUserConnection(userId, serverName),
 });
 
 const clearPlugins = createPluginCleaner({
