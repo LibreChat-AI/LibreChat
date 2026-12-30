@@ -2,6 +2,7 @@
 
 ## 0.1.0-next.26
 
+- A reply can hold a small drawing: a fenced block of the language `visual` with one JSON object is drawn as a line, area or bar chart, a comparison, a flow, a timeline or a calculator, in the chat's own font and theme colors. The drawings load with the first one on the page. A block that cannot be drawn shows its words and values, and a copied reply holds them as text and a table. `readVisual`, `describeVisual`, `visualsToText` and `visualsToSpeech` are exported from `@librechat/chat`.
 - An answer stays in the chat when a queued message starts right after it. It could turn blank, or leave the chat with everything above it, when the queued message was answered.
 - A reply that a person stopped before its first word reads "Stopped" in a quiet line, also after a reload. It showed the red notice of a reply that broke off.
 - An answer that another program asked for, as with a run started through the API, shows as it is written, for a host that passes `useAnswer` in its messages host. Without it the row keeps the waiting dot until the answer is there.

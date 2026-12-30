@@ -1,4 +1,4 @@
-import { getActivityLabelPart, getActivityLabelText } from '@librechat/chat';
+import { visualsToText, getActivityLabelPart, getActivityLabelText } from '@librechat/chat';
 import { ContentTypes, ToolCallTypes, stripOpaqueReasoning } from 'librechat-data-provider';
 import type { StoredContentPart, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
@@ -86,6 +86,10 @@ const formatReasoning = ({
   return `${label}:\n${reasoning}`;
 };
 
+/** The text of a message without parts. What a person typed is kept as it is. */
+const getPlainText = ({ text, isCreatedByUser }: Partial<TMessage>): string =>
+  isCreatedByUser === true ? (text ?? '') : visualsToText(text ?? '');
+
 const getUrlText = (value: string | { url?: string } | undefined): string => {
   if (typeof value === 'string') {
     return value;
@@ -131,7 +135,7 @@ export function formatMessageContent({
     if (text.trim().length === 0) {
       return [];
     }
-    return [sender, text];
+    return [sender, visualsToText(text)];
   }
 
   if (content.type === ContentTypes.THINK) {
@@ -148,7 +152,7 @@ export function formatMessageContent({
     if (text.trim().length === 0) {
       return [];
     }
-    return [sender, text];
+    return [sender, visualsToText(text)];
   }
 
   if (content.type === ContentTypes.TOOL_CALL) {
@@ -233,7 +237,7 @@ export function formatMessageText({
   };
 
   if (!message.content) {
-    return formatText(message.sender || '', message.text || '');
+    return formatText(message.sender || '', getPlainText(message));
   }
 
   return message.content
@@ -263,7 +267,7 @@ export function formatMessageCSVText({
   }
 
   if (!message.content || message.content.length === 0) {
-    return message.text || '';
+    return getPlainText(message);
   }
 
   const sender = message.sender || '';
@@ -283,5 +287,5 @@ export function formatMessageCSVText({
     )
     .join('\n\n');
 
-  return formatted || message.text || '';
+  return formatted || getPlainText(message);
 }

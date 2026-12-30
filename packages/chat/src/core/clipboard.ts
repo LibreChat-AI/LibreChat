@@ -9,6 +9,7 @@ import {
 } from './markdown/citations';
 import { withoutResourceMarkers } from './markdown/resources';
 import { parseWakeupMessage } from './parts/wakeup';
+import { visualsToText } from './visual/text';
 
 /*
  * The text a message copies as: its text parts, with web-search citations resolved into numbered
@@ -97,8 +98,13 @@ function getPartText(part: StoredContentPart): string {
 
 function getMessageParts({ text, content, resources, isCreatedByUser }: ClipboardSource): string[] {
   const bare = !Array.isArray(content) || content.length === 0;
-  const drawn = resources === true && !(isCreatedByUser ?? bare);
-  const read = (written: string) => (drawn ? withoutResourceMarkers(written) : written);
+  const isReply = !(isCreatedByUser ?? bare);
+  const read = (written: string) => {
+    if (!isReply) {
+      return written;
+    }
+    return visualsToText(resources === true ? withoutResourceMarkers(written) : written);
+  };
   if (bare) {
     const messageText = read(text ?? '');
     return messageText.length > 0 ? [messageText] : [];
