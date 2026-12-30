@@ -361,9 +361,9 @@ async function replaceUpstreamToken(
   if (held?.access_token !== refused) return held?.access_token;
   if ((renewedEarly.get(digestOf(refused)) ?? 0) > Date.now()) return undefined;
   const renewed = (await readUpstreamTokens(provide, { forceRefresh: true }))?.access_token;
-  if (!renewed || renewed === refused) return undefined;
-  noteEarlyRenewal(renewed);
-  return renewed;
+  /** A provider may give the same token again. That was a renewal too, and it did not help. */
+  noteEarlyRenewal(renewed || refused);
+  return renewed && renewed !== refused ? renewed : undefined;
 }
 
 /**

@@ -589,6 +589,23 @@ describe('resolveOboToken', () => {
       expect(resolver).toHaveBeenCalledTimes(1);
     });
 
+    it('holds back as long when the renewal gave the same token again', async () => {
+      const source: UpstreamTokenProvider = jest.fn(async () => ({
+        ...liveTokens,
+        access_token: 'never-changes',
+      }));
+      const resolver: OboTokenResolver = jest.fn().mockRejectedValue(invalidGrant());
+
+      for (let call = 0; call < 3; call++) {
+        await expect(
+          resolveOboToken(mockUser as IUser, oboConfig, resolver, source),
+        ).rejects.toMatchObject({ reason: 'exchange_failed' });
+      }
+      const forced = (source as jest.Mock).mock.calls.filter(([options]) => options?.forceRefresh);
+      expect(forced).toHaveLength(1);
+      expect(resolver).toHaveBeenCalledTimes(3);
+    });
+
     it("leaves an API caller's own bearer alone", async () => {
       mockExtractOpenIDTokenInfo.mockReturnValue({
         accessToken: 'bearer',
