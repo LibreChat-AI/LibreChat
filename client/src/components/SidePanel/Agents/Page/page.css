@@ -7,7 +7,8 @@
 /* The space at both sides of the page is equal, so what the scrollbar takes at the end is
    taken off the padding there. */
 [data-agent-page] [data-page-panes] {
-  --agent-edge: calc(var(--page-gutter) - var(--agent-scrollbar, 0rem));
+  --agent-gutter: min(var(--page-gutter), calc(1.5rem / var(--ui-scale, 1)));
+  --agent-edge: calc(var(--agent-gutter) - var(--agent-scrollbar, 0rem));
   /* Keep the visually hidden card headings inside this scroller. */
   position: relative;
   scrollbar-gutter: stable;
@@ -32,14 +33,14 @@
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 1rem;
-  padding-block: var(--page-gutter);
-  padding-inline: var(--page-gutter) var(--agent-edge);
+  padding-block: var(--agent-gutter);
+  padding-inline: var(--agent-gutter) var(--agent-edge);
 }
 
 /* An agent the viewer may use but not edit: what they may set up themselves, in the middle. */
 [data-agent-locked] {
-  padding-block: var(--page-gutter);
-  padding-inline: var(--page-gutter) var(--agent-edge);
+  padding-block: var(--agent-gutter);
+  padding-inline: var(--agent-gutter) var(--agent-edge);
 }
 
 [data-agent-column] {
@@ -352,4 +353,41 @@
   to {
     visibility: hidden;
   }
+}
+
+/* Measure both pieces at their natural width so a long translation shortens
+   the action before it pushes the heading onto another line. */
+[data-agent-page] [data-agent-actions] > div {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+[data-agent-page] [data-agent-actions] > div > * {
+  flex-shrink: 0;
+}
+
+[data-agent-actions='full'] [data-add-short],
+[data-agent-actions]:not([data-agent-actions='full']) [data-add-full],
+[data-agent-actions='icons'] [data-add-short] {
+  display: none;
+}
+
+/* Preserve the full heading and touch targets even when a translated title
+   takes the whole line. The controls stay together on the next line. */
+[data-agent-page] :is([data-agent-actions='stack'], [data-agent-actions='icons']) > div {
+  flex-direction: column;
+  align-items: start;
+  row-gap: 0.25rem;
+}
+
+[data-agent-actions='compact'] > div {
+  column-gap: 0.25rem;
+}
+
+[data-agent-actions='stack'] > div > :first-child {
+  gap: 0.25rem;
+}
+
+:is([data-agent-actions='compact'], [data-agent-actions='stack']) [data-add-icon] {
+  display: none;
 }
