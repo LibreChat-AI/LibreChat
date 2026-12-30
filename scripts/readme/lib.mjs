@@ -495,7 +495,7 @@ export function cleanOutput(text) {
   return (wrapped ? wrapped[1] : text).replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 }
 
-export function buildMessages(language, chunk) {
+function buildMessages(language, chunk) {
   const system = [
     `You translate fragments of the LibreChat README from English into ${language}.`,
     'Reply with the translated fragment only: no commentary, and no code fence around it.',
@@ -510,4 +510,41 @@ export function buildMessages(language, chunk) {
     { role: 'system', content: system },
     { role: 'user', content: chunk },
   ];
+}
+
+const ANTHROPIC_VERSION = '2023-06-01';
+/** Thinking counts towards this limit too, so it is far above what the longest section needs. */
+const MAX_TOKENS = 16_000;
+
+/** Claude models are called in the shape of Anthropic's Messages API, all others as chat completions. */
+const usesMessages = (model) => model.startsWith('claude-');
+
+/** The URL, headers and body that ask `model` for the translation of one chunk. */
+export function buildRequest({ baseUrl, apiKey, model }, language, chunk) {
+  const messages = buildMessages(language, chunk);
+  const headers = { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` };
+  if (!usesMessages(model)) {
+    return { url: `${baseUrl}/chat/completions`, headers, body: { model, messages } };
+  }
+  const [system, user] = messages;
+  return {
+    url: `${baseUrl}/messages`,
+    headers: { ...headers, 'anthropic-version': ANTHROPIC_VERSION },
+    body: { model, max_tokens: MAX_TOKENS, system: system.content, messages: [user] },
+  };
+}
+
+/** The text of a successful answer. Throws when it is empty or, for Claude, not finished. */
+export function readCompletion(model, data) {
+  let content = data?.choices?.[0]?.message?.content;
+  if (usesMessages(model)) {
+    const reason = data?.stop_reason;
+    if (reason !== 'end_turn') {
+      throw new Error(`incomplete answer, stop reason ${identifier(reason) ?? 'unknown'}`);
+    }
+    const blocks = Array.isArray(data.content) ? data.content : [];
+    content = blocks.map((block) => (block?.type === 'text' ? block.text : '')).join('');
+  }
+  if (typeof content !== 'string' || content.trim() === '') throw new Error('empty completion');
+  return content;
 }
