@@ -9,12 +9,13 @@ import type {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { SkillRepoDownload } from '~/skills/githubImport';
+import type { PluginMcpServer } from '../types';
 import type { PackageFiles } from './package';
 import type { PluginOrigin } from './source';
 import { selectPackage, unpackPackage, findPackages } from './package';
+import { fetchSource, needsDownload, openSource } from './source';
 import { describePlugin, listGrants } from './contents';
 import { pluginLimits } from './limits';
-import { openSource } from './source';
 
 export interface PackageRequest {
   origin: PluginOrigin;
@@ -34,6 +35,20 @@ export interface ReadPackage {
   contents: PluginContents;
   texts: Map<string, string>;
   grants: PluginGrant[];
+  /** As declared, with the values of their headers. */
+  servers: PluginMcpServer[];
+}
+
+/** The request with the archive of its repository in place of the address. An upload stays as it is. */
+export async function fetchPackage(
+  request: PackageRequest,
+  download: SkillRepoDownload,
+  config?: AppConfig,
+): Promise<PackageRequest> {
+  const { origin, commit } = request;
+  return needsDownload(origin)
+    ? { ...request, origin: await fetchSource(origin, pluginLimits(config), download, commit) }
+    : request;
 }
 
 /**
@@ -42,11 +57,10 @@ export interface ReadPackage {
  */
 export async function readPackage(
   { origin, path: chosen, commit }: PackageRequest,
-  download: SkillRepoDownload,
   config?: AppConfig,
 ): Promise<ReadPackage | PluginChoices> {
   const limits = pluginLimits(config);
-  const opened = await openSource(origin, limits, download, commit);
+  const opened = await openSource(origin, limits, commit);
   const choices = await findPackages(
     opened.files,
     chosen ?? opened.source.path,
@@ -62,7 +76,7 @@ export async function readPackage(
     const root = path.join(directory, 'package');
     await fs.promises.mkdir(root);
     const { checksum, size } = await unpackPackage(files, root, limits, config?.filters);
-    const { contents, texts } = await describePlugin(root, path.join(directory, 'data'));
+    const { contents, texts, servers } = await describePlugin(root, path.join(directory, 'data'));
     contents.notices.unshift(...notices);
     const { path: _folder, ...source } = opened.source;
     return {
@@ -70,6 +84,7 @@ export async function readPackage(
       files,
       size,
       texts,
+      servers,
       checksum,
       contents,
       grants: listGrants(contents, checksum),

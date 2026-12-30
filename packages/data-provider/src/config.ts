@@ -7170,6 +7170,8 @@ export const agentPluginsConfigSchema = z
         /** Unpacked packages each server process keeps on its disk for the runs that use them. Those
          * it just dropped stay for ten minutes and may take as much again. */
         cacheBytes: z.number().int().min(1024).max(100_000_000_000).default(1_073_741_824),
+        /** Repositories one server process downloads at the same time. Uploads do not wait for them. */
+        maxDownloadsAtOnce: z.number().int().min(1).max(100).default(4),
         /** Packages one server process reads at the same time. Each is held in memory meanwhile. */
         maxReadsAtOnce: z.number().int().min(1).max(100).default(2),
       })

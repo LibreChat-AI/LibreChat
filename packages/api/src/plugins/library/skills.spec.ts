@@ -107,6 +107,8 @@ const service = (more: Partial<PluginServiceDeps> = {}) =>
     store,
     download: jest.fn(),
     hasCapability: async () => false,
+    findServers: async () => ({}),
+    clearSignIns: async () => undefined,
     logger: { error: errors },
     grantPermission: async (grant) =>
       db.grantPermission(
