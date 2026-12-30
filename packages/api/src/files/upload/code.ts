@@ -18,8 +18,8 @@ import type {
 import type { ToolRoleGrants } from '../../tools/rolePermissions';
 import type { CheckAccessParams } from '../../middleware/access';
 import type { ServerRequest } from '~/types';
+import { customFileRouting } from '../../endpoints/custom/providers';
 import { resolveToolRoleGrants } from '../../tools/rolePermissions';
-import { customFileRouting } from '~/endpoints/custom/providers';
 
 /** The subset of an agent record upload routing reads. */
 export interface UploadCodeAgent {
