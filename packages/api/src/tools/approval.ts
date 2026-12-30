@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { digestMCPAuthorityValue } from '@librechat/data-schemas';
+import type { ProgrammaticHookContext, SubagentExecutionContext } from '@librechat/agents';
 import type { ToolApprovalAuthKind } from 'librechat-data-provider';
-import type { SubagentExecutionContext } from '@librechat/agents';
 const invocationKey: unique symbol = Symbol('toolApprovalInvocation');
 const bindingKey: unique symbol = Symbol.for('librechat.toolApprovalBinding');
 const nameKey: unique symbol = Symbol.for('librechat.toolApprovalName');
@@ -76,6 +76,7 @@ export function getToolReviewAuthority(tool: object): string | undefined {
 }
 
 export interface ToolApprovalInvocation {
+  signal?: AbortSignal;
   agentId?: string;
   toolCallId?: string;
   executionScope?: string;
@@ -99,7 +100,18 @@ export function getToolApprovalExecutionScope(
   return ancestry?.length ? ancestry[ancestry.length - 1].subagentRunId : undefined;
 }
 
+type ProgramCaller = Pick<
+  ProgrammaticHookContext,
+  'executingAgentId' | 'executionContext' | 'runId'
+>;
+
 export interface ToolApprovalExecution {
+  runProgramTool?: <T>(
+    caller: ProgramCaller | undefined,
+    input: Record<string, unknown>,
+    invoke: () => Promise<T>,
+    signal?: AbortSignal,
+  ) => Promise<T>;
   validateExecution: (tool: { name: string }, invocation: ToolApprovalInvocation) => Promise<void>;
   validateTransport?: (
     serverName: string,
@@ -139,6 +151,7 @@ export function withToolApprovalTransport<T>(
   invoke: () => T,
   invocation: ToolApprovalInvocation = getInvocation(config),
 ): T {
+  invocation.signal?.throwIfAborted();
   const execution = executionContext.getStore();
   return execution ? transportContext.run({ execution, invocation }, invoke) : invoke();
 }
@@ -166,6 +179,29 @@ export async function assertToolApprovalTransportEpoch(
 /** Async context keeps policy capabilities out of checkpoint, request and model data. */
 export function withToolApprovalExecution<T>(execution: ToolApprovalExecution, invoke: () => T): T {
   return executionContext.run(execution, invoke);
+}
+
+const programChecks = new AsyncLocalStorage<{ signal?: AbortSignal } | undefined>();
+
+/** The bridge checks sandbox IDs before and after each call. Only the invocation owns a review. */
+export function withProgramChecks<T>(signal: AbortSignal | undefined, invoke: () => T): T {
+  return programChecks.run({ signal }, invoke);
+}
+
+export function getProgramChecks(): { signal?: AbortSignal } | undefined {
+  return programChecks.getStore();
+}
+
+export function runProgramTool<T>(
+  caller: ProgramCaller | undefined,
+  input: Record<string, unknown>,
+  invoke: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  signal?.throwIfAborted();
+  const run = executionContext.getStore()?.runProgramTool;
+  if (!run) return invoke();
+  return programChecks.run(undefined, () => run(caller, input, invoke, signal));
 }
 
 export async function assertToolApprovalExecution(

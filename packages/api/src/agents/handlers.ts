@@ -169,6 +169,13 @@ import {
   markAutomaticWriteApplied,
 } from '~/skills/learning';
 import {
+  withProgramChecks,
+  noteToolApprovalDispatch,
+  bindToolApprovalInvocation,
+  finishToolApprovalDispatch,
+  getToolApprovalExecutionScope,
+} from '~/tools/approval';
+import {
   createCodeApiRateLimitBudget,
   isAbortError,
   isOwnedAbortError,
@@ -177,12 +184,6 @@ import {
   runOutsideTracing,
   getSafeErrorMetadata,
 } from '~/utils';
-import {
-  noteToolApprovalDispatch,
-  bindToolApprovalInvocation,
-  finishToolApprovalDispatch,
-  getToolApprovalExecutionScope,
-} from '~/tools/approval';
 import {
   BACKGROUND_TASK_ABORT_GRACE_MS,
   BACKGROUND_TASK_SHUTDOWN_MESSAGE,
@@ -8465,15 +8466,17 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                             }
                           },
                         };
+                        const caller = data.codeRules?.(tc.id);
                         toolCallConfig.toolMap = instrumentPtcToolMap({
+                          caller,
                           ...trace,
                           toolMap: eligiblePtcToolMap,
                           telemetry: toolTelemetryIdentity(tc, 'programmatic'),
                           signal: runSignal,
                         });
-                        if (data.codeRules) {
+                        if (caller) {
                           toolCallConfig.hookContext = {
-                            ...data.codeRules(tc.id),
+                            ...caller,
                             onDenied: traceRefusedPtcCalls(trace),
                           };
                         }
@@ -8541,21 +8544,24 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         : undefined;
                     /** Other tools may send this object to the browser, so they get no function. */
                     if (progress) toolCallConfig.onProgress = progress.report;
+                    const invoke = () =>
+                      tool.invoke(normalizedArgs, {
+                        toolCall: toolCallConfig,
+                        configurable: mergedConfigurable,
+                        metadata: { ...metadata, executingAgentId: agentId },
+                        /** The run's cancellation signal. Without it a foreground
+                         *  tool call keeps running after Stop: an MCP call never
+                         *  sends `notifications/cancelled`, and every other
+                         *  signal-aware tool keeps burning quota on a turn the
+                         *  user already abandoned. Detached background calls
+                         *  intentionally use their own controller instead. */
+                        ...(runSignal != null && { signal: runSignal }),
+                      } as Record<string, unknown>);
                     const result = await observeToolExecution(
                       toolTelemetryIdentity(tc, 'foreground'),
-                      () =>
-                        tool.invoke(normalizedArgs, {
-                          toolCall: toolCallConfig,
-                          configurable: mergedConfigurable,
-                          metadata: { ...metadata, executingAgentId: agentId },
-                          /** The run's cancellation signal. Without it a foreground
-                           *  tool call keeps running after Stop: an MCP call never
-                           *  sends `notifications/cancelled`, and every other
-                           *  signal-aware tool keeps burning quota on a turn the
-                           *  user already abandoned. Detached background calls
-                           *  intentionally use their own controller instead. */
-                          ...(runSignal != null && { signal: runSignal }),
-                        } as Record<string, unknown>),
+                      toolCallConfig.hookContext
+                        ? () => withProgramChecks(runSignal, invoke)
+                        : invoke,
                       { signal: runSignal },
                     ).finally(() => progress?.stop());
 

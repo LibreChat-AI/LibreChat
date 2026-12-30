@@ -3312,6 +3312,7 @@ function createLazySubagentConfig(
       return toInput(resolvedChild, { a2a: { binding: child.a2a, signal: context.signal } });
     }
     onResolvedAgent?.(resolvedChild);
+    for (const member of resolvedChild.subagentAgentConfigs ?? []) onResolvedAgent?.(member);
     /** Graph members initialized with the child may run on its per-call machine. */
     for (const graph of resolvedChild.subagentGraphConfigs ?? []) {
       for (const member of graph.memberConfigs) {
@@ -5797,7 +5798,11 @@ export async function createRun({
   runHandlers = reportCauses(runHandlers, toolHandler, signal, sessionSpend ? undefined : rater);
   runHandlers = redactSubagentFailures(runHandlers);
   if (inputs) endRefusedCalls(hooks, toolHandler);
-  runHandlers = applyRulesToCode(runHandlers, hooks, hitl != null || a2aChildHost.canAsk);
+  runHandlers = applyRulesToCode(
+    runHandlers,
+    hooks,
+    approvalWiring != null || grantPolicy != null || a2aChildHost.canAsk,
+  );
   if (protection != null) {
     runHandlers = {
       ...runHandlers,

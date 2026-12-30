@@ -7,10 +7,15 @@ import {
   buildMCPToolApprovalBinding,
   describeRememberedToolApprovals,
 } from './modes';
+import {
+  runProgramTool,
+  withToolApprovalExecution,
+  assertToolApprovalExecution,
+  bindToolReviewAuthority,
+} from '~/tools/approval';
 import { bindToolApproval, bindToolApprovalIdentity } from '~/tools/approval';
 import { buildToolApprovalPayload } from './__fixtures__/approval';
 import { buildEffectiveToolApprovalPolicy } from './allow';
-import { bindToolReviewAuthority } from '~/tools/approval';
 import { toClientPendingAction } from './policy';
 import { buildHITLRunWiring } from './runtime';
 
@@ -67,6 +72,49 @@ const input = (agentId = 'agent-a', callId = 'call-a') => ({
   toolName: name,
   toolInput: {},
 });
+
+test('nested program calls each use their own agent and call ID', async () => {
+  const first = agent('allow');
+  const second = agent('allow', 'agent-b');
+  const session = createAgentToolApprovalSession({ agents: [first, second], scope });
+  const check = () => assertToolApprovalExecution(first.toolDefinitions![0]);
+  await withToolApprovalExecution(session, () =>
+    runProgramTool(input(), {}, async () => {
+      const outer = await check();
+      const inner = await runProgramTool(input(second.id), {}, check);
+      expect([outer.agentId, inner.agentId]).toEqual([first.id, second.id]);
+      expect(inner.toolCallId).not.toBe(outer.toolCallId);
+      await session.validateTransport!('db', null, outer, true);
+    }),
+  );
+});
+
+test('stopping a program ends a pending approval check', async () => {
+  const source = agent('chat');
+  const controller = new AbortController();
+  const storage = store();
+  storage.getToolApprovalGrants = () => {
+    controller.abort(new Error('Stopped'));
+    return new Promise(() => {});
+  };
+  const session = createAgentToolApprovalSession({ agents: [source], scope, storage });
+  const check = () => assertToolApprovalExecution(source.toolDefinitions![0]);
+  await expect(
+    withToolApprovalExecution(session, () => runProgramTool(input(), {}, check, controller.signal)),
+  ).rejects.toThrow('Stopped');
+});
+
+test.each(['allow', 'inherited', 'ask', 'chat', 'always'] as const)(
+  'requires a known caller for %s approval',
+  async (mode) => {
+    const source = mode === 'inherited' ? { id: 'agent-a' } : agent(mode);
+    const session = createAgentToolApprovalSession({ agents: [source], scope });
+    await expect(session.validateExecution({ name }, {})).rejects.toThrow('executing agent');
+    await expect(
+      withToolApprovalExecution(session, () => runProgramTool(undefined, {}, async () => 'done')),
+    ).rejects.toThrow('executing agent');
+  },
+);
 
 test.each(['ask', 'allow', 'chat', 'always'] as const)(
   'enforces %s per executing agent',
