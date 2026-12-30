@@ -4,6 +4,7 @@ import { SkillsScope } from 'librechat-data-provider';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { TSkillSummary } from 'librechat-data-provider';
 import type { AgentItem } from '../items/types';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import SkillsSection from '../SkillsSection';
 
 let mockFormValues: Record<string, unknown> = {};
@@ -661,5 +662,141 @@ describe('SkillsSection accessibility', () => {
     expect(screen.getByText('com_ui_skills_empty')).toBeInTheDocument();
     expect(screen.queryByText('com_ui_skills_empty_hint')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_skills_empty_hint' })).toBeInTheDocument();
+  });
+});
+
+describe('SkillsSection page view (workspace)', () => {
+  const renderPage = (items: AgentItem[] = [], callbacks?: Partial<Callbacks>) =>
+    render(
+      <WorkspaceContext.Provider value={true}>
+        <SkillsSection
+          items={items}
+          onInfo={callbacks?.onInfo ?? jest.fn()}
+          onRemove={callbacks?.onRemove ?? jest.fn()}
+          onAdd={callbacks?.onAdd ?? jest.fn()}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+  test('renders compact empty state in Selected mode when no skills are picked', () => {
+    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: [] };
+
+    renderPage([]);
+
+    expect(screen.getByText('com_ui_skills_empty')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_skills_add_row' })).toBeInTheDocument();
+  });
+
+  test('renders 4 and 5+ selected skills directly without a View all toggle and keeps row actions working', () => {
+    const four = Array.from({ length: 4 }, (_, i) => makeItem(`s${i + 1}`, `Skill ${i + 1}`));
+    mockFormValues = {
+      skills_enabled: true,
+      skills_scope: SkillsScope.selected,
+      skills: four.map((i) => i.id),
+    };
+
+    const { rerender } = renderPage(four);
+
+    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(4);
+    expect(screen.queryByRole('button', { name: /view_all|show_less/i })).not.toBeInTheDocument();
+
+    const six = Array.from({ length: 6 }, (_, i) => makeItem(`s${i + 1}`, `Skill ${i + 1}`));
+    const onInfo = jest.fn();
+    const onRemove = jest.fn();
+    mockFormValues = {
+      skills_enabled: true,
+      skills_scope: SkillsScope.selected,
+      skills: six.map((i) => i.id),
+    };
+
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <SkillsSection items={six} onInfo={onInfo} onRemove={onRemove} onAdd={jest.fn()} />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(6);
+    expect(screen.queryByRole('button', { name: /view_all|show_less/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skill 6' }));
+    expect(onInfo).toHaveBeenCalledWith(six[5]);
+
+    const removeButtons = screen.getAllByRole('button', { name: 'com_ui_skills_remove' });
+    fireEvent.click(removeButtons[5]);
+    expect(onRemove).toHaveBeenCalledWith(six[5]);
+  });
+
+  test('supports All mode error retry and unfolded read-only list in page view', () => {
+    setAvailableSkills([[makeSkill('s1', 'Alpha'), makeSkill('s2', 'Beta')]]);
+    mockInfiniteResult.isError = true;
+    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.all, skills: [] };
+    const onInfo = jest.fn();
+
+    const { rerender } = render(
+      <WorkspaceContext.Provider value={true}>
+        <SkillsSection
+          items={[]}
+          resetKey="agent-1"
+          onInfo={onInfo}
+          onRemove={jest.fn()}
+          onAdd={jest.fn()}
+        />
+      </WorkspaceContext.Provider>,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_skills_load_error');
+    mockInfiniteResult.refetch.mockImplementationOnce(() => {
+      mockInfiniteResult.isError = false;
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <SkillsSection
+          items={[]}
+          resetKey="agent-1"
+          onInfo={onInfo}
+          onRemove={jest.fn()}
+          onAdd={jest.fn()}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    const header = screen.getByRole('button', { name: /com_ui_skills_available_count/ });
+    fireEvent.click(header);
+    expect(header).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Beta' }));
+    expect(onInfo).toHaveBeenCalledWith(expect.objectContaining({ id: 's2', name: 'Beta' }));
+    expect(screen.queryByRole('button', { name: /com_ui_skills_remove/ })).not.toBeInTheDocument();
+
+    setAvailableSkills([
+      Array.from({ length: 6 }, (_, i) => makeSkill(`s${i + 1}`, `Skill ${i + 1}`)),
+    ]);
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <SkillsSection
+          items={[]}
+          resetKey="agent-1"
+          onInfo={onInfo}
+          onRemove={jest.fn()}
+          onAdd={jest.fn()}
+        />
+      </WorkspaceContext.Provider>,
+    );
+    expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(6);
+
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <SkillsSection
+          items={[]}
+          resetKey="agent-2"
+          onInfo={onInfo}
+          onRemove={jest.fn()}
+          onAdd={jest.fn()}
+        />
+      </WorkspaceContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: /com_ui_skills_available_count/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
   });
 });

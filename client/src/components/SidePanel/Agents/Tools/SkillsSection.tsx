@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Plus, X } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { SkillsScope, resolveAgentSkillsScope } from 'librechat-data-provider';
-import { SectionIcons, EmptyState, InfoHoverCard, Button, Radio } from '@librechat/client';
+import {
+  SectionIcons,
+  EmptyState,
+  InfoHoverCard,
+  TooltipAnchor,
+  Button,
+  Radio,
+} from '@librechat/client';
 import type { TSkillSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
@@ -11,10 +18,11 @@ import { useLocalize, useAuthContext, useSkillActiveState } from '~/hooks';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useSkillsInfiniteQuery } from '~/data-provider';
+import { Collapse, ErrorCard } from '~/components/ui';
 import { buildSkillItems } from './items/catalog';
 import { getIconForItem } from './items/icons';
-import { Collapse } from '~/components/ui';
 import { cn } from '~/utils';
+import List from './List';
 
 interface Props {
   /** Selected skills, resolved to catalog items by the parent's shared lookup. */
@@ -22,6 +30,8 @@ interface Props {
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
   onAdd: () => void;
+  /** Resets list expansion when switching agents. */
+  resetKey?: string;
 }
 
 /** Segment order is fixed: least to most exposure. */
@@ -35,7 +45,7 @@ const MODE_LABELS: Record<SkillsScope, TranslationKeys> = {
 
 const ROW = 'flex items-center gap-2.5 px-3 py-2.5';
 /** A tool row's anatomy (`ToolRow`), so a page's two lists share one rhythm. */
-const PAGE_ROW = 'flex items-center gap-2.5 rounded-lg px-2 py-1.5';
+const PAGE_ROW = 'flex min-h-12 items-center gap-2.5 rounded-lg px-2 py-1.5';
 const CHIP = 'flex size-7 shrink-0 items-center justify-center rounded-md';
 
 /**
@@ -66,7 +76,7 @@ function SkillIcon({ item }: { item: AgentItem }) {
   );
 }
 
-export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props) {
+export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey }: Props) {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { user } = useAuthContext();
@@ -81,6 +91,12 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
   } = useSkillActiveState();
   const { setValue, control } = useFormContext<AgentForm>();
   const [allExpanded, setAllExpanded] = useState(false);
+
+  useEffect(() => {
+    if (workspace) {
+      setAllExpanded(false);
+    }
+  }, [resetKey, workspace]);
 
   const skillsValue = useWatch({ control, name: 'skills' });
   const skillsEnabledValue = useWatch({ control, name: 'skills_enabled' });
@@ -220,9 +236,9 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
 
   const showAddInHeader = mode === SkillsScope.selected;
 
-  return (
-    <div className={workspace ? 'flex w-full flex-col pb-2' : 'mb-3 flex w-full flex-col'}>
-      {workspace ? (
+  if (workspace) {
+    return (
+      <section aria-labelledby="skills-mode-label" className="flex w-full min-w-0 flex-col">
         <RowHead
           id="skills-mode-label"
           label={localize('com_ui_skills')}
@@ -239,46 +255,147 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
             aria-labelledby="skills-mode-label"
           />
         </RowHead>
-      ) : (
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span
-              id="skills-mode-label"
-              className="text-text-secondary truncate text-xs font-medium tracking-wide uppercase"
-            >
-              {localize('com_ui_skills')}
-            </span>
-            <InfoHoverCard text={localize('com_ui_skills_empty_hint')} />
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {showAddInHeader && (
-              <button
-                type="button"
-                onClick={onAdd}
-                aria-label={localize('com_ui_skills_add_row')}
-                data-return-focus
-                className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-focus-control flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
-              >
-                <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </button>
+
+        <Collapse open={mode !== SkillsScope.none} overflowVisibleWhenOpen>
+          <div>
+            {bodyMode === SkillsScope.all && catalogError && (
+              <ErrorCard
+                message={localize('com_ui_skills_load_error')}
+                action={{ label: localize('com_ui_retry'), onClick: handleRetry }}
+              />
             )}
-            <Radio
-              options={modeOptions}
-              value={mode}
-              onChange={handleModeChange}
-              size="sm"
-              aria-labelledby="skills-mode-label"
-            />
+            {bodyMode === SkillsScope.all && !catalogError && (
+              <div className="flex min-w-0 flex-col">
+                <button
+                  type="button"
+                  onClick={() => setAllExpanded((prev) => !prev)}
+                  aria-expanded={allExpanded}
+                  aria-controls="skills-all-list"
+                  className={cn(
+                    PAGE_ROW,
+                    'hover:bg-surface-secondary focus-visible:ring-focus-control -mx-2 w-[calc(100%+1rem)] text-start transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                  )}
+                >
+                  <ChevronRight
+                    className={cn(
+                      'text-text-secondary size-4 shrink-0 transition-transform rtl:-scale-x-100',
+                      allExpanded && 'rotate-90 rtl:-rotate-90',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="text-text-primary truncate text-sm">{countLabel}</span>
+                </button>
+                {allExpanded && (
+                  <List
+                    id="skills-all-list"
+                    items={availableSkills}
+                    resetKey={resetKey}
+                    getKey={(item) => item.id}
+                    renderItem={(item) => (
+                      <button
+                        type="button"
+                        onClick={() => onInfo(item)}
+                        className={cn(
+                          PAGE_ROW,
+                          'hover:bg-surface-secondary focus-visible:ring-focus-control w-full min-w-0 text-start transition-none focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                        )}
+                      >
+                        <SkillIcon item={item} />
+                        <span className="text-text-secondary truncate text-sm">{item.name}</span>
+                      </button>
+                    )}
+                  />
+                )}
+              </div>
+            )}
+            {bodyMode !== SkillsScope.all && (
+              <List
+                items={items}
+                resetKey={resetKey}
+                getKey={(item) => item.id}
+                empty={{ icon: SectionIcons.skills, title: localize('com_ui_skills_empty') }}
+                renderItem={(item) => (
+                  <div className="hover:bg-surface-secondary flex min-h-12 items-center rounded-lg transition-colors has-[[data-skill-remove]:hover]:bg-transparent">
+                    <button
+                      type="button"
+                      onClick={() => onInfo(item)}
+                      className={cn(
+                        PAGE_ROW,
+                        'focus-visible:ring-focus-control min-w-0 flex-1 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                      )}
+                    >
+                      <SkillIcon item={item} />
+                      <span className="text-text-primary truncate text-sm font-medium">
+                        {item.name}
+                      </span>
+                    </button>
+                    <TooltipAnchor
+                      description={localize('com_ui_skills_remove', { name: item.name })}
+                      render={
+                        <Button
+                          type="button"
+                          variant="quiet"
+                          size="icon-xs"
+                          shape="nested"
+                          data-skill-remove=""
+                          data-row-remove=""
+                          onClick={() => onRemove(item)}
+                          aria-label={localize('com_ui_skills_remove', { name: item.name })}
+                          className="me-2 shrink-0"
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      }
+                    />
+                  </div>
+                )}
+              />
+            )}
           </div>
+        </Collapse>
+      </section>
+    );
+  }
+
+  return (
+    <div className="mb-3 flex w-full flex-col">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span
+            id="skills-mode-label"
+            className="text-text-secondary truncate text-xs font-medium tracking-wide uppercase"
+          >
+            {localize('com_ui_skills')}
+          </span>
+          <InfoHoverCard text={localize('com_ui_skills_empty_hint')} />
         </div>
-      )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {showAddInHeader && (
+            <button
+              type="button"
+              onClick={onAdd}
+              aria-label={localize('com_ui_skills_add_row')}
+              data-return-focus
+              className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-focus-control flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
+            >
+              <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          )}
+          <Radio
+            options={modeOptions}
+            value={mode}
+            onChange={handleModeChange}
+            size="sm"
+            aria-labelledby="skills-mode-label"
+          />
+        </div>
+      </div>
 
       {/** One animator for the whole body: opening from Off, swapping All for
        *   Selected, and expanding the available list all tween the same
        *   measured height. */}
       <Collapse open={mode !== SkillsScope.none}>
-        {/* A page's row heading already leaves the room; the tools list starts right under its own. */}
-        <div className={workspace ? undefined : 'pt-2'}>
+        <div className="pt-2">
           {bodyMode === SkillsScope.all && catalogError && (
             <>
               {/** A failed catalog request must not read as an empty catalog: the
@@ -360,40 +477,22 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                *   name. `has-[...]` drops it while the remove button is hovered,
                *   leaving only that button lit. */}
               {items.length > 0 && (
-                /* On a page the picked skills read as the same list as the tools above:
-                   no frame, the tool row's padding, and its weight for the name. */
-                <ul
-                  className={
-                    workspace
-                      ? '-mx-2 flex flex-col'
-                      : 'divide-border-light border-border-light divide-y-[0.5px] overflow-hidden rounded-lg border-[0.5px]'
-                  }
-                >
+                <ul className="divide-border-light border-border-light divide-y-[0.5px] overflow-hidden rounded-lg border-[0.5px]">
                   {items.map((item) => (
                     <li
                       key={item.id}
-                      className={cn(
-                        'hover:bg-surface-secondary flex items-center transition-colors has-[[data-skill-remove]:hover]:bg-transparent',
-                        workspace && 'rounded-lg',
-                      )}
+                      className="hover:bg-surface-secondary flex items-center transition-colors has-[[data-skill-remove]:hover]:bg-transparent"
                     >
                       <button
                         type="button"
                         onClick={() => onInfo(item)}
                         className={cn(
-                          workspace ? PAGE_ROW : ROW,
+                          ROW,
                           'focus-visible:ring-focus-control min-w-0 flex-1 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
                         )}
                       >
                         <SkillIcon item={item} />
-                        <span
-                          className={cn(
-                            'text-text-primary truncate text-sm',
-                            workspace && 'font-medium',
-                          )}
-                        >
-                          {item.name}
-                        </span>
+                        <span className="text-text-primary truncate text-sm">{item.name}</span>
                       </button>
                       <button
                         type="button"

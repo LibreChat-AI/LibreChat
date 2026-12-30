@@ -5,6 +5,8 @@ import { Info, KeyRound, Settings, X } from 'lucide-react';
 import type { SecretLine } from '~/components/Secrets/line';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
+import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { isTextTruncated } from '~/components/MCP/mcpServerUtils';
 import { hasConfigurableSettings } from './items/configurable';
 import { getIconForItem } from './items/icons';
@@ -64,6 +66,7 @@ function RowIcon({ item }: { item: AgentItem }) {
 
 function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const descriptionRef = useRef<HTMLParagraphElement>(null);
   const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
   const suffix = getSuffix(item);
@@ -105,6 +108,118 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
     };
   }, [description]);
 
+  if (workspace) {
+    return (
+      <div className="group hover:bg-surface-secondary relative flex min-h-12 w-full items-center gap-2 rounded-lg px-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5">
+          <span className="relative shrink-0">
+            <RowIcon item={item} />
+            {item.status === 'needs_setup' && (
+              <>
+                <TooltipAnchor
+                  description={localize('com_ui_tools_needs_setup')}
+                  side="top"
+                  focusable={false}
+                  render={
+                    <span
+                      className="pointer-events-auto absolute -inset-e-0.5 -bottom-0.5 flex"
+                      aria-hidden="true"
+                    >
+                      <CompactStatusDot
+                        isInitializing={false}
+                        serverStatus={{ connectionState: 'error', requiresOAuth: false }}
+                      />
+                    </span>
+                  }
+                />
+                <span role="status" className="sr-only">
+                  {localize('com_ui_tools_needs_setup')}
+                </span>
+              </>
+            )}
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="text-text-primary flex min-w-0 items-center gap-1 truncate text-sm">
+              <span className="truncate font-medium">{displayName}</span>
+              {suffix && <span className="text-text-secondary shrink-0">{suffix}</span>}
+            </span>
+            {description && (
+              <TooltipAnchor
+                description={description}
+                side="bottom"
+                role={isDescriptionTruncated ? 'note' : undefined}
+                focusable={isDescriptionTruncated}
+                tabIndex={isDescriptionTruncated ? 0 : undefined}
+                showOnHover={isDescriptionTruncated}
+                enabled={isDescriptionTruncated}
+                className="cursor-default"
+                render={
+                  <p ref={descriptionRef} className="text-text-secondary truncate text-xs">
+                    {description}
+                  </p>
+                }
+              />
+            )}
+            {secrets?.text && (
+              <span
+                className={cn(
+                  'flex items-center gap-1 text-xs',
+                  secrets.alert ? 'text-status-error' : 'text-text-secondary',
+                )}
+              >
+                <KeyRound className="size-3 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 truncate">{secrets.text}</span>
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <span className="no-touch:opacity-0 flex shrink-0 items-center group-focus-within:opacity-100 group-hover:opacity-100">
+            <TooltipAnchor
+              description={
+                configurable ? localize('com_ui_tools_configure') : localize('com_ui_tools_info')
+              }
+              render={
+                <Button
+                  variant="quiet"
+                  size="icon-xs"
+                  shape="nested"
+                  onClick={() => onInfo(item)}
+                  aria-label={
+                    configurable
+                      ? localize('com_ui_tools_configure')
+                      : localize('com_ui_tools_info')
+                  }
+                >
+                  <DetailIcon className="size-3.5" aria-hidden="true" />
+                </Button>
+              }
+            />
+          </span>
+          {onRemove ? (
+            <TooltipAnchor
+              description={localize('com_ui_tools_remove')}
+              render={
+                <Button
+                  variant="quiet"
+                  size="icon-xs"
+                  shape="nested"
+                  data-row-remove=""
+                  onClick={() => onRemove(item)}
+                  aria-label={localize('com_ui_tools_remove')}
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </Button>
+              }
+            />
+          ) : (
+            <span className="size-theme-button-xs shrink-0" aria-hidden="true" />
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="group hover:bg-surface-secondary relative flex w-full items-center gap-2 rounded-lg px-2 py-1.5">
       <div
@@ -117,7 +232,7 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="text-text-primary flex min-w-0 items-center gap-1 truncate text-sm">
             <span className="truncate font-medium">{displayName}</span>
-            {suffix && <span className="text-text-secondary">{suffix}</span>}
+            {suffix && <span className="text-text-secondary shrink-0">{suffix}</span>}
           </span>
           {description && (
             <TooltipAnchor
