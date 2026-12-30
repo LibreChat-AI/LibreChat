@@ -14,12 +14,17 @@ interface RatedClient extends UsageClient {
   contentParts?: ReadonlyArray<StoredContentPart | null | undefined>;
 }
 
-/** The steps that the answer holds a rating for, when it goes on after an approval. */
-function getRated({ contentParts }: RatedClient): string[] {
-  return (contentParts ?? []).flatMap((part) => {
+/** What the answer holds of ratings, when it goes on after an approval. */
+function getRated({ contentParts }: RatedClient): { rated: string[]; told: number } {
+  const rated: string[] = [];
+  let told = 0;
+  for (const part of contentParts ?? []) {
     const call = part?.type === 'tool_call' ? part.tool_call : undefined;
-    return call && 'stepId' in call && call.stepId && call.rating ? [call.stepId] : [];
-  });
+    if (!call || !('stepId' in call) || !call.stepId || !call.rating) continue;
+    rated.push(call.stepId);
+    if (call.rating.told) told += 1;
+  }
+  return { rated, told };
 }
 
 /**
@@ -38,7 +43,7 @@ export function createChatRater(
   return createRunRater({
     signal,
     appConfig: req.config,
-    rated: getRated(client),
+    ...getRated(client),
     isTemporary: isTemporaryTurn(req),
     getValueKey: methods.getValueKey,
     charge: (charge) =>

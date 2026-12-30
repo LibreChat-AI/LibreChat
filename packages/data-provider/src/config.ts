@@ -2862,6 +2862,16 @@ export const insightsFixesSchema = z.object({
 });
 export type TInsightsFixes = z.infer<typeof insightsFixesSchema>;
 
+/** Whether an agent is told that a check doubts one of its results, so that it can look again. */
+export const toolRatingTellSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** How sure the rating must be that the call missed, from 0.5 to 1. */
+  minDoubt: z.number().min(0.5).max(1).default(0.9),
+  /** Notes in one run. */
+  maxPerRun: z.number().int().min(1).max(20).default(3),
+});
+export type TToolRatingTell = z.infer<typeof toolRatingTellSchema>;
+
 /** Who rates whether a tool call's result delivers what the call was for. */
 export const toolRatingSchema = z.object({
   /** Sends the input and output of tool calls to the service below. */
@@ -2879,6 +2889,7 @@ export const toolRatingSchema = z.object({
   charLimit: z.number().int().min(500).max(100_000).default(8_000),
   maxPerRun: z.number().int().min(1).max(1_000).default(100),
   timeoutMs: z.number().int().min(100).max(30_000).default(5_000),
+  tellAgent: toolRatingTellSchema.partial().optional(),
 });
 export type TToolRating = z.infer<typeof toolRatingSchema>;
 

@@ -10,7 +10,7 @@ import {
   isMemoryFailureOutput,
 } from 'librechat-data-provider';
 import type { EventHandler, ToolExecuteResult, ToolExecuteBatchRequest } from '@librechat/agents';
-import type { ToolCause, ToolRatingEvent } from 'librechat-data-provider';
+import type { ToolCause, ToolRating, ToolRatingEvent } from 'librechat-data-provider';
 import type { RatedCall } from '~/agents/rating/evidence';
 import type { ToolRater } from '~/agents/rating/rater';
 import type { EndedCall, TurnUsage } from './record';
@@ -328,13 +328,15 @@ export function reportCauses(
   };
   /** Follows the close of the step, so neither the run nor the model's next turn waits for it. */
   const rate = (result: RatedCall, call: Ending['call'], ...rest: Rest): void => {
+    const show = (found: ToolRating) =>
+      rating?.handle(StepEvents.ON_TOOL_RATING, { id: result.stepId, rating: found }, ...rest);
     void rater?.rate(result, (found) => {
       if (call) usage?.rating(call, found);
-      return rating?.handle(
-        StepEvents.ON_TOOL_RATING,
-        { id: result.stepId, rating: found },
-        ...rest,
-      );
+      if (call?.agentId) {
+        const mark = () => show({ ...found, told: true });
+        rater.teller?.add({ call: result, agentId: call.agentId, rating: found, mark });
+      }
+      return show(found);
     });
   };
   const close = <T>(data: T): T => {

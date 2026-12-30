@@ -9,10 +9,13 @@ import { protectsChatTelemetry } from '~/protection/telemetry';
 import { warnOnce } from '~/endpoints/address';
 import { createRatingModel } from './model';
 import { createRater } from './rater';
+import { createTeller } from './tell';
 
 export interface RunRaterOptions extends Pick<RaterOptions, 'signal' | 'rated' | 'save'> {
   appConfig?: AppConfig;
   isTemporary: boolean;
+  /** The notes that an earlier part of the answer had about doubts. */
+  told?: number;
   /** Finds the price of a model. Without one, what the ratings use is recorded but not charged. */
   getValueKey: (model: string) => string | undefined;
   charge: (charge: CollectedCharge) => Promise<unknown>;
@@ -49,6 +52,7 @@ function getRates(
 /** The rater of one run, or nothing when the deployment does not rate this run's tool calls. */
 export function createRunRater({
   save,
+  told,
   rated,
   signal,
   charge,
@@ -65,7 +69,7 @@ export function createRunRater({
   if (!model) return;
   /** A server of one's own may need no model name, but a charge does. */
   const name = model.model || settings.provider;
-  return createRater({
+  const rater = createRater({
     save,
     model,
     rated,
@@ -82,4 +86,6 @@ export function createRunRater({
         collectedUsage: [{ model: name, input_tokens: inputTokens, output_tokens: outputTokens }],
       }),
   });
+  const teller = createTeller(settings.tellAgent, told);
+  return teller ? { ...rater, teller } : rater;
 }

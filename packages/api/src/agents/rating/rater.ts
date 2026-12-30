@@ -2,6 +2,7 @@ import { DecisionError } from '@librechat/agents/decisions';
 import type { DecisionModel, DecisionUsage } from '@librechat/agents/decisions';
 import type { ToolRating } from 'librechat-data-provider';
 import type { RatedCall } from './evidence';
+import type { Teller } from './tell';
 import { getQuestions, readRating } from './questions';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { warnOnce } from '~/endpoints/address';
@@ -37,6 +38,8 @@ export interface ToolRater {
      *  the stored answer, which may have been written without it. */
     show: (rating: ToolRating) => unknown,
   ): Promise<void>;
+  /** Set when the agents of the run are told of doubts. */
+  teller?: Teller;
   /** The run is over. Its answer does not wait for open ratings, and a stop ends them. */
   finish(aborted: boolean): void;
 }

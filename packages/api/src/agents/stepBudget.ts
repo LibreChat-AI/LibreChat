@@ -39,6 +39,11 @@ export function remainingToolRounds(recursionLimit: number, roundsUsed: number):
   return Math.max(0, affordable);
 }
 
+/** Whether so few rounds are left that the model is told to finish. */
+export function isBudgetLow(recursionLimit: number, roundsUsed: number): boolean {
+  return remainingToolRounds(recursionLimit, roundsUsed) <= WARN_AT_REMAINING_ROUNDS;
+}
+
 /**
  * The context injected once the budget is nearly spent. Returned as
  * `additionalContext`, which the SDK consolidates into a single system-flavored
@@ -94,10 +99,10 @@ export function createStepBudgetHook({
       return {};
     }
     roundsUsed += 1;
-    const remaining = remainingToolRounds(recursionLimit, roundsUsed);
-    if (remaining > WARN_AT_REMAINING_ROUNDS) {
+    if (!isBudgetLow(recursionLimit, roundsUsed)) {
       return {};
     }
+    const remaining = remainingToolRounds(recursionLimit, roundsUsed);
     logger.debug(
       `[stepBudget] Tool round ${roundsUsed} of a ${recursionLimit}-step budget; ~${remaining} rounds left, nudging the model to converge.`,
     );

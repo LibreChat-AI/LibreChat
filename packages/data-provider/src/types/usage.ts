@@ -114,6 +114,8 @@ export interface ToolRating {
   reason?: 'cut_off' | 'nothing_relevant' | 'only_part' | 'wrong_target' | 'other';
   /** The reader said that the result is fine. The verdict of the check stays as it was. */
   accepted?: boolean;
+  /** The agent was told of the doubt while it worked. */
+  told?: boolean;
 }
 
 /** Payload of `StepEvents.ON_TOOL_RATING`. It follows the close of the step, so nothing waits for it. */

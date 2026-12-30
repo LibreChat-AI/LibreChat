@@ -5710,6 +5710,10 @@ export async function createRun({
     ],
     internal: true,
   });
+  if (rater?.teller && !sessionSpend) {
+    const limit = resolveRecursionLimit(agentsEndpointConfig, agents[0]);
+    hooks.register('PostToolBatch', { hooks: [rater.teller.hook(limit)], internal: true });
+  }
   /**
    * Deployment-plugin hooks (Agent Plugins `ai.librechat/hooks/hooks.json`)
    * register last so internal policy hooks (HITL, labels, steering) keep
