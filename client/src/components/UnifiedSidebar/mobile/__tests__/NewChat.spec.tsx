@@ -1,5 +1,6 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
+import { QueryKeys, fileConfig } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
 jest.mock('~/hooks', () => ({
@@ -48,6 +49,8 @@ let queryClient: QueryClient;
 describe('mobile header new chat', () => {
   beforeEach(() => {
     queryClient = new QueryClient();
+    queryClient.setQueryData([QueryKeys.files], []);
+    queryClient.setQueryData([QueryKeys.fileConfig], fileConfig);
     jest.clearAllMocks();
   });
 

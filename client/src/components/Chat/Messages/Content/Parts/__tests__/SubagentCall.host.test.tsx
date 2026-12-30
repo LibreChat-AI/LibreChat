@@ -9,6 +9,7 @@ import { activeSubagentPanel, MessagePartsHostProvider } from '@librechat/chat/r
 import type { TAgentsMap, TAttachment } from 'librechat-data-provider';
 import type { ActiveSubagentPanel } from '@librechat/chat/react';
 import { appMessagePartsHost } from '~/Providers/MessagePartsHostContext';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { AgentsMapContext } from '~/Providers/AgentsMapContext';
 import { MessageContext } from '~/Providers/MessageContext';
 import { ShareContext } from '~/Providers/ShareContext';
@@ -31,6 +32,7 @@ function renderCard(ui: React.ReactElement, share?: { isSharedConvo?: boolean; s
     return null;
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(startupConfigKey(false), {});
   const rendered = render(
     <RecoilRoot>
       <QueryClientProvider client={queryClient}>
