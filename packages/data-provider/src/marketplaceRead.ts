@@ -38,6 +38,8 @@ export interface TListingSummary {
   mine: boolean;
   /** Whether the caller has this listing installed. */
   installed?: boolean;
+  /** Agents (`_id`) this listing stands for, among those in the caller's agent list. Browse only. */
+  agentIds?: string[];
   publishedAt?: string;
   updatedAt?: string;
 }
