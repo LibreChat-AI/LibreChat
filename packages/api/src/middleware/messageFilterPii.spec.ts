@@ -820,6 +820,7 @@ describe('configureMessageFilterRegexValidator (RE2 config-load validation)', ()
       '^\\b(?:\\w\\b)?',
       '^\\b(?:\\w\\w)*',
       '^\\b(?:a|[^a]*)\\b',
+      '^\\b(?:\\w(?:[^ϐϑ]|(?i:(β)))|\\w$)?',
       '\\A\\w+|(?m)^\\b',
     ]) {
       expect(parse('redact', regex)).toBe(false);
@@ -835,6 +836,7 @@ describe('configureMessageFilterRegexValidator (RE2 config-load validation)', ()
       '(?m)^\\b\\w*\\b',
       '\\A\\b[0-9A-Za-z_]*',
       '^\\b(?:sk-\\w+)?\\w*\\b',
+      '^\\b(?:[^\\n]+$|[^\\n]+\\n(?m:^))?',
       'SECRET-[0-9]+',
     ]) {
       expect(parse('redact', regex)).toBe(true);
