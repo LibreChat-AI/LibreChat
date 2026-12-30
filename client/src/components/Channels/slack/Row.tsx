@@ -1,6 +1,7 @@
 import { Button, Chip } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import AppName, { useAppLabel } from './AppName';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -17,8 +18,8 @@ export default function Row({
   onResume,
 }: {
   workspace: SlackWorkspace;
-  /** The Slack app's name, where two apps joined one team. */
-  app?: string;
+  /** The Slack app, where two apps joined one team. */
+  app?: { name?: string; appId: string };
   notice?: TranslationKeys;
   manageable: boolean;
   disabled: boolean;
@@ -27,9 +28,10 @@ export default function Row({
   onResume?: () => void;
 }) {
   const localize = useLocalize();
+  const label = useAppLabel();
   const unanswered = !notice && manageable && workspace.unrouted === true;
   const resume = unanswered ? onResume : undefined;
-  const named = app ? `${workspace.teamName} · ${app}` : workspace.teamName;
+  const named = app ? `${workspace.teamName} · ${label(app.name, app.appId)}` : workspace.teamName;
   return (
     <li aria-label={workspace.teamName} className="flex items-center gap-3 py-2">
       <div className="min-w-0 flex-1">
@@ -56,7 +58,11 @@ export default function Row({
           {notice && <Chip tone="warning">{localize(notice)}</Chip>}
           {unanswered && <Chip tone="warning">{localize('com_ui_slack_agent_chip')}</Chip>}
         </div>
-        {app && <p className="text-text-secondary truncate text-xs">{app}</p>}
+        {app && (
+          <p className="text-text-secondary truncate text-xs">
+            <AppName name={app.name} appId={app.appId} />
+          </p>
+        )}
       </div>
       {manageable && (
         <Button

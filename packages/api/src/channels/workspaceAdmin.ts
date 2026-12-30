@@ -10,6 +10,7 @@ import type {
 } from 'librechat-data-provider';
 import type {
   AgentChannelMethods,
+  AllMethods,
   ChannelIdentityRecord,
   SlackWorkspaceStorage,
   SlackRouteStorage,
@@ -280,6 +281,8 @@ export function createSlackWorkspaceAdminHandlers(deps: {
   storage: SlackWorkspaceStorage;
   routes: SlackRouteStorage;
   channels: Pick<AgentChannelMethods, 'listWorkspaceAgentChannels' | 'getAgentChannelMetadata'>;
+  /** Tells a deleted agent from one the caller may not view. */
+  findAgentIdentity: AllMethods['findAgentIdentity'];
   listLinks: (tenantId: string, userId: string) => Promise<ChannelIdentityRecord[]>;
   getAgentName: (
     id: string,
@@ -564,6 +567,16 @@ export function createSlackWorkspaceAdminHandlers(deps: {
         page.routes.map((route) => deps.channels.getAgentChannelMetadata(route.channelId)),
       );
       const known = new Map(agents.map((agent) => [agent.agentId, agent.name]));
+      const unnamed = new Set(
+        connections.flatMap((connection) =>
+          connection && !known.has(connection.agentId) ? [connection.agentId] : [],
+        ),
+      );
+      const deleted = new Set(
+        await Promise.all(
+          [...unnamed].map(async (id) => ((await deps.findAgentIdentity(id)) ? undefined : id)),
+        ),
+      );
       const routes = page.routes.flatMap((route, index): SlackWorkspaceRouteRow[] => {
         const connection = connections[index];
         if (!connection) return [];
@@ -576,6 +589,7 @@ export function createSlackWorkspaceAdminHandlers(deps: {
             channelId: route.channelId,
             agentId: connection.agentId,
             ...(agentName ? { agentName } : {}),
+            ...(deleted.has(connection.agentId) ? { agentDeleted: true as const } : {}),
             revision: route.revision,
           },
         ];

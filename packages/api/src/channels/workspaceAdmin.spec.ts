@@ -116,6 +116,7 @@ describe('Slack workspace administration', () => {
       channels,
       listLinks: async () => links,
       getAgentName: async (id) => visible.get(id),
+      findAgentIdentity: createMethods(db).findAgentIdentity,
       canManage: async () => manageAllowed,
       isPrincipalActive: async () => true,
       readSettings,
@@ -162,6 +163,7 @@ describe('Slack workspace administration', () => {
         'SlackInstall',
         'SlackInstallGeneration',
         'SlackRoute',
+        'Agent',
         'ChannelScope',
       ])
         await db.models[name]?.deleteMany({});
@@ -231,6 +233,44 @@ describe('Slack workspace administration', () => {
       .delete(`/${workspaceId}/routes`)
       .send({ externalChannelId: 'D9ABCDEF', expectedRevision: dm.body.revision })
       .expect(204);
+  });
+
+  it('tells a deleted agent behind a route from one the caller may not view', async () => {
+    const workspaceId = await scoped(install);
+    await scoped(() => connect(workspaceId, 'agent-private', 'binding-private'));
+    await scoped(() => connect(workspaceId, 'agent-gone', 'binding-gone'));
+    await scoped(() =>
+      db.models.Agent.create({
+        id: 'agent-private',
+        provider: 'openai',
+        model: 'mock-model',
+        author: '000000000000000000000001',
+      }),
+    );
+    const routes = createSlackRouteStorage(db);
+    for (const [externalChannelId, channelId] of [
+      [undefined, 'binding-private'],
+      ['C3', 'binding-gone'],
+    ]) {
+      const assigned = await scoped(() =>
+        routes.assign({
+          userId: 'admin',
+          workspaceId,
+          externalChannelId,
+          channelId: channelId!,
+          channelRevision: 'consent',
+          isBotAdmin: true,
+        }),
+      );
+      expect(assigned.ok).toBe(true);
+    }
+
+    const table = await request.get(`/${workspaceId}/routes`).expect(200);
+    const rows = new Map(
+      table.body.routes.map((row: { agentId: string }) => [row.agentId, row] as const),
+    );
+    expect(rows.get('agent-gone')).toMatchObject({ agentDeleted: true });
+    expect(rows.get('agent-private')).not.toHaveProperty('agentDeleted');
   });
 
   it('asks for a reconnect when Slack refuses the channel scope', async () => {

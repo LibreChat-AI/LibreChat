@@ -28,6 +28,7 @@ import Line from './setup/Line';
 import Empty from '../Empty';
 import Setup from './setup';
 import Mark from '../Mark';
+import Info from './Info';
 import App from './App';
 import Add from './Add';
 import Row from './Row';
@@ -56,9 +57,9 @@ export function notice(
   return undefined;
 }
 
-/** A workspace with a notice cannot answer a mention, so it does not count as connected. */
+/** Whether an agent answers a mention somewhere: in a workspace without a notice and with one. */
 export function connected(workspaces: SlackWorkspace[], configured: boolean): boolean {
-  return workspaces.some((workspace) => !notice(workspace, configured));
+  return workspaces.some((workspace) => !notice(workspace, configured) && !workspace.unrouted);
 }
 
 /**
@@ -105,6 +106,7 @@ export default function Manage({
 }) {
   const localize = useLocalize();
   const [view, setView] = useState<View>(LIST);
+  const [dialog, setDialog] = useState<HTMLDivElement | null>(null);
   const [seen, setSeen] = useState(connections);
   if (connections !== seen) {
     setSeen(connections);
@@ -179,7 +181,10 @@ export default function Manage({
     const unread = workspace == null && status.hasNextPage === true;
     const allowed =
       first.canManage || (at.kind === 'workspace' && (workspace?.canManageBot === true || unread));
-    if (!allowed) return 'com_ui_slack_workspaces_admin';
+    /* A workspace view was opened by someone who managed it then. */
+    if (!allowed) {
+      return at.kind === 'workspace' ? 'com_ui_slack_manage_lost' : 'com_ui_slack_workspaces_admin';
+    }
     /* The workspace view keeps its own actions when Slack is off, and says so itself. */
     if (!first.configured && at.kind !== 'workspace') return 'com_ui_slack_off';
     if (
@@ -202,6 +207,9 @@ export default function Manage({
   };
   const blocked = why(view);
   const current = found(workspaceOf(view));
+  const app = saved.find((entry) => entry.appId === current?.appId);
+  /* Slack's address check is known from the app, which only an administrator reads. */
+  const reached = app ? checked(app, workspaces) : current?.lastEventAt != null || undefined;
   /** A view to lead back to: one that can go on, and does not leave for another one at once. */
   const alive = (at: View) => {
     if (at.kind === 'list') return !(addable && empty && none);
@@ -304,7 +312,7 @@ export default function Manage({
         else if (!locked) close();
       }}
     >
-      <OGDialogContent className="flex w-11/12 max-w-xl flex-col" showCloseButton>
+      <OGDialogContent ref={setDialog} className="flex w-11/12 max-w-xl flex-col" showCloseButton>
         <OGDialogHeader className="me-10 min-w-0 flex-row items-center gap-3 space-y-0 text-start">
           {back && (
             <Button
@@ -328,6 +336,15 @@ export default function Manage({
           >
             {title}
           </OGDialogTitle>
+          {view.kind === 'workspace' && first && !blocked && current && (
+            <Info
+              workspace={current}
+              principalKey={principalKey}
+              configured={first.configured}
+              reached={reached}
+              boundary={dialog}
+            />
+          )}
         </OGDialogHeader>
         {/* A view's body scrolls between the header and, on a workspace or an app, its actions. */}
         <div className="flex max-h-[70dvh] min-h-0 flex-col gap-6">
@@ -469,7 +486,11 @@ export default function Manage({
                               <Row
                                 key={workspace.workspaceId}
                                 workspace={workspace}
-                                app={shared ? workspace.appName || workspace.appId : undefined}
+                                app={
+                                  shared
+                                    ? { name: workspace.appName, appId: workspace.appId }
+                                    : undefined
+                                }
                                 notice={notice(workspace, first.configured)}
                                 manageable={first.canManage || workspace.canManageBot === true}
                                 disabled={locked}

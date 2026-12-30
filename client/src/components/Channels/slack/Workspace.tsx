@@ -1,20 +1,23 @@
 import { useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { Alert, Button } from '@librechat/client';
+import { Pencil, RotateCw, Trash2, Unplug } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import type { SlackWorkspace } from 'librechat-data-provider';
 import { useSlackRoutes, useSlackWorkspaceDetail } from '../useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import useRouteAgents from './useRouteAgents';
+import { ErrorCard } from '~/components/ui';
 import { Body, Footer } from '../Frame';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
 import Confirm from '../Confirm';
 import Routes from './Routes';
-import Status from './Status';
+import { cn } from '~/utils';
 import Share from './Share';
 
-/** One workspace: its checks, then who may assign agents, then Reconnect and Disconnect. */
+/** One workspace: what is wrong with its repair, which agent answers where, and its actions. */
 export default function Workspace({
   workspace,
   configured,
@@ -53,9 +56,9 @@ export default function Workspace({
   const detail = useSlackWorkspaceDetail(principalKey, workspace.workspaceId);
   /* Only as the server says; an older one does not, and then nobody is offered it. */
   const shareable = configured && !disconnected && detail.data?.canShare === true;
+  const { agents, shared } = useRouteAgents(principalKey, workspace.workspaceId);
   /* Only with no route at all: a workspace that answers in its channels is set up as wanted. */
   const unanswered =
-    canManage &&
     routes.data != null &&
     !routes.hasNextPage &&
     !routes.data.pages.some((page) => page.routes.length > 0);
@@ -86,6 +89,13 @@ export default function Workspace({
         client.invalidateQueries([QueryKeys.agentChannels]),
       ]),
   });
+  /* The detail is the newer read of what the installation was granted. */
+  const unpermitted = Boolean((detail.data?.workspace ?? workspace).missingScopes?.length);
+  /* One line for the gateway: stopped says more than old. */
+  let gatewayFault: 'com_ui_slack_gateway_offline' | 'com_ui_slack_gateway_outdated' | undefined;
+  if (detail.data?.gatewaySeen === false) gatewayFault = 'com_ui_slack_gateway_offline';
+  else if (detail.data?.gatewayOutdated) gatewayFault = 'com_ui_slack_gateway_outdated';
+  const RetireIcon = disconnected ? Trash2 : Unplug;
   const removing = (confirm ?? workspace).status === 'disconnected';
   const action = removing ? 'com_ui_slack_workspaces_remove' : 'com_ui_slack_workspaces_disconnect';
   const named = `${workspace.teamName} (${workspace.workspaceId})`;
@@ -99,18 +109,65 @@ export default function Workspace({
           </Alert>
         </Body>
       )}
+      {configured && disconnected && (
+        <Body>
+          <Alert variant="warning" role="status">
+            {localize('com_ui_slack_disconnected_line')}
+          </Alert>
+        </Body>
+      )}
       {configured && !disconnected && (
         <Body>
-          <div className="flex flex-col gap-6">
+          {/* A manager has no actions below, so room is kept for the status card above. */}
+          <div className={cn('flex flex-col gap-5 max-sm:gap-3', !canManage && 'min-h-44')}>
+            {detail.isError && (
+              <ErrorCard
+                message={localize('com_ui_slack_workspaces_load_error')}
+                action={{ label: localize('com_ui_retry'), onClick: () => void detail.refetch() }}
+              />
+            )}
             {onCheck && (
-              <Alert variant="info" role="status">
+              <Alert variant="warning" role="status">
                 <p>{localize('com_ui_slack_check_missing')}</p>
                 <Button type="button" variant="alert-action" disabled={busy} onClick={onCheck}>
                   {localize('com_ui_slack_check_finish')}
                 </Button>
               </Alert>
             )}
-            {unanswered && (
+            {unpermitted && (
+              <Alert variant="warning" role="status">
+                <p>
+                  {localize(
+                    canManage ? 'com_ui_slack_scopes_missing' : 'com_ui_slack_scopes_missing_admin',
+                  )}
+                </p>
+                {canManage && (
+                  <Button
+                    type="button"
+                    variant="alert-action"
+                    disabled={busy}
+                    onClick={onReconnect}
+                  >
+                    {localize('com_ui_slack_workspaces_reconnect')}
+                  </Button>
+                )}
+              </Alert>
+            )}
+            {gatewayFault && (
+              <Alert variant="warning" role="status">
+                {localize(gatewayFault)}
+              </Alert>
+            )}
+            {unanswered && !canManage && !shared.isInitialLoading && !shared.isError && (
+              <Alert variant="info" role="status">
+                {localize(
+                  agents.size > 0
+                    ? 'com_ui_slack_unanswered_choose'
+                    : 'com_ui_slack_unanswered_admin',
+                )}
+              </Alert>
+            )}
+            {unanswered && canManage && (
               <Alert variant="info" role="status">
                 <p>{localize('com_ui_slack_agent_unset')}</p>
                 <Button
@@ -123,65 +180,72 @@ export default function Workspace({
                 </Button>
               </Alert>
             )}
-            <Status workspace={workspace} principalKey={principalKey} canManage={canManage} />
-            <Routes workspace={workspace} principalKey={principalKey} disabled={busy} />
+            <Routes
+              workspace={workspace}
+              canManage={canManage}
+              principalKey={principalKey}
+              disabled={busy}
+            />
           </div>
         </Body>
       )}
       {canManage && (
         <Footer>
-          {/* The pair stays together, so a row too narrow for three still reads as one. */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Two to a row on a phone, so no label is cut; Share keeps the start of the line. */}
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-end max-sm:[&>*:last-child:nth-child(odd)]:col-start-2">
             {shareable && (
-              <Share workspace={workspace} principalKey={principalKey} disabled={busy} />
+              <div className="sm:me-auto">
+                <Share workspace={workspace} principalKey={principalKey} disabled={busy} />
+              </div>
             )}
             {configured && (
               <Button
                 type="button"
-                variant="ghost"
-                size="dense"
-                /* The padding sits outside the label: it lines up with the column, and the three
-                 * buttons keep one line on a narrow phone. */
-                className="-mx-3"
+                variant="outline"
+                size="sm"
+                className="h-9"
                 disabled={busy || retire.isLoading}
                 onClick={onEditApp}
               >
+                <Pencil className="size-4 shrink-0" aria-hidden="true" />
                 {localize('com_ui_slack_edit_app')}
               </Button>
             )}
-            <div className="ms-auto flex gap-2">
-              {configured && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="dense"
-                  disabled={busy || retire.isLoading}
-                  aria-label={localize('com_ui_slack_reconnect_named', { 0: named })}
-                  onClick={onReconnect}
-                >
-                  {localize('com_ui_slack_workspaces_reconnect')}
-                </Button>
-              )}
+            {configured && (
               <Button
-                ref={actionRef}
                 type="button"
                 variant="outline"
-                size="dense"
+                size="sm"
+                className="h-9"
                 disabled={busy || retire.isLoading}
-                aria-label={localize(
-                  disconnected
-                    ? 'com_ui_slack_workspace_remove_named'
-                    : 'com_ui_slack_disconnect_named',
-                  { 0: named },
-                )}
-                onClick={() => {
-                  retire.reset();
-                  setConfirm(workspace);
-                }}
+                aria-label={localize('com_ui_slack_reconnect_named', { 0: named })}
+                onClick={onReconnect}
               >
-                {localize(disconnected ? 'com_ui_remove' : 'com_ui_disconnect')}
+                <RotateCw className="size-4 shrink-0" aria-hidden="true" />
+                {localize('com_ui_slack_workspaces_reconnect')}
               </Button>
-            </div>
+            )}
+            <Button
+              ref={actionRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9"
+              disabled={busy || retire.isLoading}
+              aria-label={localize(
+                disconnected
+                  ? 'com_ui_slack_workspace_remove_named'
+                  : 'com_ui_slack_disconnect_named',
+                { 0: named },
+              )}
+              onClick={() => {
+                retire.reset();
+                setConfirm(workspace);
+              }}
+            >
+              <RetireIcon className="size-4 shrink-0" aria-hidden="true" />
+              {localize(disconnected ? 'com_ui_remove' : 'com_ui_disconnect')}
+            </Button>
           </div>
         </Footer>
       )}

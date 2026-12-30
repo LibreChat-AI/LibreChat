@@ -1,5 +1,6 @@
 import { Button, Chip } from '@librechat/client';
 import type { SlackAppRegistration } from 'librechat-data-provider';
+import AppName, { useAppLabel } from '../AppName';
 import { useLocalize } from '~/hooks';
 
 /** One saved Slack app: where its setup stands and the one way on. */
@@ -21,12 +22,13 @@ export default function Line({
   onEdit: () => void;
 }) {
   const localize = useLocalize();
-  const name = app.name || app.appId;
+  const name = useAppLabel()(app.name, app.appId);
+  const shown = <AppName name={app.name} appId={app.appId} />;
   return (
     <li aria-label={name} className="flex items-center gap-3 py-2">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
         {connected ? (
-          <p className="text-text-primary max-w-full truncate text-sm font-medium">{name}</p>
+          <p className="text-text-primary max-w-full truncate text-sm font-medium">{shown}</p>
         ) : (
           <Button
             type="button"
@@ -37,7 +39,7 @@ export default function Line({
             onClick={onEdit}
           >
             <span className="text-text-primary truncate text-sm font-medium hover:underline">
-              {name}
+              {shown}
             </span>
           </Button>
         )}
