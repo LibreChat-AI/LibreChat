@@ -2,18 +2,18 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
+import type { RunSecrets, RunViolationReport, TurnGeneration } from './context';
 import type { BackgroundResponseWorkerAdmission } from '../responses/worker';
 import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
-import type { RunSecrets, RunViolationReport } from './context';
 import type { TurnDependencies } from './turn';
 import type { TicketLedger } from './ledger';
 import { openRunGrant, parseRunHandover, restoreRunRequest } from './handover';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { tenantContextMiddleware } from '~/middleware/tenant';
+import { getRunTicketId, withRunTicket } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createTicketLedger } from './ledger';
 import { isTurn, restoreTurn } from './turn';
-import { withRunTicket } from './context';
 import { acceptPlugins } from './plugins';
 import { refuseNotTaken } from './client';
 
@@ -85,6 +85,14 @@ export function createRunIntake({
   report,
   secrets,
 }: RunIntakeDependencies): (protocol: RunHandoverProtocol) => RequestHandler {
+  // Keep the generation through a lost first reply, even after a subsequent resume.
+  const onTurn = (turn: TurnGeneration) => {
+    const id = getRunTicketId();
+    if (!id) return;
+    void tickets.follow(id, turn).catch(() => {
+      logger.warn('[agent host] The generation of a turn was not recorded');
+    });
+  };
   const refuse = (res: Response, status: number, code: string): void => {
     res.status(status).json({ error: { code, message: 'The agent run was not accepted.' } });
   };
@@ -109,7 +117,7 @@ export function createRunIntake({
       secrets: secrets?.(),
       report: report?.(),
       readers: handover.readers,
-      tickets,
+      onTurn,
     };
     try {
       if (worker) {

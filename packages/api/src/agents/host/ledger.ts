@@ -53,7 +53,11 @@ export function createTicketLedger({ open, ends }: TicketStorage = hostStorage()
     withKeyLock(endKey(id), async () => {
       const store = open();
       if (typeof (await store.get(id)) === 'number') return;
-      if (ends && typeof value === 'number' && !(await ends.record(endKey(id), value))) return;
+      if (ends && typeof value === 'number' && !(await ends.record(endKey(id), value))) {
+        const first = await ends.read(endKey(id));
+        if (first == null) throw new Error('Generation end unavailable');
+        value = first;
+      }
       // Keep the entry readable by earlier web processes too.
       await store.set(id, value, RUN_TICKET_LIFETIME_MS);
     });

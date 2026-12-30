@@ -2573,7 +2573,12 @@ class GenerationJobManagerClass {
 
     const acknowledged: number[] = [];
     let allReceiptsDelivered = true;
-    const hasExpiredLease = receipts.some((receipt) => receipt.providerLeaseExpired === true);
+    let hasExpiredLease = false;
+    for (const [index, receipt] of receipts.entries()) {
+      hasExpiredLease ||= receipt.providerLeaseExpired === true;
+      const endedAt = receipt.completedAt ?? receipts[index + 1]?.createdAt ?? job.createdAt;
+      this.generationEndHandler?.(streamId, receipt.createdAt, endedAt);
+    }
     if (hasExpiredLease) {
       try {
         if (
@@ -2604,8 +2609,6 @@ class GenerationJobManagerClass {
         receipt.status === 'running' &&
         receipt.providerAbortReady !== false &&
         receipt.providerLeaseExpired !== true;
-      const endedAt = receipt.completedAt ?? job.createdAt;
-      this.generationEndHandler?.(streamId, receipt.createdAt, endedAt);
       let delivered = await this.notifyReplacedGeneration(
         streamId,
         receipt.createdAt,

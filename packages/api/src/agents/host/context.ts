@@ -1,5 +1,4 @@
 import jwt from 'jsonwebtoken';
-import { logger } from '@librechat/data-schemas';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ResourceType, ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { CommandSecretName, SealAnswer, SealQuestion } from '../secrets/types';
@@ -11,7 +10,6 @@ import type { AutomationCall } from '../automations/call';
 import type { MCPOAuthTokens } from '~/mcp/oauth/types';
 import type { MessageReaders } from '../hooks/source';
 import type { WorkerQuestion } from '~/code/worker';
-import type { TicketLedger } from './ledger';
 
 /** The generation a chat turn began, or the one it answered. */
 export interface TurnGeneration {
@@ -176,7 +174,7 @@ export type RunViolationReport = (violation: {
 interface RunContext {
   ticket: string;
   turn?: TurnGeneration;
-  tickets?: Pick<TicketLedger, 'follow'>;
+  onTurn?: (turn: TurnGeneration) => void;
   /** The project whose files the run uses. The web process checks it before it relies on it. */
   project?: string;
   secrets?: RunSecrets;
@@ -216,7 +214,7 @@ export function getMessageReaders(): MessageReaders | undefined {
 export function withRunTicket<T>(
   ticket: string,
   work: () => T,
-  lent: Pick<RunContext, 'secrets' | 'report' | 'grant' | 'readers' | 'tickets'> = {},
+  lent: Pick<RunContext, 'secrets' | 'report' | 'grant' | 'readers' | 'onTurn'> = {},
 ): T {
   return runs.run({ ticket, ...lent }, work);
 }
@@ -236,12 +234,7 @@ export function nameRunTurn(turn: TurnGeneration): void {
   const run = runs.getStore();
   if (!run) return;
   run.turn = turn;
-  // Keep the generation through a lost first reply, even after a subsequent resume.
-  const id = getRunTicketId();
-  if (!id) return;
-  void run.tickets?.follow(id, turn).catch(() => {
-    logger.warn('[agent host] The generation of a turn was not recorded');
-  });
+  run.onTurn?.(turn);
 }
 
 export function getRunTurn(): TurnGeneration | undefined {

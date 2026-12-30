@@ -29,6 +29,7 @@ it('keeps end markers in the supplied storage', async () => {
   await store.set('turn', { streamId: 'chat', createdAt: 7 });
   await ledger.end('turn', 5678);
   expect(await ledger.read('turn')).toBe(1234);
+  expect(await store.get('turn')).toBe(1234);
   expect(await setup().ledger.read('turn')).toBeUndefined();
 });
 
