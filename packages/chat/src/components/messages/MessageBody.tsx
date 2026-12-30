@@ -74,7 +74,8 @@ export function DisplayMessage({
   );
 }
 
-/** The card for a reply that stopped before it finished. */
+/** What ends a reply that stopped before it finished: a card, or one quiet word where a person
+ *  stopped it before anything was written. */
 export function UnfinishedMessage({ message }: { message: TMessage }): ReactNode {
   const localize = useLocalize();
 
@@ -92,6 +93,16 @@ export function UnfinishedMessage({ message }: { message: TMessage }): ReactNode
     return (
       <Container message={message}>
         <ContentFilterNotice message={message} />
+      </Container>
+    );
+  }
+
+  if (message.finish_reason === Constants.CANCELLED_FINISH_REASON) {
+    return (
+      <Container message={message}>
+        <p role="status" className="message-content text-text-secondary">
+          {localize('com_ui_stopped')}
+        </p>
       </Container>
     );
   }

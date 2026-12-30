@@ -972,8 +972,11 @@ test.describe('mid-run steering and queuing', () => {
         releaseStatus();
       }
       await expect(page.getByText('Generating a reply…', { exact: true })).toHaveCount(0);
-      await sendMessage(page, interruptText);
       const expectedTurns = startingPoint === 'existing' ? 6 : 4;
+      const stoppedReply = messageTurns(page).nth(expectedTurns - 3);
+      await expect(stoppedReply.getByText('Stopped', { exact: true })).toBeVisible();
+      await expect(stoppedReply.getByRole('alert')).toHaveCount(0);
+      await sendMessage(page, interruptText);
       await expect(messageTurns(page)).toHaveCount(expectedTurns);
       await expect(messageTurns(page).last()).toContainText(MOCK_REPLY_TEXT);
 
@@ -991,7 +994,7 @@ test.describe('mid-run steering and queuing', () => {
             message.isCreatedByUser === false &&
             message.parentMessageId === interruptedUser?.messageId,
         ),
-      ).toMatchObject({ content: [], unfinished: true });
+      ).toMatchObject({ content: [], unfinished: true, finish_reason: 'cancelled' });
       const followUp = persisted.find(
         (message) => message.isCreatedByUser === true && message.text === interruptText,
       );
@@ -999,6 +1002,8 @@ test.describe('mid-run steering and queuing', () => {
       await page.reload();
       await expect(messageTurns(page)).toHaveCount(expectedTurns);
       await expect(messageTurns(page).last()).toContainText(MOCK_REPLY_TEXT);
+      await expect(stoppedReply.getByText('Stopped', { exact: true })).toBeVisible();
+      await expect(stoppedReply.getByRole('alert')).toHaveCount(0);
       await expect(queuedRows(page)).toHaveCount(0);
     });
   }
