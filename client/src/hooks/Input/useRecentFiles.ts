@@ -15,7 +15,7 @@ export default function useRecentFiles(
   files: TFile[];
   loading: boolean;
   retry?: () => void;
-  attach: (file: TFile) => void;
+  attach: (file: TFile | TFile[]) => void;
 } {
   const { data: startupConfig } = useGetStartupConfig();
   const recentFileCount =
