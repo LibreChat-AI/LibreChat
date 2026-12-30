@@ -124,6 +124,8 @@ export function useResumeOnLoad(
   const unannouncedRef = useRef<string | null>(null);
   /** The history read asked for before attaching to a run nothing announced. */
   const precededRef = useRef<{ run: string; askedAt: number; arm: number } | null>(null);
+  /** The run whose question answers a message the history lacked, once that was read again. */
+  const gapRef = useRef<string | null>(null);
   const restoreResumeBranch = useCallback(
     (resumeState: Agents.ResumeState, messages: TMessage[], activeConversationId: string) => {
       const targetMessageId = getResumeBranchTargetMessageId(resumeState, messages);
@@ -336,6 +338,7 @@ export function useResumeOnLoad(
       return;
     }
 
+    const run = `${conversationId}:${streamStatus.createdAt}`;
     /**
      * A run found by asking, with nothing having announced it, may not be the first this pane
      * missed: another can have started and finished since the history was read, and the
@@ -344,7 +347,6 @@ export function useResumeOnLoad(
      * found has landed. A read that failed attaches nothing; the next heartbeat asks again.
      */
     if (unannouncedRef.current === conversationId) {
-      const run = `${conversationId}:${streamStatus.createdAt}`;
       const asked = precededRef.current?.run === run ? precededRef.current : null;
       const landed =
         asked != null && (cache.messagesUpdatedAt(conversationId) ?? 0) >= asked.askedAt;
@@ -357,6 +359,25 @@ export function useResumeOnLoad(
       }
       unannouncedRef.current = null;
       precededRef.current = null;
+    }
+
+    /**
+     * A run that began as the one before it ended can be found before this pane has that turn:
+     * its stream was refused, or the history was read too early to hold the answer. The run
+     * names the message its question answers, so a history without it is read again first, once.
+     * On `/c/new` no history query fills the pane, so there is nothing to read there.
+     */
+    const answered = streamStatus.resumeState?.userMessage?.parentMessageId;
+    if (
+      answered &&
+      answered !== Constants.NO_PARENT &&
+      gapRef.current !== run &&
+      conversationId === routeConversationId &&
+      getMessages()?.some((message) => message.messageId === answered) !== true
+    ) {
+      gapRef.current = run;
+      cache.invalidateMessages(conversationId);
+      return;
     }
 
     /** Still generating: a marker left for this run stays until the resume's stream delivers its
@@ -455,6 +476,7 @@ export function useResumeOnLoad(
     }
   }, [
     conversationId,
+    routeConversationId,
     resumableEnabled,
     messagesLoaded,
     hasActiveSubmissionForThisConvo,

@@ -249,6 +249,7 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
         }
 
         /* Reconcile the stream's final messages. */
+        const currentMsgMap = new Map(currentMessages.map((m) => [m.messageId, m]));
         let finalMessages: TMessage[] = [];
         if (runMessages) {
           finalMessages = [...runMessages];
@@ -259,7 +260,13 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
             initialResponseId: submission.initialResponse.messageId,
           });
         } else if (requestMessage != null && responseMessage != null) {
-          finalMessages = [...messages, requestMessage, responseMessage];
+          /** The history may have been read again since the turn started, so its rows are taken
+           *  as the pane shows them now. */
+          finalMessages = [
+            ...messages.map((message) => currentMsgMap.get(message.messageId) ?? message),
+            requestMessage,
+            responseMessage,
+          ];
         }
 
         /* Preserve files and streamed content identity from current messages:
@@ -267,7 +274,6 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
          * (compacted) content is stamped with the indexes it streamed at so
          * index-keyed renders don't remount the settled message. */
         if (finalMessages.length > 0) {
-          const currentMsgMap = new Map(currentMessages.map((m) => [m.messageId, m]));
           for (let i = 0; i < finalMessages.length; i++) {
             const msg = finalMessages[i];
             const currentMsg = currentMsgMap.get(msg.messageId);

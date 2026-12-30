@@ -2416,6 +2416,36 @@ describe('useResumeOnLoad', () => {
       expect(historyReads(invalidate)).toBe(1);
     });
 
+    it('reads the history once before attaching to a run that answers a message it lacks', async () => {
+      const observedSubmissions: Array<TSubmission | null> = [];
+      const next = () => {
+        const { data, ...query } = going();
+        const { resumeState } = data;
+        const userMessage = { ...resumeState.userMessage, parentMessageId: 'answer-before-it' };
+        return { ...query, data: { ...data, resumeState: { ...resumeState, userMessage } } };
+      };
+      mockUseStreamStatus.mockReturnValue(next());
+      const invalidate = jest.fn().mockResolvedValue(undefined);
+      const { rerender } = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedQueryClient: (client) => {
+          client.invalidateQueries = invalidate;
+        },
+        onSubmission: (currentSubmission) => observedSubmissions.push(currentSubmission),
+      });
+      const reads = () => historyReads(invalidate as unknown as jest.SpyInstance);
+      const last = () => observedSubmissions[observedSubmissions.length - 1];
+      expect(reads()).toBe(1);
+      expect(last()).toBeNull();
+
+      /** The message may be nowhere to be read. The run is attached to all the same. */
+      mockUseStreamStatus.mockReturnValue(next());
+      rerender();
+      await settle();
+      expect(last()).toMatchObject({ resumeStreamId: CONVERSATION_ID });
+      expect(reads()).toBe(1);
+    });
+
     it('attaches to nothing on a history read that failed, and asks again a heartbeat later', async () => {
       const observedSubmissions: Array<TSubmission | null> = [];
       mockUseStreamStatus.mockReturnValue(inactive());

@@ -71,7 +71,10 @@ const submission: EventSubmission = {
 };
 const finalFrame = { conversation: server, requestMessage: request, responseMessage: response };
 
-function setup(initial = original as TConversation) {
+function setup(
+  initial = original as TConversation,
+  shown: TMessage[] = [request, submission.initialResponse],
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { cacheTime: Infinity } } });
   const setMessages = jest.fn();
   const services = createEventServices();
@@ -79,7 +82,7 @@ function setup(initial = original as TConversation) {
     queryClient,
     services,
     setMessages,
-    getMessages: () => [request, submission.initialResponse],
+    getMessages: () => shown,
     runIndex: 0,
     isAddedRequest: false,
     setCompleted: jest.fn(),
@@ -228,4 +231,12 @@ it('does not replace another conversation or borrow its target', () => {
   expect(queryClient.getQueryData([QueryKeys.conversation, original.conversationId])).toMatchObject(
     server,
   );
+});
+
+it('keeps the earlier answer as a history read during the reply brought it', () => {
+  const previous: TMessage = { ...response, messageId: 'previous', parentMessageId: null };
+  const { result, setMessages } = setup(original, [previous, request, submission.initialResponse]);
+  const messages = [{ ...previous, text: '' }];
+  act(() => result.current.finish(finalFrame, { ...submission, messages }));
+  expect(setMessages).toHaveBeenCalledWith([previous, request, response]);
 });
