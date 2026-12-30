@@ -2088,7 +2088,7 @@
   "com_nav_ui_scale_increase": "Increase UI scale",
   "com_nav_user": "USER",
   "com_nav_user_msg_markdown": "Render user messages as markdown",
-  "com_nav_voice_load_error": "Couldn't load voices.",
+  "com_nav_voice_load_error": "Couldn't load voices",
   "com_nav_voice_none": "No voices available",
   "com_nav_voice_select": "Voice",
   "com_nav_week_start": "Week starts on",

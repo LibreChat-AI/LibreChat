@@ -10,16 +10,19 @@ import store from '~/store';
 function VoiceRow({
   kind,
   voices,
+  voice,
+  onChange,
   isLoading = false,
   disabled,
 }: {
   kind: 'Browser' | 'External';
   voices: (string | Option)[];
+  voice?: string;
+  onChange: (value: string) => void;
   isLoading?: boolean;
   disabled: boolean;
 }) {
   const localize = useLocalize();
-  const [voice, setVoice] = useRecoilState(store.voice);
   const slug = `${kind.toLowerCase()}-voice-dropdown`;
   const labelId = `${slug}-label`;
 
@@ -37,7 +40,7 @@ function VoiceRow({
     logger.log(`${kind} Voice changed:`, newValue);
     const newVoice = typeof newValue === 'string' ? newValue : newValue?.value;
     if (newVoice != null) {
-      return setVoice(newVoice.toString());
+      return onChange(newVoice.toString());
     }
   };
 
@@ -61,12 +64,22 @@ function VoiceRow({
 
 export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
   const { voices = [] } = useTTSBrowser();
-  return <VoiceRow kind="Browser" voices={voices} disabled={disabled} />;
+  const [voice, setVoice] = useRecoilState(store.voice);
+  return (
+    <VoiceRow
+      kind="Browser"
+      voices={voices}
+      voice={voice}
+      onChange={setVoice}
+      disabled={disabled}
+    />
+  );
 }
 
 export function ExternalVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
   const localize = useLocalize();
   const { voices, voicesQuery } = useTTSExternal();
+  const [voice, setVoice] = useRecoilState(store.voice);
   if (voices.length === 0 && voicesQuery.isError) {
     return (
       <Row
@@ -89,6 +102,8 @@ export function ExternalVoiceDropdown({ disabled = false }: { disabled?: boolean
     <VoiceRow
       kind="External"
       voices={voices}
+      voice={voice}
+      onChange={setVoice}
       isLoading={voicesQuery.isLoading}
       disabled={disabled}
     />
