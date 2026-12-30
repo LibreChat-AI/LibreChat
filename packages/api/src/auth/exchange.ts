@@ -4,6 +4,7 @@ import { logger } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import type { OAuthStateStoreOptions } from '~/oauth/state';
+import type { Sealer } from '../crypto/sealer';
 import { createOAuthStateStore } from '~/oauth/state';
 import { consumeCacheEntry } from '../cache/consume';
 
@@ -101,6 +102,26 @@ export function verifyCodeChallenge(verifier: string, challenge: string): boolea
   return crypto.timingSafeEqual(computed, storedBuf);
 }
 
+/** A server that does not seal finds nothing under the code, and not a value it cannot read. */
+const sealedKey = (code: string): string => `sealed:${code}`;
+
+async function consumeExchange(
+  cache: Keyv,
+  code: string,
+  sealer?: Sealer,
+): Promise<AdminExchangeData | undefined> {
+  if (sealer) {
+    const sealed = await consumeCacheEntry<string>(cache, sealedKey(code));
+    /** Sealed with a key that is not in use any more: as good as expired. */
+    const text = sealed && (await sealer.open(sealed.value).catch(() => undefined));
+    if (text) {
+      const data: AdminExchangeData = JSON.parse(text);
+      return data;
+    }
+  }
+  return (await consumeCacheEntry<AdminExchangeData>(cache, code))?.value;
+}
+
 /**
  * Generates an exchange code and stores user data for admin panel OAuth flow.
  * @param cache - The Keyv cache instance for storing exchange data
@@ -110,6 +131,7 @@ export function verifyCodeChallenge(verifier: string, challenge: string): boolea
  * @param origin - The admin panel origin (scheme://host:port) for origin binding
  * @param codeChallenge - PKCE code_challenge (hex-encoded SHA-256 of code_verifier)
  * @param expiresAt - Optional absolute expiry of `token` (ms epoch); admin panel uses for proactive refresh
+ * @param sealer - Keeps the stored tokens unreadable in a shared store
  * @returns The generated exchange code
  */
 export async function generateAdminExchangeCode(
@@ -120,6 +142,7 @@ export async function generateAdminExchangeCode(
   origin?: string,
   codeChallenge?: string,
   expiresAt?: number,
+  sealer?: Sealer,
 ): Promise<string> {
   const exchangeCode = crypto.randomBytes(32).toString('hex');
 
@@ -133,7 +156,11 @@ export async function generateAdminExchangeCode(
     expiresAt,
   };
 
-  await cache.set(exchangeCode, data);
+  if (sealer) {
+    await cache.set(sealedKey(exchangeCode), await sealer.seal(JSON.stringify(data)));
+  } else {
+    await cache.set(exchangeCode, data);
+  }
 
   logger.info(`[adminExchange] Generated exchange code for user: ${user._id}`);
 
@@ -147,6 +174,7 @@ export async function generateAdminExchangeCode(
  * @param code - The authorization code to exchange
  * @param requestOrigin - The origin of the requesting client for origin binding
  * @param codeVerifier - PKCE code_verifier to verify against the stored code_challenge
+ * @param sealer - Opens what `generateAdminExchangeCode` sealed
  * @returns The exchange response with token, refreshToken, and user data, or null if invalid/expired
  */
 export async function exchangeAdminCode(
@@ -154,14 +182,14 @@ export async function exchangeAdminCode(
   code: string,
   requestOrigin?: string,
   codeVerifier?: string,
+  sealer?: Sealer,
 ): Promise<AdminExchangeResponse | null> {
-  const consumed = await consumeCacheEntry<AdminExchangeData>(cache, code);
+  const data = await consumeExchange(cache, code, sealer);
 
-  if (!consumed) {
+  if (!data) {
     logger.warn('[adminExchange] Invalid or expired authorization code');
     return null;
   }
-  const data = consumed.value;
 
   if (data.origin && data.origin !== requestOrigin) {
     logger.warn('[adminExchange] Authorization code origin mismatch');

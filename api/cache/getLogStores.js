@@ -8,6 +8,8 @@ const {
   cacheConfig,
   sessionCache,
   standardCache,
+  credentialCache,
+  sealSessionStore,
   violationCache,
   userPrincipalsCache,
   registerShutdownTask,
@@ -20,6 +22,8 @@ const {
   selectExpiringMemoryStores,
 } = require('@librechat/api');
 
+const { getSealer } = require('./sealer');
+
 /** No-op store for cache namespaces that are deliberately disabled. */
 const disabledCache = {
   get: async () => undefined,
@@ -28,6 +32,7 @@ const disabledCache = {
   clear: async () => undefined,
 };
 
+const sealer = getSealer();
 const roleCacheBase = standardCache(CacheKeys.ROLES);
 const namespaces = {
   [ViolationTypes.GENERAL]: new Keyv({ store: logFile, namespace: 'violations' }),
@@ -53,7 +58,10 @@ const namespaces = {
     ttl: cacheConfig.BAN_DURATION,
   }),
 
-  [CacheKeys.OPENID_SESSION]: sessionCache(CacheKeys.OPENID_SESSION),
+  [CacheKeys.OPENID_SESSION]: sealSessionStore(
+    sessionCache(CacheKeys.OPENID_SESSION),
+    cacheConfig.USE_REDIS ? sealer : undefined,
+  ),
   [CacheKeys.SAML_REQUEST]: standardCache(CacheKeys.SAML_REQUEST, Time.TEN_MINUTES),
   [CacheKeys.SAML_SESSION]: sessionCache(CacheKeys.SAML_SESSION),
 
@@ -77,9 +85,10 @@ const namespaces = {
   [CacheKeys.MODEL_QUERIES]: standardCache(CacheKeys.MODEL_QUERIES),
   [CacheKeys.TTS_MESSAGES]: standardCache(CacheKeys.TTS_MESSAGES, Time.ONE_MINUTE),
   [CacheKeys.FLOWS]: standardCache(CacheKeys.FLOWS, Time.ONE_MINUTE * 10),
-  [CacheKeys.OPENID_EXCHANGED_TOKENS]: standardCache(
+  [CacheKeys.OPENID_EXCHANGED_TOKENS]: credentialCache(
     CacheKeys.OPENID_EXCHANGED_TOKENS,
     Time.TEN_MINUTES,
+    sealer,
   ),
   [CacheKeys.AUTH_USER_DOC]: standardCache(CacheKeys.AUTH_USER_DOC, undefined, undefined, {
     throwOnErrors: true,

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Redis } from 'ioredis';
 import { MODELS, PROVIDER } from './config.mts';
 import { AUDIENCE, exchangedFor, EXCHANGE_SCOPES } from './idp.mts';
 import { ask, Remote, ROUTES } from './remote.mts';
 import type { ToolUse } from './provider.mts';
 import { Case, setup } from './harness.mts';
 import { Gate } from './timeline.mts';
-import { HOSTED } from './server.mts';
+import { HOSTED, REDIS_URI } from './server.mts';
 import { at, parse, text } from './json.mts';
 import { DAILY } from './daily.mts';
 import { Browser } from './browser.mts';
@@ -210,6 +211,25 @@ test('a schedule uses the sign-in its owner left', async () => {
   });
   assert.deepEqual(tools, ['echo']);
   assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
+});
+
+test('no token of the sign-in can be read in Redis', async (t) => {
+  if (!HOSTED) return t.skip('one process shares nothing');
+  await watch(say);
+  const redis = new Redis(REDIS_URI);
+  try {
+    const keys = await redis.keys(`*${harness.server.prefix}*`);
+    const texts = await Promise.all(
+      keys.map(async (key) => ((await redis.type(key)) === 'string' ? redis.get(key) : '')),
+    );
+    assert.ok(texts.some((value) => value?.includes('"sealed":"')));
+    const readable = keys.filter((_key, index) =>
+      /golden-(access|refresh)-/.test(texts[index] ?? ''),
+    );
+    assert.deepEqual(readable, []);
+  } finally {
+    redis.disconnect();
+  }
 });
 
 test('without that sign-in the run is refused with a code that says why', async () => {
