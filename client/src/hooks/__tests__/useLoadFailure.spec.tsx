@@ -79,9 +79,9 @@ describe('useLoadFailure helpers', () => {
     expect(refetch).toHaveBeenCalledTimes(1);
     expect(refetch).toHaveBeenCalledWith({ cancelRefetch: false });
 
-    // Manual retry settles with a 503 failure -> manualRetryFailed turns true.
+    // Manual retry settles with a React Query result containing status: 'error' and isError: true.
     await act(async () => {
-      resolveRetry?.({ isError: true, error: httpError(503) });
+      resolveRetry?.({ status: 'error', isError: true, error: httpError(503) });
     });
     rerender({
       scope: 'agent-1',
@@ -239,7 +239,9 @@ describe('useLoadFailure helpers', () => {
 
   it('joins per-endpoint failures in useLoadFailures and retries only retryable endpoints', async () => {
     const openaiRefetch = jest.fn();
-    const anthropicRefetch = jest.fn().mockResolvedValue({ isError: true, error: httpError(503) });
+    const anthropicRefetch = jest
+      .fn()
+      .mockResolvedValue({ status: 'error', isError: true, error: httpError(503) });
 
     const initialQueries: { queries: Record<string, LoadQuery> } = {
       queries: {

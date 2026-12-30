@@ -20,6 +20,9 @@ import Preview from './Preview';
 import { cn } from '~/utils';
 
 type View = 'rendered' | 'source';
+
+/** `useGetSkillFileContentQuery` maps terminal 403/404/410 responses to `data: null`. */
+const UNAVAILABLE_ERROR = { status: 404 };
 type Editing = TSkillFileContentResponse & { content: string };
 
 const NO_KEYS = new Set<string>();
@@ -44,11 +47,15 @@ export default function File({
   const query = useGetSkillFileContentQuery(skillId, path);
   const { data, isLoading } = query;
   const scope = `${skillId}:${path}`;
-  const loadError = useLoadFailure(
-    { ...query, isError: query.isError || (!isLoading && data == null) },
-    scope,
-  );
-  const staleError = useStaleFailure(query, scope);
+  const unavailable = !isLoading && !query.isError && data === null;
+  const normalized = {
+    ...query,
+    data: data ?? undefined,
+    isError: query.isError || (!isLoading && data == null),
+    error: unavailable ? UNAVAILABLE_ERROR : query.error,
+  };
+  const loadError = useLoadFailure(normalized, scope);
+  const staleError = useStaleFailure(normalized, scope);
   const viewId = useId();
   const [view, setView] = useState<View>('rendered');
   const [editing, setEditing] = useState<Editing | null>(null);

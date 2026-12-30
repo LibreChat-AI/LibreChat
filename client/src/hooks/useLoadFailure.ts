@@ -78,15 +78,18 @@ const parseOutcome = (value: unknown): { settled: boolean; failed: boolean } => 
   if (value == null || typeof value !== 'object') {
     return { settled: false, failed: false };
   }
-  if ('status' in value) {
-    const entry = value as PromiseSettledResult<unknown>;
-    return entry.status === 'rejected'
-      ? { settled: true, failed: canRetryError(entry.reason) }
-      : parseOutcome(entry.value);
-  }
   if ('isError' in value) {
     const res = value as { isError?: boolean; error?: unknown };
     return { settled: true, failed: res.isError === true && canRetryError(res.error) };
+  }
+  if ('status' in value) {
+    const entry = value as PromiseSettledResult<unknown>;
+    if (entry.status === 'rejected') {
+      return { settled: true, failed: canRetryError(entry.reason) };
+    }
+    if (entry.status === 'fulfilled') {
+      return parseOutcome(entry.value);
+    }
   }
   return { settled: false, failed: false };
 };

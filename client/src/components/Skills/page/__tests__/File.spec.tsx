@@ -23,7 +23,7 @@ jest.mock('../Preview', () => ({
 
 const mockRefetch = jest.fn();
 let mockQuery: {
-  data?: TSkillFileContentResponse;
+  data?: TSkillFileContentResponse | null;
   error?: unknown;
   isLoading: boolean;
   isError: boolean;
@@ -107,6 +107,22 @@ describe('Skill File', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_skill_file_load_error');
     expect(screen.getByText('Loaded file contents')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  });
+
+  it('shows the unavailable-file notice without Retry when the query maps 403/404/410 to null data', () => {
+    mockQuery = {
+      data: null,
+      error: null,
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: mockRefetch,
+    };
+
+    render(<File skillId="s1" path="notes.txt" canEdit={false} onBack={jest.fn()} />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_skill_file_load_error');
     expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 });
