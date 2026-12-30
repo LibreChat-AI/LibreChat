@@ -4,6 +4,8 @@ import { AUDIENCE, EXCHANGE_SCOPES } from './idp.mts';
 
 /** The model endpoint; its provider is scripted (`provider.mts`). */
 export const PROVIDER = 'Golden';
+/** A provider that gets the person's own token (`Setup.needed`). */
+export const COMPANY = 'Company';
 /** The same provider behind Anthropic's protocol. */
 export const NATIVE = 'Golden Messages';
 /** The same provider again, which wants the reasoning of earlier tool calls back. */
@@ -123,6 +125,7 @@ export function createConfig(
     delegated,
     exhibits,
     signIn,
+    needed,
     shown,
     counted,
     code,
@@ -175,7 +178,13 @@ export function createConfig(
         ],
       },
     }),
-    ...(urls.identity && { backgroundSignIn: { enabled: true, runs: ['apiKeys', 'automations'] } }),
+    ...(urls.identity && {
+      backgroundSignIn: {
+        enabled: true,
+        runs: ['apiKeys', 'automations', 'channels'],
+        ...(needed && { require: 'whenNeeded' }),
+      },
+    }),
     ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
     ...((exhibits || bounded) && {
@@ -448,6 +457,19 @@ export function createConfig(
           modelDisplayLabel: THINKING,
           customParams: { includeReasoningHistory: true },
         },
+        ...(needed
+          ? [
+              {
+                name: COMPANY,
+                apiKey: 'golden-provider-key',
+                baseURL: urls.provider,
+                headers: { 'X-Person': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+                models: { default: [MODELS.main], fetch: false },
+                titleConvo: false,
+                modelDisplayLabel: COMPANY,
+              },
+            ]
+          : []),
         ...(stored
           ? [
               {

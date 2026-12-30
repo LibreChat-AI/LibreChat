@@ -14,12 +14,15 @@ import {
   BACKGROUND_SIGN_IN_UNAVAILABLE_CODE,
   BackgroundSignInError,
   BackgroundSignInRequiredError,
+  BackgroundSignInUnavailableError,
+  BACKGROUND_SIGN_IN_UNAVAILABLE_MESSAGE,
 } from './errors';
 import { isChannelMessage, isContinuation, isTriggered } from '~/agents/chat/origin';
 import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
 import { shouldUseSecureCookie } from '~/oauth/csrf';
 import { getSafeErrorMetadata } from '~/utils';
+import { refuseTokens } from '~/utils/oidc';
 
 export const BACKGROUND_SIGN_IN_COOKIE = 'background_sign_in';
 /** Appended to the page a user returns to, as `connected` or `failed`. */
@@ -224,30 +227,45 @@ export function createBackgroundSignInHttp({
       res.redirect(target.href);
     },
     async attach(req, res, next) {
+      /** Lets whatever needs the token ask for it. Set once the run is known to have a source. */
+      let bind: (() => void) | undefined;
       try {
         const { user } = req;
         const source = user ? await sourceOf(req, user) : null;
         if (!user || !source) return next();
+        bind = () =>
+          bindUpstreamTokens(req, toBackgroundSignInPrincipal(user).id, async (options) => {
+            try {
+              const renewed = await source(options);
+              if (!renewed) throw new BackgroundSignInRequiredError('not_eligible');
+              user.federatedTokens = renewed;
+              return renewed;
+            } catch (error) {
+              const { reason } = error instanceof BackgroundSignInRequiredError ? error : {};
+              if (reason === 'not_eligible') user.federatedTokens = undefined;
+              throw error;
+            }
+          });
         const tokens = await source();
         if (!tokens) return next();
         /** Also kept on the user, where the headers of a model endpoint read it. */
         user.federatedTokens = tokens;
-        bindUpstreamTokens(req, toBackgroundSignInPrincipal(user).id, async (options) => {
-          try {
-            const renewed = await source(options);
-            if (!renewed) throw new BackgroundSignInRequiredError('not_eligible');
-            user.federatedTokens = renewed;
-            return renewed;
-          } catch (error) {
-            const { reason } = error instanceof BackgroundSignInRequiredError ? error : {};
-            if (reason === 'not_eligible') user.federatedTokens = undefined;
-            throw error;
-          }
-        });
+        bind();
       } catch (error) {
-        if (error instanceof BackgroundSignInRequiredError) {
-          /** Work its user already started goes on as it did before, without their token. */
-          if (isContinuation(req)) return next();
+        const missing = error instanceof BackgroundSignInRequiredError;
+        /** Work its user already started goes on as it did before, without their token. */
+        if (missing && isContinuation(req)) return next();
+        if (req.user && bind && !(await signIn.isRequired().catch(() => true))) {
+          if (!missing)
+            logger.warn('[backgroundSignIn] Not usable for now', getSafeErrorMetadata(error));
+          /** Whatever asks for the token is told, at the moment it asks. */
+          req.user.federatedTokens = refuseTokens(
+            missing ? error : new BackgroundSignInUnavailableError(),
+          );
+          bind();
+          return next();
+        }
+        if (missing) {
           /** To the server's own dispatchers a 401 is about their credential, not the user's. */
           const dispatched = isTriggered(req) || getBackgroundResponseWorkerRecord(req) != null;
           res.status(dispatched ? 403 : error.statusCode).json({
@@ -267,7 +285,7 @@ export function createBackgroundSignInHttp({
           error: {
             type: 'server_error',
             code: BACKGROUND_SIGN_IN_UNAVAILABLE_CODE,
-            message: 'The stored sign-in is temporarily unavailable',
+            message: BACKGROUND_SIGN_IN_UNAVAILABLE_MESSAGE,
           },
         });
         return;

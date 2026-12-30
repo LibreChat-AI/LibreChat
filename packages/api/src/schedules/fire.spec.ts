@@ -929,6 +929,34 @@ describe('fireSchedule', () => {
       expect(calls.disable).toEqual([]);
     });
 
+    it.each([
+      ['is all that is missing', 'signedOut', 'sign_in_required', ['sign_in_required']],
+      ['is one thing of several', undefined, undefined, []],
+    ] as const)(
+      'turns a strict schedule off when the sign-in %s for its servers',
+      async (_case, detail, skipped, disabled) => {
+        const { methods, calls } = makeMethods();
+        const failure = new PreflightError([
+          { server: 'files', status: 'mcp_reauth_required', signedOut: true },
+          { server: 'Notion', status: 'mcp_reauth_required', ...(detail && { signedOut: true }) },
+        ]);
+        const preflightMCP = async () => {
+          throw failure;
+        };
+        const enqueueTrigger = jest.fn(async () => undefined);
+        const result = await fireSchedule(
+          makeDeps(methods, { preflightMCP, enqueueTrigger }),
+          makeSchedule({ mcpStrict: true }),
+          LIMITS,
+          dueAt(),
+        );
+        expect(result.fired).toBe(false);
+        expect(result.skipped).toBe(skipped);
+        expect(calls.disable).toEqual(disabled);
+        expect(enqueueTrigger).not.toHaveBeenCalled();
+      },
+    );
+
     it('keeps the schedule on and the occurrence due through an outage', async () => {
       const { methods, calls } = makeMethods();
       const outage = new Error('store unavailable');

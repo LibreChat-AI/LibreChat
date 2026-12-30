@@ -99,6 +99,7 @@ function setup() {
     maxAgeMs: 30 * DAY,
     idleMs: 7 * DAY,
     runs: ['channels'],
+    require: 'always',
   };
   const isPermitted = jest.fn(async () => true);
   const getPrincipal = jest.fn(async (): Promise<BackgroundSignInPrincipal | null> => user);

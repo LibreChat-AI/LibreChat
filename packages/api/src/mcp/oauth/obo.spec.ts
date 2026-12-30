@@ -20,6 +20,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/utils/oidc', () => ({
+  ...jest.requireActual('~/utils/oidc'),
   isOpenIDTokenValid: jest.fn(),
   extractOpenIDTokenInfo: jest.fn(),
 }));

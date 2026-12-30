@@ -11,6 +11,10 @@ import {
   getLangChainErrorCode,
   getModelStreamFailure,
 } from '../errors';
+import {
+  BACKGROUND_SIGN_IN_REQUIRED_CODE,
+  BackgroundSignInRequiredError,
+} from '~/auth/background/errors';
 import { preflightCode, mcpFailure, MCPRefusal } from '../authority/readiness';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { SubmissionRefusedError } from '../hooks/refusal';
@@ -36,6 +40,8 @@ const lacksSignIn = ({ detail, reason }: ScheduleMCPOutcome): boolean =>
 export function getToolFailure(outcomes: ScheduleMCPOutcome[]): ChannelRunFailureCode {
   const status = preflightCode(outcomes);
   const worst = outcomes.filter((outcome) => outcome.status === status);
+  if (worst.length > 0 && worst.every(({ signedOut }) => signedOut))
+    return BACKGROUND_SIGN_IN_REQUIRED_CODE;
   return worst.length > 0 && worst.every(lacksSignIn) ? COMPANY_SIGN_IN : TOOL_FAILURES[status];
 }
 
@@ -96,6 +102,7 @@ export function getRunFailureReason(
 ): ChannelRunFailureCode | undefined {
   if (error instanceof MCPRefusal) return getToolFailure(error.outcomes);
   /** A run that is not strict ends with the server's own error; its state is judged the same. */
+  if (error instanceof BackgroundSignInRequiredError) return error.code;
   if (isMCPInitializationError(error)) return getServerFailure(error);
   if (error instanceof SubmissionRefusedError) return error.body.code;
   if (error instanceof AgentRunBalanceError) return 'insufficient_quota';

@@ -10,8 +10,10 @@ import {
   encodeHeaderValue,
   toSendableAddress,
 } from './env';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { getUserApiKeyVariable } from '~/mcp/registry/binding';
 import { applyRequestHeaders } from '~/mcp/utils';
+import { refuseTokens } from './oidc';
 
 function isStdioOptions(options: MCPOptions): options is Extract<MCPOptions, { type?: 'stdio' }> {
   return !options.type || options.type === 'stdio';
@@ -2413,6 +2415,18 @@ describe('resolveHeaders stripUnresolved', () => {
 
     expect(result).not.toHaveProperty('X-Access');
     expect(result).not.toHaveProperty('X-Token');
+  });
+
+  it('refuses a token placeholder, and nothing else, when the sign-in is known to be missing', () => {
+    const missing = new BackgroundSignInRequiredError('missing');
+    const user = { ...createTestUser({ id: 'user-123' }), federatedTokens: refuseTokens(missing) };
+    const resolve = (value: string) =>
+      resolveHeaders({ headers: { 'X-Value': value }, user, stripUnresolved: true });
+
+    expect(() => resolve('Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}')).toThrow(missing);
+    expect(() => resolve('{{LIBRECHAT_OPENID_TOKEN}}')).toThrow(missing);
+    expect(() => resolve('{{LIBRECHAT_OPENID_ID_TOKEN}}')).toThrow(missing);
+    expect(resolve('{{LIBRECHAT_USER_ID}}')).toEqual({ 'X-Value': 'user-123' });
   });
 
   it('omits the credential header but strips identity placeholders to empty', () => {

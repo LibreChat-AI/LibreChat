@@ -306,3 +306,13 @@ it('counts a server that was down as back only once it answers', () => {
     isServerBack({ ...signIn, reason: 'consent_expired' }, { state: 'connected', canUse: true }),
   ).toBe(false);
 });
+
+it('sends the owner to the background sign-in, not to the server, when that is missing', () => {
+  const outcome = {
+    server: 'files',
+    status: 'mcp_reauth_required' as const,
+    signedOut: true as const,
+  };
+  expect(scheduleMCPStatusLabel(outcome)).toBe('com_ui_schedule_mcp_signed_out');
+  expect(recoveryOf(outcome)).toBeUndefined();
+});

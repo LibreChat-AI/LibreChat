@@ -84,7 +84,7 @@ export interface BackgroundSignInHost extends BackgroundSignInHttp {
   /** The same for a channel message. A run that would not carry the sign-in does not need it. */
   requireInChannel(channel: Channel, externalUserId: string, userId: string): Promise<void>;
   /** Whether the user must sign in first. Throws when that cannot be told right now. */
-  isBlocked(run: BackgroundSignInRun, userId: string): Promise<boolean>;
+  isBlocked(run: BackgroundSignInRun, userId: string, needed?: boolean): Promise<boolean>;
   /** The tokens of a run that executes in another process, or null when it carries none. */
   issue(
     signIn: UnattendedSignIn,
@@ -148,9 +148,10 @@ export function createBackgroundSignInHost({
     },
   });
 
-  async function require(run: BackgroundSignInRun, userId: string): Promise<void> {
-    const { enabled, runs } = await getSettings();
-    if (!enabled || !runs.includes(run)) return;
+  /** `needed`: something is known to ask for the token, so a missing sign-in counts either way. */
+  async function require(run: BackgroundSignInRun, userId: string, needed = false): Promise<void> {
+    const { enabled, runs, require: when } = await getSettings();
+    if (!enabled || !runs.includes(run) || (when === 'whenNeeded' && !needed)) return;
     const user = await getPrincipal(userId);
     if (!user) throw new BackgroundSignInRequiredError('missing');
     await signIn.provide(run, user, null);
@@ -260,9 +261,9 @@ export function createBackgroundSignInHost({
     },
     getUpstreamTokens: (user) =>
       signIn.source('automations', toBackgroundSignInPrincipal(user), 'checked'),
-    async isBlocked(run, userId) {
+    async isBlocked(run, userId, needed) {
       try {
-        await require(run, userId);
+        await require(run, userId, needed);
         return false;
       } catch (error) {
         if (error instanceof BackgroundSignInRequiredError) return true;

@@ -257,6 +257,8 @@ export interface Setup {
   enforced?: boolean;
   /** People can sign in with OpenID (`idp.mts`), and an MCP server wants their token exchanged. */
   signIn?: boolean;
+  /** With `signIn`: the sign-in for runs without the person is asked for only when used. */
+  needed?: boolean;
   /** A person's own provider key (`OWN` in `config.mts`), actions, and a signed-in code service. */
   stored?: boolean;
   /** Automations ask their owner which tools they may use, and events are accepted. */

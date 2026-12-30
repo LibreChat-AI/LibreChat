@@ -334,6 +334,23 @@ export class OpenIDReauthRequiredError extends Error {
   }
 }
 
+const refusals = new WeakMap<object, Error>();
+
+/**
+ * Stands in `federatedTokens` for a run whose user has no sign-in to use. Whatever needs the token
+ * throws `error`, and a run in which nothing does goes on. It stays with copies of the user.
+ */
+export function refuseTokens(error: Error): OIDCTokens {
+  const none: OIDCTokens = { access_token: '' };
+  refusals.set(none, error);
+  return none;
+}
+
+/** Why this user's token cannot be used, where that was said beforehand. */
+export function getTokenRefusal(user?: { federatedTokens?: object } | null): Error | undefined {
+  return user?.federatedTokens && refusals.get(user.federatedTokens);
+}
+
 /**
  * Sends a 401 `invalid_token` response when `error` is an `OpenIDReauthRequiredError`.
  * Returns `true` when the error was recognized as an OpenID reauthentication failure.

@@ -43,6 +43,7 @@ async function run(
     signIn: {
       source: async () => source,
       isEnabled: async () => true,
+      isRequired: async () => true,
       begin: jest.fn(),
       recognize: jest.fn(),
       complete: jest.fn(),

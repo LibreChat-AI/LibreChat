@@ -1546,9 +1546,12 @@ export const backgroundSignInSchema = z.object({
   /** Counted from the last run that used it, so it must be longer than the gap between two runs:
    *  a weekly schedule fits the default, a monthly one does not. */
   idleDays: z.number().int().min(1).max(365).default(14),
-  /** Runs that need it, and are refused without it. `apiKeys` is left out by default, because it
-   *  stops every API key of a user who has not signed in. */
+  /** Runs that carry it. `apiKeys` is left out by default, because with `always` it stops every API
+   *  key of a user who has not signed in. */
   runs: z.array(z.enum(BACKGROUND_SIGN_IN_RUNS)).default(['channels', 'automations']),
+  /** `always` refuses each of these runs without it. `whenNeeded` refuses one only when something
+   *  in it asks for the user's token. */
+  require: z.enum(['always', 'whenNeeded']).default('always'),
   /** A channel link carries the sign-in only while the chat platform's confirmed email for the
    *  person equals the email of the account they linked. Off, any link carries it. */
   requireEmailMatch: z.boolean().default(false),
