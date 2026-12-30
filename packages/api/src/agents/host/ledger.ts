@@ -27,32 +27,46 @@ export interface TicketLedger {
   claimRenewal: (userId: string) => Promise<boolean>;
 }
 
+interface TicketStorage {
+  open: () => Pick<Keyv, 'get' | 'set'>;
+  ends?: {
+    read(key: string): Promise<number | undefined>;
+    record(key: string, at: number): Promise<boolean>;
+  };
+}
+
+function hostStorage(): TicketStorage {
+  const redis = ioredisClient;
+  return {
+    open: () =>
+      standardCache(NAMESPACE, RUN_TICKET_LIFETIME_MS, undefined, { throwOnErrors: true }),
+    ends: redis
+      ? {
+          read: async (key) => {
+            const value = await redis.get(key);
+            return value == null ? undefined : Number(value);
+          },
+          record: async (key, at) =>
+            (await redis.set(key, at, 'PX', RUN_TICKET_LIFETIME_MS, 'NX')) === 'OK',
+        }
+      : undefined,
+  };
+}
+
 /**
  * Written by the web process for the runs it handed over, and by whichever process ends a run
  * whose own process is gone. An entry is kept for as long as the ticket's own signature would
  * still be good, or an ended ticket would become good again. A store that cannot be read throws,
  * so that no ticket counts as current because nobody could tell.
  */
-export function createTicketLedger(
-  open: () => Pick<Keyv, 'get' | 'set'> = () =>
-    standardCache(NAMESPACE, RUN_TICKET_LIFETIME_MS, undefined, { throwOnErrors: true }),
-): TicketLedger {
+export function createTicketLedger({ open, ends }: TicketStorage = hostStorage()): TicketLedger {
   // The end has its own key so a delayed generation report cannot replace it.
   const endKey = (id: string) => `${NAMESPACE}:end:${id}`;
   const record = (id: string, value: number | TurnGeneration) =>
     withKeyLock(endKey(id), async () => {
       const store = open();
       if (typeof (await store.get(id)) === 'number') return;
-      if (ioredisClient && typeof value === 'number') {
-        const first = await ioredisClient.set(
-          endKey(id),
-          value,
-          'PX',
-          RUN_TICKET_LIFETIME_MS,
-          'NX',
-        );
-        if (!first) return;
-      }
+      if (ends && typeof value === 'number' && !(await ends.record(endKey(id), value))) return;
       // Keep the entry readable by earlier web processes too.
       await store.set(id, value, RUN_TICKET_LIFETIME_MS);
     });
@@ -62,9 +76,9 @@ export function createTicketLedger(
     read: async (ticketId) => {
       const [entry, end] = await Promise.all([
         open().get<unknown>(ticketId),
-        ioredisClient?.get(endKey(ticketId)),
+        ends?.read(endKey(ticketId)),
       ]);
-      if (end != null) return Number(end);
+      if (end != null) return end;
       return typeof entry === 'number' ? entry : turnSchema.safeParse(entry).data;
     },
     claimRenewal: async (userId) => {

@@ -156,13 +156,7 @@ export type RunAnswers = <T extends RunQuestion>(
  * The web side of every question. Whose run it is and whether it may still ask is read from the
  * ticket and from what this process noted, never from the question.
  */
-export function createRunAnswers(
-  graceMs: () => number,
-  deps: RunQuestionDependencies,
-): {
-  admit: (question: RunQuestion, afterEnd?: boolean) => Promise<Admitted>;
-  answer: RunAnswers;
-} {
+export function createRunAnswers(graceMs: () => number, deps: RunQuestionDependencies) {
   /** When the run ended, or nothing while it goes on. A response that is gone ended long ago. */
   async function endOf(run: RunTicket, named?: TurnGeneration): Promise<number | undefined> {
     const { ticketId } = run;
@@ -180,28 +174,20 @@ export function createRunAnswers(
     if (job && (job.userId !== run.userId || job.tenantId !== run.tenantId)) {
       throw new RunRefusal('run_ended', run.runId);
     }
+    const current = job?.createdAt === entry.createdAt ? job : undefined;
     // A recorded turn survives a resume. Only its first report needs to match the handover.
     if (!noted) {
-      if (
-        !job ||
-        job.createdAt !== entry.createdAt ||
-        (job.runTicketId != null && job.runTicketId !== ticketId)
-      ) {
+      if (!current || (current.runTicketId != null && current.runTicketId !== ticketId)) {
         throw new RunRefusal('run_ended', run.runId);
       }
       await deps.tickets.follow(ticketId, entry);
     }
-    if (
-      job?.createdAt === entry.createdAt &&
-      (job.status === 'running' || job.status === 'requires_action')
-    ) {
-      return undefined;
-    }
+    if (current?.status === 'running' || current?.status === 'requires_action') return undefined;
 
     // Remember the first end even if the next message is itself replaced or cleaned up.
     const recorded = await deps.tickets.read(generationKey(entry.streamId, entry.createdAt));
     if (typeof recorded === 'number') return recorded;
-    const endedAt = job?.createdAt === entry.createdAt ? job.completedAt : job?.createdAt;
+    const endedAt = current ? current.completedAt : job?.createdAt;
     await deps.tickets.end(ticketId, endedAt);
     const end = await deps.tickets.read(ticketId);
     return typeof end === 'number' ? end : 0;

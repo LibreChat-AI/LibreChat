@@ -6,10 +6,31 @@ const HOUR_MS = 60 * 60 * 1000;
 
 function setup() {
   const store = new Keyv();
-  return { store, ledger: createTicketLedger(() => store) };
+  return { store, ledger: createTicketLedger({ open: () => store }) };
 }
 
 afterEach(() => jest.useRealTimers());
+
+it('keeps end markers in the supplied storage', async () => {
+  const store = new Keyv();
+  const markers = new Map<string, number>();
+  const ledger = createTicketLedger({
+    open: () => store,
+    ends: {
+      read: async (key) => markers.get(key),
+      record: async (key, at) => {
+        if (markers.has(key)) return false;
+        markers.set(key, at);
+        return true;
+      },
+    },
+  });
+  await ledger.end('turn', 1234);
+  await store.set('turn', { streamId: 'chat', createdAt: 7 });
+  await ledger.end('turn', 5678);
+  expect(await ledger.read('turn')).toBe(1234);
+  expect(await setup().ledger.read('turn')).toBeUndefined();
+});
 
 it('says when a run ended, or which generation says so', async () => {
   const { ledger } = setup();
