@@ -1,4 +1,4 @@
-import { Constants, splitMCPToolKey } from 'librechat-data-provider';
+import { Constants, splitMCPToolKey, buildServerNameAliases } from 'librechat-data-provider';
 import type { AgentMCPGrant } from '@librechat/data-schemas';
 import type { AgentToolFilterDeps } from './attachable';
 import { retainAgentMCPGrants } from './grants';
@@ -41,12 +41,16 @@ export async function prepareDuplicateMCP<T extends DuplicateMCPInput>(
   });
 
   const prior = source.mcpServerNames ?? [];
-  if (prior.length > 0) {
-    const known = new Set(prior);
+  if (prior.length > 0 && names.size === 0) {
+    /** During a registry outage the retained keys can still use normalized server names. */
+    const aliases = buildServerNameAliases(prior);
+    const candidates = [...prior, ...aliases.keys()];
     for (const tool of tools) {
       if (typeof tool !== 'string' || !tool.includes(Constants.mcp_delimiter)) continue;
-      const [, name] = splitMCPToolKey(tool, prior);
-      if (name && known.has(name)) names.add(name);
+      const [, key] = splitMCPToolKey(tool, candidates);
+      if (!key) continue;
+      const name = aliases.get(key) ?? key;
+      if (prior.includes(name)) names.add(name);
     }
   }
   return {

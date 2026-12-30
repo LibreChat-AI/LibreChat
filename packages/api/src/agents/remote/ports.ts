@@ -230,7 +230,10 @@ export interface RemoteRunDb
 export interface RemoteAgentDeps
   extends Pick<DiscoverConnectedAgentsDeps, 'getAgent'>,
     Pick<RemoteSubagentsDeps<RemoteToolContext>, 'getVersionedAgent' | 'getAppConfig'>,
-    Pick<SkillAccessDeps<SkillId>, 'findAccessibleResources' | 'withDeploymentSkillIds'>,
+    Pick<
+      SkillAccessDeps<SkillId>,
+      'findAccessibleResources' | 'findPluginSkillIds' | 'withDeploymentSkillIds'
+    >,
     Pick<FileInputHost, 'getStrategyFunctions'>,
     GetRemoteAgentPermissionsDeps {
   db: RemoteRunDb;

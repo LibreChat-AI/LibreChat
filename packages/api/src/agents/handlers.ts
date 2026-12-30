@@ -211,6 +211,7 @@ import {
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { FilesUnavailableError, getProvisionedFileNotice } from '~/files/provision/callback';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
+import { toInputRequired, createKeepAccess, getBackgroundAdvice } from '~/mcp/questions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/paths';
@@ -220,7 +221,6 @@ import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { imageSaveFailure, withImageNotice } from '~/files/feedback';
-import { toInputRequired, createKeepAccess } from '~/mcp/questions';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -254,6 +254,7 @@ import { cleanCodeToolOutput } from './cleanup';
 import { primeSkillFiles } from './skillFiles';
 import { instrumentPtcToolMap } from './ptc';
 import { markSandboxReady } from './prewarm';
+import { bindKeptCalls } from './hitl/kept';
 import { normalizeEditArgs } from './edits';
 import { dropKeptCall } from '~/mcp/kept';
 
@@ -545,7 +546,7 @@ interface ToolOptions {
      *  prior cache entry. */
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace' | 'plugin';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
     /** Owner-set learning mode; read by the write gate, never derived from content. */
@@ -587,7 +588,7 @@ interface ToolOptions {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace' | 'plugin';
     disableModelInvocation?: boolean;
   } | null>;
   /** Creates a skill from a tool-authored SKILL.md body. */
@@ -663,7 +664,10 @@ interface ToolOptions {
     relativePath: string;
   }>;
   /** Lists files bundled with a skill (for code env priming) */
-  listSkillFiles?: (skillId: Types.ObjectId | string) => Promise<SkillFileRecord[]>;
+  listSkillFiles?: (
+    skillId: Types.ObjectId | string,
+    version?: number,
+  ) => Promise<SkillFileRecord[]>;
   /** Storage strategy resolver for skill file streaming */
   getStrategyFunctions?: (source: string) => {
     getDownloadStream?: (req: ServerRequest, filepath: string) => Promise<NodeJS.ReadableStream>;
@@ -713,6 +717,8 @@ interface ToolOptions {
   getSkillFileByPath?: (
     skillId: Types.ObjectId | string,
     relativePath: string,
+    /** Of the skill that was looked up. Its files may belong to a newer one by now. */
+    version?: number,
   ) => Promise<{
     file_id?: string;
     content?: string;
@@ -3510,7 +3516,7 @@ async function loadSkillFileTextForAuthoring({
     return { status: 'error', message: 'Skill file reading is not configured.' };
   }
 
-  const file = await getSkillFileByPath(skill._id, relativePath);
+  const file = await getSkillFileByPath(skill._id, relativePath, skill.version);
   if (!file) {
     return { status: 'missing' };
   }
@@ -3629,7 +3635,7 @@ async function inspectBundledSkillFileForCreate({
     return { status: 'error', message: 'Skill file reading is not configured.' };
   }
 
-  const file = await getSkillFileByPath(skill._id, relativePath);
+  const file = await getSkillFileByPath(skill._id, relativePath, skill.version);
   if (!file) {
     return { status: 'missing' };
   }
@@ -5330,7 +5336,7 @@ async function handleReadFileCall(
     };
   }
 
-  const file = await getSkillFileByPath(skill._id, relativePath);
+  const file = await getSkillFileByPath(skill._id, relativePath, skill.version);
   if (!file) {
     return {
       toolCallId: tc.id,
@@ -5707,7 +5713,7 @@ async function handleSkillToolCall(
       signal?.throwIfAborted();
       const skillFiles = selectCodeEnvSkillFiles(
         skill,
-        await listSkillFiles(skill._id),
+        await listSkillFiles(skill._id, skill.version),
         req.config,
       );
       signal?.throwIfAborted();
@@ -7497,7 +7503,15 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       });
                     }
                     const deliveredError = toBackgroundToolFailure(tc.name, neutralizedError);
-                    const registryError = isCodeCall ? deliveredError : neutralizedError;
+                    /** Only a check in this run reads it. A turn that reports the result later has
+                     *  nobody who follows it, so the usual text is right there. */
+                    const advice =
+                      mayAsk && neutralizedError === message
+                        ? getBackgroundAdvice(toolError)
+                        : undefined;
+                    const registryError = isCodeCall
+                      ? deliveredError
+                      : (advice ?? neutralizedError);
                     /** Only an owner-authorized request is cancellation evidence.
                      * Providers and timeout controllers also use AbortError, so
                      * classifying by error shape would turn failures into a false
@@ -8412,7 +8426,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           ),
                         );
                         toolCallConfig.toolDefs = toolDefs;
-                        if (data.codeRules) toolCallConfig.hookContext = data.codeRules;
+                        if (data.codeRules) toolCallConfig.hookContext = data.codeRules(tc.id);
                         toolCallConfig.disallowedToolDefs = disallowedToolDefs;
                         const eligibleNames = new Set(toolDefs.map((toolDef) => toolDef.name));
                         /* Instrument the ELIGIBLE map, never the raw one: the
@@ -8760,6 +8774,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
   };
   authoredSkills.bind(handler);
   bindCallTrack(handler, callTrack);
+  bindKeptCalls(handler, handlerOptions.keptCalls);
   bindCalculatorLoader(handler, loadTools, (call, req, content) =>
     content === undefined
       ? filteredToolArgumentsResult(call, req, call.args) != null

@@ -376,6 +376,64 @@ describe('browser tab ownership of unsaved-chat drafts', () => {
     });
   });
 
+  it('leaves a live tab its attachments when Duplicate Tab reports back_forward', () => {
+    const original = 'active-original';
+    sessionStorage.setItem('librechat-tab-session', original);
+    markTabLive(original);
+    withNavigationType('back_forward', () => {
+      expect(
+        isFilesDraftOwnedByThisTab({ fileIds: ['note'], pendingPastes: {}, tabId: original }),
+      ).toBe(false);
+    });
+  });
+
+  it.each([
+    ['navigate', false],
+    ['back_forward', true],
+  ] as const)('checks a parked tab’s attachment claim on %s', (type, owns) => {
+    const original = getBrowserTabId();
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    const origin = jest
+      .spyOn(performance, 'timeOrigin', 'get')
+      .mockReturnValue(performance.timeOrigin + performance.now() + 1);
+    try {
+      jest.isolateModules(() => {
+        const drafts = jest.requireActual<typeof import('./drafts')>('./drafts');
+        withNavigationType(type, () => {
+          expect(
+            drafts.isFilesDraftOwnedByThisTab({
+              fileIds: ['note'],
+              pendingPastes: {},
+              tabId: original,
+            }),
+          ).toBe(owns);
+        });
+      });
+    } finally {
+      origin.mockRestore();
+    }
+  });
+
+  it('keeps the cached document’s draft when a full store refuses the handoff', () => {
+    const original = getBrowserTabId();
+    const write = Storage.prototype.setItem;
+    const blocked = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (this === localStorage) throw new DOMException('Full', 'QuotaExceededError');
+      write.call(this, key, value);
+    });
+    try {
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      expect(getBrowserTabId()).toBe(original);
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
   it('still mints an id when the browser has no randomUUID', () => {
     /** Insecure origins and older webviews have none, and an empty id would leave every draft
      * unowned and every guard reading another tab's record as its own. */

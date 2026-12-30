@@ -10,6 +10,7 @@ export * from './parse';
 export * from './skillStates';
 export * from './access';
 export * from './deployment';
+export * from './strategies';
 export * from './sync';
 export * from './management';
 export * from './upload';

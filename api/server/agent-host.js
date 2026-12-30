@@ -34,6 +34,7 @@ const {
   createExitSignal,
   awaitRunStorage,
   createRunSecrets,
+  placePrograms,
   createProgramRunner,
   createSubmissionRouter,
   createRunQueueClient,
@@ -167,7 +168,10 @@ const open = async ({ config, settings, address }) => {
   ask = createRunAsker(settings);
   db.runCharges.use(createRunCharges(settings, createExitSignal()));
   await runAsSystem(async () => {
-    await initializeMCPs({ sealed: true });
+    await initializeMCPs({
+      sealed: true,
+      programs: placePrograms(config.mcpSettings?.programs),
+    });
     await initializeOAuthReconnectManager();
   });
   initializeBackgroundResponses(address);

@@ -5,6 +5,7 @@ import type { EntryProps } from './Menu';
 import { statusDot } from '~/components/SidePanel/Agents/ChannelStatus';
 import { ProviderIcon } from '~/components/Events/Provider';
 import { useLocalize } from '~/hooks';
+import { noteWarns } from './items';
 import { cn } from '~/utils';
 import Menu from './Menu';
 import Fix from './Fix';
@@ -83,9 +84,7 @@ export default function Row({
               dir="auto"
               className={cn(
                 'truncate text-xs font-normal',
-                item.note != null && item.attention != null && item.missing?.back !== true
-                  ? 'text-text-warning'
-                  : 'text-text-secondary',
+                noteWarns(item) ? 'text-text-warning' : 'text-text-secondary',
               )}
             >
               {item.note ?? [item.when, agentName].filter(Boolean).join(' · ')}

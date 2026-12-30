@@ -93,6 +93,10 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_load_error: "Couldn't load your automations",
       com_ui_automations_none_match: 'No automation matches these filters.',
       com_ui_automations_result_failed: 'Failed',
+      com_ui_automations_skipped_server: `Skipped, ${values?.[0] ?? ''} was down`,
+      com_ui_automations_server_back: `${values?.[0] ?? ''} is connected now`,
+      com_ui_automations_waiting_server: `Waiting for ${values?.[0] ?? ''}`,
+      com_ui_automations_access_ends_soon: 'Tool access ends soon',
       com_ui_automations_state_attention: 'Attention',
       com_ui_automations_state_on: 'On',
       com_ui_automations_state_off: 'Off',
@@ -634,6 +638,55 @@ describe('AutomationsPanel', () => {
     expect(
       await screen.findByRole('dialog', { name: 'Tool access: An issue is opened on GitHub' }),
     ).toBeInTheDocument();
+  });
+
+  describe('the notice of a card in the workspace', () => {
+    const [schedule] = sampleSchedules;
+    const missing = { server: 'tracker', name: 'Release tracker' };
+    const show = (more: Partial<TSchedule>, found: Partial<MissingServer> = {}) => {
+      mockMissing.set(schedule.id, { ...missing, ...found });
+      mockSchedulesState.data = { schedules: [{ ...schedule, ...more }], limits: {} };
+      renderPanel({ workspace: true });
+    };
+    const lastRun = { status: 'skipped_mcp', firedAt: '2026-12-01T08:00:00Z' } as const;
+    const mcpWait = { servers: ['tracker'], until: '2026-12-01T09:00:00Z' };
+
+    afterEach(() => mockMissing.clear());
+
+    it.each([
+      ['a skipped run', { lastRun }, 'Skipped, Release tracker was down', 'text-text-warning'],
+      ['a waiting run', { mcpWait }, 'Waiting for Release tracker', 'text-text-secondary'],
+    ])('stands under the name for %s', (_case, more, notice, color) => {
+      show(more);
+      const card = screen.getByRole('button', { name: new RegExp(`^${schedule.name} ${notice}`) });
+      expect(within(card).getByText(notice)).toHaveClass(color);
+      expect(within(card).getByText(schedule.name)).toBeInTheDocument();
+      expect(within(card).getByText(/^com_ui_schedule_runs_weekdays/)).toBeInTheDocument();
+    });
+
+    it('is no warning once the server is back', () => {
+      show({ lastRun: { ...lastRun, status: 'success' } }, { back: true });
+      expect(screen.getByText('Release tracker is connected now')).toHaveClass(
+        'text-text-secondary',
+      );
+    });
+
+    it('stands under the name of an event trigger whose tool access ends soon', () => {
+      mockGrantStates = new Map([['sub-gh', { state: 'active', endsAt: Date.now() + 36e5 }]]);
+      renderPanel({ workspace: true });
+      const card = screen.getByRole('button', {
+        name: /^An issue is opened on GitHub Tool access/,
+      });
+      expect(within(card).getByText('Tool access ends soon')).toHaveClass('text-text-warning');
+    });
+
+    it('leaves a short result beside the name', () => {
+      renderPanel({ workspace: true });
+      const card = screen.getByRole('button', {
+        name: /^Weekly release notes com_ui_schedule_runs_daily/,
+      });
+      expect(within(card).getByText('Failed')).toBeInTheDocument();
+    });
   });
 
   describe('the menu of a card in the workspace', () => {

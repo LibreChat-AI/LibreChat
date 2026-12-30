@@ -124,7 +124,7 @@ async function hostAgentRun<Result>(
   let execution: AgentExecutionEnrollment | undefined;
   let executionError: unknown;
   let settlementFailure: unknown;
-  let recorded = false;
+  let recorded: Promise<void> | undefined;
   let responseClosed = connection?.isClosed() ?? false;
   const removeCloseListener =
     connection?.onClose(() => {
@@ -159,10 +159,8 @@ async function hostAgentRun<Result>(
       await onEnrolled?.(execution);
       await execution.beginProviderExecution();
       // A start-rejected duplicate never gets here, so only the run that executes is recorded.
-      if (record) {
-        recorded = true;
-        await record.start();
-      }
+      // The run does not wait for it: a record that cannot be written stops nothing.
+      recorded = record?.start();
       return await execute(execution);
     } catch (error) {
       executionError = error;
@@ -208,6 +206,7 @@ async function hostAgentRun<Result>(
       try {
         // Settlement waited for the run's usage writes, so its spend is all counted.
         if (recorded && record) {
+          await recorded;
           await record.end({
             paused: execution.isPaused,
             aborted,

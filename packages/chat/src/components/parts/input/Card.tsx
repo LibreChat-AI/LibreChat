@@ -41,6 +41,7 @@ function Question({
   toolCallId,
   question,
   server,
+  agent,
   visited,
   resumeHost,
 }: {
@@ -48,6 +49,8 @@ function Question({
   toolCallId: string;
   question: ToolInputQuestion;
   server: string;
+  /** The subagent whose tool asks. */
+  agent?: string;
   /** The reader was on this page before, and the tool still waits. */
   visited: boolean;
   resumeHost: ApprovalResumeHost | null;
@@ -176,7 +179,7 @@ function Question({
       noValidate
       onSubmit={send}
       aria-labelledby={`${id}server ${id}message`}
-      className="border-border-light bg-surface-secondary my-2 w-full max-w-2xl rounded-lg border"
+      className="border-border-light bg-surface-secondary @container my-2 w-full max-w-2xl rounded-lg border"
       data-testid="tool-input"
       data-tool-call-id={toolCallId}
     >
@@ -185,8 +188,13 @@ function Question({
           <Icon className="size-4" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
-          <p id={`${id}server`} className="text-text-secondary mb-0.5 text-xs font-medium">
-            {localize('com_ui_tool_input_asking', { 0: server })}
+          <p
+            id={`${id}server`}
+            className="text-text-secondary mb-0.5 text-xs font-medium wrap-anywhere"
+          >
+            {agent
+              ? localize('com_ui_tool_input_asking_agent', { 0: agent, 1: server })
+              : localize('com_ui_tool_input_asking', { 0: server })}
           </p>
           <p
             id={`${id}message`}
@@ -230,11 +238,14 @@ function Question({
 export default function ToolInputCard({
   inputs,
   toolCallId,
+  agent,
   resumeHost = null,
 }: {
   /** The questions of the call so far. The last one is open. */
   inputs: readonly Agents.ToolInputRecord[];
   toolCallId: string;
+  /** The subagent whose tool asks. */
+  agent?: string;
   resumeHost?: ApprovalResumeHost | null;
 }): ReactNode {
   const localize = useLocalize();
@@ -252,6 +263,7 @@ export default function ToolInputCard({
       toolCallId={toolCallId}
       question={question}
       server={server}
+      agent={agent}
       visited={question.kind === 'link' && wasVisited(inputs, question.url)}
       resumeHost={resumeHost}
     />

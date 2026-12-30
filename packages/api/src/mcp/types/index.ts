@@ -295,6 +295,10 @@ export interface ProgramStart {
   user?: Partial<IUser>;
   /** What to run, with all settings filled in. */
   server: StdioServerParameters;
+  /** The variables that its settings give it, without those of this process in `server`. */
+  env?: Record<string, string>;
+  /** Whether its settings name a value of the person, of their sign-in or of the chat. */
+  personal: boolean;
   values: ProgramValues;
 }
 

@@ -1,7 +1,18 @@
-import { executeHooks } from '@librechat/agents';
+import { MemorySaver } from '@langchain/langgraph-checkpoint';
+import { FakeChatModel } from '@langchain/core/utils/testing';
+import { createRemoteSdkServer } from '@librechat/agents/runtime';
+import { AIMessageChunk, HumanMessage } from '@langchain/core/messages';
 import { FileSources, SUBSCRIBE, CREATE_SCHEDULE } from 'librechat-data-provider';
+import { Run, Providers, GraphEvents, HookRegistry, executeHooks } from '@librechat/agents';
+import type {
+  RunConfig,
+  HumanInterruptPayload,
+  ToolExecuteBatchRequest,
+  ToolApprovalDecisionMap,
+} from '@librechat/agents';
 import type { CodeApprovalMode, TAgentsEndpoint } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
+import type { AddressInfo } from 'node:net';
 import {
   computeAgentRequestFingerprint,
   computeLegacyAgentRequestFingerprint,
@@ -14,6 +25,7 @@ import { resolveRunApproval } from '../automations/approval';
 import { getAgentBuilderToolDefinitions } from '../builder';
 import { createResponseExecutionRuntime } from './runtime';
 import { buildHITLRunWiring } from '../hitl/runtime';
+import { createSdkAgentRun } from '../sdk';
 
 jest.mock('./worker', () => ({
   getBackgroundResponseWorkerAdmission: jest.fn(),
@@ -58,6 +70,8 @@ interface Start {
   toolApproval?: TAgentsEndpoint['toolApproval'];
   /** What the run kept when it paused; a new run without it. */
   paused?: object;
+  /** What the person was asked in that pause. */
+  payload?: HumanInterruptPayload;
   /** The agent has the tools that create something for its person. */
   creates?: boolean;
   remembered?: string[];
@@ -81,6 +95,7 @@ async function start({
   interactive = true,
   toolApproval,
   paused,
+  payload = { type: 'ask_user_question', question: { question: 'Which?' } },
   creates = false,
   remembered,
   delegated = false,
@@ -89,7 +104,7 @@ async function start({
   const request = { model: 'agent', input: 'Hello', ...body };
   const action = {
     actionId: 'action',
-    payload: { type: 'ask_user_question', questions: [] },
+    payload,
     resumeAgentIds: ['agent'],
     requestFingerprint: computeLegacyAgentRequestFingerprint(request),
     requestFingerprintV2: computeAgentRequestFingerprint(request),
@@ -254,6 +269,136 @@ describe('the approval choice of a run that waited for its person', () => {
     expect((await start({ caller, body })).options).not.toHaveProperty('codeApprovalMode');
     const resumed = await start({ caller, body, paused: { ...body } });
     expect(resumed.options).not.toHaveProperty('codeApprovalMode');
+  });
+});
+
+describe('an approval in a run whose agent works on a remote worker', () => {
+  const secret = 'approval-spec-secret-of-at-least-32-characters';
+  const asked = { path: 'report' };
+  const config = { version: 'v2' as const, configurable: { thread_id: 'chat' } };
+
+  /** Pauses for the call, and goes on with the decision and the options of the resumed run. */
+  async function play(decisions: ToolApprovalDecisionMap, sent?: Record<string, unknown>) {
+    const ran: unknown[] = [];
+    const graph = (compileOptions: RunConfig['graphConfig']['compileOptions']) => ({
+      type: 'standard' as const,
+      compileOptions,
+      agents: [
+        {
+          agentId: 'agent',
+          provider: Providers.OPENAI,
+          tools: [],
+          toolDefinitions: [{ name: 'write' }],
+          clientOptions: { streaming: false },
+        },
+      ],
+    });
+    const worker = createRemoteSdkServer({
+      runtimeId: 'worker',
+      secret,
+      authorize: ({ agentId }) => agentId === 'agent',
+      createRun: async ({ config: given, compileOptions }) => {
+        const execute = given.customHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
+        if (!execute) throw new Error('Missing host tools');
+        const run = await Run.create({
+          ...given,
+          tokenCounter: () => 1,
+          graphConfig: graph(compileOptions),
+          customHandlers: {
+            ...given.customHandlers,
+            [GraphEvents.ON_TOOL_EXECUTE]: {
+              handle: (event, data, ...rest) => {
+                const batch = data as ToolExecuteBatchRequest;
+                const toolCalls = batch.toolCalls.map((call) => ({
+                  ...call,
+                  args: sent ?? call.args,
+                }));
+                return execute.handle(event, { ...batch, toolCalls }, ...rest);
+              },
+            },
+          },
+        });
+        const model = new FakeChatModel({});
+        model._generate = async (messages) => {
+          const message = messages.some((entry) => entry.getType() === 'tool')
+            ? new AIMessageChunk('Done')
+            : new AIMessageChunk({
+                content: '',
+                tool_calls: [{ id: 'call', name: 'write', args: asked }],
+              });
+          return { generations: [{ text: '', message }] };
+        };
+        if (!run.Graph) throw new Error('Missing graph');
+        run.Graph.overrideModel = model;
+        return run;
+      },
+    });
+    await new Promise<void>((resolve) => worker.server.listen(0, '127.0.0.1', resolve));
+    const { port } = worker.server.address() as AddressInfo;
+    const hooks = new HookRegistry();
+    hooks.register('PreToolUse', { hooks: [() => ({ decision: 'ask' })] });
+    const checkpointer = new MemorySaver();
+    const create = (resumeState?: Parameters<typeof createSdkAgentRun>[0]['resumeState']) =>
+      createSdkAgentRun({
+        resumeState,
+        identity: { agentId: 'agent', userId: 'person', conversationId: 'chat' },
+        registration: {
+          binding: { id: 'worker', protocolVersion: 1 },
+          remote: { url: `ws://127.0.0.1:${port}/sdk`, secret },
+        },
+        config: {
+          runId: 'resp_1',
+          hooks,
+          returnContent: true,
+          tokenCounter: () => 1,
+          humanInTheLoop: { enabled: true },
+          graphConfig: graph({ checkpointer }),
+          customHandlers: {
+            [GraphEvents.ON_TOOL_EXECUTE]: {
+              handle: (_event, data) => {
+                const batch = data as ToolExecuteBatchRequest;
+                batch.resolve(
+                  batch.toolCalls.map(({ id, args }) => {
+                    ran.push(args);
+                    return { toolCallId: id, status: 'success', content: 'written' };
+                  }),
+                );
+              },
+            },
+          },
+        },
+      });
+    try {
+      const first = await create();
+      await first.processStream({ messages: [new HumanMessage('Write it')] }, config);
+      const payload = first.getInterrupt()?.payload;
+      expect(payload?.type).toBe('tool_approval');
+      const { options } = await start({ paused: {}, payload });
+      const last = await create(options.sdkResumeState);
+      await last.resume(decisions, config);
+      expect(last.getInterrupt()).toBeUndefined();
+      return ran;
+    } finally {
+      await worker.close();
+    }
+  }
+
+  it('runs the call that was approved', async () => {
+    expect(await play({ call: { type: 'approve' } })).toEqual([asked]);
+  });
+
+  it('runs the call as the person edited it', async () => {
+    const updatedInput = { path: 'summary' };
+    expect(await play({ call: { type: 'edit', updatedInput } })).toEqual([updatedInput]);
+  });
+
+  it('has no approved call after a plain question', async () => {
+    const { options } = await start({ paused: {} });
+    expect(options.sdkResumeState?.pause).toMatchObject({ action_requests: [] });
+  });
+
+  it('runs no other call in place of the approved one', async () => {
+    expect(await play({ call: { type: 'approve' } }, { path: 'letter' })).toEqual([]);
   });
 });
 

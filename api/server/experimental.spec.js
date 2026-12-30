@@ -199,7 +199,26 @@ describe('Experimental server configuration', () => {
     expect(cluster.split(CLUSTER_START)).toHaveLength(2);
     const startIndex = cluster.indexOf(CLUSTER_START);
     expect(startIndex).toBeLessThan(cluster.indexOf('const server = app.listen'));
-    expect(startIndex).toBeLessThan(cluster.indexOf('await initializeMCPs();'));
+    expect(startIndex).toBeLessThan(cluster.indexOf('await initializeMCPs('));
+  });
+
+  it('has the MCP servers of every process start their programs in the place that is set', () => {
+    const calls = fs
+      .readdirSync(path.join(__dirname, '..'), { recursive: true })
+      .filter((file) => /\.js$/.test(file) && !/\.(spec|test)\.js$|node_modules/.test(file))
+      .flatMap((file) => {
+        const text = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+        return [...text.matchAll(/await initializeMCPs\(([^;]*)\);/g)].map(([, options]) => ({
+          file: path.basename(file),
+          options,
+        }));
+      });
+    expect(calls.map(({ file }) => file).sort()).toEqual(
+      expect.arrayContaining(['agent-host.js', 'experimental.js', 'index.js']),
+    );
+    for (const { file, options } of calls) {
+      expect(`${file}: ${options}`).toContain('programs: placePrograms(');
+    }
   });
 
   it('passes the same idle recovery policy to both server startup paths', () => {

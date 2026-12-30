@@ -85,7 +85,7 @@ const {
   handleUncaughtErrors,
   createRunQueueRouter,
   createAutomationCaller,
-  createHostPrograms,
+  placePrograms,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -674,7 +674,9 @@ const startServer = async () => {
      */
     try {
       await runAsSystem(async () => {
-        await initializeMCPs({ programs: createHostPrograms(readHostSettings(appConfig)) });
+        await initializeMCPs({
+          programs: placePrograms(appConfig?.mcpSettings?.programs, readHostSettings(appConfig)),
+        });
         await initializeOAuthReconnectManager();
       });
       /** Logs only, so readiness never waits on reading every config document. */

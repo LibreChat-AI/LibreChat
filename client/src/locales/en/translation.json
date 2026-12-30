@@ -5678,6 +5678,7 @@
   "com_ui_tool_results": "Tool results",
   "com_ui_tool_input_answered": "You answered {{0}}",
   "com_ui_tool_input_asking": "{{0}} is asking",
+  "com_ui_tool_input_asking_agent": "{{0}}: {{1}} is asking",
   "com_ui_tool_input_change": "Change",
   "com_ui_tool_input_choose": "Choose an option",
   "com_ui_tool_input_count_between": "Choose from {{0}} to {{1}} options.",

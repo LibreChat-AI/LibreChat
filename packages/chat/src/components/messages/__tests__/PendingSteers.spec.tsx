@@ -522,7 +522,16 @@ describe('PendingSteers', () => {
         [waiting],
       );
       expect(screen.getByTestId('steer-escalate-now')).toBeDisabled();
-      act(() => keepSentToolInputs(jotaiStore, 'a1', { call: { replies: {} } }));
+      const form = { server: 'Calendar', questions: [] };
+      const request = {
+        tool_call_id: 'call',
+        name: 'call',
+        arguments: {},
+        request: form,
+        round: 1,
+      };
+      const asked = { type: 'tool_input' as const, id: 'a1', requests: [request] };
+      act(() => keepSentToolInputs(jotaiStore, 'a1', asked, { call: { replies: {} } }));
       expect(screen.getByTestId('steer-escalate-now')).toBeEnabled();
     });
 

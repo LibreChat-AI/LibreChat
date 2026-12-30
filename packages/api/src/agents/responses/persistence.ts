@@ -20,6 +20,7 @@ import {
   responseToolRound,
 } from './types';
 import { attachSubagentContent, copySubagentBuffers } from '../aggregation';
+import { attachInputRecords } from '../hitl/input';
 
 const rootParent = String(Constants.NO_PARENT);
 
@@ -112,7 +113,6 @@ export function projectResponseMessage(
       const cause = response[responseCauses]?.get(item.call_id);
       const rating = response[responseRatings]?.get(item.call_id);
       const forwarded = response[responseForwards]?.get(item.call_id);
-      const inputs = response[responseInputs]?.get(item.call_id);
       const rawServerName = !isClientTool ? mcpServerNames?.[item.call_id] : undefined;
       const mcpServerName =
         typeof rawServerName === 'string' && rawServerName.length > 0
@@ -133,7 +133,6 @@ export function projectResponseMessage(
           ...(runStepStatus ? { runStepStatus } : {}),
           ...(cause && { cause }),
           ...(rating && { rating }),
-          ...(inputs && { inputs }),
           ...(result !== undefined ? { output: result.output } : {}),
         },
       });
@@ -151,7 +150,7 @@ export function projectResponseMessage(
   if (subagents?.size) attachSubagentContent(content, copySubagentBuffers(subagents));
   return {
     text,
-    content,
+    content: attachInputRecords(content, response[responseInputs]),
     ...(response.status == null
       ? {}
       : {

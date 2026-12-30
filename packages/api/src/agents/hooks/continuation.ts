@@ -1,3 +1,20 @@
+import { isAIMessage } from '@librechat/agents/langchain/messages';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
+
+/** A caller tool ends the graph without an interrupt. Only the unanswered turn belongs to the caller. */
+export function awaitsCaller(
+  messages: readonly BaseMessage[],
+  names?: ReadonlySet<string>,
+): boolean {
+  if (!names?.size) return false;
+  const last = messages[messages.length - 1];
+  return (
+    last != null &&
+    isAIMessage(last) &&
+    last.tool_calls?.some((call) => !!call.id && names.has(call.name)) === true
+  );
+}
+
 /** What tells who asked for the work after it, of a message as the library keeps it. */
 export interface ContinuationMessage {
   readonly _getType?: () => string;

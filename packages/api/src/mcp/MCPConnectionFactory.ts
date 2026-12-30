@@ -75,8 +75,8 @@ import {
   isFlowCancelled,
 } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
+import { isPersonal, isStdioOptions, readProgramValues } from './program';
 import { getServerSecrets } from '~/agents/credentials/server';
-import { isStdioOptions, readProgramValues } from './program';
 import { IssuerError, getIssuerPolicy } from './oauth/issuer';
 import { createRedactor } from '~/agents/credentials/redact';
 import { refuseUnattendedOAuth } from './oauth/unattended';
@@ -784,7 +784,9 @@ export class MCPConnectionFactory {
       body: context?.requestBody,
       customUserVars: context?.customUserVars,
     });
-    return (server) => programs({ serverName, user, server, values });
+    const { env } = filled;
+    const personal = isPersonal(declared);
+    return (server) => programs({ serverName, user, server, env, personal, values });
   }
 
   protected constructor(

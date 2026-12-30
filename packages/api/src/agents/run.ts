@@ -319,6 +319,7 @@ import { askingToolHandler } from './hitl/input';
 import { getToolNameAliases } from '~/mcp/alias';
 import { reportCauses } from '~/insights/tools';
 import { getRunSecrets } from './host/context';
+import { endRefusedCalls } from './hitl/kept';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -4069,6 +4070,7 @@ function registerPluginHooks(
     agents?: ReadonlyMap<string, RunAgent>;
     readEarlier?: PluginHookSourceOptions['readEarlier'];
     canContinue: boolean;
+    clientToolNames?: ReadonlySet<string>;
     agent: RunAgent | undefined;
     names?: ToolNames;
     askDecisionSupported: boolean;
@@ -5721,6 +5723,7 @@ export async function createRun({
     names,
     readEarlier,
     canContinue: !summarizeOnly,
+    clientToolNames,
     agent: agents[0],
     agents: codeFileAgents,
     userId: user?.id,
@@ -5793,6 +5796,7 @@ export async function createRun({
   }
   runHandlers = reportCauses(runHandlers, toolHandler, signal, sessionSpend ? undefined : rater);
   runHandlers = redactSubagentFailures(runHandlers);
+  if (inputs) endRefusedCalls(hooks, toolHandler);
   runHandlers = applyRulesToCode(runHandlers, hooks, hitl != null || a2aChildHost.canAsk);
   if (protection != null) {
     runHandlers = {

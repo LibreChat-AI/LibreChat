@@ -8,6 +8,7 @@ function makeDeps() {
         requiredPermissions === PermissionBits.EDIT ? ['edit-1'] : ['view-1'],
     ),
     withDeploymentSkillIds: jest.fn((ids: string[]) => [...ids, 'deployment-1']),
+    findPluginSkillIds: jest.fn(async () => [] as string[]),
     canCreateSkill: jest.fn(async () => true),
     canUseSkills: jest.fn(async () => true),
     getUserById: jest.fn(async () => ({ skillStates: { 'view-1': false } })),

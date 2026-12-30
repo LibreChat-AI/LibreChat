@@ -110,6 +110,7 @@ function setup({ strict = false }: { strict?: boolean } = {}) {
       listAlwaysApplySkills: undefined,
       getSkillByName: undefined,
       canCreate: jest.fn(note('skill create', false)),
+      findPlugins: jest.fn(async () => []),
       findAccessible: jest.fn(async ({ requiredPermissions }) => {
         calls.push(requiredPermissions === PermissionBits.VIEW ? 'skills view' : 'skills edit');
         return [];

@@ -197,7 +197,7 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
 
     await primeInvokedSkills(deps);
 
-    expect(deps.listSkillFiles).toHaveBeenCalledWith(SKILL_ID);
+    expect(deps.listSkillFiles).toHaveBeenCalledWith(SKILL_ID, SKILL_VERSION);
   });
 
   it('shares one retry-wait budget across historical skill uploads', async () => {

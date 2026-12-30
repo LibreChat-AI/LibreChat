@@ -1683,8 +1683,14 @@ export function createAgentMethods(
         agentData.skills_enabled = false;
       }
     }
-    /** Identity and the takedown flag are not part of an agent's history. */
-    const { author: _author, _id: _docId, marketplace: _marketplace, ...versionData } = agentData;
+    /** Identity, the takedown flag and live secret bindings stay outside version history. */
+    const {
+      author: _author,
+      _id: _docId,
+      marketplace: _marketplace,
+      secret_tools: _secretTools,
+      ...versionData
+    } = agentData;
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,

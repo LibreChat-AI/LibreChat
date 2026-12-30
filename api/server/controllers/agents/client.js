@@ -109,6 +109,7 @@ const {
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
   attachAskUserQuestionArgs,
+  locateToolInputs,
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
   applyRetainedAnswers,
@@ -3705,7 +3706,11 @@ class AgentClient extends BaseClient {
               asksEveryUse: asksEveryUse(this.options.req),
             },
           )
-        : interrupt.payload;
+        : locateToolInputs(
+            interrupt.payload,
+            this.contentParts,
+            this.subagentAggregatorsByToolCallId,
+          );
     const pendingAction = captureRunPendingAction({
       run,
       payload: interruptPayload,
@@ -4731,6 +4736,7 @@ class AgentClient extends BaseClient {
    * @param {Agents.ToolApprovalDecisionMap | { answer: string }} params.resumeValue
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
+   * @param {Agents.HumanInterruptPayload} [params.pause] - the question this resume answers
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
    * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
@@ -4745,6 +4751,7 @@ class AgentClient extends BaseClient {
     sessionSendApproval,
     seedContent = [],
     runSteps = [],
+    pause,
     storedMessages = [],
     abortController = null,
     commandOptions,
@@ -5097,7 +5104,7 @@ class AgentClient extends BaseClient {
         ...createA2ARunOptions(this.options, {
           onContext: () => void this.publishRunContextMeta({ live: true }),
         }),
-        sdkResumeState: { content: seedContent, steps: runSteps },
+        sdkResumeState: { content: seedContent, steps: runSteps, pause },
         grantExecution: grantExecution(getMCPRequestContext(this.options.req)),
         recordGrantDenial: createScheduledMCPPolicyRecorder(
           scheduleExecution(getMCPRequestContext(this.options.req)),

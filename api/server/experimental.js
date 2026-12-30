@@ -41,6 +41,7 @@ const {
   QUERY_DEVTOOLS_HEADER,
   createSecurityHeaders,
   performStartupChecks,
+  placePrograms,
   handleJsonParseError,
   loadConfiguredToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
@@ -899,7 +900,7 @@ if (cluster.isMaster) {
        */
       try {
         /** Initialize MCP servers and OAuth reconnection for this worker */
-        await initializeMCPs();
+        await initializeMCPs({ programs: placePrograms(appConfig?.mcpSettings?.programs) });
         await initializeOAuthReconnectManager();
         await checkMigrations();
         initializeBackgroundResponses(server.address());
