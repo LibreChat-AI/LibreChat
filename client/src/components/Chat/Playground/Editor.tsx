@@ -45,8 +45,8 @@ export default function Editor({
       role="form"
       aria-label={localize('com_ui_playground_add')}
       className={cn(
-        'border-border-light bg-surface-secondary rounded-theme-surface my-2 flex w-full flex-col gap-2 border p-3',
-        NAV_CLEARANCE.pad,
+        'border-border-light bg-surface-secondary rounded-theme-surface my-2 flex flex-col gap-2 border p-3',
+        NAV_CLEARANCE.edge,
       )}
     >
       <span id={roleId} className="sr-only">
