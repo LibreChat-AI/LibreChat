@@ -2,7 +2,7 @@
 import React from 'react';
 import copy from 'copy-to-clipboard';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ChannelIdentityClient } from 'librechat-data-provider';
 import Link from './Link';
@@ -94,7 +94,7 @@ describe('Discord identity proof', () => {
     api.preview.mockResolvedValue({ ok: true, value });
     show();
     expect(await screen.findByText('com_ui_channel_links_server_unavailable')).toBeVisible();
-    expect(screen.queryByText('com_ui_discord_link_handle')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_discord_link_handle')).toBeVisible();
   });
 
   test('sends the browser to the Discord authorize URL after acceptance', async () => {
@@ -147,7 +147,9 @@ describe('Discord identity proof', () => {
     await user.click(await screen.findByRole('button', { name: 'com_ui_discord_link_verify' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(authorize));
     expect(screen.getByRole('button', { name: 'com_ui_discord_link_verify' })).toBeDisabled();
-    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    });
     expect(
       await screen.findByRole('button', { name: 'com_ui_discord_link_continue' }),
     ).toBeEnabled();
@@ -200,14 +202,14 @@ describe('Discord modal code proof', () => {
   test('names the Discord account that asked and warns before approving', async () => {
     api.preview.mockResolvedValue({ ok: true, value });
     show();
-    expect(await screen.findByText('com_ui_discord_pin_request')).toBeVisible();
+    expect(await screen.findByText('@' + value.actorHandle)).toBeVisible();
     expect(screen.getByText('com_ui_discord_pin_caution')).toBeVisible();
     expect(screen.getByText('com_ui_discord_pin_disclosure')).toBeVisible();
     expect(screen.getByText('com_ui_discord_pin_step')).toBeVisible();
     expect(screen.queryByText('com_ui_discord_consent_disclosure')).not.toBeInTheDocument();
     expect(screen.queryByText('secret@example.test')).not.toBeInTheDocument();
     expect(
-      screen.queryByRole('status', { name: 'com_ui_discord_pin_code' }),
+      screen.queryByRole('heading', { name: 'com_ui_discord_pin_code' }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_discord_pin_approve' })).toBeEnabled();
   });
@@ -215,7 +217,7 @@ describe('Discord modal code proof', () => {
   test('uses the neutral wording when Discord shared no handle', async () => {
     api.preview.mockResolvedValue({ ok: true, value: { ...value, actorHandle: undefined } });
     show();
-    expect(await screen.findByText('com_ui_discord_pin_request_unknown')).toBeVisible();
+    expect(await screen.findByText('com_ui_discord_link_handle')).toBeVisible();
   });
 
   test('shows the code after approval without leaving the page, and copies it', async () => {
@@ -227,7 +229,8 @@ describe('Discord modal code proof', () => {
     });
     show();
     await user.click(await screen.findByRole('button', { name: 'com_ui_discord_pin_approve' }));
-    const region = await screen.findByRole('status', { name: 'com_ui_discord_pin_code' });
+    expect(await screen.findByRole('heading', { name: 'com_ui_discord_pin_code' })).toBeVisible();
+    const region = screen.getByRole('status');
     expect(region).toHaveTextContent('K7QF2M');
     expect(region).toHaveTextContent('com_ui_discord_pin_instructions');
     expect(api.accept).toHaveBeenCalledWith({ ticket, expectedRevision: 'revision' });
@@ -245,7 +248,8 @@ describe('Discord modal code proof', () => {
   test('shows the same code again when the page reloads after approval', async () => {
     api.preview.mockResolvedValue(approved);
     show();
-    const region = await screen.findByRole('status', { name: 'com_ui_discord_pin_code' });
+    expect(await screen.findByRole('heading', { name: 'com_ui_discord_pin_code' })).toBeVisible();
+    const region = screen.getByRole('status');
     expect(region).toHaveTextContent('K7QF2M');
     expect(api.accept).not.toHaveBeenCalled();
   });
@@ -255,7 +259,7 @@ describe('Discord modal code proof', () => {
     show();
     expect(await screen.findByText('com_ui_discord_consent_confirm')).toBeVisible();
     expect(
-      screen.queryByRole('status', { name: 'com_ui_discord_pin_code' }),
+      screen.queryByRole('heading', { name: 'com_ui_discord_pin_code' }),
     ).not.toBeInTheDocument();
   });
 });

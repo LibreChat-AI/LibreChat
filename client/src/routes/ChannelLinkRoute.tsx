@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Spinner } from '@librechat/client';
+import { Button, Spinner } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { apiBaseUrl, dataService, buildLoginRedirectUrl } from 'librechat-data-provider';
 import type { ChannelIdentityResult, ChannelConsentView } from 'librechat-data-provider';
@@ -7,6 +7,7 @@ import { discardExpiredLink, fromFragment, readLinkTicket } from '~/utils/linkTi
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
 import { linkTicketKey, rememberLink, takeLink } from '~/utils/redirect';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
+import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import Link, { resumable } from '~/components/Channels/Link';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -66,7 +67,7 @@ function AuthenticatedLink({
     <OwnedLink
       key={JSON.stringify([owner, ticket])}
       principalKey={owner}
-      accountLabel={user.email || user.name || user.id}
+      accountLabel={user.name || user.email || ''}
       expiredDiscord={expiredDiscord}
       ticket={ticket}
       expiresAtMs={expiresAtMs}
@@ -124,11 +125,11 @@ function OwnedLink({
   if (policyError) {
     content = (
       <main className="bg-surface-primary text-text-primary flex min-h-screen items-center justify-center px-4 py-8">
-        <div className="flex w-full max-w-lg flex-col items-start gap-3 p-6">
-          <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
+        <div className="flex w-full max-w-lg flex-col items-end gap-5">
+          <ErrorMessage className="w-full">{localize('com_ui_channel_link_error')}</ErrorMessage>
           <Button
             type="button"
-            variant="outline"
+            variant="submit"
             disabled={config.isFetching || terms.isFetching}
             onClick={() => {
               if (config.isError) void config.refetch();
@@ -149,6 +150,7 @@ function OwnedLink({
       <Link
         api={dataService.channelIdentityClient}
         accountLabel={accountLabel}
+        avatar={user?.avatar}
         agentLabel={agent.data?.name ?? undefined}
         appTitle={config.data?.appTitle}
         principalKey={principalKey}

@@ -1,16 +1,9 @@
-import { TooltipAnchor, useImageLoad } from '@librechat/client';
+import { ESide, InfoHoverCard, useImageLoad } from '@librechat/client';
 import type { DiscordApplicationSummary, DiscordGuildSummary } from 'librechat-data-provider';
-import { statusColors } from '~/components/SidePanel/Agents/ChannelStatus';
+import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
 import { cn } from '~/utils';
 
 export type Tone = 'success' | 'warning' | 'neutral';
-
-/** The Slack connection colors, so a Discord dot means what a Slack dot means. */
-const DOT: Record<Tone, string> = {
-  success: statusColors.active,
-  warning: statusColors.pending_install,
-  neutral: statusColors.disabled,
-};
 
 const cdn = 'https://cdn.discordapp.com';
 /** Static frame even for an animated hash, so rows stay calm; 64 px covers a 32 px row at 2x. */
@@ -37,36 +30,18 @@ export function initials(name: string): string {
     .toUpperCase();
 }
 
-/** The Slack connection dot. It names the state on hover and focus, as the usage ring does
- *  (`UsageRing`), and is focusable so keyboard users reach the same words. */
-export function Dot({ tone, label, className }: { tone: Tone; label: string; className?: string }) {
-  return (
-    <TooltipAnchor
-      description={label}
-      render={
-        <span
-          role="img"
-          tabIndex={0}
-          aria-label={label}
-          className={cn(
-            'ring-surface-dialog size-3 shrink-0 rounded-full ring-2',
-            DOT[tone],
-            className,
-          )}
-        />
-      }
-    />
-  );
-}
-
 /** A Discord server or app image, with its initials when there is none, on the rounded square
- *  of an MCP server card (`MCPServerCard`), with its `Dot` at the bottom end. */
+ *  of an MCP server card (`MCPServerCard`), with its status at the bottom end. */
 export default function Icon({
   src,
   name,
   status,
+  app = false,
+  boundary,
 }: {
   src?: string;
+  app?: boolean;
+  boundary?: HTMLElement | null;
   name: string;
   status?: { tone: Tone; label: string };
 }) {
@@ -74,7 +49,10 @@ export default function Icon({
   const image = (
     <span
       aria-hidden="true"
-      className="bg-surface-tertiary text-text-secondary relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg text-xs font-medium select-none"
+      className={cn(
+        'bg-surface-tertiary text-text-secondary relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg font-medium select-none',
+        app ? 'size-10 text-sm' : 'size-8 text-xs',
+      )}
     >
       {(!showImage || !isLoaded) && initials(name)}
       {showImage && state.src != null && (
@@ -94,9 +72,21 @@ export default function Icon({
   );
   if (!status) return image;
   return (
-    <span className="relative shrink-0">
+    <InfoHoverCard
+      text={status.label}
+      className="relative shrink-0"
+      shape="tile"
+      compact
+      contentClassName="whitespace-pre-line"
+      side={app ? ESide.Top : undefined}
+      align={app ? 'start' : undefined}
+      collisionBoundary={boundary}
+      collisionPadding={app ? 24 : undefined}
+    >
       {image}
-      <Dot {...status} className="absolute -end-0.5 -bottom-0.5" />
-    </span>
+      <span className="absolute end-0 bottom-0 flex" aria-hidden="true">
+        <CompactStatusDot isInitializing={false} dialogTone={status.tone} />
+      </span>
+    </InfoHoverCard>
   );
 }

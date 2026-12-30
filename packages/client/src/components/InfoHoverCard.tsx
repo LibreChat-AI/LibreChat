@@ -27,8 +27,14 @@ type InfoHoverCardContentProps =
     };
 
 export type InfoHoverCardProps = InfoHoverCardContentProps &
-  Pick<ComponentProps<typeof HoverCardContent>, 'collisionBoundary' | 'collisionPadding'> & {
+  Pick<
+    ComponentProps<typeof HoverCardContent>,
+    'align' | 'collisionBoundary' | 'collisionPadding'
+  > & {
     side?: ESide;
+    /** Match the focus ring to a custom avatar or app tile. */
+    shape?: 'circle' | 'tile';
+    compact?: boolean;
     icon?: 'help' | 'info';
     disabled?: boolean;
     onOpenChange?: (open: boolean) => void;
@@ -45,11 +51,14 @@ const InfoHoverCard = ({
   content,
   label,
   icon = 'info',
+  shape,
+  compact,
   disabled = false,
   onOpenChange,
   className,
   contentClassName,
   children,
+  align,
   collisionBoundary,
   collisionPadding,
 }: InfoHoverCardProps): JSX.Element => {
@@ -134,6 +143,8 @@ const InfoHoverCard = ({
             children == null
               ? 'text-text-tertiary hover:bg-surface-hover hover:text-text-primary data-[state=open]:bg-surface-hover data-[state=open]:text-text-primary duration-theme-fast relative my-[calc((1lh_-_1.5rem)/2)] flex size-6 shrink-0 items-center justify-center rounded-md transition-colors motion-reduce:transition-none any-pointer-coarse:after:absolute any-pointer-coarse:after:-inset-1.5'
               : 'inline-flex items-center justify-center rounded-sm',
+            shape === 'circle' && 'rounded-full',
+            shape === 'tile' && 'rounded-lg',
             className,
           )}
           onPointerEnter={() => {
@@ -219,6 +230,7 @@ const InfoHoverCard = ({
           ref={contentRef}
           id={contentId}
           side={side && resolveSide(side, triggerRef.current)}
+          align={align}
           collisionBoundary={collisionBoundary}
           collisionPadding={collisionPadding}
           onPointerDownOutside={(event) => {
@@ -229,9 +241,14 @@ const InfoHoverCard = ({
           onEscapeKeyDown={(event) => {
             event.stopPropagation();
           }}
-          className={cn('z-[999] w-80', contentClassName)}
+          className={cn('z-[999] w-80', compact && 'w-fit px-3 py-2', contentClassName)}
         >
-          <div className="text-text-secondary max-h-[80vh] space-y-2 overflow-y-auto text-sm leading-relaxed">
+          <div
+            className={cn(
+              'text-text-secondary max-h-[80vh] space-y-2 overflow-y-auto leading-relaxed',
+              compact ? 'text-xs' : 'text-sm',
+            )}
+          >
             {content ?? <p>{text}</p>}
           </div>
         </HoverCardContent>

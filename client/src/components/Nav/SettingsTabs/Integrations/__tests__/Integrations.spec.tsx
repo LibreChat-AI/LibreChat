@@ -45,7 +45,18 @@ jest.mock('librechat-data-provider', () => ({
     getLangfuseConnection: () => mockHttp.getLangfuseConnection(),
     updateLangfuseConnection: (data: object) => mockHttp.updateLangfuseConnection(data),
     getChannelLinksSummary: () => mockHttp.getChannelLinksSummary(),
-    getChannelProviderLinks: async () => ({ items: [] }),
+    getChannelProviderLinks: async () => ({
+      items: [
+        {
+          linkId: 'demo',
+          state: 'active',
+          scopeType: 'workspace',
+          workspaceName: 'Design',
+          actorHandle: 'mia',
+          expiresAtMs: Date.now() + 86400000,
+        },
+      ],
+    }),
     getDiscordCommands: () => mockHttp.getDiscordCommands(),
     getStartupConfig: (...args: unknown[]) => mockHttp.getStartupConfig(...args),
     getPullRequestConnection: () => mockHttp.getPullRequestConnection(),
@@ -53,6 +64,7 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventSetupConnections: () => mockHttp.getAgentEventSetupConnections(),
     getAgentEventDeadLetters: () => mockHttp.getAgentEventDeadLetters(),
     getSlackWorkspaces: () => mockHttp.getSlackWorkspaces(),
+    getSlackApps: async () => ({ configured: true, canManage: true, apps: [] }),
     getDiscordApplications: () => mockHttp.getDiscordApplications(),
     getAgentEventSources: () => mockHttp.getAgentEventSources(),
     getDiscordGuilds: () => mockHttp.getDiscordGuilds(),
@@ -304,7 +316,7 @@ describe('Integrations', () => {
     { provider: 'discord', works: true },
     { provider: 'discord', works: false },
   ])(
-    'explains $provider linking once in the linked accounts, only if it works: $works',
+    'lists linked $provider accounts and installations together without a linking hint (ready $works)',
     async ({ provider, works }) => {
       const slack = provider === 'slack';
       Object.assign(mockState, {
@@ -345,21 +357,18 @@ describe('Integrations', () => {
       });
       renderList();
       const hint = `com_ui_channel_link_hint_${provider}`;
-      fireEvent.click(await screen.findByRole('button', { name: /com_ui_channel_links_manage/ }));
       const row = await screen.findByRole('button', {
         name: slack ? /^com_ui_(manage|slack_setup)$/ : 'com_ui_discord_manage_apps',
       });
       await waitFor(() => expect(row).toBeEnabled());
-      if (works) expect(await screen.findByText(hint)).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'com_ui_channel_link_accept' })).toBeNull();
-
       fireEvent.click(row);
-      /* The nested dialog has read its list once it offers the row's Manage button. */
-      await screen.findByRole('button', {
-        name: slack ? /com_ui_slack_manage_named/ : /com_ui_discord_manage_named/,
-      });
-      if (!slack) await waitFor(() => expect(mockHttp.getDiscordCommands).toHaveBeenCalled());
-      expect(screen.queryAllByText(hint)).toHaveLength(works ? 1 : 0);
+      expect(await screen.findByText(/@mia/)).toBeVisible();
+      expect(
+        await screen.findByRole('button', {
+          name: slack ? /com_ui_slack_manage_named/ : /com_ui_discord_manage_named/,
+        }),
+      ).toBeVisible();
+      expect(screen.queryByText(hint)).toBeNull();
     },
   );
 

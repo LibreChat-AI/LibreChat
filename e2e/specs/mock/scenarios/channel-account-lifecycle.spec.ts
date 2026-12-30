@@ -97,11 +97,12 @@ for (const mode of ['light', 'dark'] as const) {
     expect(new URL(page.url()).pathname).toBe(new URL(appURL(baseURL, 'channels/link')).pathname);
     expect(page.url()).not.toContain(ticket);
     await page.getByRole('button', { name: 'Link account', exact: true }).click();
-    await expect(page.locator('main img')).toBeVisible();
+    await expect(page.locator('main img').first()).toBeVisible();
     await expect
       .poll(() =>
         page
           .locator('main img')
+          .first()
           .evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0),
       )
       .toBe(true);
@@ -110,7 +111,9 @@ for (const mode of ['light', 'dark'] as const) {
     // A real focus transition refetches the active query without remounting the route.
     await page.evaluate(() => window.dispatchEvent(new Event('blur')));
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expect(page.getByRole('status')).toHaveText('Active');
+    await expect(page.getByRole('status')).toHaveText(
+      'Return to Slack and mention the agent to start a conversation.',
+    );
     expect(accepts).toBe(1);
     if (process.env.E2E_CHANNEL_VISUAL_PREFIX) {
       await page.screenshot({ path: `${process.env.E2E_CHANNEL_VISUAL_PREFIX}-link-${mode}.png` });
@@ -128,7 +131,7 @@ for (const mode of ['light', 'dark'] as const) {
     const section = settings.getByTestId('channel-provider-links');
     await expect(section.getByText('1 connection needs attention', { exact: true })).toBeVisible();
     await section.getByRole('button', { name: 'Manage Slack connections' }).click();
-    const manage = page.getByRole('dialog', { name: 'Slack connections' });
+    const manage = page.getByRole('dialog', { name: 'Slack', exact: true });
     const row = manage.getByRole('listitem');
     await expect(row).toContainText('Unavailable');
     await expect(manage.getByRole('button', { name: 'Link account' })).toHaveCount(0);
@@ -137,7 +140,7 @@ for (const mode of ['light', 'dark'] as const) {
         path: `${process.env.E2E_CHANNEL_VISUAL_PREFIX}-settings-${mode}.png`,
       });
     }
-    await row.getByRole('button', { name: /^Unlink Agent browser/ }).click();
+    await row.getByRole('button', { name: /^Unlink Slack agent/ }).click();
     expect(revokes).toBe(0);
     const confirm = page.getByRole('alertdialog').getByRole('button', { name: 'Unlink' });
     await expect(confirm).toBeVisible();

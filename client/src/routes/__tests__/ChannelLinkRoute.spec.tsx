@@ -208,7 +208,7 @@ test('transient preview 401 retains the ticket for sign-in and retry', async () 
   post.mockRejectedValueOnce({ response: { status: 401 } });
   window.history.replaceState({}, '', `/channels/link#${ticket}`);
   const first = renderRoute();
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_error');
+  expect(await screen.findByText('com_ui_channel_link_error')).toBeVisible();
   expect(savedTicket().ticket).toBe(ticket);
   first.unmount();
   authenticated(false);
@@ -296,7 +296,7 @@ test.each(['maximum', 'authoritative'])('expired %s tab ticket cannot be reused'
   );
   authenticated();
   renderRoute();
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_invalid');
+  expect(await screen.findByText('com_ui_channel_link_invalid')).toBeVisible();
   expect(savedTicket()).toBeNull();
   expect(post).not.toHaveBeenCalled();
 });
@@ -366,7 +366,7 @@ test.each(['expired', 'revoked', 'invalid_ticket'] as const)(
     window.history.replaceState({}, '', `/channels/link#${ticket}`);
     post.mockResolvedValueOnce({ ok: false, error: { code } });
     renderRoute();
-    await screen.findByRole('alert');
+    await screen.findByText('com_ui_channel_link_unusable_title');
     await waitFor(() => expect(savedTicket()).toBeNull());
   },
 );
@@ -385,7 +385,7 @@ test('blocked storage never puts the ticket into the login URL', async () => {
   window.history.replaceState({}, '', '/channels/link');
   authenticated();
   renderRoute();
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_invalid');
+  expect(await screen.findByText('com_ui_channel_link_invalid')).toBeVisible();
 });
 
 test('blocked storage permits an already-authenticated in-memory ticket', async () => {
@@ -454,7 +454,7 @@ test.each(['config', 'terms'] as const)(
       jest.mocked(dataService.getStartupConfig).mockRejectedValueOnce(new Error('private failure'));
     else jest.mocked(dataService.getUserTerms).mockRejectedValueOnce(new Error('private failure'));
     renderRoute();
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_error');
+    expect(await screen.findByText('com_ui_channel_link_error')).toBeVisible();
     expect(post).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain('private failure');
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));

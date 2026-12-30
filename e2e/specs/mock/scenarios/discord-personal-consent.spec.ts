@@ -90,7 +90,7 @@ test('accepts a Discord ticket and revokes its channel connection from Integrati
   await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
   const discord = settings.getByRole('listitem').filter({ hasText: '1 connection' });
   await discord.getByRole('button', { name: 'Manage Discord connections' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Discord connections' });
+  const dialog = page.getByRole('dialog', { name: 'Discord', exact: true });
   const row = dialog.getByRole('listitem').filter({ hasText: 'Example Guild' });
   await expect(row.getByText('#support', { exact: true })).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)

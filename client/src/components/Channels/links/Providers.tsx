@@ -1,7 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { Button, Chip } from '@librechat/client';
 import type { ChannelProviderSummary, ChannelLinkProvider } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
 import type { useLinksSummary } from './queries';
 import type { TranslationKeys } from '~/hooks';
 import SettingsRow from '~/components/Nav/Settings/Row';
@@ -32,11 +31,9 @@ const copy: Record<
 
 function Provider({
   summary,
-  children,
   principalKey,
 }: {
   summary: ChannelProviderSummary;
-  children?: ReactNode;
   principalKey: string;
 }) {
   const localize = useLocalize();
@@ -72,9 +69,7 @@ function Provider({
         open={open}
         onOpenChange={setOpen}
         triggerRef={manageRef}
-      >
-        {children}
-      </Manage>
+      />
     </li>
   );
 }
@@ -83,21 +78,20 @@ function Provider({
 export default function Providers({
   principalKey,
   summary,
-  slack,
-  discord,
+  embedded,
 }: {
   principalKey: string;
   summary: ReturnType<typeof useLinksSummary>;
-  slack?: ReactNode;
-  discord?: ReactNode;
+  /** Providers with their own dialog already show these accounts. */
+  embedded?: Partial<Record<ChannelLinkProvider, boolean>>;
 }) {
   const localize = useLocalize();
   const id = useId();
 
-  const providers = order.flatMap(
-    (provider) => summary.data?.providers.find((row) => row.provider === provider) ?? [],
-  );
-  if (summary.data && providers.length === 0) return null;
+  const providers = order
+    .filter((provider) => !embedded?.[provider])
+    .flatMap((provider) => summary.data?.providers.find((row) => row.provider === provider) ?? []);
+  if (summary.data && !summary.isError && providers.length === 0) return null;
   return (
     <section
       className="space-y-2"
@@ -117,9 +111,7 @@ export default function Providers({
       {providers.length > 0 && (
         <ul className="flex flex-col">
           {providers.map((row) => (
-            <Provider key={row.provider} summary={row} principalKey={principalKey}>
-              {row.provider === 'slack' ? slack : discord}
-            </Provider>
+            <Provider key={row.provider} summary={row} principalKey={principalKey} />
           ))}
         </ul>
       )}

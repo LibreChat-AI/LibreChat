@@ -9,11 +9,10 @@ import { channelErrorLabel } from '~/utils/channelErrors';
 import { oauthErrorKey } from '~/components/OAuth/reason';
 import SettingsRow from '~/components/Nav/Settings/Row';
 import { useAuthContext, useLocalize } from '~/hooks';
-import Manage, { connected } from './slack/Manage';
 import ProviderIcon from './links/ProviderIcon';
 import { ErrorCard } from '~/components/ui';
+import Manage from './slack/Manage';
 import useNotify from './useNotify';
-import Hint from './links/Hint';
 
 type ConnectionAttempt = {
   workspaceId?: string;
@@ -35,31 +34,21 @@ const POPUP_POLL_MS = 500;
 const POPUP_CLOSED_GRACE_MS = 1000;
 
 type Props = {
-  hint?: 'dialog' | 'row';
   /** Lets a host that lists Slack only while it has something to offer keep an open dialog. */
   onOpenChange?: (open: boolean) => void;
 };
 
 /** Org installations and personal identity links deliberately have separate ownership. */
-export default function Workspaces({ hint = 'dialog', onOpenChange }: Props) {
+export default function Workspaces({ onOpenChange }: Props) {
   const { user } = useAuthContext();
   if (!user) return null;
   const principalKey = JSON.stringify([user.tenantId ?? '_', user.id]);
   return (
-    <OwnedWorkspaces
-      hint={hint}
-      key={principalKey}
-      principalKey={principalKey}
-      onOpenChange={onOpenChange}
-    />
+    <OwnedWorkspaces key={principalKey} principalKey={principalKey} onOpenChange={onOpenChange} />
   );
 }
 
-function OwnedWorkspaces({
-  principalKey,
-  hint = 'dialog',
-  onOpenChange,
-}: Props & { principalKey: string }) {
+function OwnedWorkspaces({ principalKey, onOpenChange }: Props & { principalKey: string }) {
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
@@ -75,7 +64,7 @@ function OwnedWorkspaces({
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [open, setOpen] = useState(false);
   const manageRef = useRef<HTMLButtonElement | null>(null);
-  const titleRef = useRef<HTMLHeadingElement>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const attempt = useRef<ConnectionAttempt | null>(null);
   const connectionTrigger = useRef<HTMLElement | null>(null);
@@ -328,7 +317,8 @@ function OwnedWorkspaces({
       .map((workspace) => workspace.teamId),
   ).size;
   /* Set up is for whoever may connect a workspace; anyone else opens the same dialog to read it. */
-  const setsUp = count === 0 && first?.configured === true && first.canManage;
+  const setsUp =
+    workspaces.length === 0 && !status.hasNextPage && first?.configured === true && first.canManage;
   let description = localize('com_ui_loading');
   /* A failed load says so below the row, so the row stops claiming to load. */
   if (first || status.isError) description = localize('com_ui_slack_row_description');
@@ -356,9 +346,6 @@ function OwnedWorkspaces({
     );
   return (
     <>
-      {hint === 'row' && first && connected(workspaces, first.configured) && (
-        <Hint provider="slack" />
-      )}
       <section aria-labelledby={`${id}-title`}>
         <SettingsRow
           heading="h3"
@@ -388,7 +375,6 @@ function OwnedWorkspaces({
           onOpenChange={show}
           triggerRef={manageRef}
           principalKey={principalKey}
-          showLink={hint === 'dialog'}
           busy={busy}
           connections={connections}
           outcome={outcome}

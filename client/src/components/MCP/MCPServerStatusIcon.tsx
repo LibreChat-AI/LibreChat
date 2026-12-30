@@ -94,12 +94,24 @@ export default function MCPServerStatusIcon(props: MCPServerStatusIconProps) {
   return null;
 }
 
+const dialogColors = {
+  success: 'bg-status-success',
+  warning: 'bg-status-warning',
+  error: 'bg-status-error',
+  neutral: 'bg-status-neutral',
+};
+
 interface CompactStatusDotProps {
+  dialogTone?: keyof typeof dialogColors;
   serverStatus?: MCPServerStatus;
   isInitializing: boolean;
 }
 
-export function CompactStatusDot({ serverStatus, isInitializing }: CompactStatusDotProps) {
+export function CompactStatusDot({
+  serverStatus,
+  isInitializing,
+  dialogTone,
+}: CompactStatusDotProps) {
   if (isInitializing) {
     return (
       /** `status-info` rather than `-strong`: the strong slot is a neutral grey
@@ -114,8 +126,9 @@ export function CompactStatusDot({ serverStatus, isInitializing }: CompactStatus
   return (
     <span
       className={cn(
-        'border-surface-secondary size-3 rounded-full border-2',
-        getMCPStatusColor(serverStatus),
+        'size-3 rounded-full border-2',
+        dialogTone ? 'border-surface-dialog' : 'border-surface-secondary',
+        dialogTone ? dialogColors[dialogTone] : getMCPStatusColor(serverStatus),
       )}
     />
   );

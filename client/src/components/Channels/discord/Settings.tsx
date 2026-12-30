@@ -39,6 +39,7 @@ import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
+import { useAccounts } from '../links/Manage';
 import { failedRead } from '~/utils/reload';
 import Application from './Application';
 import { Body, Footer } from '../Frame';
@@ -47,12 +48,10 @@ import AddButton from '../AddButton';
 import Commands from './Commands';
 import Confirm from '../Confirm';
 import Loading from '../Loading';
-import Hint from '../links/Hint';
 import Connect from './Connect';
 import Reveal from './Reveal';
 import Empty from '../Empty';
 import { cn } from '~/utils';
-import Mark from '../Mark';
 
 type Registration = {
   data?: DiscordRegistrationStatus;
@@ -61,7 +60,7 @@ type Registration = {
   isError: boolean;
 };
 
-export default function DiscordSettings({ hint = 'dialog' }: { hint?: 'dialog' | 'row' }) {
+export default function DiscordSettings({ principalKey }: { principalKey?: string }) {
   const { agentsConfig } = useGetAgentsConfig();
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
@@ -69,7 +68,7 @@ export default function DiscordSettings({ hint = 'dialog' }: { hint?: 'dialog' |
   if (!available || (!discordEnabled && !mayHaveApplications)) return null;
   return (
     <Management
-      hint={hint}
+      principalKey={principalKey ?? principal}
       key={principal}
       query={query}
       principal={principal}
@@ -181,12 +180,12 @@ type Opened<T> = { value: T; open: boolean };
 const shut = <T,>(item: Opened<T> | null) => (item ? { ...item, open: false } : null);
 
 function Management({
-  hint,
+  principalKey,
   query,
   principal,
   enabled,
 }: {
-  hint: 'dialog' | 'row';
+  principalKey: string;
   query: ReturnType<typeof useDiscordApplications>['query'];
   principal: string;
   enabled: boolean;
@@ -261,8 +260,7 @@ function Management({
     queries: applications.map((app) => ({
       queryKey: [QueryKeys.discordCommands, principal, app.applicationId, app.revision],
       queryFn: () => dataService.getDiscordCommands(app.applicationId, app.revision),
-      enabled:
-        enabled && (phase !== 'closed' || hint === 'row') && app.healthStatus !== 'token_invalid',
+      enabled: enabled && phase !== 'closed' && app.healthStatus !== 'token_invalid',
       retry: false,
       cacheTime: 0,
     })),
@@ -387,11 +385,11 @@ function Management({
     const live = servers.some(
       (guild) => guild.applicationId === app.applicationId && guild.state === 'active',
     );
-    if (live) return [localize('com_ui_discord_app_ready'), 'success'];
+    if (live) return [localize('com_ui_discord_app_ready_status'), 'success'];
     // "No servers" needs the whole list; a loading, failed or partial one only says it is unknown.
     if (guilds.isLoading) return [localize('com_ui_loading'), 'neutral'];
     if (!guilds.data || guilds.hasNextPage)
-      return [localize('com_ui_discord_app_servers_unknown'), 'neutral'];
+      return [localize('com_ui_discord_app_partial_status'), 'neutral'];
     return [localize('com_ui_discord_app_no_servers'), 'neutral'];
   };
   const removeServer = (guild: DiscordGuildSummary) => {
@@ -704,6 +702,13 @@ function Management({
   /* With pages left to read, a later one may still hold an app. */
   const empty = applications.length === 0 && !query.hasNextPage;
 
+  const accounts = useAccounts({
+    provider: 'discord',
+    principalKey,
+    open: phase === 'open',
+    onOpenChange: close,
+    linkable: connected,
+  });
   let content: ReactNode = null;
   if (phase !== 'closed' && !query.data && !query.isError) content = <Loading />;
   else if (phase !== 'closed' && query.data && !failedRead(query)) {
@@ -735,20 +740,26 @@ function Management({
         )}
         {/* The list, and under it the add button where the rows keep theirs. */}
         {!empty && (
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-3">
             <h3 className={labelVariants({ variant: 'section' })}>
               {localize('com_ui_discord_apps')}
             </h3>
             <ul
               aria-label={localize('com_ui_discord_applications')}
-              className="flex flex-col gap-4"
+              className="flex flex-col gap-3"
             >
               {applications.map((app) => {
                 const name = app.name || app.applicationId;
                 const [label, tone] = status(app);
                 return (
                   <li aria-label={name} key={app.applicationId} className="flex items-center gap-3">
-                    <Icon name={name} src={appImage(app)} status={{ tone, label }} />
+                    <Icon
+                      app
+                      boundary={accounts.boundary}
+                      name={name}
+                      src={appImage(app)}
+                      status={{ tone, label }}
+                    />
                     <p className="text-text-primary min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
                       {name}
                     </p>
@@ -767,7 +778,6 @@ function Management({
                 );
               })}
             </ul>
-            {hint === 'dialog' && connected && <Hint provider="discord" />}
             {add}
           </div>
         )}
@@ -801,7 +811,6 @@ function Management({
   }
   return (
     <>
-      {hint === 'row' && connected && <Hint provider="discord" />}
       <section className="py-1" aria-label={localize('com_ui_discord_applications')}>
         <SettingsRow
           heading="h3"
@@ -819,11 +828,11 @@ function Management({
             {localize('com_ui_manage')}
           </Button>
         </SettingsRow>
-        <OGDialog open={phase === 'open'} onOpenChange={close}>
+        <OGDialog open={phase === 'open'} onOpenChange={accounts.close}>
           <OGDialogContent
             ref={list}
             className="flex w-11/12 max-w-xl flex-col"
-            showCloseButton={!busy}
+            showCloseButton={!busy && !accounts.busy}
             onClick={(event) => event.stopPropagation()}
             onOpenAutoFocus={(event) => {
               if (focusTitle(list.current)) event.preventDefault();
@@ -835,25 +844,34 @@ function Management({
             }}
             onEscapeKeyDown={(event) => {
               if (busy) event.preventDefault();
+              else accounts.escape(event);
             }}
             onInteractOutside={(event) => {
               if (busy) event.preventDefault();
             }}
           >
             <OGDialogHeader className="me-10 min-w-0 flex-row items-center gap-3 space-y-0 text-start">
-              <Mark icon={DiscordIcon} />
-              <OGDialogTitle className="min-w-0 truncate">
+              <ProviderIcon provider="discord" />
+              <OGDialogTitle
+                focusOutline="hidden"
+                ref={accounts.headingRef}
+                className="min-w-0 truncate"
+              >
                 {localize('com_ui_discord_name')}
               </OGDialogTitle>
             </OGDialogHeader>
             <div className="flex max-h-[70dvh] min-h-0 flex-col gap-6">
               <Body>
-                {top === 'list' && failure}
-                {content}
+                <div className="flex flex-col gap-6">
+                  {accounts.body}
+                  {top === 'list' && failure}
+                  {content}
+                </div>
                 {botDialog}
                 {form?.value === 'new' && credentials}
                 {removing && !fromBot && confirmation}
               </Body>
+              {accounts.footer}
             </div>
           </OGDialogContent>
         </OGDialog>

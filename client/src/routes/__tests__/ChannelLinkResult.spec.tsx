@@ -3,6 +3,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { act, render, screen } from '@testing-library/react';
 import ChannelLinkResult from '../ChannelLinkResult';
 
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: { appTitle: 'LibreChat' } }),
+}));
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
