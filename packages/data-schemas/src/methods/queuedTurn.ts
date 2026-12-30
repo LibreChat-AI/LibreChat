@@ -1735,16 +1735,18 @@ export function createAgentQueuedTurnMethods(
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
-      const deliveryState =
-        turn.deliveryKey == null ? 'retired' : (turn.deliveryState ?? 'published');
+      // A publisher or retirement worker can advance a keyed receipt after cancellation.
+      if (turn.deliveryKey != null) {
+        return { outcome: 'cancelled', turn: toRecord(turn) };
+      }
       const state = await Turn()
         .findOneAndUpdate(
           {
             _id: turn._id,
             status: 'cancelled',
-            ...(turn.deliveryKey == null && { deliveryKey: { $exists: false } }),
+            deliveryKey: { $exists: false },
           },
-          { $set: { deliveryState } },
+          { $set: { deliveryState: 'retired' } },
           { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
@@ -2081,11 +2083,11 @@ export function createAgentQueuedTurnMethods(
     },
   ): Promise<ScheduleAgentQueuedTurnResult> {
     const deliveryKey = requireBoundedString(input.deliveryKey, 128);
+    const scope = { ...conversationScope(input), _id: input.queuedTurnId };
     const turn = await Turn()
       .findOneAndUpdate(
         {
-          ...conversationScope(input),
-          _id: input.queuedTurnId,
+          ...scope,
           deliveryKey,
           $or: [{ deliveryState: 'publishing' }, { deliveryState: { $exists: false } }],
           scheduledAt: { $exists: false },
@@ -2102,9 +2104,28 @@ export function createAgentQueuedTurnMethods(
     if (turn != null) {
       return { outcome: 'scheduled', turn: toRecord(turn) };
     }
-    const current = await Turn()
-      .findOne({ ...conversationScope(input), _id: input.queuedTurnId })
-      .lean<IAgentQueuedTurn>();
+    let current = await Turn().findOne(scope).lean<IAgentQueuedTurn>();
+    // Older cancellations could restore 'publishing' over a committed receipt.
+    // Legacy receipts can also carry a date without an explicit state.
+    // Keep its original date and never undo a concurrent retirement.
+    if (
+      current?.status === 'cancelled' &&
+      current.deliveryKey === deliveryKey &&
+      (current.deliveryState === 'publishing' || current.deliveryState == null) &&
+      current.scheduledAt != null
+    ) {
+      await Turn().updateOne(
+        {
+          ...scope,
+          status: 'cancelled',
+          deliveryKey,
+          deliveryState: current.deliveryState ?? null,
+          scheduledAt: current.scheduledAt,
+        },
+        { $set: { deliveryState: 'published' } },
+      );
+      current = await Turn().findOne(scope).lean<IAgentQueuedTurn>();
+    }
     if (
       current?.scheduledAt != null &&
       current.deliveryKey === deliveryKey &&
