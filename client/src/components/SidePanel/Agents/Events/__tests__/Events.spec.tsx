@@ -69,6 +69,7 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventSubscriptionRuns: jest.fn(),
     listProjects: jest.fn(),
     getProjectById: jest.fn(),
+    getAvailableTools: jest.fn(),
   },
 }));
 
@@ -177,6 +178,7 @@ beforeEach(() => {
   service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [subscription] });
   service.getAgentEventSubscriptionGrant.mockResolvedValue(grant('active'));
   service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [] });
+  service.getAvailableTools.mockResolvedValue([]);
 });
 
 const ran = (overrides: Partial<SubscriptionRun> = {}): SubscriptionRun => ({

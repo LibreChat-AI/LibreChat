@@ -211,6 +211,8 @@ export interface Setup {
   queryMs?: number;
   /** Milliseconds a run of the agents API waits for its background commands (`runEndWaitMs`). */
   runEndMs?: number;
+  /** Characters kept of a running API answer until its chat is opened (`liveAnswer.maxRunChars`). */
+  liveChars?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
   drainMs?: number;
   /** Runs can be held just before they start (`hold`), and count as lost after 75 seconds. */

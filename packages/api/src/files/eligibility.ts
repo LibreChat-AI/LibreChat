@@ -89,11 +89,11 @@ export class FileCleanupRefusedError extends Error {
 export function assertRetainedFileCleanup(
   embedded: boolean | undefined,
   hasCodeEnvRef: boolean,
-  enabled: boolean | undefined,
+  enabled = true,
 ): void {
   if ((embedded === true || hasCodeEnvRef) && enabled !== true) {
     throw new FileCleanupRefusedError(
-      'File cleanup is off: once every server and rollback target runs v0.8.9 or newer, set fileConfig.retainedFileCleanup to true (see UPGRADING.md)',
+      'File cleanup is off because fileConfig.retainedFileCleanup is false. Remove that setting to restore the default after checking rollback compatibility (see UPGRADING.md).',
     );
   }
 }

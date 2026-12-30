@@ -160,6 +160,7 @@ describe('stream replay helpers', () => {
       const attach = (isResume: boolean, writeEvent: typeof write) =>
         attachReplayStream({
           jobs: manager,
+          job,
           streamId: 'stream-1',
           isResume,
           res: isResume ? { writableEnded: false } : (res as unknown as Response),
@@ -271,6 +272,7 @@ describe('stream replay helpers', () => {
       const frames: unknown[] = [];
       const subscription = await attachReplayStream({
         jobs: manager,
+        job,
         streamId: 'stream-1',
         isResume,
         res: { writableEnded: false },
@@ -334,10 +336,12 @@ describe('stream replay helpers', () => {
       }),
       subscribeWithResume: jest.fn(),
       markSyncSent,
+      follow: jest.fn(),
     };
 
     const subscription = await attachReplayStream({
       jobs,
+      job: { metadata: { userId: 'user-1' } },
       streamId: 'stream-1',
       isResume: false,
       res: { writableEnded: false },
@@ -357,6 +361,7 @@ describe('stream replay helpers', () => {
     expect(written[0]).toMatchObject({ created: true });
     expect(written[1]).toMatchObject({ sync: true });
     expect(markSyncSent).toHaveBeenCalledWith('stream-1', 1000);
+    expect(jobs.follow).not.toHaveBeenCalled();
     expect(activate).toHaveBeenCalledTimes(1);
   });
 });

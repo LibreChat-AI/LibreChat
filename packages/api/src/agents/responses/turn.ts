@@ -120,6 +120,7 @@ export function createResponseTurn({
         );
         await persistence.saveConversation();
         await persistence.saveInput();
+        return turn.messages.length > 0 ? turn.parentMessageId : undefined;
       });
     },
     stage(

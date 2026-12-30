@@ -579,6 +579,17 @@ export function useIsAnswering(conversationId?: string | null): boolean {
   return data === true;
 }
 
+/** The run that writes into the chat. Of several, always the same one: they come in no order. */
+export function useAnsweringRun(conversationId?: string | null): string | undefined {
+  const { data } = useQuery<ActiveJobsResponse, unknown, string | null>({
+    queryKey: [QueryKeys.activeJobs],
+    enabled: false,
+    select: (jobs) =>
+      (conversationId != null && jobs.answering?.[conversationId]?.slice().sort().pop()) || null,
+  });
+  return data ?? undefined;
+}
+
 export function getActiveJobsRefetchInterval(
   data?: ActiveJobsResponse,
   expectsSuccessor = false,

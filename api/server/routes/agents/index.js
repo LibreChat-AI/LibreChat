@@ -380,6 +380,7 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
 
   result = await attachReplayStream({
     jobs: GenerationJobManager,
+    job,
     streamId,
     isResume,
     res,

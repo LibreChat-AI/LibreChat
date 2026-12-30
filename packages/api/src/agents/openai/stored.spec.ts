@@ -304,6 +304,48 @@ describe('an answer of a run with a subagent', () => {
   });
 });
 
+it('says how each tool call ended for the conversation, and not to the caller', async () => {
+  const [choice] = response.choices;
+  const tool = { name: 'tool', arguments: '{}' };
+  const outputs = {
+    plain: 'known result',
+    quiet: '',
+    broken: 'Error processing tool: gone',
+  };
+  const tool_results = Object.entries(outputs).map(([call_id, output]) => ({
+    call_id,
+    ...tool,
+    output,
+  }));
+  const answer = {
+    ...response,
+    choices: [{ ...choice, message: { ...choice.message, tool_results } }],
+  };
+  await scope(() => saveStoredChatCompletion(req, conversation, input, answer, writer()));
+  const [row] = (await scope(() => db.getMessages({ user, messageId: id }))) ?? [];
+  const call = { name: 'tool', args: '{}' };
+  expect(row.content).toEqual([
+    { type: 'think', think: 'public summary' },
+    { type: 'text', text: 'A public answer' },
+    {
+      type: 'tool_call',
+      tool_call: { ...call, id: 'plain', output: outputs.plain, runStepStatus: 'completed' },
+    },
+    {
+      type: 'tool_call',
+      tool_call: { ...call, id: 'quiet', output: '', runStepStatus: 'completed' },
+    },
+    {
+      type: 'tool_call',
+      tool_call: { ...call, id: 'broken', output: outputs.broken, runStepStatus: 'failed' },
+    },
+  ]);
+  const read = await app()
+    .get('/' + id)
+    .expect(200);
+  expect(read.body).toEqual(answer);
+});
+
 it('returns the MCP servers the run went without as they were answered', async () => {
   const answered: ChatCompletionResponse = {
     ...response,
