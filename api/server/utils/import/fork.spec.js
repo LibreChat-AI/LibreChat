@@ -160,6 +160,13 @@ describe('forkConversation', () => {
       .mockImplementationOnce(async () => messages(bulkSaveMessages.mock.calls[0][0]));
   }
 
+  test('rejects a split without a latest message as a bad request', async () => {
+    await expect(forkConversation({ ...input, latestMessageId: undefined })).rejects.toMatchObject({
+      statusCode: 400,
+      body: { error: 'invalid_request', message: expect.stringContaining('latestMessageId') },
+    });
+  });
+
   test('maps the effective split anchor, not the cut point or a same-text sibling', async () => {
     // Messages 4 and 5 have the same text and parent. Map by source ID, not by content or position.
     readBack({ messages: (rows) => [...rows].reverse() });
