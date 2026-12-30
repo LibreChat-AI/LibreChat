@@ -140,17 +140,34 @@ export function createS3ImageResolver({
 }
 
 const NOT_FOUND_CODES = new Set(['NoSuchKey', 'NotFound']);
+const SINGLE_BYTE_RANGE = /^bytes=(?:\d+-\d*|-\d+)$/;
+
+type S3ErrorLike = { name?: string; code?: string; $metadata?: { httpStatusCode?: number } };
+
+const s3HttpStatus = (error: unknown): number | undefined =>
+  (error as S3ErrorLike)?.$metadata?.httpStatusCode ?? getSafeErrorMetadata(error).status;
 
 function isS3NotFoundError(error: unknown): boolean {
-  const err = error as { name?: string; code?: string; $metadata?: { httpStatusCode?: number } };
+  const err = error as S3ErrorLike;
   if (err?.name === 'NoSuchBucket' || err?.code === 'NoSuchBucket') return false;
   return (
     NOT_FOUND_CODES.has(err?.name ?? '') ||
     NOT_FOUND_CODES.has(err?.code ?? '') ||
-    err?.$metadata?.httpStatusCode === 404 ||
-    getSafeErrorMetadata(error).status === 404
+    s3HttpStatus(error) === 404
   );
 }
+
+const isS3NotModified = (error: unknown): boolean => {
+  const err = error as S3ErrorLike;
+  return err?.name === 'NotModified' || err?.code === 'NotModified' || s3HttpStatus(error) === 304;
+};
+
+const isS3InvalidRange = (error: unknown): boolean => {
+  const err = error as S3ErrorLike;
+  return (
+    err?.name === 'InvalidRange' || err?.code === 'InvalidRange' || s3HttpStatus(error) === 416
+  );
+};
 
 function toReadable(body: unknown): Readable | null {
   if (!body) return null;
@@ -177,29 +194,56 @@ export function createS3ImageHandler({ env, getClient }: S3ImageDeps): RequestHa
       logger.error('[s3Images] S3 client or bucket unavailable');
       return void res.sendStatus(502);
     }
-    const setHeaders = (contentLength?: number) => {
-      res.setHeader('Content-Type', getInlineImageType(access.key) ?? 'application/octet-stream');
-      setUploadedImageSecurityHeaders(res);
+    const rawIfNoneMatch = req.headers['if-none-match'];
+    const ifNoneMatch =
+      typeof rawIfNoneMatch === 'string' && rawIfNoneMatch.trim()
+        ? rawIfNoneMatch.trim()
+        : undefined;
+    const rawRange = req.headers.range;
+    const range =
+      typeof rawRange === 'string' && SINGLE_BYTE_RANGE.test(rawRange.trim())
+        ? rawRange.trim()
+        : undefined;
+    const setCacheHeaders = () => {
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('Vary', 'Cookie, Authorization');
-      if (contentLength != null) res.setHeader('Content-Length', contentLength);
+    };
+    const setHeaders = (meta: { contentLength?: number; contentRange?: string; etag?: string }) => {
+      res.setHeader('Content-Type', getInlineImageType(access.key) ?? 'application/octet-stream');
+      setUploadedImageSecurityHeaders(res);
+      setCacheHeaders();
+      res.setHeader('Accept-Ranges', 'bytes');
+      if (meta.etag) res.setHeader('ETag', meta.etag);
+      if (meta.contentRange) res.setHeader('Content-Range', meta.contentRange);
+      if (meta.contentLength != null) res.setHeader('Content-Length', meta.contentLength);
     };
     const controller = new AbortController();
     const onClose = () => !res.writableEnded && controller.abort();
     res.once('close', onClose);
     try {
       if (req.method === 'HEAD') {
-        const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: access.key }), {
-          abortSignal: controller.signal,
-        });
+        const head = await s3.send(
+          new HeadObjectCommand({
+            Bucket: bucket,
+            Key: access.key,
+            ...(ifNoneMatch ? { IfNoneMatch: ifNoneMatch } : {}),
+          }),
+          { abortSignal: controller.signal },
+        );
         res.off('close', onClose);
         if (controller.signal.aborted || res.destroyed) return;
-        setHeaders(head.ContentLength);
+        setHeaders({ contentLength: head.ContentLength, etag: head.ETag });
         return void res.end();
       }
-      const data = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: access.key }), {
-        abortSignal: controller.signal,
-      });
+      const data = await s3.send(
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: access.key,
+          ...(range ? { Range: range } : {}),
+          ...(ifNoneMatch ? { IfNoneMatch: ifNoneMatch } : {}),
+        }),
+        { abortSignal: controller.signal },
+      );
       const body = toReadable(data.Body);
       if (controller.signal.aborted || res.destroyed) {
         res.off('close', onClose);
@@ -209,7 +253,14 @@ export function createS3ImageHandler({ env, getClient }: S3ImageDeps): RequestHa
         res.off('close', onClose);
         return next();
       }
-      setHeaders(data.ContentLength);
+      if (data.ContentRange || data.$metadata?.httpStatusCode === 206) {
+        res.status(206);
+      }
+      setHeaders({
+        contentLength: data.ContentLength,
+        contentRange: data.ContentRange,
+        etag: data.ETag,
+      });
       pipeline(body, res, (error) => {
         res.off('close', onClose);
         if (error && !controller.signal.aborted && !res.writableFinished) {
@@ -219,6 +270,21 @@ export function createS3ImageHandler({ env, getClient }: S3ImageDeps): RequestHa
     } catch (error) {
       res.off('close', onClose);
       if (controller.signal.aborted || res.destroyed) return;
+      if (isS3NotModified(error)) {
+        if (!res.headersSent) {
+          setCacheHeaders();
+          res.status(304).end();
+        }
+        return;
+      }
+      if (isS3InvalidRange(error)) {
+        if (!res.headersSent) {
+          setCacheHeaders();
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.status(416).end();
+        }
+        return;
+      }
       if (isS3NotFoundError(error)) return !res.headersSent ? next() : undefined;
       logger.error('[s3Images] Image read failed', getSafeErrorMetadata(error));
       if (!res.headersSent) res.sendStatus(502);

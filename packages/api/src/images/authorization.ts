@@ -357,7 +357,7 @@ async function findReadableS3Key(
       const fileTenant = file.tenantId?.toString() ?? null;
       const matched = candidates.find(
         (c) =>
-          (c.tenantId ?? null) === fileTenant &&
+          (c.tenantId == null || c.tenantId === fileTenant) &&
           (file.storageKey
             ? c.key === file.storageKey
             : c.urls.some((u) => matchStoredURL(u).test(file.filepath))),

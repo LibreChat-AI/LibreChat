@@ -50,8 +50,11 @@ const root = mkdtempSync(join(tmpdir(), 's3-images-'));
 mkdirSync(join(root, OWNER_ID));
 writeFileSync(join(root, OWNER_ID, LOCAL), LOCAL_BYTES);
 
+const ETAG = '"s3-etag-v1"';
 const send = jest.fn(async (command: unknown) => {
-  const input = (command as { input?: { Bucket?: string; Key?: string } }).input;
+  const input = (
+    command as { input?: { Bucket?: string; Key?: string; Range?: string; IfNoneMatch?: string } }
+  ).input;
   const key = input?.Key ?? '';
   if (key.endsWith('outage.png') || key.endsWith(LOCAL)) {
     throw Object.assign(new Error('ServiceUnavailable'), { $metadata: { httpStatusCode: 503 } });
@@ -69,11 +72,36 @@ const send = jest.fn(async (command: unknown) => {
       $metadata: { httpStatusCode: 404 },
     });
   }
+  if (input?.IfNoneMatch === ETAG) {
+    throw Object.assign(new Error('NotModified'), {
+      name: 'NotModified',
+      $metadata: { httpStatusCode: 304 },
+    });
+  }
   if (command instanceof HeadObjectCommand) {
-    return { ContentLength: bytes.length };
+    return { ContentLength: bytes.length, ETag: ETAG };
   }
   if (command instanceof GetObjectCommand) {
-    return { Body: Readable.from([bytes]), ContentLength: bytes.length };
+    if (input?.Range) {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(input.Range);
+      const start = m ? Number(m[1]) : NaN;
+      const end = m && m[2] !== '' ? Math.min(Number(m[2]), bytes.length - 1) : bytes.length - 1;
+      if (!Number.isInteger(start) || start >= bytes.length || start > end) {
+        throw Object.assign(new Error('InvalidRange'), {
+          name: 'InvalidRange',
+          $metadata: { httpStatusCode: 416 },
+        });
+      }
+      const slice = bytes.subarray(start, end + 1);
+      return {
+        Body: Readable.from([slice]),
+        ContentLength: slice.length,
+        ContentRange: `bytes ${start}-${end}/${bytes.length}`,
+        ETag: ETAG,
+        $metadata: { httpStatusCode: 206 },
+      };
+    }
+    return { Body: Readable.from([bytes]), ContentLength: bytes.length, ETag: ETAG };
   }
   throw new Error('Unexpected S3 command');
 });
@@ -435,6 +463,93 @@ describe('S3 authorized image reads', () => {
       .get(`/images/${OWNER_ID}/badbucket.png`)
       .set('Cookie', cookie);
     expect([missingRes.status, outageRes.status, bucketRes.status]).toEqual([404, 502, 502]);
+  });
+
+  it('serves a tenant-scoped record with a pre-tenant key, and refuses an untenant record pointing at a tenant key', async () => {
+    const migratedApp = createApp({
+      ownerTenant: 'tenant-a',
+      viewerTenant: 'tenant-b',
+      files: [
+        {
+          file_id: 'migrated-with-key',
+          user: OWNER_ID,
+          tenantId: 'tenant-a',
+          filepath: toS3URL(`images/${OWNER_ID}/${IMAGE}`),
+          storageKey: `images/${OWNER_ID}/${IMAGE}`,
+        },
+        {
+          file_id: 'migrated-legacy-url',
+          user: OWNER_ID,
+          tenantId: 'tenant-a',
+          filepath: toS3URL(`images/${OWNER_ID}/${LEGACY_IMAGE}`),
+        },
+      ],
+    });
+    const migratedKeyRes = await request(migratedApp).get(path).set('Cookie', asUser(OWNER_ID));
+    expect(migratedKeyRes.status).toBe(200);
+    const migratedUrlRes = await request(migratedApp)
+      .get(`/images/${OWNER_ID}/${encodeURIComponent(LEGACY_IMAGE)}`)
+      .set('Cookie', asUser(OWNER_ID));
+    expect(migratedUrlRes.status).toBe(200);
+    const crossTenantRes = await request(migratedApp).get(path).set('Cookie', asUser(VIEWER_ID));
+    expect(crossTenantRes.status).toBe(403);
+
+    for (const ownerTenant of [undefined, 'tenant-a']) {
+      const reverseApp = createApp({
+        ownerTenant,
+        files: [
+          {
+            file_id: 'untenant-pointing-at-tenant-key',
+            user: OWNER_ID,
+            filepath: toS3URL(`t/tenant-a/images/${OWNER_ID}/${IMAGE}`),
+            storageKey: `t/tenant-a/images/${OWNER_ID}/${IMAGE}`,
+          },
+        ],
+      });
+      send.mockClear();
+      const reverseRes = await request(reverseApp).get(path).set('Cookie', asUser(OWNER_ID));
+      expect(reverseRes.status).toBe(404);
+      expect(send).not.toHaveBeenCalled();
+    }
+  });
+
+  it('forwards single byte Range and If-None-Match requests after authorization', async () => {
+    const app = createApp();
+    const cookie = asUser(OWNER_ID);
+
+    const rangeRes = await request(app).get(path).set('Cookie', cookie).set('Range', 'bytes=0-3');
+    expect(rangeRes.status).toBe(206);
+    expect(rangeRes.headers['accept-ranges']).toBe('bytes');
+    expect(rangeRes.headers['content-range']).toBe(`bytes 0-3/${S3_BYTES.length}`);
+    expect(rangeRes.headers['etag']).toBe(ETAG);
+    expect(Buffer.from(rangeRes.body)).toEqual(S3_BYTES.subarray(0, 4));
+
+    const badRangeRes = await request(app)
+      .get(path)
+      .set('Cookie', cookie)
+      .set('Range', 'bytes=9999-10000');
+    expect(badRangeRes.status).toBe(416);
+
+    const notModifiedGet = await request(app)
+      .get(path)
+      .set('Cookie', cookie)
+      .set('If-None-Match', ETAG);
+    expect(notModifiedGet.status).toBe(304);
+    expect(notModifiedGet.headers['cache-control']).toBe('private, no-store');
+
+    const notModifiedHead = await request(app)
+      .head(path)
+      .set('Cookie', cookie)
+      .set('If-None-Match', ETAG);
+    expect(notModifiedHead.status).toBe(304);
+
+    send.mockClear();
+    const unauthIfNoneMatch = await request(app)
+      .get(path)
+      .set('Cookie', asUser(VIEWER_ID))
+      .set('If-None-Match', ETAG);
+    expect(unauthIfNoneMatch.status).toBe(403);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('coexists with private Azure and local storage on the same app', async () => {

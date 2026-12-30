@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import {
   CODE_WORKSPACE_ID_PATTERN,
+  FileSources,
   MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
@@ -67,6 +68,23 @@ export const agentAvatarSchema: z.ZodObject<{
   filepath: z.string(),
   source: z.string(),
 });
+
+const REMOTE_AVATAR_SOURCES = new Set<string>([
+  FileSources.s3,
+  FileSources.azure_blob,
+  FileSources.cloudfront,
+  FileSources.firebase,
+]);
+
+/** Remote storage avatars must persist their storage URL, never a rewritten `/images/` route. */
+const createAgentAvatarSchema: z.ZodType<{ filepath: string; source: string }> =
+  agentAvatarSchema.refine(
+    ({ filepath, source }) => !REMOTE_AVATAR_SOURCES.has(source) || /^https?:\/\//i.test(filepath),
+    {
+      message: 'Remote avatar filepath must be an http(s) URL',
+      path: ['filepath'],
+    },
+  );
 
 /** Persisted resource schema. Full file records are populated only after database authorization. */
 export const agentBaseResourceSchema: z.ZodObject<{
@@ -403,12 +421,14 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
 
 /** Create schema extends base with required fields for creation */
 export const agentCreateSchema: z.ZodObject<
-  Omit<AgentBaseShape, 'tools'> & {
+  Omit<AgentBaseShape, 'avatar' | 'tools'> & {
+    avatar: z.ZodOptional<z.ZodNullable<typeof createAgentAvatarSchema>>;
     provider: z.ZodString;
     model: z.ZodNullable<z.ZodString>;
     tools: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString>>>;
   }
 > = agentBaseSchema.extend({
+  avatar: createAgentAvatarSchema.nullable().optional(),
   provider: z.string().min(1),
   model: z.string().min(1).nullable(),
   tools: z.array(z.string()).optional().default([]),
