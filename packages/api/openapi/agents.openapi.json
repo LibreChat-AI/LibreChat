@@ -3544,7 +3544,10 @@
             "type": "string"
           },
           "recursion_limit": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "conversation_starters": {
             "type": "array",
@@ -4137,7 +4140,10 @@
             "type": "string"
           },
           "recursion_limit": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "conversation_starters": {
             "type": "array",
