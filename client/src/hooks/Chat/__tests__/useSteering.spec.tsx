@@ -3254,6 +3254,11 @@ describe('useSteering', () => {
       await act(async () => {
         result.current.steering.sendQueuedNow(item);
       });
+      expect(mockCancelQueuedTurn).toHaveBeenCalledWith({
+        conversationId: CONVO_ID,
+        queuedTurnId: 'queued-turn-1',
+        resend: true,
+      });
       expect(sendNow).toHaveBeenCalledTimes(1);
       expect(sendNow).toHaveBeenCalledWith(
         'queued before the stop',

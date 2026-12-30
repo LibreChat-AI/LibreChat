@@ -75,6 +75,7 @@ describe('Agent queued-turn data adapter', () => {
       cancelAgentQueuedTurn({
         conversationId: 'conversation/one',
         queuedTurnId: 'queued/two',
+        resend: true,
       }),
     ).resolves.toEqual({ queuedTurnId: 'queued/two', status: 'cancelled' });
 
@@ -82,7 +83,7 @@ describe('Agent queued-turn data adapter', () => {
       'request/one',
       'request,two',
     ]);
-    expect(mockCancelAgentQueuedTurn).toHaveBeenCalledWith('queued/two');
+    expect(mockCancelAgentQueuedTurn).toHaveBeenCalledWith('queued/two', true);
   });
 
   it('distinguishes an old route from an application-level 404', () => {

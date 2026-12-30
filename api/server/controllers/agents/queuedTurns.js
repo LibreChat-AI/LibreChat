@@ -60,6 +60,7 @@ const AgentQueuedTurnCancelController = async (req, res) => {
         req.user ?? {},
         req.params?.queuedTurnId,
         dependencies(req),
+        req.query?.resend,
       ),
     );
   } catch (error) {

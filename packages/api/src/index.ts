@@ -75,6 +75,7 @@ export * from './mcp/readiness';
 export * from './mcp/saved';
 export * from './mcp/connect';
 export * from './mcp/publish';
+export { placePrograms } from './mcp/programs/settings';
 export * from './mcp/icons';
 /* Utilities */
 export * from './mcp/utils';

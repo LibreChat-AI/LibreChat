@@ -293,6 +293,8 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.oauthStateTtlMs': 'startup',
   'server.readiness.checks.redis': 'startup',
   'server.readiness.checks.oidc': 'startup',
+  'server.readiness.checks.database': 'startup',
+  'server.readiness.silentMs': 'startup',
   'server.streams': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.avatarRefresh': 'operator',
@@ -311,6 +313,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'endpoints.agents.backgroundTasks.completionReceiptBatching': 'startup',
   'endpoints.agents.toolApproval.hooks': 'operator',
   'endpoints.agents.managementApi': 'operator',
+  'mcpSettings.programs': 'startup',
   'mcpSettings.oauthFailureRetentionMs': 'startup',
   'mcpSettings.catalogRecovery.maxStateEntries': 'startup',
   'mcpSettings.catalogRecovery.maxDetachedDiscoveries': 'startup',
@@ -7203,10 +7206,22 @@ export const persistenceConfigSchema = z
 export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
-export const serverReadinessChecksSchema = z
+const serverReadinessChecksSchema = z
   .object({
     redis: z.boolean().default(true),
     oidc: z.boolean().default(false),
+    /** Off by default: servers that share a database would all be taken out of traffic at once. */
+    database: z.boolean().default(false),
+  })
+  .strict();
+
+export const DEFAULT_READINESS_SILENT_MS = 5000;
+
+export const serverReadinessSchema = z
+  .object({
+    checks: serverReadinessChecksSchema.default({ redis: true, oidc: false, database: false }),
+    /** How long Redis or the database may leave `/readyz` without an answer before it returns 503. */
+    silentMs: z.number().int().min(3000).max(300_000).default(DEFAULT_READINESS_SILENT_MS),
   })
   .strict();
 
@@ -7221,13 +7236,18 @@ const serverConfigSchema = z
       })
       .strict()
       .optional(),
-    readiness: z
-      .object({ checks: serverReadinessChecksSchema.default({ redis: true, oidc: false }) })
-      .strict()
-      .default({ checks: { redis: true, oidc: false } }),
+    readiness: serverReadinessSchema.default({
+      checks: { redis: true, oidc: false, database: false },
+      silentMs: DEFAULT_READINESS_SILENT_MS,
+    }),
   })
   .strict()
-  .default({ readiness: { checks: { redis: true, oidc: false } } });
+  .default({
+    readiness: {
+      checks: { redis: true, oidc: false, database: false },
+      silentMs: DEFAULT_READINESS_SILENT_MS,
+    },
+  });
 
 export type TServerReadinessChecks = z.infer<typeof serverReadinessChecksSchema>;
 const localCacheLimits = z
@@ -7580,6 +7600,42 @@ export const exhibitsConfigSchema = z
 
 export type TExhibitsConfig = z.infer<typeof exhibitsConfigSchema>;
 
+const isProgramServiceUrl = (value: string): boolean => {
+  if (value.startsWith('unix:/')) return true;
+  try {
+    const { protocol, username, password, pathname, search, hash } = new URL(value);
+    return /^https?:$/.test(protocol) && pathname === '/' && !(username + password + search + hash);
+  } catch {
+    return false;
+  }
+};
+
+/** Where MCP servers that are programs (`type: stdio`) run instead of in the LibreChat server. */
+export const programServiceSchema = z
+  .object({
+    /** `http://host:port`, or `unix:` and the path of a socket. */
+    url: z
+      .string()
+      .refine(isProgramServiceUrl, 'Use an address such as unix:/run/mcp-programs/socket')
+      .default('unix:/run/mcp-programs/socket'),
+    /** The file with the token of the service. */
+    tokenFile: z.string().min(1).default('/run/mcp-programs-token/token'),
+    /**
+     * How often either side says that it is there. Keep it below the time after which a proxy
+     * between the two closes a quiet connection.
+     */
+    pingMs: z.number().int().min(1000).max(300_000).default(15_000),
+    /** After how long without a sign of the other side the connection and the program end. */
+    idleMs: z.number().int().min(2000).max(600_000).default(45_000),
+  })
+  .strict()
+  .refine(({ pingMs, idleMs }) => idleMs >= 2 * pingMs, {
+    path: ['idleMs'],
+    message: 'idleMs must be at least twice as long as pingMs',
+  });
+
+export type ProgramServiceConfig = z.input<typeof programServiceSchema>;
+
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
   sessionHandoffReceiptDays: z.number().int().min(1).max(365).default(DEFAULT_HANDOFF_RECEIPT_DAYS),
@@ -7797,6 +7853,7 @@ export const configSchema = z.object({
     .object({
       allowedDomains: z.array(z.string()).optional(),
       allowedAddresses: allowedAddressesSchema,
+      programs: programServiceSchema.optional(),
       /** How long a failed OAuth reconnection is remembered before its attempt count resets.
        * Defaults to 24 hours. */
       oauthFailureRetentionMs: z
@@ -9067,6 +9124,8 @@ export enum Constants {
    * is withheld for this reason because the notice already offers the way forward.
    */
   TOOL_CALL_LIMIT_FINISH_REASON = 'tool_call_limit',
+  /** The reply ended because a person stopped the run, in web chat or through the API. */
+  CANCELLED_FINISH_REASON = 'cancelled',
   CONTENT_FILTER_FINISH_REASON = 'content_filter',
   ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON = 'assistant_output_blocked',
   ASSISTANT_OUTPUT_FAILED_FINISH_REASON = 'assistant_output_failed',

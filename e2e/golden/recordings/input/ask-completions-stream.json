@@ -1,0 +1,380 @@
+{
+  "caller": {
+    "events": [
+      {
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "role": "assistant"
+              },
+              "finish_reason": null,
+              "index": 0
+            }
+          ],
+          "created": "<time>",
+          "id": "<completion:1>",
+          "model": "<agent main>",
+          "object": "chat.completion.chunk"
+        }
+      },
+      {
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "It runs. I need your name."
+              },
+              "finish_reason": null,
+              "index": 0
+            }
+          ],
+          "created": "<time>",
+          "id": "<completion:1>",
+          "model": "<agent main>",
+          "object": "chat.completion.chunk"
+        }
+      },
+      {
+        "data": {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop",
+              "index": 0
+            }
+          ],
+          "created": "<time>",
+          "id": "<completion:1>",
+          "model": "<agent main>",
+          "object": "chat.completion.chunk",
+          "usage": {
+            "completion_tokens": 410,
+            "primary": {
+              "completion_tokens": 410,
+              "prompt_tokens": 4410,
+              "total_tokens": 4820
+            },
+            "prompt_tokens": 4410,
+            "subagent": {
+              "completion_tokens": 0,
+              "prompt_tokens": 0,
+              "total_tokens": 0
+            },
+            "total_tokens": 4820
+          }
+        }
+      },
+      {
+        "data": "[DONE]"
+      }
+    ],
+    "status": 200,
+    "type": "text/event-stream"
+  },
+  "mcp": [
+    {
+      "args": {},
+      "headers": {},
+      "method": "tools/call",
+      "server": "asking",
+      "tool": "ask"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Who am I?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["ask_mcp_asking", "check_background_task"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Who am I?",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"run_in_background\":true}",
+                "name": "ask_mcp_asking"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"running\",\"message\":\"Started \\\"ask_mcp_asking\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "name": "ask_mcp_asking",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["ask_mcp_asking", "check_background_task"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Who am I?",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"run_in_background\":true}",
+                "name": "ask_mcp_asking"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"running\",\"message\":\"Started \\\"ask_mcp_asking\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "name": "ask_mcp_asking",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "It runs. ",
+          "role": "assistant"
+        },
+        {
+          "content": "Background tasks of this response have ended: <id:1> (ask_mcp_asking): error. Read each result you need with check_background_task: it is not available after this response. Then finish your answer. What you have written is already part of it, so do not repeat that.",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["ask_mcp_asking", "check_background_task"],
+      "usage": {
+        "input": 1103,
+        "output": 103
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Who am I?",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"run_in_background\":true}",
+                "name": "ask_mcp_asking"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"running\",\"message\":\"Started \\\"ask_mcp_asking\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "name": "ask_mcp_asking",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "It runs. ",
+          "role": "assistant"
+        },
+        {
+          "content": "Background tasks of this response have ended: <id:1> (ask_mcp_asking): error. Read each result you need with check_background_task: it is not available after this response. Then finish your answer. What you have written is already part of it, so do not repeat that.",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"background_task_id\":\"<id:1>\"}",
+                "name": "check_background_task"
+              },
+              "id": "call_golden_103_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer in this run. The tool did not finish. Do not call it again in this run. Tell the user what is needed.\"}",
+          "name": "check_background_task",
+          "role": "tool",
+          "tool_call_id": "call_golden_103_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["ask_mcp_asking", "check_background_task"],
+      "usage": {
+        "input": 1104,
+        "output": 104
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 4410,
+        "keyId": "<object:1>",
+        "outputTokens": 410,
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -103,
+        "tokenType": "completion",
+        "tokenValue": -618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -104,
+        "tokenType": "completion",
+        "tokenValue": -624,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1103,
+        "tokenType": "prompt",
+        "tokenValue": -6618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1104,
+        "tokenType": "prompt",
+        "tokenValue": -6624,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

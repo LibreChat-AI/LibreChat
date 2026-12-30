@@ -27,6 +27,23 @@ on:
       - 'docker-compose.mongo-replica.yml'
       - 'utils/docker/init-replica.js'
       - '.env.example'
+      - 'packages/api/src/channels/**'
+      - 'packages/api/src/agents/hitl/**'
+      - 'packages/data-schemas/src/methods/channel*'
+      - 'packages/data-schemas/src/methods/discord/**'
+      - 'packages/data-schemas/src/models/channel*'
+      - 'packages/data-schemas/src/models/discord/**'
+      - 'api/server/discord-worker.js'
+      - 'api/server/routes/agents/channels.js'
+      - 'api/server/routes/channels*.js'
+      - 'api/server/routes/discord.js'
+      - 'api/server/services/Channel*.js'
+      - 'api/server/services/Discord*.js'
+      - 'e2e/golden/channels/**'
+      - 'e2e/golden/config.mts'
+      - 'e2e/golden/harness.mts'
+      - 'e2e/golden/server.mts'
+      - 'e2e/golden/slack.mts'
       - '.github/workflows/channel-gateway.yml'
   push:
     branches: [dev]
@@ -55,6 +72,23 @@ on:
       - 'docker-compose.mongo-replica.yml'
       - 'utils/docker/init-replica.js'
       - '.env.example'
+      - 'packages/api/src/channels/**'
+      - 'packages/api/src/agents/hitl/**'
+      - 'packages/data-schemas/src/methods/channel*'
+      - 'packages/data-schemas/src/methods/discord/**'
+      - 'packages/data-schemas/src/models/channel*'
+      - 'packages/data-schemas/src/models/discord/**'
+      - 'api/server/discord-worker.js'
+      - 'api/server/routes/agents/channels.js'
+      - 'api/server/routes/channels*.js'
+      - 'api/server/routes/discord.js'
+      - 'api/server/services/Channel*.js'
+      - 'api/server/services/Discord*.js'
+      - 'e2e/golden/channels/**'
+      - 'e2e/golden/config.mts'
+      - 'e2e/golden/harness.mts'
+      - 'e2e/golden/server.mts'
+      - 'e2e/golden/slack.mts'
       - '.github/workflows/channel-gateway.yml'
   workflow_dispatch:
 
@@ -88,6 +122,28 @@ jobs:
               - 'package-lock.json'
               - 'scripts/typecheck.mts'
               - 'config/jest.swc.cjs'
+              - '.github/workflows/channel-gateway.yml'
+            channel_runs:
+              - 'packages/channel-gateway/**'
+              - 'packages/data-provider/**'
+              - 'package-lock.json'
+              - 'packages/api/src/channels/**'
+              - 'packages/api/src/agents/hitl/**'
+              - 'packages/data-schemas/src/methods/channel*'
+              - 'packages/data-schemas/src/methods/discord/**'
+              - 'packages/data-schemas/src/models/channel*'
+              - 'packages/data-schemas/src/models/discord/**'
+              - 'api/server/discord-worker.js'
+              - 'api/server/routes/agents/channels.js'
+              - 'api/server/routes/channels*.js'
+              - 'api/server/routes/discord.js'
+              - 'api/server/services/Channel*.js'
+              - 'api/server/services/Discord*.js'
+              - 'e2e/golden/channels/**'
+              - 'e2e/golden/config.mts'
+              - 'e2e/golden/harness.mts'
+              - 'e2e/golden/server.mts'
+              - 'e2e/golden/slack.mts'
               - '.github/workflows/channel-gateway.yml'
             gateway_image:
               - 'packages/channel-gateway/**'
@@ -174,7 +230,7 @@ jobs:
             api/node_modules
           key: ${{ steps.cache-node-modules.outputs.cache-primary-key }}
       - name: Restore or build shared contracts
-        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true' || steps.paths.outputs.discord_compose == 'true' || steps.paths.outputs.helm == 'true'
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true' || steps.paths.outputs.discord_compose == 'true' || steps.paths.outputs.helm == 'true' || steps.paths.outputs.channel_runs == 'true'
         uses: ./.github/actions/package-builds
         with:
           packages: data-provider data-schemas api
@@ -185,8 +241,21 @@ jobs:
         if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true'
         run: npm run test:ci --workspace @librechat/channel-gateway
       - name: Build gateway
-        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true'
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true' || steps.paths.outputs.channel_runs == 'true'
         run: npm run build --workspace @librechat/channel-gateway
+      - name: Provision MongoDB memory-server binary
+        if: github.event_name != 'pull_request' || steps.paths.outputs.channel_runs == 'true'
+        uses: ./.github/actions/mongodb-binary
+      - name: Provide redis-server and redis-cli
+        if: github.event_name != 'pull_request' || steps.paths.outputs.channel_runs == 'true'
+        uses: ./.github/actions/redis-binaries
+      # Slack and Discord are stand-ins in the test process: no workspace and no token.
+      - name: Ask an agent in Slack and Discord
+        if: github.event_name != 'pull_request' || steps.paths.outputs.channel_runs == 'true'
+        run: |
+          redis-server --daemonize yes --port 6379 --save '' --appendonly no
+          timeout 30 bash -c 'until redis-cli -p 6379 ping; do sleep 0.5; done'
+          node --test --import=./e2e/golden/ending.mts "e2e/golden/channels/*.test.mts"
       - name: Verify release image provenance
         if: github.event_name != 'pull_request' || steps.paths.outputs.release == 'true'
         run: node .github/scripts/test-channel-release.mjs

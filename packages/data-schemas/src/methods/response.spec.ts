@@ -1354,6 +1354,58 @@ it.each(['owner_deleted', 'conversation_deleted', 'expired'] as const)(
     }),
 );
 
+it('creates no scope for the conversation a repeated request would have started', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const scopes = () => mongoose.models.ResponseScope.distinct('_id');
+    const before = await scopes();
+    expect(
+      await storage.reserve(reservation({ conversationId: 'fresh-conversation' })),
+    ).toMatchObject({ ok: true, replayed: true, record: { conversationId: 'conversation-one' } });
+    expect(await scopes()).toEqual(before);
+  }));
+
+it('explains a row that is erased after its scope was read', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const retained = await storage.readCleanupIdentity(owner, 'resp_one');
+    const { StoredResponse, ResponseScope } = mongoose.models;
+    const findScopes = ResponseScope.find.bind(ResponseScope);
+    let scopesRead: Promise<unknown> = Promise.resolve();
+    const scopeSpy = jest.spyOn(ResponseScope, 'find').mockImplementationOnce((filter) => {
+      const query = findScopes(filter);
+      const exec = query.exec.bind(query);
+      query.exec = () => {
+        const rows = exec();
+        scopesRead = rows;
+        return rows;
+      };
+      return query;
+    });
+    const findRow = StoredResponse.findOne.bind(StoredResponse);
+    const rowSpy = jest.spyOn(StoredResponse, 'findOne').mockImplementationOnce((filter) => {
+      const query = findRow(filter);
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        await scopesRead;
+        await closeResponseScopes(mongoose, owner, ['conversation-one']);
+        await StoredResponse.deleteOne({ responseId: 'resp_one' });
+        return exec();
+      };
+      return query;
+    });
+    try {
+      expect(await storage.readCleanupIdentity(owner, 'resp_one', retained!)).toMatchObject({
+        responseId: 'resp_one',
+        retirement: 'conversation_deleted',
+      });
+    } finally {
+      scopeSpy.mockRestore();
+      rowSpy.mockRestore();
+    }
+  }));
+
 it('requires checkpoint cleanup for an initial staged terminal without a review or retained identity', () =>
   scoped(async () => {
     await storage.reserve(reservation());

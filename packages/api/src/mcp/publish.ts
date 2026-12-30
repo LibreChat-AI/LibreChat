@@ -1,5 +1,6 @@
 import type { HostPrograms, FailedServers } from '~/agents/host/recovery';
 import type { LCAvailableTools, MCPServers } from './types';
+import { reportProgramNeeds } from './programs/needs';
 
 /** The part of the MCP manager that knows the servers everyone shares. */
 export interface AppServers {
@@ -9,6 +10,8 @@ export interface AppServers {
 
 export interface AppToolsPublication {
   servers: MCPServers;
+  /** For a process that cannot open stored credentials, so another one serves the app. */
+  sealed?: boolean;
   manager: AppServers;
   registry: () => FailedServers;
   /** Puts the tools where every process finds them. */
@@ -22,11 +25,14 @@ export interface AppToolsPublication {
  */
 export async function publishAppTools({
   servers,
+  sealed,
   manager,
   registry,
   merge,
   programs,
 }: AppToolsPublication): Promise<LCAvailableTools> {
+  /** Of two processes with the same programs elsewhere, the one that serves the app says it. */
+  if (!sealed || !programs) reportProgramNeeds({ servers, place: programs?.place });
   const publish = async (): Promise<LCAvailableTools> => {
     const tools = (await manager.getAppToolFunctions()) ?? {};
     try {

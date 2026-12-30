@@ -1,7 +1,6 @@
 const axios = require('axios');
 const fs = require('fs').promises;
 const FormData = require('form-data');
-const { Readable } = require('stream');
 const { logger } = require('@librechat/data-schemas');
 const {
   inspectContent,
@@ -180,14 +179,15 @@ class STTService {
   /**
    * Prepares the request for the OpenAI STT provider.
    * @param {Object} sttSchema - The STT schema for OpenAI (includes optional language, extraParams, and headers).
-   * @param {Stream} audioReadStream - The audio data to be transcribed.
-   * @param {Object} audioFile - The audio file object (unused in OpenAI provider).
+   * @param {Buffer} audioBuffer - The audio data to be transcribed.
+   * @param {Object} audioFile - The audio file metadata used to name the stream.
    * @param {string} language - The language code for the transcription.
    * @param {IUser} [user] - The requesting user, for resolving config header placeholders.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    */
-  openAIProvider(sttSchema, audioReadStream, audioFile, language, user) {
-    return prepareOpenAISTTRequest(sttSchema, audioReadStream, language, user);
+  openAIProvider(sttSchema, audioBuffer, audioFile, language, user) {
+    const filename = `audio.${getFileExtensionFromMime(audioFile.mimetype)}`;
+    return prepareOpenAISTTRequest(sttSchema, audioBuffer, language, user, filename);
   }
 
   /**
@@ -270,15 +270,10 @@ class STTService {
       throw new Error('Invalid provider');
     }
 
-    const fileExtension = getFileExtensionFromMime(audioFile.mimetype);
-
-    const audioReadStream = Readable.from(audioBuffer);
-    audioReadStream.path = `audio.${fileExtension}`;
-
     const [url, data, headers] = strategy.call(
       this,
       sttSchema,
-      audioReadStream,
+      audioBuffer,
       audioFile,
       language,
       user,

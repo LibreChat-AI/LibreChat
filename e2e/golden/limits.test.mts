@@ -313,7 +313,10 @@ async function runsOut(route: Route, isBackground: boolean) {
   });
   const args = { value: 'one', ...(isBackground && { run_in_background: true }) };
   const call = { tools: [{ name: 'echo_mcp_plain', args }] };
-  run.script('main', call, ...(isBackground ? [{ text: ['It runs. '] }] : []), { text: ['Done'] });
+  const asked = new Gate();
+  run.script('main', { ...call, wait: asked }, ...(isBackground ? [{ text: ['It runs. '] }] : []), {
+    text: ['Done'],
+  });
   /* Its own key: one may start 20 runs a minute here. */
   const key = await remote.key();
   await left(10_000_000);
@@ -321,10 +324,13 @@ async function runsOut(route: Route, isBackground: boolean) {
   const hold = new Gate();
   harness.mcp.holdTool = hold;
   const answer = remote.post(route, ask(route, agent, LONG), key);
+  /* Read during the first call, whose cost is taken off what the run holds. */
+  await harness.timeline.reached('provider', 'golden-main');
+  const reserved = await held();
+  asked.open();
   /* The model has answered as far as it can: only the tool is left. */
   await harness.timeline.reached('provider', 'golden-main', isBackground ? 2 : 1);
-  await harness.store.settled(async () => (await held()).length > 0);
-  const reserved = await held();
+  await harness.store.settled(async () => (await harness.store.fresh('transactions')).length > 0);
   await balance(0);
   hold.open();
   const { status, body } = await answer;

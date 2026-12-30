@@ -77,7 +77,7 @@ const transactionSchema: z.ZodType<RemoteTransaction> = z.object({
 
 const chargeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('record'), docs: z.array(transactionSchema).min(1) }),
-  z.object({ kind: z.literal('debit'), debitId: id, credits }),
+  z.object({ kind: z.literal('debit'), debitId: id, credits, holdId: id.optional() }),
   z.object({
     kind: z.literal('reserve'),
     /** Empty where a balance is only read: that applies a refill that is due, and holds nothing. */
@@ -98,7 +98,7 @@ type Charge = z.infer<typeof chargeSchema>;
 
 const requestSchema = z.object({ ticket: z.string(), user: id, charge: chargeSchema });
 
-const leftSchema = z.object({ left: z.number() });
+const debitedSchema = z.object({ left: z.number(), held: z.number().optional() });
 const takenSchema = z.object({ taken: z.boolean() });
 const reservedSchema: z.ZodType<{ reservation: BalanceReservationResult | null }> = z.object({
   reservation: z.object({ reserved: z.boolean(), balance: z.number() }).nullable(),
@@ -176,14 +176,17 @@ export function createRunCharges(
       const kept = docs.map((doc) => transactionSchema.parse(removeNullishValues(doc)));
       await ask(user, { kind: 'record', docs: kept });
     },
-    debit: async (user, amount) =>
-      leftSchema.parse(
+    debit: async (user, amount, holdId) => {
+      const { left, held } = debitedSchema.parse(
         await ask(user, {
           kind: 'debit',
           debitId: randomBytes(12).toString('base64url'),
           credits: amount,
+          holdId,
         }),
-      ).left,
+      );
+      return { tokenCredits: left, held };
+    },
     reserve: async ({ user, ...request }) =>
       reservedSchema.parse(await ask(user, { kind: 'reserve', ...request })).reservation,
     /** Whoever renews tries again on their own. */
@@ -248,7 +251,7 @@ export function addRunChargeCalls(
         return {};
       }
       case 'debit': {
-        const { tokenCredits } = await db.updateBalance({
+        const { tokenCredits, held } = await db.updateBalance({
           user,
           balanceConfig: balance,
           debit: {
@@ -256,8 +259,9 @@ export function addRunChargeCalls(
             until: new Date(Date.now() + retryWindow(queueTimeoutMs())),
           },
           incrementValue: -charge.credits,
+          holdId: charge.holdId,
         });
-        return { left: tokenCredits };
+        return { left: tokenCredits, held };
       }
       case 'reserve': {
         const { kind: _kind, ...request } = charge;

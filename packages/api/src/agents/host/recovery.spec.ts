@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { MCPServers, ParsedServerConfig } from '~/mcp/types';
-import { createHostPrograms } from './recovery';
+import { createProgramStarter, readHostPlace } from './program';
+import { createRemotePrograms } from './recovery';
 
 const program = { type: 'stdio' as const, command: 'node', args: [] };
 const servers: MCPServers = {
@@ -52,13 +53,13 @@ function setup(worksFrom: number) {
   };
   const publish = jest.fn(async () => undefined);
   const { port } = host.address() as AddressInfo;
-  const settings = {
+  const place = readHostPlace({
     host: { url: `http://127.0.0.1:${port}`, token: 'token' },
     programPingMs: 1000,
     programIdleMs: 3000,
-  };
-  const recover = () =>
-    createHostPrograms(settings, 1)?.recover({ servers, registry, publish }) ?? Promise.reject();
+  });
+  const programs = createRemotePrograms(place, createProgramStarter(place), 1);
+  const recover = () => programs.recover({ servers, registry, publish });
   return { registry, publish, recover };
 }
 
@@ -90,12 +91,11 @@ describe('programs that were asked for before the agent host was up', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it('cost nothing when all of them started, or without a host', async () => {
+  it('cost nothing when all of them started', async () => {
     const { registry, recover } = setup(1);
     registry.getServerConfig.mockResolvedValue({ ...program, source: 'yaml' });
     await recover();
     expect(asked).toBe(0);
-    expect(createHostPrograms(undefined)).toBeUndefined();
   });
 
   it('do not stop the app when the registry fails', async () => {

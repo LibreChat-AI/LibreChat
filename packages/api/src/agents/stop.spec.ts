@@ -279,6 +279,17 @@ describe('stopGeneration', () => {
       expect(transform(deps, false, [])).toEqual([]);
     });
 
+    it('does not mark the reply as stopped by a person', async () => {
+      const { deps, calls } = makeDeps();
+      await stopGeneration(input({ failure }), deps);
+      expect(jest.mocked(deps.jobs.abortJob).mock.calls[0][1]?.stopped).toBeUndefined();
+      const reply = calls.saved.find(
+        (message) => (message as { messageId: string }).messageId === 'response-msg',
+      );
+      expect(reply).toMatchObject({ unfinished: true });
+      expect(reply).not.toHaveProperty('finish_reason');
+    });
+
     it('records a scheduled run as failed', async () => {
       const { deps } = makeDeps();
       const metadata = {
@@ -350,7 +361,7 @@ describe('stopGeneration', () => {
     expect(result).toEqual({ ok: true, value: { streamId: 'convo-1', persistenceFailed: false } });
     expect(deps.jobs.abortJob).toHaveBeenCalledWith(
       'convo-1',
-      expect.objectContaining({ expectedCreatedAt: CREATED }),
+      expect.objectContaining({ expectedCreatedAt: CREATED, stopped: true }),
     );
     const response = calls.saved.find(
       (message) => (message as { messageId: string }).messageId === 'response-msg',
@@ -360,6 +371,8 @@ describe('stopGeneration', () => {
       conversationId: 'convo-1',
       text: 'partial answer',
       isCreatedByUser: false,
+      unfinished: true,
+      finish_reason: 'cancelled',
       error: false,
       user: 'user-1',
     });

@@ -640,9 +640,45 @@ test('resolveChangedFiles works on a fetch-depth=2 sparse pull_request merge che
     full: false,
   });
 
-  // Wrong expected base fails open rather than risking a wrong diff.
+  // The base branch moves on, and the pull request is merged onto its newer commit.
+  write(origin, 'packages/api/index.ts', 'export {};\n');
+  git(origin, ['add', '.']);
+  git(origin, ['commit', '-q', '-m', 'landed in between']);
+  git(origin, ['checkout', '-q', '--detach', 'dev']);
+  git(origin, ['merge', '-q', '--no-ff', '-m', 'Merge PR again', 'feature']);
+  const laterSha = git(origin, ['rev-parse', 'HEAD']);
+  const later = `+${laterSha}:refs/remotes/pull/1/merge`;
+  git(checkout, ['fetch', '-q', '--depth=2', '--filter=blob:none', 'origin', later]);
+  git(checkout, ['checkout', '-q', '--force', 'refs/remotes/pull/1/merge']);
+
+  // The event still names the older base commit, which can be read.
+  git(checkout, ['cat-file', '-e', `${baseSha}^{commit}`]);
+  assert.deepEqual(resolveChangedFiles({ cwd: checkout, baseSha }), ['api/index.js']);
+  assert.deepEqual(resolveChangedFiles({ cwd: checkout }), ['api/index.js']);
+
+  // Without the parent of the merge commit there is nothing to compare with: every suite runs.
+  const cut = join(root, 'cut');
+  git(root, ['init', '-q', cut]);
+  git(cut, ['fetch', '-q', '--depth=1', `file://${origin}`, laterSha]);
+  git(cut, ['checkout', '-q', 'FETCH_HEAD']);
+  const unread = detectChanges({ repoRoot: cut, eventName: 'pull_request', baseSha });
+  assert.deepEqual(flagsOf(unread), ALL_TRUE);
+  assert.match(unread.reason, /first parent/);
+
+  // A commit that is no merge is compared with the named base, or with its parent without one.
+  git(origin, ['checkout', '-q', 'feature']);
+  write(origin, 'client/index.js', '');
+  git(origin, ['add', '.']);
+  git(origin, ['commit', '-q', '-m', 'second change']);
+  assert.deepEqual(resolveChangedFiles({ cwd: origin, baseSha }), [
+    'api/index.js',
+    'client/index.js',
+  ]);
+  assert.deepEqual(resolveChangedFiles({ cwd: origin }), ['client/index.js']);
+
+  // There, a named base that is neither readable nor the parent fails open.
   const mismatched = detectChanges({
-    repoRoot: checkout,
+    repoRoot: origin,
     eventName: 'pull_request',
     baseSha: '0'.repeat(40),
   });
