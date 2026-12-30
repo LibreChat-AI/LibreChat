@@ -290,6 +290,27 @@ describe('the view of the users', () => {
     }
   });
 
+  it('is made when another server drops the old one in between', async () => {
+    const db = mongoose.connection.db!;
+    await create(hide('password'));
+    const command = refuseChanges();
+    const list = db.listCollections.bind(db);
+    const listed = jest.spyOn(db, 'listCollections').mockImplementationOnce(((
+      ...args: Parameters<typeof db.listCollections>
+    ) => ({
+      toArray: async () => {
+        await db.dropCollection(USER_VIEW);
+        return list(...args).toArray();
+      },
+    })) as unknown as typeof db.listCollections);
+    try {
+      expect(await rebuild({})).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+    } finally {
+      listed.mockRestore();
+      command.mockRestore();
+    }
+  });
+
   it('never takes the place of a collection, where the database cannot change a view', async () => {
     const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
     await mongoose.connection.collection(USER_VIEW).insertOne({ kept: true });

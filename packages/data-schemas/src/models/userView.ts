@@ -96,7 +96,9 @@ export async function buildUserView(mongoose: typeof import('mongoose')): Promis
     } catch (error) {
       if (codeOf(error) !== NAMESPACE_EXISTS) throw error;
     }
-    const stored = (await findUserView(db)) ?? {};
+    const stored = await findUserView(db);
+    /** Dropped by another server since. */
+    if (!stored) continue;
     const inherited = readHidden(stored);
     hidden = mergeHidden(hidden, inherited ?? [], KEPT);
     const isCurrent =
