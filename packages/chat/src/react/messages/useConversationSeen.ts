@@ -181,9 +181,6 @@ export default function useConversationSeen(
       }
 
       if (renderedStamp !== lastResponseAt) {
-        if (isManualMarker) {
-          return;
-        }
         if (requestedMessagesRef.current.get(conversationId) === lastResponseAt) {
           /* The requested fetch succeeded, but its cache event has not painted yet. */
           return;

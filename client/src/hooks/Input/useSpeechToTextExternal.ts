@@ -100,12 +100,6 @@ const useSpeechToTextExternal = (
     }
   };
 
-  const cleanup = () => {
-    if (mediaRecorderRef.current) {
-      mediaRecorderRef.current = null;
-    }
-  };
-
   /**
    * Ends everything a take holds open apart from the recorder: the microphone, the
    * silence monitor's frame loop and its audio graph. The one place they are let go,
@@ -181,7 +175,7 @@ const useSpeechToTextExternal = (
     if (abortedRef.current) {
       abortedRef.current = false;
       audioChunksRef.current = [];
-      cleanup();
+      mediaRecorderRef.current = null;
       return;
     }
 
@@ -199,7 +193,7 @@ const useSpeechToTextExternal = (
       const audioBlob = new Blob(audioChunksRef.current, { type: audioMimeTypeRef.current });
       audioChunksRef.current = [];
       setIsRequestBeingMade(true);
-      cleanup();
+      mediaRecorderRef.current = null;
 
       const takeId = recordingTakeIdRef.current;
       const unattended = unattendedRef.current;
@@ -352,7 +346,7 @@ const useSpeechToTextExternal = (
            light on behind a UI that offers no way to stop it, and a recorder that
            did start would upload what it heard after the failure toast. */
         externalAbortRecording();
-        cleanup();
+        mediaRecorderRef.current = null;
         logger.error('Failed to start recording:', error);
         showToast({ message: localize('com_ui_speech_recording_start_error'), status: 'error' });
       }

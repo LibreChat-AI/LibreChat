@@ -626,11 +626,9 @@ export default function useAskAnswerMode(conversationId?: string | null) {
       const digit = Number.parseInt(e.key, 10);
       if (!Number.isNaN(digit) && digit >= 1 && digit <= Math.min(options.length, 9)) {
         e.preventDefault();
+        setSelected(digit - 1);
         if (multiSelect) {
-          setSelected(digit - 1);
           toggleChecked(digit - 1);
-        } else {
-          setSelected(digit - 1);
         }
         return true;
       }

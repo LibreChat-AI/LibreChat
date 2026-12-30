@@ -156,13 +156,7 @@ export function bindingToString(binding: ShortcutBinding | null): string | null 
   if (!binding) {
     return null;
   }
-  const parts: string[] = [];
-  if (binding.meta) parts.push('Meta');
-  if (binding.ctrl) parts.push('Control');
-  if (binding.alt) parts.push('Alt');
-  if (binding.shift) parts.push('Shift');
-  parts.push(binding.key);
-  return parts.join('+');
+  return bindingTokens(binding).join('+');
 }
 
 export function bindingHash(binding: ShortcutBinding): string {
