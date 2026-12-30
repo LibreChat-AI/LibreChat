@@ -290,6 +290,29 @@ describe('the view of the users', () => {
     }
   });
 
+  it('keeps what a later version made after an earlier one had read the old view', async () => {
+    const db = mongoose.connection.db!;
+    const run = db.command.bind(db);
+    await create(hide('password'));
+    const command = refuseChanges();
+    const refuse = command.getMockImplementation()!;
+    command.mockImplementation(async (asked, options) => {
+      if (!('collMod' in asked)) return run(asked, options);
+      await db.dropCollection(USER_VIEW);
+      await create(hide(...listHiddenUserFields(), 'recoveryKey'));
+      return refuse(asked, options);
+    });
+    const dropped = jest.spyOn(db, 'dropCollection');
+    try {
+      const user = await rebuild({ recoveryKey: 'key' });
+      expect(user).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+      expect(dropped).toHaveBeenCalledTimes(1);
+    } finally {
+      dropped.mockRestore();
+      command.mockRestore();
+    }
+  });
+
   it('stays when other servers put theirs in its place every time', async () => {
     const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
     const db = mongoose.connection.db!;
