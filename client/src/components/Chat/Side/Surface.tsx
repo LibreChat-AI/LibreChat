@@ -1,11 +1,20 @@
-import { useRef, useMemo, useEffect, useLayoutEffect } from 'react';
+import {
+  useRef,
+  useMemo,
+  useEffect,
+  useCallback,
+  useLayoutEffect,
+  useSyncExternalStore,
+} from 'react';
 import { useForm } from 'react-hook-form';
 import { ChatContext, ComposerRestoreProvider } from '@librechat/chat/react';
 import type { SideChatSurfaceProps } from '@librechat/chat/react';
+import type { ReactNode } from 'react';
 import type { AddedChatContract } from '~/hooks/Chat/contract';
 import type { ChatFormValues } from '~/common';
 import { useComposerPreferences } from '~/Providers/ComposerPreferencesContext';
 import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
+import { OwnerTextProvider } from '~/components/Chat/Messages/PrivateText';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { AddedChatContext, ChatFormProvider } from '~/Providers';
 import { getDraft, setDraft, settlePendingDraft } from '~/utils';
@@ -21,6 +30,42 @@ const alone: AddedChatContract = {
     throw new Error('A side chat holds one conversation');
   },
 };
+
+const noopUnsubscribe = () => () => undefined;
+const zeroRevision = () => 0;
+
+/**
+ * Provides owner-only text resolution for the side conversation's message list.
+ * Subscribes to the chat's revision counter so streaming frames stay isolated from the composer.
+ */
+function SideOwnerText({
+  contract,
+  children,
+}: {
+  contract: SideChatSurfaceProps['contract'];
+  children: ReactNode;
+}) {
+  const subscribe = useCallback(
+    (onChange: () => void) => contract.subscribeMessages?.(onChange) ?? noopUnsubscribe(),
+    [contract],
+  );
+  const getSnapshot = useCallback(
+    () => contract.getMessagesRevision?.() ?? zeroRevision(),
+    [contract],
+  );
+  useSyncExternalStore(subscribe, getSnapshot, zeroRevision);
+  const messages = contract.getMessages?.() ?? null;
+  const conversationId = contract.messagesKey || contract.conversation?.conversationId || undefined;
+  return (
+    <OwnerTextProvider
+      messages={messages}
+      conversationId={conversationId}
+      isSubmitting={Boolean(contract.isSubmitting)}
+    >
+      {children}
+    </OwnerTextProvider>
+  );
+}
 
 /**
  * Main chat's composer for a conversation open beside it: the same form, reading that
@@ -212,7 +257,7 @@ export default function SideChatSurface({
             <ComposerRestoreProvider>
               <AddedChatContext.Provider value={alone}>
                 <DragDropWrapper className="min-h-0 flex-1 flex-col">
-                  {children}
+                  <SideOwnerText contract={chat}>{children}</SideOwnerText>
                   <div ref={form} className="shrink-0">
                     <ChatForm
                       index={index}
