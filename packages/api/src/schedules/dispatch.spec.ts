@@ -277,6 +277,41 @@ it('records a public schedule terminal once without suppressing pause updates', 
   expect(record.mock.calls[1]).toEqual([expect.objectContaining({ status: 'success' })]);
 });
 
+it('does not settle a failure once a terminal outcome was recorded', async () => {
+  const { dispatch, record } = setup(false);
+  const outcome = dispatch.outcome({
+    scheduled: true,
+    isNew: false,
+    read: () => ({ ...owner, scheduleId: 'schedule', scheduledFor }),
+    trigger: jest.fn(),
+  });
+  await outcome.settle({ status: 'success' });
+  const jobLost = jest.fn(async () => true);
+  await outcome.settleFailure({
+    finalized: false,
+    pausePersistenceFailed: false,
+    error: new Error('boom'),
+    jobLost,
+  });
+  expect(record).toHaveBeenCalledTimes(1);
+  expect(record.mock.calls[0]).toEqual([expect.objectContaining({ status: 'success' })]);
+  expect(jobLost).not.toHaveBeenCalled();
+});
+
+it('asks whether the job was lost before settling an unclaimed run', async () => {
+  const { dispatch, record } = setup(false);
+  const outcome = dispatch.outcome({
+    scheduled: true,
+    isNew: false,
+    read: () => ({ ...owner, scheduleId: 'schedule', scheduledFor }),
+    trigger: jest.fn(),
+  });
+  const onStopped = jest.fn(async () => undefined);
+  await outcome.settleUnclaimed(async () => false, onStopped);
+  expect(onStopped).toHaveBeenCalledTimes(1);
+  expect(record).not.toHaveBeenCalled();
+});
+
 it.each([true, false])(
   'holds the conversation claim until persistence settles (fixed: %s)',
   async (fixed) => {

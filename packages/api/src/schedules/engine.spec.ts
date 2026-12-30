@@ -403,6 +403,16 @@ describe('runTick error handling', () => {
     expect(outcome).toBe(0);
   });
 
+  it('does not start a pass when woken after stop', async () => {
+    const methods = makeMethods(makeClaimedSchedule());
+    const engine = startScheduleEngine(makeDeps(methods));
+    engine.stop();
+    engine.wake();
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(methods.claimDueSchedule).not.toHaveBeenCalled();
+  });
+
   it('retains the due occurrence when a preflight query throws', async () => {
     const schedule = makeClaimedSchedule();
     const methods = makeMethods(schedule);
@@ -945,6 +955,23 @@ describe('reconciliation preserves the intended outcome', () => {
       scheduledFor: scheduledFor.toISOString(),
       ...extra,
     });
+
+  it('does not finalize a run from a later occurrence at the same stream', async () => {
+    const methods = makeMethods(makeClaimedSchedule());
+    (methods.getRunsForReconciliation as jest.Mock).mockResolvedValue([unsettledRun()]);
+    await tickOnce(
+      makeDeps(methods, {
+        getJobStatus: async () => ({
+          status: 'complete',
+          scheduleId: 'sched-1',
+          scheduledFor: new Date(scheduledFor.getTime() + 60 * 60_000).toISOString(),
+        }),
+      }),
+    );
+    expect(methods.recordRunOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'interrupted' }),
+    );
+  });
 
   /**
    * A terminal `complete` is generic: it covers a clean finish, a mid-run balance
