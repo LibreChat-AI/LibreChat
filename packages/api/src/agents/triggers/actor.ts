@@ -215,6 +215,15 @@ export function createAgentEventActorActionAdmissionId(
     .digest('hex');
 }
 
+type PendingSuspension = {
+  kind?: 'human_decision' | 'internal_completion';
+  appliedAction?: AgentEventAppliedAction;
+  handlingGenerationCreatedAt?: number;
+  actionId: string;
+  jobCreatedAt: number;
+  interrupt: EventActorInterrupt;
+};
+
 /**
  * Executes one authenticated bound-child event through the SDK's checkpoint-fork lifecycle.
  * The request controller still owns generation admission and terminal receipts; this adapter owns
@@ -232,16 +241,7 @@ export async function executeAgentEventActor<T>(
   let observedEpoch: number | undefined;
   let preparedContext: AgentEventActorContext | undefined;
   let resultContext: AgentEventActorContext | undefined;
-  let pendingSuspension:
-    | {
-        kind?: 'human_decision' | 'internal_completion';
-        appliedAction?: AgentEventAppliedAction;
-        handlingGenerationCreatedAt?: number;
-        actionId: string;
-        jobCreatedAt: number;
-        interrupt: EventActorInterrupt;
-      }
-    | undefined;
+  let pendingSuspension: PendingSuspension | undefined;
   let actionAppliedBeforePause = false;
   const adapter: EventActorHostAdapter<EventActorEvent, EventActorResult> = {
     async prepare(request, context) {
@@ -912,16 +912,7 @@ export async function resumeAgentEventActor<T>(
   let observedState: IAgentEventActorState | null | undefined;
   let observedEpoch: number | undefined;
   let resultContext: AgentEventActorContext | undefined;
-  let pendingSuspension:
-    | {
-        kind?: 'human_decision' | 'internal_completion';
-        appliedAction?: AgentEventAppliedAction;
-        handlingGenerationCreatedAt?: number;
-        actionId: string;
-        jobCreatedAt: number;
-        interrupt: EventActorInterrupt;
-      }
-    | undefined;
+  let pendingSuspension: PendingSuspension | undefined;
   let actionAppliedBeforePause = false;
 
   const owner = {
