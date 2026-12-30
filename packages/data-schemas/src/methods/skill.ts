@@ -8,6 +8,7 @@ import {
   SKILL_BODY_MAX_LENGTH,
   SKILL_NAME_PATTERN as SKILL_NAME_PATTERN_SHARED,
   skillLearningModes,
+  skillFrontmatterOpening,
 } from 'librechat-data-provider';
 import type { CodeEnvRef, SkillLearningMode } from 'librechat-data-provider';
 import type { Model, Types, QueryFilter } from 'mongoose';
@@ -995,8 +996,7 @@ function extractFlagFromBody(
     return { status: 'absent' };
   }
   const trimmed = body.trim();
-  // A comment consumes the rest of its line, including trailing spaces.
-  if (!/^---(?:[ \t]+#[^\r\n]*|[ \t]*)\r?\n/.test(trimmed)) {
+  if (!skillFrontmatterOpening(trimmed)) {
     return { status: 'absent' };
   }
   const after = trimmed.slice(3);

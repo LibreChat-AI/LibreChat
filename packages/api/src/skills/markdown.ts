@@ -1,5 +1,6 @@
 import yaml from 'js-yaml';
 import { isDeepStrictEqual } from 'node:util';
+import { skillFrontmatterOpening } from 'librechat-data-provider';
 import {
   validateSkillBody,
   PACKAGE_PATH_CHARS,
@@ -123,14 +124,13 @@ export function splitSkillFrontmatter(content: string):
   | {
       block: string;
       body: string;
-      /** Each fence stands alone on its line, so every reader finds the same block. */
+      /** Both fences are plain, so the editor can preserve them verbatim. */
       isFenced: boolean;
     }
   | { error: string }
   | null {
   const trimmed = content.trimStart();
-  // A comment consumes the rest of its line, including trailing spaces.
-  if (!/^---(?:[ \t]+#[^\r\n]*|[ \t]*)\r?\n/.test(trimmed)) {
+  if (!skillFrontmatterOpening(trimmed)) {
     return null;
   }
   const afterOpening = trimmed.slice(3);
