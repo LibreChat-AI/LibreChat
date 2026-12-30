@@ -65,7 +65,10 @@ type TrashRecord = {
    *  attempt may have removed something, or when the deadline had already passed. */
   restorableUntil?: Date;
 };
-type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter' | 'deletion' | 'restorable'> & {
+type StoredTrash = Omit<
+  TrashedFile,
+  'trashedAt' | 'purgeAfter' | 'deletion' | 'restorable' | 'unverified'
+> & {
   _id: IMongoFile['_id'];
   user: { toString(): string };
   tenantId?: string;
@@ -525,6 +528,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     }
     const states = rows.map((stored) => getDeletionState(stored, leaseEnd, cutoff));
     const restorableIds = new Set<string>();
+    const unverifiedIds = new Set<string>();
     const legacyRows = rows.filter((row, index) => {
       const ops = row.storageOperations;
       return (
@@ -550,6 +554,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       }));
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let reuseResolved = false;
+      let settled = false;
       const budget = new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           controller.abort();
@@ -565,27 +571,39 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           logger.warn('[files/trash] Could not verify reuse while listing Trash');
           return;
         }
-        if (controller.signal.aborted) return;
+        if (settled || controller.signal.aborted) return;
+        const reusedCandidates = candidates.filter(
+          (candidate) =>
+            hasUsageIncreasedSinceTrash(candidate.row) ||
+            isPurgeDeferredByReuse(candidate, reused, now, retentionMs),
+        );
+        reuseResolved = true;
+        const toVerify: StoredTrash[] = [];
+        for (const candidate of reusedCandidates) {
+          if (isPurgeIntact(candidate.row)) {
+            restorableIds.add(candidate.row.file_id);
+          } else {
+            unverifiedIds.add(candidate.row.file_id);
+            toVerify.push(candidate.row);
+          }
+        }
         let next = 0;
         const workers = Array.from(
-          { length: Math.min(LIST_VERIFY_CONCURRENCY, candidates.length) },
+          { length: Math.min(LIST_VERIFY_CONCURRENCY, toVerify.length) },
           async () => {
-            while (!controller.signal.aborted) {
+            while (!settled && !controller.signal.aborted) {
               const index = next++;
-              if (index >= candidates.length) return;
-              const candidate = candidates[index];
-              const { row } = candidate;
-              const inUse = hasUsageIncreasedSinceTrash(row);
-              if (!inUse && !isPurgeDeferredByReuse(candidate, reused, now, retentionMs)) continue;
+              if (index >= toVerify.length) return;
+              const row = toVerify[index];
               try {
-                const intact =
-                  isPurgeIntact(row) ||
-                  (await verifyLegacyIntact(row, verifyIntact, controller.signal));
-                if (intact && !controller.signal.aborted) {
+                const intact = await verifyLegacyIntact(row, verifyIntact, controller.signal);
+                if (settled || controller.signal.aborted) return;
+                unverifiedIds.delete(row.file_id);
+                if (intact) {
                   restorableIds.add(row.file_id);
                 }
               } catch {
-                if (!controller.signal.aborted) {
+                if (!settled && !controller.signal.aborted) {
                   logger.warn(
                     '[files/trash] Could not verify stored file bytes while listing Trash',
                   );
@@ -601,6 +619,12 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         await Promise.race([verifyWork, budget]);
       } finally {
         clearTimeout(timer);
+        settled = true;
+        if (!reuseResolved) {
+          for (const row of legacyRows) {
+            unverifiedIds.add(row.file_id);
+          }
+        }
       }
     }
     return {
@@ -617,6 +641,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           purgeAfter: stored.purgeAfter.toISOString(),
           ...(deletion && { deletion }),
           ...(restorableIds.has(stored.file_id) && { restorable: true }),
+          ...(!restorableIds.has(stored.file_id) &&
+            unverifiedIds.has(stored.file_id) && { unverified: true }),
         };
       }),
       nextCursor,

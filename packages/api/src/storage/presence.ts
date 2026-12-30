@@ -16,6 +16,7 @@ import { extractAzureBlobPath, extractFirebaseBlobPath } from './ownedBlobDelete
 import { getOutboundTimeoutMs, outboundRequestBudget } from '~/utils/timeouts';
 import { codeServerHttpAgent, codeServerHttpsAgent } from '~/utils/code';
 import { buildCodeEnvDownloadQuery } from '~/files/code/identity';
+import { createConcurrencyLimiter } from '~/utils/promise';
 import { getCodeApiAuthHeaders } from '~/auth/codeapi';
 import { hasCloudFrontFile } from './cloudfront/crud';
 import { getAzureContainerClient } from '~/cdn/azure';
@@ -47,6 +48,7 @@ export type StoredFileCheckerDeps = {
   getFirebaseMetadata?: typeof getMetadata;
   httpClient?: (config: AxiosRequestConfig) => Promise<AxiosResponse>;
   ragBaseUrl?: string;
+  ragNamespaceConcurrency?: number;
   azureContainerName?: string;
   generateToken?: RagTokenSigner;
   getAuthHeaders?: typeof getCodeApiAuthHeaders;
@@ -246,8 +248,7 @@ export function createStoredFileChecker(
             },
             httpAgent: codeServerHttpAgent,
             httpsAgent: codeServerHttpsAgent,
-            ...(signal && { signal }),
-            ...outboundRequestBudget(fileFetchMs, 'fileFetchMs'),
+            ...outboundRequestBudget(fileFetchMs, 'fileFetchMs', signal),
           });
           (res?.data as { destroy?: () => void } | undefined)?.destroy?.();
           return res.status >= 200 && res.status < 300;
@@ -265,34 +266,60 @@ export function createStoredFileChecker(
           ? raw.filter((id): id is string => typeof id === 'string' && id.length > 0)
           : [];
         // Match createVectorFileDeleter: unscoped embeds can live in RAG's public scope too.
-        const results = await Promise.all(
-          [...new Set(entities), undefined].map(async (entityId) => {
-            try {
-              const { data } = await http({
-                method: 'get',
-                url: `${deps.ragBaseUrl}/ids`,
-                ...(entityId && { params: { entity_id: entityId } }),
-                headers: {
-                  Authorization: `Bearer ${await signRag(ownerId, entityId)}`,
-                  accept: 'application/json',
-                },
-                ...(signal && { signal }),
-                ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
-              });
-              if (!Array.isArray(data) || data.some((id) => typeof id !== 'string')) {
-                return {
-                  present: false,
-                  error: new Error('[hasStoredFile] Unexpected RAG /ids response'),
-                };
-              }
-              return { present: data.includes(file.file_id) };
-            } catch (error) {
-              return { present: false, error };
-            }
-          }),
-        );
-        if (results.some((r) => r.present)) return true;
-        const operational = results.find((r) => r.error !== undefined)?.error;
+        const namespaces = [...new Set(entities), undefined];
+        const limit = createConcurrencyLimiter(deps.ragNamespaceConcurrency ?? 4);
+        const probe = new AbortController();
+        const onAbort = () => probe.abort(signal?.reason);
+        if (signal?.aborted) {
+          probe.abort(signal.reason);
+        } else {
+          signal?.addEventListener('abort', onAbort, { once: true });
+        }
+        let found = false;
+        let operational: unknown;
+        try {
+          await Promise.all(
+            namespaces.map((entityId) =>
+              limit(async () => {
+                if (found || probe.signal.aborted) return;
+                try {
+                  const { data } = await http({
+                    method: 'get',
+                    url: `${deps.ragBaseUrl}/ids`,
+                    ...(entityId && { params: { entity_id: entityId } }),
+                    headers: {
+                      Authorization: `Bearer ${await signRag(ownerId, entityId)}`,
+                      accept: 'application/json',
+                    },
+                    ...outboundRequestBudget(
+                      getOutboundTimeoutMs(req.config, 'ragMs'),
+                      'ragMs',
+                      probe.signal,
+                    ),
+                  });
+                  if (!Array.isArray(data) || data.some((id) => typeof id !== 'string')) {
+                    operational ??= new Error('[hasStoredFile] Unexpected RAG /ids response');
+                    return;
+                  }
+                  if (data.includes(file.file_id)) {
+                    found = true;
+                    probe.abort();
+                  }
+                } catch (error) {
+                  if (!found) {
+                    operational ??= error;
+                  }
+                }
+              }),
+            ),
+          );
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
+        if (found) return true;
+        if (signal?.aborted) {
+          throw signal.reason ?? new Error('[hasStoredFile] Storage verification aborted');
+        }
         if (operational !== undefined) throw operational;
         return false;
       }

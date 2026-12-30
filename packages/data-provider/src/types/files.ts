@@ -447,6 +447,8 @@ export type TrashedFile = Pick<
   deletion?: 'running' | 'failed';
   /** Set when a failed purge can still be restored after reuse and backing storage verification. */
   restorable?: boolean;
+  /** Set when a failed purge could not be verified within the list budget; Restore verifies on demand. */
+  unverified?: boolean;
 };
 
 /** Why an account was kept: some of its files could not be removed. */

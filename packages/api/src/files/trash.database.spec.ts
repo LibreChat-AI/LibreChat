@@ -554,7 +554,7 @@ it('propagates storage verification outages as 500 on restore and honors per-own
 
   await request(failingServer).post('/trash/notes/restore').expect(500);
   const [failedListRow] = await listed(failingServer);
-  expect(failedListRow).toMatchObject({ file_id: 'notes', deletion: 'failed' });
+  expect(failedListRow).toMatchObject({ file_id: 'notes', deletion: 'failed', unverified: true });
   expect(failedListRow.restorable).toBeUndefined();
 
   // Per-owner override (30 days) overrides a shorter YAML base (5 days) for a 20-day-old unmarked turn.
@@ -753,7 +753,7 @@ it('ignores stale purgeIntact after an older server overwrites purgeStartedAt an
 it('bounds Trash list verification when storage never answers, tolerates reuse lookup failures, treats Code 403 as unknown, and times out Firebase', async () => {
   const now = Date.now();
   const trashedAt = new Date(now - 31 * day);
-  const fileIds = ['hang', 'fast1', 'fast2', 'fast3', 'fast4'];
+  const fileIds = ['hang', 'missing', 'fast1', 'fast2', 'fast3'];
   for (const id of fileIds) {
     await addFile({
       file_id: id,
@@ -775,6 +775,7 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
 
   let inFlight = 0;
   let maxInFlight = 0;
+  let hangOutcome: 'missing' | 'error' | 'present' = 'missing';
   const releases: Array<() => void> = [];
   const slowServer = express();
   slowServer.use(express.json());
@@ -785,7 +786,11 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
   const handlers = createTrashHandlers({
     ...methods,
     processDeleteRequest: deleter(false),
-    hasStoredFile: async (_req, file) => {
+    hasStoredFile: async (_req, file, options) => {
+      if (!options?.signal && file.file_id === 'hang') {
+        if (hangOutcome === 'error') throw new Error('storage timeout');
+        return hangOutcome === 'present';
+      }
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       if (file.file_id === 'hang') {
@@ -795,10 +800,11 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
       }
       await new Promise((resolve) => setTimeout(resolve, 20));
       inFlight -= 1;
-      return true;
+      return file.file_id !== 'missing';
     },
   });
   slowServer.get('/trash', handlers.list);
+  slowServer.post('/trash/:fileId/restore', handlers.restore);
 
   try {
     const started = Date.now();
@@ -806,23 +812,71 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
     expect(Date.now() - started).toBeLessThan(5000);
     expect(maxInFlight).toBeLessThanOrEqual(4);
     expect(rows).toHaveLength(5);
+    expect(rows.find((r) => r.file_id === 'hang')).toMatchObject({
+      deletion: 'failed',
+      unverified: true,
+    });
     expect(rows.find((r) => r.file_id === 'hang')?.restorable).toBeUndefined();
-    expect(rows.find((r) => r.file_id === 'fast1')?.restorable).toBe(true);
+    expect(rows.find((r) => r.file_id === 'missing')?.restorable).toBeUndefined();
+    expect(rows.find((r) => r.file_id === 'missing')?.unverified).toBeUndefined();
+    expect(rows.find((r) => r.file_id === 'fast1')).toMatchObject({
+      deletion: 'failed',
+      restorable: true,
+    });
+    expect(rows.find((r) => r.file_id === 'fast1')?.unverified).toBeUndefined();
+
+    // On-demand restore runs the full check and refuses when bytes are absent or storage fails.
+    await request(slowServer).post('/trash/hang/restore').expect(404);
+    expect((await File.findOne({ file_id: 'hang' }).lean())?.trashedAt).toBeTruthy();
+    hangOutcome = 'error';
+    await request(slowServer).post('/trash/hang/restore').expect(500);
+    expect((await File.findOne({ file_id: 'hang' }).lean())?.trashedAt).toBeTruthy();
+    hangOutcome = 'present';
+    await request(slowServer).post('/trash/hang/restore').expect(204);
+    expect((await File.findOne({ file_id: 'hang' }).lean())?.trashedAt).toBeUndefined();
   } finally {
     releases.forEach((release) => release());
   }
 
-  // A failing findReusedFiles in the extra step must not fail GET /trash.
+  // A failing findReusedFiles in the extra step must not fail GET /trash and marks due rows unverified.
   const lookupSpy = jest.spyOn(mongoose.models.Message, 'find').mockImplementationOnce(() => {
     throw new Error('message lookup unavailable');
   });
   try {
     const fallbackRows = await listed(slowServer);
-    expect(fallbackRows).toHaveLength(5);
-    expect(fallbackRows.every((r) => r.restorable === undefined)).toBe(true);
+    expect(fallbackRows).toHaveLength(4);
+    expect(fallbackRows.every((r) => r.restorable === undefined && r.unverified === true)).toBe(
+      true,
+    );
   } finally {
     lookupSpy.mockRestore();
   }
+
+  // RAG namespace probes are bounded in concurrency per file.
+  let ragInFlight = 0;
+  let maxRagInFlight = 0;
+  const ragBoundedChecker = createStoredFileChecker({
+    ragBaseUrl: 'http://rag.invalid',
+    httpClient: async () => {
+      ragInFlight += 1;
+      maxRagInFlight = Math.max(maxRagInFlight, ragInFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      ragInFlight -= 1;
+      return { data: [], status: 200 } as never;
+    },
+    generateToken: async () => 'tok',
+  });
+  expect(
+    await ragBoundedChecker(
+      { user: { id: userId }, config: config(false) },
+      {
+        file_id: 'rag-many',
+        source: 'vectordb',
+        metadata: { embeddedEntities: Array.from({ length: 10 }, (_, i) => `agent-${i}`) },
+      },
+    ),
+  ).toBe(false);
+  expect(maxRagInFlight).toBeLessThanOrEqual(4);
 
   // Code API 403 and misrouted/non-array RAG /ids must throw (unknown), not return false (missing).
   const code403Checker = createStoredFileChecker({
