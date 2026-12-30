@@ -953,6 +953,62 @@ describe('editing the text', () => {
     await waitFor(async () => expect(await button('Edit index.html')).toHaveFocus());
   });
 
+  describe('where a click leaves the focus on the area around the button, as in Safari', () => {
+    const field = () => screen.findByLabelText('Text of index.html');
+    const button = (name: string) => screen.findByRole('button', { name });
+    const area = () => {
+      const [around] = Array.from(document.body.children);
+      if (!(around instanceof HTMLElement)) {
+        throw new Error('nothing is rendered');
+      }
+      around.tabIndex = -1;
+      return around;
+    };
+    /** Unlike a click of `userEvent`, this one does not focus the button. */
+    const click = async (name: string) => {
+      const target = await button(name);
+      act(() => area().focus());
+      fireEvent.click(target);
+    };
+
+    it('goes on in the text and at Edit as well', async () => {
+      start(3);
+      await frame(3);
+      await click('Show code');
+      await click('Edit index.html');
+      expect(await field()).toHaveFocus();
+      await click('Stop editing');
+      expect(await button('Edit index.html')).toHaveFocus();
+
+      await click('Edit index.html');
+      fireEvent.change(await field(), { target: { value: '<h1>Dropped</h1>' } });
+      await click('Discard changes');
+      expect(await button('Edit index.html')).toHaveFocus();
+
+      await click('Edit index.html');
+      fireEvent.change(await field(), { target: { value: '<h1>Mine</h1>' } });
+      await click('Save');
+      await frame(4);
+      await waitFor(async () => expect(await button('Edit index.html')).toHaveFocus());
+    });
+
+    it('stays on that area for a person who went there while a save was running', async () => {
+      const saved = later<TArtifactDetail>();
+      publish.mockReturnValueOnce(saved.promise);
+      start(3);
+      await frame(3);
+      await edit('<h1>Mine</h1>');
+      await click('Save');
+      act(() => area().focus());
+      await act(async () => {
+        newest = 4;
+        saved.resolve({ artifact: artifact(), version: version(4) });
+      });
+      expect(await button('Edit index.html')).toBeInTheDocument();
+      expect(area()).toHaveFocus();
+    });
+  });
+
   it('leaves the focus where the person has moved it while a save was running', async () => {
     const saved = later<TArtifactDetail>();
     publish.mockReturnValueOnce(saved.promise);

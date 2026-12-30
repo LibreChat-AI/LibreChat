@@ -169,7 +169,15 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
         type="button"
         variant="disclosure"
         aria-expanded={isShown}
-        onClick={() => (isShown ? panel.close() : panel.open({ artifactId, version, kind, title }))}
+        onClick={({ currentTarget }) => {
+          /** Safari leaves the focus on the area around it, and closing would not lead back here. */
+          currentTarget.focus({ preventScroll: true });
+          if (isShown) {
+            panel.close();
+          } else {
+            panel.open({ artifactId, version, kind, title });
+          }
+        }}
         className="min-w-0 flex-1"
       >
         <span
