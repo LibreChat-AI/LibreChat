@@ -42,7 +42,7 @@ export type FileProvisionCommit = {
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
   /** A scheduled purge must still own the lease and see the same usage count. */
-  purgeClaim?: { startedAt: Date; usage: number | null };
+  purgeClaim?: { startedAt: Date; usage: number | null; retentionMs?: number };
   /** The caller can still hold a sandbox pointer the original delete has already cleared. */
   unverifiedCodeRef?: true;
   updatedAt?: Date | string;
@@ -196,10 +196,12 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   trashedAt?: Date;
   trashUploadExpiry?: Date;
   trashUsage?: number;
+  trashUsageAt?: Date;
   purgeAfter?: Date;
   purgeStartedAt?: Date;
   purgeRetryable?: boolean;
   purgeIntact?: boolean;
+  purgeIntactAt?: Date;
   user: Types.ObjectId;
   conversationId?: string;
   messageId?: string;

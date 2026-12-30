@@ -24,6 +24,7 @@ import {
   uploadFileToS3,
   deleteFileFromS3,
   getS3FileStream,
+  hasS3File,
   resolveStoredS3Key,
 } from '~/storage/s3/crud';
 import {
@@ -34,6 +35,7 @@ import {
 } from '~/storage/url';
 import { AVATAR_BASE_PATH, DEFAULT_BASE_PATH as defaultBasePath } from '~/storage/constants';
 import { sanitizeContentDispositionFilename } from '~/storage/validation';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { getCloudFrontConfig } from '~/cdn/cloudfront';
 import { s3Config } from '~/storage/s3/s3Config';
 
@@ -289,6 +291,63 @@ export async function deleteFileFromCloudFront(
 /** The region whose bucket this server reads, writes and deletes in. */
 export function getLocalStorageRegion(): string | undefined {
   return getCloudFrontConfig()?.storageRegion ?? s3Config.AWS_REGION;
+}
+
+/** Checks whether a CloudFront-backed file exists in its owning S3 region or remote origin. */
+export async function hasCloudFrontFile(
+  req: TurnCaller,
+  file: Pick<TFile, 'filepath' | 'storageKey' | 'user' | 'tenantId'>,
+  options?: { fetch?: typeof fetch; hasS3?: typeof hasS3File; signal?: AbortSignal },
+): Promise<boolean> {
+  const ownerId = file.user?.toString?.() ?? req.user?.id;
+  const fileTenantId = file.tenantId?.toString?.() ?? req.user?.tenantId ?? null;
+  if (!ownerId || !file.filepath) return false;
+  const key = resolveStoredS3Key(file);
+  const parsedKey = parseS3Key(key);
+  if (!parsedKey || parsedKey.userId !== ownerId || (parsedKey.tenantId ?? null) !== fileTenantId) {
+    return false;
+  }
+  if (!parsedKey.storageRegion || parsedKey.storageRegion === getLocalStorageRegion()) {
+    return (options?.hasS3 ?? hasS3File)(
+      req,
+      file,
+      options?.signal ? { signal: options.signal } : undefined,
+    );
+  }
+  const unsignedUrl = buildCloudFrontUrl(key);
+  const config = getCloudFrontConfig();
+  const url = config?.privateKey && config.keyPairId ? signUrl(unsignedUrl) : unsignedUrl;
+  const controller = new AbortController();
+  const timeoutMs = getOutboundTimeoutMs(req.config, 'fileFetchMs');
+  const timer = setTimeout(
+    () => controller.abort(new Error('[hasCloudFrontFile] Timed out')),
+    timeoutMs,
+  );
+  timer.unref?.();
+  const onAbort = () => controller.abort(options?.signal?.reason);
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+  try {
+    const response = await (options?.fetch ?? fetch)(url, {
+      method: 'HEAD',
+      signal: controller.signal,
+    });
+    await response.body?.cancel().catch(() => undefined);
+    if (response.ok) return true;
+    if (response.status === 404) return false;
+    throw new Error(
+      `[hasCloudFrontFile] CloudFront returned ${response.status} ${response.statusText}`,
+    );
+  } finally {
+    clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 /** Get a file stream from its owning regional origin. */

@@ -54,6 +54,7 @@ const {
 } = require('librechat-data-provider');
 const {
   filterFile,
+  hasStoredFile,
   processDeleteRequest,
   processAgentFileUpload,
 } = require('~/server/services/Files/process');
@@ -74,7 +75,7 @@ const { getLogStores } = require('~/cache');
 const db = require('~/models');
 
 const router = express.Router();
-const trash = createTrashHandlers({ ...db, processDeleteRequest });
+const trash = createTrashHandlers({ ...db, processDeleteRequest, hasStoredFile });
 router.get('/catalog', (req, res) =>
   sendFileCatalog(req, res, {
     listCatalogFiles: db.listCatalogFiles,

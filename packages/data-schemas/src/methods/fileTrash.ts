@@ -1,3 +1,4 @@
+import { FileSources } from 'librechat-data-provider';
 import type {
   AgentFileEntry,
   FileListSortOrder,
@@ -8,40 +9,93 @@ import type {
 } from 'librechat-data-provider';
 import type { QueryFilter, Model, SortOrder } from 'mongoose';
 import type { FileStorageDeleteClaim, IMongoFile } from '~/types';
+import {
+  DAY_MS,
+  DEFAULT_TRASH_RETENTION_DAYS,
+  findReusedFiles,
+  getExtendedPurgeAfter,
+  hasUsageIncreasedSinceTrash,
+  isPurgeDeferredByReuse,
+  isPurgeIntact,
+} from './usedFiles';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { deletionCutoff, getSettledSearchUploads } from './fileStorage';
 import { RECHECK_MS, UNHELD_CONTEXTS } from './fileHolds';
 import { createDatabaseClock } from './resourceLock';
-import { findReusedFiles } from './usedFiles';
 import { escapeRegExp } from '~/utils/string';
 import { BATCH } from './retentionFiles';
 import logger from '../config/winston';
 
 type Scope = { userId: string; tenantId?: string | null };
 type Target = Scope & { fileId: string };
-type Batch = { limit: number; additional: TrashRecord[] };
+type TrashIntactVerifier = (
+  file: TrashRecord,
+  options?: { signal?: AbortSignal },
+) => Promise<boolean>;
+type ClaimMode = 'fresh' | 'intact' | 'legacy';
+type RetentionDaysResolver = (file: {
+  user: string;
+  tenantId?: string;
+}) => Promise<number | undefined>;
+type RestoreOptions = {
+  leaseHours?: number;
+  retentionDays?: number;
+  verifyIntact?: TrashIntactVerifier;
+};
+type Batch = {
+  limit: number;
+  additional: TrashRecord[];
+  retentionDays?: number | RetentionDaysResolver;
+  verifyIntact?: TrashIntactVerifier;
+};
 type TrashRecord = {
   user: string;
   file_id: string;
   tenantId?: string;
   source?: string;
+  filepath?: string;
+  storageKey?: string;
+  storageRegion?: string;
+  metadata?: IMongoFile['metadata'];
   purgeStartedAt: Date;
   purgeIntact?: boolean;
+  purgeIntactAt?: Date;
   purgeClaim?: FileStorageDeleteClaim['purgeClaim'];
   /** The Trash deadline to give back if this attempt removes nothing. Absent when an earlier
    *  attempt may have removed something, or when the deadline had already passed. */
   restorableUntil?: Date;
 };
-type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter' | 'deletion'> & {
-  _id: { toString(): string };
+type StoredTrash = Omit<
+  TrashedFile,
+  'trashedAt' | 'purgeAfter' | 'deletion' | 'restorable' | 'unverified'
+> & {
+  _id: IMongoFile['_id'];
+  user: { toString(): string };
+  tenantId?: string;
   trashedAt: Date;
   purgeAfter: Date;
   purgeStartedAt?: Date | null;
   purgeRetryable?: boolean;
-  storageOperations?: { deletionPending?: boolean; heartbeat?: Date };
+  purgeIntact?: boolean;
+  purgeIntactAt?: Date;
+  usage?: number;
+  trashUsage?: number;
+  trashUsageAt?: Date;
+  expiredAt?: Date;
+  trashUploadExpiry?: Date;
+  source?: string;
+  filepath?: string;
+  storageKey?: string;
+  storageRegion?: string;
+  metadata?: IMongoFile['metadata'];
+  storageOperations?: IMongoFile['storageOperations'];
 };
 
 const DEFAULT_LEASE_HOURS = 24;
+const LIST_VERIFY_CONCURRENCY = 4;
+/** Fixed UI responsiveness cap for GET /api/files/trash; rows unanswered in time emit
+ *  `unverified: true` so manual Restore runs the full check under configured provider timeouts. */
+const LIST_VERIFY_BUDGET_MS = 3_000;
 
 function getLeaseEnd(now: Date, leaseHours = DEFAULT_LEASE_HOURS): Date {
   return new Date(now.getTime() - leaseHours * 3_600_000);
@@ -71,6 +125,9 @@ export type ListTrashedFilesOptions = Scope &
     cursorFormat?: 'opaque' | 'legacy';
     /** After this long without an answer, a purge claim counts as failed. */
     leaseHours?: number;
+    retentionDays?: number;
+    verifyConcurrency?: number;
+    verifyIntact?: TrashIntactVerifier;
   };
 
 interface FileTrashMethods {
@@ -81,7 +138,7 @@ interface FileTrashMethods {
   hasOtherImageReference(userId: string, path: string, fileId: string): Promise<boolean>;
   /** Search uploads without an answer count as finished when they started before `settledBefore`. */
   trashFile(target: Target, now: Date, purgeAfter: Date, settledBefore?: Date): Promise<boolean>;
-  restoreFile(target: Target, now: Date): Promise<boolean>;
+  restoreFile(target: Target, now: Date, options?: RestoreOptions): Promise<boolean>;
   /** Keeps files whose deletion started, so a failed one can be tried again. */
   listTrashedFiles(scope: ListTrashedFilesOptions, now?: Date): Promise<TrashPage>;
   /** `untouched` says the attempt removed nothing, which returns the file to plain Trash. */
@@ -215,7 +272,12 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           : { 'storageOperations.provisioning.0': { $exists: false } }),
       },
       {
-        $set: { trashedAt: now, purgeAfter: deadline, trashUsage: source.usage ?? 0 },
+        $set: {
+          trashedAt: now,
+          purgeAfter: deadline,
+          trashUsage: source.usage ?? 0,
+          trashUsageAt: now,
+        },
         $rename: { expiresAt: 'trashUploadExpiry' },
       },
       { timestamps: false },
@@ -238,49 +300,138 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     );
   }
 
-  async function restoreFile(target: Target, now: Date) {
-    const scope = {
+  const idleStorage = {
+    'storageOperations.deleting': null,
+    'storageOperations.deletionPending': { $ne: true },
+    'storageOperations.deletionComplete': { $ne: true },
+    'storageOperations.deletionReceipt': null,
+  };
+
+  async function verifyLegacyIntact(
+    file: Pick<
+      IMongoFile,
+      | '_id'
+      | 'file_id'
+      | 'tenantId'
+      | 'storageKey'
+      | 'storageRegion'
+      | 'metadata'
+      | 'storageOperations'
+    > & {
+      source?: string;
+      filepath?: string;
+      user: string | { toString(): string };
+      purgeStartedAt?: Date | null;
+    },
+    verifyIntact?: TrashIntactVerifier,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const ops = file.storageOperations;
+    if (
+      ops?.deleting != null ||
+      ops?.deletionPending ||
+      ops?.deletionComplete ||
+      ops?.deletionReceipt != null
+    ) {
+      return false;
+    }
+    if (file.source === FileSources.text) {
+      return (await files().exists({ _id: file._id, text: { $type: 'string' } })) != null;
+    }
+    if (!verifyIntact || !file.purgeStartedAt) return false;
+    return (
+      (await verifyIntact(
+        {
+          ...file,
+          user: String(file.user),
+          purgeStartedAt: file.purgeStartedAt,
+        },
+        signal ? { signal } : undefined,
+      )) === true
+    );
+  }
+
+  async function restoreFile(target: Target, now: Date, options?: RestoreOptions) {
+    const leaseEnd = getLeaseEnd(now, options?.leaseHours);
+    const baseScope = {
       ...owner(target),
       file_id: target.fileId,
       trashedAt: { $ne: null },
-      purgeAfter: { $gt: now },
-      purgeStartedAt: null,
       'storageOperations.deleting': null,
       'storageOperations.deletionPending': { $ne: true },
     };
     const file = await files()
-      .findOne(scope)
-      .select('trashedAt trashUploadExpiry usage trashUsage context expiredAt +retentionHold')
+      .findOne({
+        ...baseScope,
+        $or: [
+          { purgeAfter: { $gt: now }, purgeStartedAt: null },
+          {
+            ...idleStorage,
+            purgeStartedAt: { $ne: null },
+            $or: [{ purgeRetryable: true }, { purgeStartedAt: { $lte: leaseEnd } }],
+          },
+        ],
+      })
+      .select('-text +retentionHold')
       .lean();
     if (!file) return false;
-    // Do not rearm the upload TTL on a staged file used on an older server.
+    const isLegacy = file.purgeStartedAt != null;
     const candidate = {
       file_id: target.fileId,
       user: target.userId,
       trashedAt: file.trashedAt,
       trashUsage: file.trashUsage,
+      trashUsageAt: file.trashUsageAt,
+      expiredAt: file.expiredAt,
+      trashUploadExpiry: file.trashUploadExpiry,
     };
+    const inUse = hasUsageIncreasedSinceTrash(file);
+    const retentionMs = (options?.retentionDays ?? DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS;
+    let reused = false;
+    if (isLegacy || file.trashUploadExpiry) {
+      if (inUse) {
+        reused = true;
+      } else {
+        const found = await findReusedFiles(mongoose, [candidate], target.tenantId ?? null);
+        reused = isLegacy
+          ? isPurgeDeferredByReuse(candidate, found, now, retentionMs)
+          : found.certain.has(candidate) || found.unmarkedTurnAt.has(candidate);
+      }
+    }
+    if (
+      isLegacy &&
+      (!reused ||
+        (!isPurgeIntact(file) && !(await verifyLegacyIntact(file, options?.verifyIntact))))
+    ) {
+      return false;
+    }
     const hold = deadline(file);
-    const reused =
-      file.trashUploadExpiry &&
-      ((file.trashUsage != null && (file.usage ?? 0) > file.trashUsage) ||
-        (await findReusedFiles(mongoose, [candidate], target.tenantId ?? null)).has(candidate));
     const result = await files().updateOne(
       {
-        ...scope,
+        ...baseScope,
+        ...(isLegacy
+          ? { ...idleStorage, purgeStartedAt: file.purgeStartedAt }
+          : { purgeAfter: { $gt: now }, purgeStartedAt: null }),
         _id: file._id,
         trashedAt: file.trashedAt,
         expiredAt: file.expiredAt ?? null,
         usage: file.usage ?? null,
       },
       {
-        ...(!reused && { $rename: { trashUploadExpiry: 'expiresAt' } }),
+        ...(!reused && !isLegacy && { $rename: { trashUploadExpiry: 'expiresAt' } }),
         ...(hold && { $max: { retentionHold: hold } }),
         $unset: {
           trashedAt: 1,
           purgeAfter: 1,
           trashUsage: 1,
-          ...(reused && { trashUploadExpiry: 1 }),
+          trashUsageAt: 1,
+          ...(isLegacy && {
+            purgeStartedAt: 1,
+            purgeRetryable: 1,
+            purgeIntact: 1,
+            purgeIntactAt: 1,
+          }),
+          ...((reused || isLegacy) && { trashUploadExpiry: 1 }),
           ...(hold && { expiredAt: 1 }),
         },
       },
@@ -299,6 +450,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       includeTotal = false,
       cursorFormat = 'opaque',
       leaseHours,
+      retentionDays,
+      verifyConcurrency,
+      verifyIntact,
       ...scope
     }: ListTrashedFilesOptions,
     now = new Date(),
@@ -346,8 +500,10 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       files()
         .find(pageFilter)
         .select(
-          'file_id filename originalName context type bytes trashedAt purgeAfter ' +
-            'purgeStartedAt purgeRetryable storageOperations.deletionPending storageOperations.heartbeat',
+          'file_id user tenantId filename originalName context type bytes trashedAt purgeAfter ' +
+            'purgeStartedAt purgeRetryable purgeIntact purgeIntactAt usage trashUsage trashUsageAt ' +
+            'expiredAt trashUploadExpiry source filepath storageKey storageRegion metadata ' +
+            'storageOperations',
         )
         .sort({ trashedAt: direction, _id: direction })
         .limit(limit + 1)
@@ -374,21 +530,174 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         });
       }
     }
+    const states = rows.map((stored) => getDeletionState(stored, leaseEnd, cutoff));
+    const restorableIds = new Set<string>();
+    const unverifiedIds = new Set<string>();
+    const legacyRows = rows.filter((row, index) => {
+      const ops = row.storageOperations;
+      return (
+        states[index] === 'failed' &&
+        row.purgeStartedAt != null &&
+        ops?.deleting == null &&
+        !ops?.deletionPending &&
+        !ops?.deletionComplete &&
+        ops?.deletionReceipt == null
+      );
+    });
+    if (legacyRows.length > 0) {
+      const retentionMs = (retentionDays ?? DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS;
+      const immediateVerify: StoredTrash[] = [];
+      const needsLookup: Array<{
+        row: StoredTrash;
+        file_id: string;
+        user: string;
+        trashedAt: Date;
+        trashUsage?: number;
+        trashUsageAt?: Date;
+        expiredAt?: Date;
+        trashUploadExpiry?: Date;
+      }> = [];
+      for (const row of legacyRows) {
+        if (hasUsageIncreasedSinceTrash(row)) {
+          if (isPurgeIntact(row)) {
+            restorableIds.add(row.file_id);
+          } else {
+            unverifiedIds.add(row.file_id);
+            immediateVerify.push(row);
+          }
+        } else {
+          needsLookup.push({
+            row,
+            file_id: row.file_id,
+            user: String(row.user),
+            trashedAt: row.trashedAt,
+            trashUsage: row.trashUsage,
+            trashUsageAt: row.trashUsageAt,
+            expiredAt: row.expiredAt,
+            trashUploadExpiry: row.trashUploadExpiry,
+          });
+        }
+      }
+      if (immediateVerify.length > 0 || needsLookup.length > 0) {
+        const concurrency =
+          typeof verifyConcurrency === 'number' &&
+          Number.isInteger(verifyConcurrency) &&
+          verifyConcurrency >= 1
+            ? verifyConcurrency
+            : LIST_VERIFY_CONCURRENCY;
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let reuseResolved = needsLookup.length === 0;
+        let settled = false;
+        const budget = new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve();
+          }, LIST_VERIFY_BUDGET_MS);
+          timer.unref?.();
+        });
+        const queue: StoredTrash[] = [...immediateVerify];
+        let lookupDone = needsLookup.length === 0;
+        let wakeWorkers: Array<() => void> = [];
+        const notifyWorkers = () => {
+          const pending = wakeWorkers;
+          wakeWorkers = [];
+          for (const wake of pending) wake();
+        };
+        const lookupWork =
+          needsLookup.length === 0
+            ? Promise.resolve()
+            : (async () => {
+                try {
+                  let reused: Awaited<
+                    ReturnType<typeof findReusedFiles<(typeof needsLookup)[number]>>
+                  >;
+                  try {
+                    reused = await findReusedFiles(mongoose, needsLookup, scope.tenantId ?? null, {
+                      signal: controller.signal,
+                      maxTimeMS: LIST_VERIFY_BUDGET_MS,
+                    });
+                  } catch {
+                    if (!settled && !controller.signal.aborted) {
+                      logger.warn('[files/trash] Could not verify reuse while listing Trash');
+                    }
+                    return;
+                  }
+                  if (settled || controller.signal.aborted) return;
+                  const reusedCandidates = needsLookup.filter((candidate) =>
+                    isPurgeDeferredByReuse(candidate, reused, now, retentionMs),
+                  );
+                  reuseResolved = true;
+                  for (const candidate of reusedCandidates) {
+                    if (isPurgeIntact(candidate.row)) {
+                      restorableIds.add(candidate.row.file_id);
+                    } else {
+                      unverifiedIds.add(candidate.row.file_id);
+                      queue.push(candidate.row);
+                    }
+                  }
+                } finally {
+                  lookupDone = true;
+                  notifyWorkers();
+                }
+              })();
+        const workerCount = Math.min(concurrency, immediateVerify.length + needsLookup.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (!settled && !controller.signal.aborted) {
+            const row = queue.shift();
+            if (!row) {
+              if (lookupDone) return;
+              await new Promise<void>((resolve) => wakeWorkers.push(resolve));
+              continue;
+            }
+            try {
+              const intact = await verifyLegacyIntact(row, verifyIntact, controller.signal);
+              if (settled || controller.signal.aborted) return;
+              unverifiedIds.delete(row.file_id);
+              if (intact) {
+                restorableIds.add(row.file_id);
+              }
+            } catch {
+              if (!settled && !controller.signal.aborted) {
+                logger.warn('[files/trash] Could not verify stored file bytes while listing Trash');
+              }
+            }
+          }
+        });
+        const verifyWork = Promise.all([lookupWork, ...workers]);
+        verifyWork.catch(() => undefined);
+        try {
+          await Promise.race([verifyWork, budget]);
+        } finally {
+          clearTimeout(timer);
+          settled = true;
+          lookupDone = true;
+          controller.abort();
+          notifyWorkers();
+          if (!reuseResolved) {
+            for (const candidate of needsLookup) {
+              unverifiedIds.add(candidate.row.file_id);
+            }
+          }
+        }
+      }
+    }
     return {
-      files: rows.map((stored) => {
-        const deletion = getDeletionState(stored, leaseEnd, cutoff);
-        const {
-          _id,
-          purgeStartedAt: _startedAt,
-          purgeRetryable: _retryable,
-          storageOperations: _operations,
-          ...row
-        } = stored;
+      files: rows.map((stored, index) => {
+        const deletion = states[index];
         return {
-          ...row,
-          trashedAt: row.trashedAt.toISOString(),
-          purgeAfter: row.purgeAfter.toISOString(),
+          file_id: stored.file_id,
+          filename: stored.filename,
+          ...(stored.originalName !== undefined && { originalName: stored.originalName }),
+          ...(stored.context !== undefined && { context: stored.context }),
+          type: stored.type,
+          bytes: stored.bytes,
+          trashedAt: stored.trashedAt.toISOString(),
+          purgeAfter: stored.purgeAfter.toISOString(),
           ...(deletion && { deletion }),
+          ...(restorableIds.has(stored.file_id) && { restorable: true }),
+          ...(!restorableIds.has(stored.file_id) &&
+            unverifiedIds.has(stored.file_id) && { unverified: true }),
         };
       }),
       nextCursor,
@@ -403,13 +712,29 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     target?: Target,
     leaseHours?: number,
     clock?: Date,
-    fresh = false,
+    mode: ClaimMode = 'legacy',
+    retentionMs = DEFAULT_TRASH_RETENTION_DAYS * DAY_MS,
   ) {
     const leaseEnd = getLeaseEnd(now, leaseHours);
     const untriedFilter = {
       purgeStartedAt: null,
       'storageOperations.deletionPending': { $ne: true },
     };
+    let modeFilter: Record<string, unknown>;
+    if (mode === 'fresh') {
+      modeFilter = untriedFilter;
+    } else if (mode === 'intact') {
+      modeFilter = {
+        ...idleStorage,
+        purgeStartedAt: { $ne: null },
+        purgeIntact: true,
+        purgeIntactAt: { $ne: null },
+        $expr: { $eq: ['$purgeIntactAt', '$purgeStartedAt'] },
+      };
+    } else {
+      modeFilter = { $nor: [untriedFilter] };
+    }
+    const preserveIntact = mode === 'fresh' || mode === 'intact';
     // The record as it was: whether this is the first attempt decides what a failure may undo.
     const record = await files()
       .findOneAndUpdate(
@@ -418,7 +743,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             ? { ...owner(target), file_id: target.fileId }
             : { purgeAfter: { $lte: now } }),
           trashedAt: { $ne: null },
-          ...(!target && (fresh ? untriedFilter : { $nor: [untriedFilter] })),
+          ...modeFilter,
           $or: [
             {
               'storageOperations.heartbeat': { $lte: deletionCutoff(clock ?? (await readTime())) },
@@ -439,11 +764,17 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           ],
         },
         {
-          // A crash during the reference scan has not removed anything. Storage acquisition
+          // A crash before storage acquisition has not removed anything. Storage acquisition
           // clears this proof atomically before a copy can go. Legacy attempts have no proof.
-          $set: { purgeStartedAt: now, ...(fresh && { purgeIntact: true }) },
+          $set: {
+            purgeStartedAt: now,
+            ...(preserveIntact && { purgeIntact: true, purgeIntactAt: now }),
+          },
           $min: { purgeAfter: now },
-          $unset: { purgeRetryable: 1, ...(target && { purgeIntact: 1 }) },
+          $unset: {
+            purgeRetryable: 1,
+            ...(!preserveIntact && { purgeIntact: 1, purgeIntactAt: 1 }),
+          },
         },
         { returnDocument: 'before', timestamps: false, sort: { purgeAfter: 1 } },
       )
@@ -454,8 +785,11 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     const untried = purgeStartedAt == null && purgeAfter != null && purgeAfter > now;
     return {
       ...record,
-      purgeIntact: !target && (fresh || record.purgeIntact === true),
-      ...(!target && { purgeClaim: { startedAt: now, usage: record.usage ?? null } }),
+      purgeIntact: preserveIntact,
+      ...(preserveIntact && { purgeIntactAt: now }),
+      ...(!target && {
+        purgeClaim: { startedAt: now, usage: record.usage ?? null, retentionMs },
+      }),
       user: record.user.toString(),
       purgeStartedAt: now,
       purgeRetryable: undefined,
@@ -467,10 +801,23 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
   /** Claim only files the caller can start deleting together. A slow provider
    * must not leave a queue of already checked files waiting for their turn. */
   async function claimTrashedFile(now: Date, target?: Target, leaseHours?: number, batch?: Batch) {
-    if (target) return claim(now, target, leaseHours);
+    if (target) {
+      const clock = await readTime();
+      return (
+        (await claim(now, target, leaseHours, clock, 'fresh')) ??
+        (await claim(now, target, leaseHours, clock, 'intact')) ??
+        (await claim(now, target, leaseHours, clock, 'legacy'))
+      );
+    }
     const limit = Math.min(BATCH, batch?.limit ?? 1);
     for (;;) {
-      const files = await claimTrashBatch(now, leaseHours, limit);
+      const files = await claimTrashBatch(
+        now,
+        leaseHours,
+        limit,
+        batch?.retentionDays,
+        batch?.verifyIntact,
+      );
       if (!files) return null;
       if (!files.length) continue;
       const [first, ...others] = files;
@@ -481,15 +828,36 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   /** Claim before checking references. A tenant-wide scan per file would read every
    * message once for each expired upload. An empty batch means all were kept. */
-  async function claimTrashBatch(now: Date, leaseHours: number | undefined, limit: number) {
+  async function claimTrashBatch(
+    now: Date,
+    leaseHours: number | undefined,
+    limit: number,
+    retentionDays?: number | RetentionDaysResolver,
+    verifyIntact?: TrashIntactVerifier,
+  ) {
     const clock = await readTime();
+    const defaultRetentionMs =
+      (typeof retentionDays === 'number' ? retentionDays : DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS;
+    const ownerRetentionMs = new Map<string, Promise<number>>();
+    const resolveRetentionMs = (file: { user: string; tenantId?: string }) => {
+      if (typeof retentionDays !== 'function') return Promise.resolve(defaultRetentionMs);
+      const key = `${file.tenantId ?? ''}:${file.user}`;
+      let pending = ownerRetentionMs.get(key);
+      if (!pending) {
+        pending = retentionDays(file).then(
+          (days) => (days ?? DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS,
+        );
+        ownerRetentionMs.set(key, pending);
+      }
+      return pending;
+    };
     const groups = new Map<string | null, NonNullable<Awaited<ReturnType<typeof claim>>>[]>();
-    let fresh = true;
+    let mode: ClaimMode = 'fresh';
     for (let i = 0; i < limit; i++) {
-      let file = await claim(now, undefined, leaseHours, clock, fresh);
-      if (!file && fresh) {
-        fresh = false;
-        file = await claim(now, undefined, leaseHours, clock);
+      let file = await claim(now, undefined, leaseHours, clock, mode, defaultRetentionMs);
+      while (!file && mode !== 'legacy') {
+        mode = mode === 'fresh' ? 'intact' : 'legacy';
+        file = await claim(now, undefined, leaseHours, clock, mode, defaultRetentionMs);
       }
       if (!file) break;
       const tenant = file.tenantId ?? null;
@@ -500,56 +868,113 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     if (!groups.size) return null;
     const pending: TrashRecord[] = [];
     for (const [tenantId, group] of groups) {
-      let reused: Set<(typeof group)[number]>;
-      try {
-        reused = await findReusedFiles(mongoose, group, tenantId);
-      } catch {
-        logger.error('[files/trash] Could not verify reuse. Retrying on the next sweep.');
-        await Promise.all(group.map((file) => retryTrashedFile(file, true)));
-        continue;
+      const needsLookup = group.filter((file) => !hasUsageIncreasedSinceTrash(file));
+      let reused: Awaited<ReturnType<typeof findReusedFiles<(typeof group)[number]>>> = {
+        certain: new Set(),
+        unmarkedTurnAt: new Map(),
+      };
+      if (needsLookup.length > 0) {
+        try {
+          reused = await findReusedFiles(mongoose, needsLookup, tenantId);
+        } catch {
+          logger.error('[files/trash] Could not verify reuse. Retrying on the next sweep.');
+          await Promise.all(group.map((file) => retryTrashedFile(file, true)));
+          continue;
+        }
       }
-      for (const file of group) {
-        // An older server can increment usage before it saves the new message.
-        const inUse = file.trashUsage != null && (file.usage ?? 0) > file.trashUsage;
-        if (!inUse && !reused.has(file)) {
-          pending.push(file);
-          continue;
-        }
-        // A prior attempt might already have removed a copy. Never advertise it as intact.
-        if (!file.purgeIntact) {
-          await retryTrashedFile(file);
-          continue;
-        }
-        const hold = deadline(file);
-        const restored = await files().updateOne(
-          {
+      // Start independent per-owner policy lookups and legacy backing-storage checks in parallel,
+      // bounded by this batch's claim `limit`.
+      const outcomes = await Promise.all(
+        group.map(async (file) => {
+          // An older server can increment usage before it saves the new message.
+          const inUse = hasUsageIncreasedSinceTrash(file);
+          const certain = inUse || reused.certain.has(file);
+          let fileRetentionMs = defaultRetentionMs;
+          if (!certain) {
+            try {
+              fileRetentionMs = await resolveRetentionMs(file);
+            } catch {
+              logger.error(
+                '[files/trash] Could not resolve Trash retention policy. Retrying on the next sweep.',
+              );
+              await retryTrashedFile(file, true);
+              return null;
+            }
+            if (file.purgeClaim) file.purgeClaim.retentionMs = fileRetentionMs;
+          }
+          const extended = certain
+            ? null
+            : getExtendedPurgeAfter(file, reused.unmarkedTurnAt.get(file), fileRetentionMs);
+          const defer = !certain && extended != null && extended > now;
+          if (!certain && !defer) {
+            return file;
+          }
+          // A prior attempt might already have removed a copy. Verify actual bytes for
+          // legacy attempts that lack a current-claim purgeIntact before restoring or extending Trash.
+          let intact = file.purgeIntact === true;
+          if (!intact) {
+            try {
+              intact = await verifyLegacyIntact(file, verifyIntact);
+            } catch {
+              logger.error(
+                '[files/trash] Could not verify stored file bytes. Retrying on the next sweep.',
+              );
+              await retryTrashedFile(file);
+              return null;
+            }
+          }
+          if (!intact) {
+            await retryTrashedFile(file);
+            return null;
+          }
+          const guard = {
+            ...idleStorage,
             _id: file._id,
             user: file.user,
             tenantId,
             trashedAt: file.trashedAt,
             expiredAt: file.expiredAt ?? null,
             purgeStartedAt: now,
-            purgeIntact: true,
-            'storageOperations.deleting': null,
-            'storageOperations.deletionPending': { $ne: true },
-            'storageOperations.deletionComplete': { $ne: true },
-            'storageOperations.deletionReceipt': null,
-          },
-          {
-            ...(hold && { $max: { retentionHold: hold } }),
-            $unset: {
-              ...(hold && { expiredAt: 1 }),
-              trashedAt: 1,
-              purgeAfter: 1,
-              purgeStartedAt: 1,
-              purgeIntact: 1,
-              trashUploadExpiry: 1,
-              trashUsage: 1,
-            },
-          },
-          { timestamps: false },
-        );
-        if (!restored.matchedCount) await retryTrashedFile(file, true);
+            // Reclassify instead of extending Trash if an older server bumped usage mid-sweep.
+            ...(!certain && { usage: file.usage ?? null }),
+            ...(file.purgeIntact && { purgeIntact: true, purgeIntactAt: now }),
+          };
+          const hold = certain ? deadline(file) : undefined;
+          const updated = await files().updateOne(
+            guard,
+            certain
+              ? {
+                  ...(hold && { $max: { retentionHold: hold } }),
+                  $unset: {
+                    ...(hold && { expiredAt: 1 }),
+                    trashedAt: 1,
+                    purgeAfter: 1,
+                    purgeStartedAt: 1,
+                    purgeRetryable: 1,
+                    purgeIntact: 1,
+                    purgeIntactAt: 1,
+                    trashUploadExpiry: 1,
+                    trashUsage: 1,
+                    trashUsageAt: 1,
+                  },
+                }
+              : {
+                  $set: { purgeAfter: extended! },
+                  $unset: {
+                    purgeStartedAt: 1,
+                    purgeRetryable: 1,
+                    purgeIntact: 1,
+                    purgeIntactAt: 1,
+                  },
+                },
+            { timestamps: false },
+          );
+          if (!updated.matchedCount) await retryTrashedFile(file, file.purgeIntact === true);
+          return null;
+        }),
+      );
+      for (const file of outcomes) {
+        if (file) pending.push(file);
       }
     }
     return pending;
@@ -567,7 +992,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         { ...claim, 'storageOperations.deletionPending': { $ne: true } },
         {
           $set: { purgeAfter: record.restorableUntil },
-          $unset: { purgeStartedAt: 1, purgeRetryable: 1 },
+          $unset: { purgeStartedAt: 1, purgeRetryable: 1, purgeIntact: 1, purgeIntactAt: 1 },
         },
         { timestamps: false },
       );
@@ -578,7 +1003,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       {
         // An overlapping storage claim can clear the proof. A retry must never recreate it.
         $set: { purgeRetryable: true },
-        ...(!untouched && { $unset: { purgeIntact: 1 } }),
+        ...(!untouched && { $unset: { purgeIntact: 1, purgeIntactAt: 1 } }),
       },
       { timestamps: false },
     );
