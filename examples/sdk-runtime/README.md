@@ -20,7 +20,7 @@ Register a saved agent using the existing Management API or update an existing a
 {
   "name": "Remote graph example",
   "provider": "openAI",
-  "model": "gpt-4.1-mini",
+  "model": "gpt-6-luna",
   "sdk_runtime": { "id": "remote-example", "protocolVersion": 1 }
 }
 ```
