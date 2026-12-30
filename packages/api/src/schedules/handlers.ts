@@ -1,4 +1,4 @@
-import { logger, stoppedByPerson } from '@librechat/data-schemas';
+import { logger, heldUntil, stoppedByPerson } from '@librechat/data-schemas';
 import {
   grantLifetime,
   runMissedReasons,
@@ -34,15 +34,18 @@ import type { GrantOfferOptions } from '~/agents/authority/service';
 import type { ScheduleWriteDeps, Refusal } from './write';
 import type { ServerRequest } from '~/types';
 import {
-  readEnd,
+  readBounds,
   requestUser,
   TIME_PASSED,
   limitReached,
+  startsTooLate,
   refuseConsent,
+  MAX_RUNS_USED,
   FILES_NOT_KEPT,
+  START_AFTER_END,
   createScheduleWriter,
 } from './write';
-import { hasEnd, onceAt, readCadence, storeCadence, computeNextRunAt } from './cadence';
+import { hasEnd, onceAt, isUsedUp, nextRunOf, readCadence, storeCadence } from './cadence';
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
 import { grantLength, RunGrantError } from '~/agents/authority/service';
 import { preflightCode } from '~/agents/authority/preflight';
@@ -103,7 +106,10 @@ export type WireSchedule = Pick<
   | 'enabled'
   | 'mcpStrict'
   | 'disabledReason'
+  | 'startsAt'
   | 'endsAt'
+  | 'maxRuns'
+  | 'runsUsed'
   | 'finishedAt'
   | 'nextRunAt'
   | 'runCount'
@@ -253,7 +259,12 @@ export function toWireSchedule(
     enabled: schedule.enabled,
     ...(schedule.mcpStrict === true && { mcpStrict: true }),
     disabledReason: schedule.disabledReason,
+    ...(schedule.startsAt != null && { startsAt: schedule.startsAt }),
     ...(schedule.endsAt != null && { endsAt: schedule.endsAt }),
+    ...(schedule.maxRuns != null && {
+      maxRuns: schedule.maxRuns,
+      runsUsed: schedule.runsUsed ?? 0,
+    }),
     ...(schedule.finishedAt != null && { finishedAt: schedule.finishedAt }),
     ...(schedule.origin != null && {
       origin: { conversationId: schedule.origin.conversationId },
@@ -406,6 +417,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         placeholders: true,
         once: true,
         ends: true,
+        starts: true,
         codeWorkspaces: limits.mcpConsent?.enabled === true,
       },
     });
@@ -551,11 +563,23 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // disabled row be retimed under the floor and rejected later at enable.
     const timingChanged = parsed.data.cadence != null || parsed.data.timezone != null;
     const at = onceAt(cadence);
-    const endsAt =
-      parsed.data.endsAt === undefined && at == null
-        ? existing.endsAt
-        : readEnd(cadence, parsed.data.endsAt);
+    const bounds = readBounds(cadence, parsed.data, existing);
+    const { startsAt, endsAt, maxRuns } = bounds;
+    const startChanged = startsAt?.getTime() !== existing.startsAt?.getTime();
     const endChanged = endsAt?.getTime() !== existing.endsAt?.getTime();
+    const limitChanged = maxRuns !== existing.maxRuns;
+    const boundsChanged = startChanged || endChanged || limitChanged;
+    if ((startChanged || endChanged) && startsTooLate(bounds)) {
+      sendRefusal(res, START_AFTER_END);
+      return;
+    }
+    /** Counted from when the number is first set; raising it keeps what was counted. */
+    const runsUsed = existing.maxRuns == null ? 0 : (existing.runsUsed ?? 0);
+    const usedUp = isUsedUp({ maxRuns, runsUsed });
+    if (usedUp && (limitChanged || (enabled && !existing.enabled))) {
+      sendRefusal(res, MAX_RUNS_USED);
+      return;
+    }
     // Measured on the EFFECTIVE pair, so a bare {enabled:true} still cannot re-enable
     // a schedule that now runs too often, and a pure rename of a disabled row below a
     // raised floor is still left alone: it changes no timing and the API accepts it.
@@ -693,11 +717,25 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // `chatProjectId` is resolved, not copied: an operator pin rewrites it even when
     // this PATCH never mentioned the field, so the row converges on the policy
     // instead of drifting until the owner happens to touch the picker.
-    const { cadence: _cadence, endsAt: _endsAt, chatProjectId: _project, ...plain } = editedFields;
+    const {
+      cadence: _cadence,
+      startsAt: _startsAt,
+      endsAt: _endsAt,
+      maxRuns: _maxRuns,
+      chatProjectId: _project,
+      ...plain
+    } = editedFields;
+    const held = heldUntil(bounds);
+    const moveHold = startChanged || limitChanged;
     const update: Partial<ISchedule> = {
       ...plain,
       ...(timingChanged && { cadence }),
+      ...(startChanged && startsAt != null && { startsAt }),
       ...(endChanged && endsAt != null && { endsAt }),
+      // Only where it is first set: a run may be counted between the read above and this write.
+      ...(limitChanged && maxRuns != null && { maxRuns }),
+      ...(maxRuns != null && existing.maxRuns == null && { runsUsed: 0 }),
+      ...(moveHold && held != null && { retryAt: held }),
     };
     // Editing a schedule its owner never authorized ends its exemption: from here on its
     // MCP tools need a grant. Pausing or resuming it is not an edit.
@@ -716,16 +754,17 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     if (chatProjectId != null) {
       update.chatProjectId = chatProjectId;
     }
-    if (enabled && (cadenceChanged || endChanged || needsArming)) {
-      const nextRunAt = computeNextRunAt({ cadence, timezone, endsAt, scheduleId: existing.id });
+    if (enabled && (cadenceChanged || boundsChanged || needsArming)) {
+      const nextRunAt = nextRunOf({ id: existing.id, cadence, timezone, ...bounds, runsUsed });
       // A rename while its last run is still going leaves nothing to arm, which is right.
       const sameEnd =
         at != null
           ? at.getTime() === onceAt(existing.cadence)?.getTime()
-          : endsAt != null && !endChanged && !timingChanged;
+          : hasEnd({ cadence, ...bounds }) && !boundsChanged && !timingChanged;
       const running = existing.enabled && sameEnd;
       if (nextRunAt == null && !running) {
-        if (hasEnd({ cadence, endsAt })) sendRefusal(res, TIME_PASSED);
+        if (usedUp) sendRefusal(res, MAX_RUNS_USED);
+        else if (hasEnd({ cadence, ...bounds })) sendRefusal(res, TIME_PASSED);
         else res.status(400).json({ error: 'Schedule has no computable next run' });
         return;
       }
@@ -737,11 +776,18 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       update.failureCount = 0;
       update.balanceSkipCount = 0;
     }
-    const clearsEnd = endChanged && endsAt == null;
+    const clears = {
+      ...(startChanged && startsAt == null && { startsAt: 1 as const }),
+      ...(endChanged && endsAt == null && { endsAt: 1 as const }),
+      ...(limitChanged && maxRuns == null && { maxRuns: 1 as const, runsUsed: 1 as const }),
+      ...(limitChanged &&
+        (maxRuns == null || existing.maxRuns == null) && { runsUsedFor: 1 as const }),
+      ...(moveHold && held == null && { retryAt: 1 as const }),
+    };
     const unset =
-      reEnabled || clearsProject || clearsEnd || regrant
+      reEnabled || clearsProject || Object.keys(clears).length > 0 || regrant
         ? {
-            ...(clearsEnd && { endsAt: 1 as const }),
+            ...clears,
             ...(revived && { finishedAt: 1 as const }),
             ...(reEnabled && { disabledReason: 1 as const }),
             ...(clearsProject && { chatProjectId: 1 as const }),

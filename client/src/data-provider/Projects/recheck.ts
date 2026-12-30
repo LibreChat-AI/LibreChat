@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { dataService, QueryKeys } from 'librechat-data-provider';
+import { dataService, QueryKeys, ResourceType } from 'librechat-data-provider';
 import { getResponseStatus, isNotFoundError } from '~/utils/errors';
 
 /** What a member's requests about a project answer once it is gone or their role has changed. */
@@ -11,8 +11,8 @@ const isAccessAnswer = (error: unknown): boolean => {
 
 /**
  * Asks for an open project again when another request about it is refused, so the page learns
- * that it was deleted, or that the person was removed or made a viewer. The project's own lookup
- * decides what that means; a server or network failure changes nothing.
+ * that it was deleted, or that the person was removed, made a viewer or is no longer the owner.
+ * The project's own lookup decides what that means; a server or network failure changes nothing.
  */
 export default function useProjectRecheck(projectId: string): void {
   const queryClient = useQueryClient();
@@ -35,11 +35,28 @@ export default function useProjectRecheck(projectId: string): void {
       QueryKeys.projectAvailableFiles,
     ];
     const stopQueries = queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== 'updated' || event.action.type !== 'error') {
+      if (event.type !== 'updated') {
         return;
       }
-      const [key, id] = event.query.queryKey;
-      if (scoped.includes(key) && id === projectId && isAccessAnswer(event.action.error)) {
+      const { action } = event;
+      const [key, id, resourceId] = event.query.queryKey;
+      if (key === QueryKeys.resourcePermissions) {
+        /* On the first refusal: whoever may not share does not wait for the retries to end. */
+        const refused = action.type === 'failed' || action.type === 'error';
+        if (
+          refused &&
+          id === ResourceType.PROJECT &&
+          resourceId === projectId &&
+          isAccessAnswer(action.error)
+        ) {
+          recheck();
+        }
+        return;
+      }
+      if (action.type !== 'error') {
+        return;
+      }
+      if (scoped.includes(key) && id === projectId && isAccessAnswer(action.error)) {
         recheck();
       }
     });
@@ -48,10 +65,9 @@ export default function useProjectRecheck(projectId: string): void {
         return;
       }
       const { variables } = event.mutation.state;
-      const target =
-        typeof variables === 'string'
-          ? variables
-          : (variables as { projectId?: string } | undefined)?.projectId;
+      const named = variables as { projectId?: string; resourceId?: string } | string | undefined;
+      /* Saving who it is shared with names the project as the resource. */
+      const target = typeof named === 'string' ? named : (named?.projectId ?? named?.resourceId);
       if (target === projectId && isAccessAnswer(event.action.error)) {
         recheck();
       }

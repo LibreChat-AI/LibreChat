@@ -95,6 +95,7 @@ function makeMethods(...schedules: FireableSchedule[]) {
     getDeletingSchedules: jest.fn(async () => []),
     markEraseAttempted: jest.fn(async () => undefined),
     recordRunOutcome: jest.fn(async () => undefined),
+    returnRun: jest.fn(async () => undefined),
     getUnarmedSchedules: jest.fn(async () => []),
     armSchedule: jest.fn(async () => undefined),
     eraseScheduleIfDrained: jest.fn(async () => true),
@@ -401,6 +402,16 @@ describe('runTick error handling', () => {
     while (passes < 3) await new Promise((resolve) => setImmediate(resolve));
     engine.stop();
     expect(outcome).toBe(0);
+  });
+
+  it('does not start a pass when woken after stop', async () => {
+    const methods = makeMethods(makeClaimedSchedule());
+    const engine = startScheduleEngine(makeDeps(methods));
+    engine.stop();
+    engine.wake();
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(methods.claimDueSchedule).not.toHaveBeenCalled();
   });
 
   it('retains the due occurrence when a preflight query throws', async () => {
@@ -946,6 +957,23 @@ describe('reconciliation preserves the intended outcome', () => {
       ...extra,
     });
 
+  it('does not finalize a run from a later occurrence at the same stream', async () => {
+    const methods = makeMethods(makeClaimedSchedule());
+    (methods.getRunsForReconciliation as jest.Mock).mockResolvedValue([unsettledRun()]);
+    await tickOnce(
+      makeDeps(methods, {
+        getJobStatus: async () => ({
+          status: 'complete',
+          scheduleId: 'sched-1',
+          scheduledFor: new Date(scheduledFor.getTime() + 60 * 60_000).toISOString(),
+        }),
+      }),
+    );
+    expect(methods.recordRunOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'interrupted' }),
+    );
+  });
+
   /**
    * A terminal `complete` is generic: it covers a clean finish, a mid-run balance
    * refusal, and a provider failure the client swallowed into an error part. Deriving
@@ -1236,7 +1264,7 @@ describe('one-time schedules', () => {
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { ...lateBy(60), agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', 'missed');
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', 'missed', undefined);
     expect(methods.disableSchedule).not.toHaveBeenCalled();
     // Its history says so too, from the note that the same write left.
     const [, next, scheduledFor, , missed] = methods.advanceSchedule.mock.calls[0];
@@ -1305,7 +1333,7 @@ describe('one-time schedules', () => {
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined, undefined);
     expect(methods.recordPendingMissed).not.toHaveBeenCalled();
   });
 
@@ -1439,7 +1467,7 @@ describe('repeating schedules that end', () => {
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined, undefined);
     expect(methods.recordPendingMissed).toHaveBeenCalledWith('sched-1');
     expect(methods.disableSchedule).not.toHaveBeenCalled();
   });
@@ -1458,7 +1486,7 @@ describe('repeating schedules that end', () => {
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined, undefined);
     expect(methods.recordPendingMissed).not.toHaveBeenCalled();
   });
 
@@ -1468,7 +1496,7 @@ describe('repeating schedules that end', () => {
     const methods = makeMethods(late);
     await tickOnce(makeDeps(methods));
     expect(methods.advanceSchedule.mock.calls.map(([, next]) => next)).toEqual([null]);
-    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined);
+    expect(methods.finishSchedule).toHaveBeenCalledWith('sched-1', undefined, undefined);
   });
 
   it('are finished by the sweep once no run is left, and armed where one is', async () => {

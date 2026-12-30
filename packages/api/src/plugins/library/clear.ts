@@ -1,5 +1,6 @@
 import type { AppConfig, PluginMethods } from '@librechat/data-schemas';
 import type { ArtifactStore } from '~/exhibit/store';
+import type { ClearSignIns } from './signins';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export interface PluginCleanerDeps {
@@ -12,6 +13,7 @@ export interface PluginCleanerDeps {
     | 'purgePlugin'
   >;
   store: Pick<ArtifactStore, 'remove'>;
+  clearSignIns: ClearSignIns;
   loadConfig: () => Promise<AppConfig | undefined>;
   /** The storage region this server can delete in. */
   getRegion: () => string | undefined;
@@ -22,7 +24,8 @@ export interface PluginCleanerDeps {
 const BATCH = 50;
 
 /**
- * Deletes the stored packages and then the records of plugins that were removed or never finished.
+ * Deletes the sign-ins to their servers, the stored packages and then the records of plugins that
+ * were removed or never finished.
  * Any number of servers may run it, as repeating a deletion changes nothing. With nothing to do it
  * is one indexed query.
  */
@@ -43,6 +46,8 @@ export function createPluginCleaner(deps: PluginCleanerDeps): () => Promise<void
         isEmpty = false;
         continue;
       }
+      /** First, because the record is what names them. The names are only this plugin's. */
+      await deps.clearSignIns(version.servers ?? [], { tenantId: version.tenantId });
       await store.remove(version, config);
       await db.dropPluginVersion(pluginId, version.number);
     }

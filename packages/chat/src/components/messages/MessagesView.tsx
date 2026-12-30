@@ -72,6 +72,7 @@ export type MessagesViewProps = {
 };
 
 const followByDefault = (): boolean => true;
+const neverAnswering = (): boolean => false;
 const renderDefaultThread = (props: MessagesThreadProps): ReactNode => <Thread {...props} />;
 const renderDefaultScrollButton = (props: MessagesScrollButtonProps): ReactNode => (
   <ScrollButton {...props} />
@@ -147,8 +148,9 @@ export default function MessagesView({
   const conversationId = conversation?.conversationId;
   useHeldEdit({ index, getMessages, isSubmitting, conversationId, open: setCurrentEditId });
   const autoScroll = host.useAutoScroll();
-  const { useFollowResponse = followByDefault } = host;
+  const { useFollowResponse = followByDefault, useIsAnswering = neverAnswering } = host;
   const followResponse = useFollowResponse();
+  const isAnswering = useIsAnswering(conversationId);
   const sentMessageId = useAtomValue(sentMessageFamily(index));
   const {
     contentRef,
@@ -163,6 +165,7 @@ export default function MessagesView({
     messagesTree,
     conversationId,
     isSubmitting,
+    isAnswering,
     abortScroll,
     setAbortScroll,
     autoScroll,

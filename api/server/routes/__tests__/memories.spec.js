@@ -74,20 +74,11 @@ describe('memories routes', () => {
   });
 
   describe('POST /', () => {
-    it('returns 400 when the key contains invalid characters', async () => {
-      const response = await request(app)
-        .post('/api/memories')
-        .send({ key: 'My Key!', value: 'some value' });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error).toContain('lowercase letters, numbers, and underscores');
-      expect(createMemory).not.toHaveBeenCalled();
-    });
-
-    it('returns 400 when the key contains uppercase letters', async () => {
-      const response = await request(app)
-        .post('/api/memories')
-        .send({ key: 'myKey', value: 'some value' });
+    it.each([
+      ['invalid characters', 'My Key!'],
+      ['uppercase letters', 'myKey'],
+    ])('returns 400 when the key contains %s', async (_reason, key) => {
+      const response = await request(app).post('/api/memories').send({ key, value: 'some value' });
 
       expect(response.status).toBe(400);
       expect(response.body.error).toContain('lowercase letters, numbers, and underscores');

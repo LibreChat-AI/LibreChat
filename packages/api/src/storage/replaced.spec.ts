@@ -1,11 +1,24 @@
 import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
-import { deleteReplacedAvatar, deleteStoredAvatar, replaceAgentAvatar } from './replaced';
+import type { AgentPictureStorage } from './replaced';
+import {
+  createAgentPictures,
+  deleteReplacedAvatar,
+  deleteStoredAvatar,
+  replaceAgentAvatar,
+} from './replaced';
 import { createOwnedBlobFileDeleter, extractFirebaseBlobPath } from './ownedBlobDelete';
 import { createLocalFileDeleter } from './local';
+import { avatarFileName } from './avatar';
 
 const userId = 'user-1';
+
+/** Local pictures need nothing from storage but a way to delete them. */
+const cleanup = (removed: string[]) =>
+  createAgentPictures({
+    getDeleter: () => async (_: unknown, file: { filepath: string }) => removed.push(file.filepath),
+  } as unknown as AgentPictureStorage).clean();
 
 describe('deleteReplacedAvatar', () => {
   let root: string;
@@ -154,14 +167,11 @@ describe('replaceAgentAvatar', () => {
   ] as const;
 
   it.each(storageCases)(
-    'persists the replacement before deleting the previous %s avatar, and keeps the previous one when saving fails',
+    'keeps the previous %s avatar and discards only an unsaved upload',
     async (source, previousPath, nextPath) => {
       const order: string[] = [];
       const deleteFile = jest.fn(async (_req, file: { filepath: string }) => {
         order.push(`delete:${file.filepath}`);
-      });
-      const deleteFileByFilter = jest.fn(async () => {
-        order.push('deleteFilter');
       });
 
       const saved = await replaceAgentAvatar({
@@ -176,14 +186,12 @@ describe('replaceAgentAvatar', () => {
         },
         getAgent: async () => ({ avatar: { filepath: nextPath, source } }),
         getDeleter: () => deleteFile,
-        deleteFileByFilter,
       });
 
       expect(saved.avatar).toEqual({ filepath: nextPath, source });
-      expect(order).toEqual([`update:${nextPath}`, `delete:${previousPath}`, 'deleteFilter']);
+      expect(order).toEqual([`update:${nextPath}`]);
 
       deleteFile.mockClear();
-      deleteFileByFilter.mockClear();
 
       await expect(
         replaceAgentAvatar({
@@ -197,7 +205,6 @@ describe('replaceAgentAvatar', () => {
           },
           getAgent: async () => ({ avatar: { filepath: previousPath, source } }),
           getDeleter: () => deleteFile,
-          deleteFileByFilter,
         }),
       ).rejects.toThrow('db write failed');
 
@@ -209,11 +216,44 @@ describe('replaceAgentAvatar', () => {
         expect.anything(),
         expect.objectContaining({ filepath: previousPath }),
       );
-      expect(deleteFileByFilter).not.toHaveBeenCalled();
     },
   );
 
-  it('does not delete the replacement when a rejected write already committed', async () => {
+  it('removes only new uploads for this agent once across versions', async () => {
+    const removed: string[] = [];
+    const picture = (name: string) => ({
+      avatar: { source: 'local', filepath: `/images/editor/${name}` },
+    });
+    const name = avatarFileName('spring', 'png');
+    expect(name).toMatch(/^agent-spring-avatar-\d{22}\.png$/);
+    const current = picture(name);
+    await cleanup(removed)([
+      {
+        id: 'spring',
+        ...current,
+        versions: [
+          current,
+          picture('agent-spring-avatar-1700000000000.png'),
+          picture(avatarFileName('winter', 'png')),
+          picture('avatar-1700000000000.png'),
+        ],
+      },
+    ]);
+    expect(removed).toEqual([current.avatar.filepath]);
+  });
+
+  it('takes the agent id as written, whatever characters it has', async () => {
+    const removed: string[] = [];
+    const id = 'agent_v1.2:prod+1@corp';
+    const picture = (agent: string) => ({
+      avatar: { source: 'local', filepath: `/images/editor/${avatarFileName(agent, 'png')}` },
+    });
+    const own = picture(id);
+    await cleanup(removed)([{ id, ...own, versions: [picture(id.replace('.', 'x'))] }]);
+    expect(removed).toEqual([own.avatar.filepath]);
+  });
+
+  it.each(['current', 'history'])('keeps an upload saved in %s', async (location) => {
     const deleteFile = jest.fn();
     const previous = { filepath: `/images/${userId}/agent-a1-avatar-1.png`, source: 'local' };
     const next = { filepath: `/images/${userId}/agent-a1-avatar-2.png`, source: 'local' };
@@ -228,7 +268,10 @@ describe('replaceAgentAvatar', () => {
         updateAgent: async () => {
           throw new Error('socket timeout after commit');
         },
-        getAgent: async () => ({ avatar: next }),
+        getAgent: async () =>
+          location === 'current'
+            ? { avatar: next }
+            : { avatar: previous, versions: [{ avatar: next }] },
         getDeleter: () => deleteFile,
       }),
     ).rejects.toThrow('socket timeout after commit');

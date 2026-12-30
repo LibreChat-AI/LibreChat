@@ -12,6 +12,8 @@ export type MessageScrollingInput = {
   messagesTree?: TMessage[] | null;
   conversationId?: string | null;
   isSubmitting: boolean;
+  /** A reply that this page did not ask for is being written: a reader at the end stays there. */
+  isAnswering?: boolean;
   /** Whether the reader vetoed riding the stream for the current turn. */
   abortScroll: boolean;
   setAbortScroll: Dispatch<SetStateAction<boolean>>;
@@ -101,6 +103,7 @@ export default function useMessageScrolling({
   messagesTree,
   conversationId,
   isSubmitting,
+  isAnswering = false,
   abortScroll,
   setAbortScroll,
   autoScroll,
@@ -515,7 +518,8 @@ export default function useMessageScrolling({
       /** With following off, `holdEnd` still covers late rows, though never a running reply.
        *  A short settle window after submission ends covers terminal notices mounted as a run stops. */
       const settling = followResponse && performance.now() < settlingUntilRef.current;
-      const following = isSubmitting ? followResponse : (holdEnd || settling) && wasOnEnd;
+      const riding = holdEnd || settling || (isAnswering && followResponse);
+      const following = isSubmitting ? followResponse : riding && wasOnEnd;
       if (shouldFollowResize && following && isRiding()) {
         followBottom();
       }
@@ -526,6 +530,7 @@ export default function useMessageScrolling({
       followResponse,
       getIsNearBottom,
       holdEnd,
+      isAnswering,
       isRiding,
       isSubmitting,
     ],

@@ -4,8 +4,8 @@ import { FileContext } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { IMongoFile } from '~/types';
 import { createFileStorageMethods } from './fileStorage';
+import { holdFiles, holdRows } from './fileHolds';
 import { createModels } from '../models';
-import { holdFiles } from './fileHolds';
 import { createMethods } from './index';
 
 jest.mock('~/config/winston', () => ({
@@ -189,6 +189,22 @@ describe('a holder that never ends', () => {
     }
   });
 
+  it('renews the hold of a queued upload that nothing else has raised', async () => {
+    const due = new Date(Date.now() - DAY);
+    const older = new Date(due.getTime() - DAY);
+    const queued = await upload({ retentionHold: due, queuedUploadHold: due });
+    const raised = await upload({ retentionHold: due, queuedUploadHold: older });
+
+    expect(await hold([queued, raised], permanent)).toBe(2);
+
+    const read = (file_id: string) =>
+      File.findOne({ file_id }).select('+retentionHold +queuedUploadHold').lean();
+    const renewed = await read(queued);
+    expect(renewed?.queuedUploadHold?.getTime()).toBeGreaterThan(Date.now());
+    expect(renewed?.queuedUploadHold).toEqual(renewed?.retentionHold);
+    expect((await read(raised))?.queuedUploadHold).toEqual(older);
+  });
+
   it('fails instead of leaving a file unprotected when its deadline never stops changing', async () => {
     const file = await upload({ expiredAt: new Date(Date.now() + DAY) });
     const bulkWrite = File.bulkWrite.bind(File);
@@ -241,6 +257,24 @@ describe('a holder that ends', () => {
 
     expect(await state(a)).toEqual({ expiredAt: null, retentionHold: holder });
     expect(await state(b)).toEqual({ expiredAt: null, retentionHold: holder });
+  });
+});
+
+describe('the rows of a batch', () => {
+  it('hold a file until the latest of their deadlines, in any order', async () => {
+    const early = new Date(Date.now() + 2 * DAY);
+    const late = new Date(Date.now() + 9 * DAY);
+    const files = await Promise.all([early, late].map(() => upload({ expiredAt: new Date() })));
+    const row = (id: string, expiredAt: Date) => ({ user, expiredAt, ids: [id] });
+
+    await holdRows(mongoose, [
+      row(files[0], early),
+      row(files[0], late),
+      row(files[1], late),
+      row(files[1], early),
+    ]);
+
+    for (const file of files) expect((await state(file)).expiredAt).toEqual(late);
   });
 });
 

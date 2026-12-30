@@ -3,7 +3,7 @@
  * programs. They say what they can reach: nothing of LibreChat, and nothing of each other.
  *
  * Usage: node ask-programs.cjs <round> <host:port that no program may reach>...
- * `GROUP` is the group that programs have to be in. `OPEN` is an address that they may reach.
+ * `GROUP` is the group that programs have to be in. `OPEN` lists, with commas, what they may reach.
  * `NO_POLICY=1` leaves out the network where a cluster does not enforce network policies.
  */
 const assert = require('node:assert/strict');
@@ -17,7 +17,7 @@ const { Client } = api('@modelcontextprotocol/client');
 const { GROUP, OPEN, NO_POLICY, MCP_PROGRAMS_URL } = process.env;
 const [, , round, ...neighbours] = process.argv;
 const toTarget = (text) => {
-  const [host, port] = text.split(':');
+  const [, host, port] = /^\[?(.+?)\]?:(\d+)$/.exec(text);
   return { host, port: Number(port) };
 };
 const programs = placePrograms(undefined);
@@ -107,7 +107,8 @@ async function main() {
   );
 
   /** The socket answers nobody without a token, and stays the one of the service. */
-  if (MCP_PROGRAMS_URL.startsWith('unix:')) {
+  const isCompose = MCP_PROGRAMS_URL.startsWith('unix:');
+  if (isCompose) {
     const socket = MCP_PROGRAMS_URL.slice('unix:'.length);
     assert.equal(await second.ask('service', { path: socket }), 401);
     assert.equal(await second.ask('write', { path: '/run/mcp-programs/x' }), 'EACCES');
@@ -121,15 +122,23 @@ async function main() {
     assert.ok(!reached.includes('connected'), JSON.stringify([targets, reached]));
   }
   if (OPEN) {
-    assert.deepEqual(await second.ask('connect', { targets: [toTarget(OPEN)] }), ['connected']);
+    const open = OPEN.split(',').map(toTarget);
+    const reached = await second.ask('connect', { targets: open });
+    assert.ok(
+      reached.every((answer) => answer === 'connected'),
+      JSON.stringify([open, reached]),
+    );
   }
-  const names = ['api', 'mongodb', 'redis', 'meilisearch', 'rag_api', 'vectordb', 'extraction'];
-  const found = await second.ask('find', { names });
-  assert.ok(!found.includes('found'), found.join());
-  assert.deepEqual(
-    await second.ask('connect', { targets: [{ host: 'registry.npmjs.org', port: 443 }] }),
-    ['connected'],
-  );
+  /** In a cluster names are no border, and there `npx` and `uvx` below show the way out. */
+  if (isCompose) {
+    const names = ['api', 'mongodb', 'redis', 'meilisearch', 'rag_api', 'vectordb', 'extraction'];
+    const found = await second.ask('find', { names });
+    assert.ok(!found.includes('found'), found.join());
+    assert.deepEqual(
+      await second.ask('connect', { targets: [{ host: 'registry.npmjs.org', port: 443 }] }),
+      ['connected'],
+    );
+  }
 
   /** In its second round the shared folder is the same one with the same user. */
   if (round === '2')

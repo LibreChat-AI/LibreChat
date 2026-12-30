@@ -295,9 +295,7 @@ class Tokenizer {
     }
     delete this.tokenizersCache[encoding];
     delete this.loadingPromises[encoding];
-    void this.initEncoding(encoding).catch(() => {
-      this.warnCountFailure(encoding);
-    });
+    this.warmEncoding(encoding);
   }
 }
 

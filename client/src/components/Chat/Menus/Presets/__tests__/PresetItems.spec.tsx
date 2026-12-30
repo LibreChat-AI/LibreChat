@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { RecoilRoot } from 'recoil';
 import * as Popover from '@radix-ui/react-popover';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TPreset } from 'librechat-data-provider';
 import PresetItems from '../PresetItems';
 import store from '~/store';
@@ -34,8 +34,8 @@ const preset = {
  * list and the dialog close together: the item that opened the dialog is
  * already gone when focus is handed back.
  */
-function Harness({ onClear }: { onClear: () => void }) {
-  const [presets, setPresets] = useState<TPreset[]>([preset]);
+function Harness({ onClear, initial = [preset] }: { onClear: () => void; initial?: TPreset[] }) {
+  const [presets, setPresets] = useState(initial);
   return (
     <RecoilRoot>
       {/* Each row wraps itself in a popover `Close`, which needs the context. */}
@@ -50,7 +50,7 @@ function Harness({ onClear }: { onClear: () => void }) {
             setPresets([]);
             onClear();
           }}
-          onFileSelected={jest.fn()}
+          onFileSelected={() => setPresets([preset])}
         />
       </Popover.Root>
     </RecoilRoot>
@@ -62,6 +62,27 @@ function setup() {
   render(<Harness onClear={onClear} />);
   return { onClear };
 }
+
+it('opens the file picker directly from Import when there are no presets', async () => {
+  const user = userEvent.setup();
+  const { container } = render(<Harness initial={[]} onClear={jest.fn()} />);
+  const button = screen.getByRole('button', { name: 'com_ui_import' });
+  expect(button).not.toHaveAttribute('aria-haspopup');
+  expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
+
+  const picker = container.querySelector('input[type="file"]');
+  if (!(picker instanceof HTMLInputElement)) {
+    throw new Error('Missing preset file picker');
+  }
+  picker.addEventListener('click', () => {
+    const file = new File([JSON.stringify(preset)], 'preset.json', { type: 'application/json' });
+    fireEvent.change(picker, { target: { files: [file] } });
+  });
+  await user.tab();
+  expect(button).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(await screen.findByRole('button', { name: 'com_ui_more_options' })).toHaveFocus();
+});
 
 describe('PresetItems clear-all dialog', () => {
   /**
@@ -104,12 +125,11 @@ describe('PresetItems clear-all dialog', () => {
    * presets exist, so the element that opened the dialog is gone by the time
    * focus is handed back.
    */
-  it('falls back to the options trigger when confirming removed the item', async () => {
+  it('returns focus to Import after confirming Clear all', async () => {
     const user = userEvent.setup();
     setup();
 
-    const trigger = screen.getByRole('button', { name: 'com_ui_more_options' });
-    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'com_ui_more_options' }));
     await user.click(await screen.findByRole('menuitem', { name: 'com_ui_clear_all' }));
     await user.click(await screen.findByRole('button', { name: 'com_ui_clear' }));
 
@@ -117,7 +137,7 @@ describe('PresetItems clear-all dialog', () => {
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
     await waitFor(() => {
-      expect(document.activeElement).toBe(trigger);
+      expect(screen.getByRole('button', { name: 'com_ui_import' })).toHaveFocus();
     });
   });
 });

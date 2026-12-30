@@ -609,6 +609,37 @@ describe('GenerationJobManager resume replay events', () => {
     expect(resumeState?.runSteps).toEqual([updatedPersistedStep, bufferedOnlyStep]);
   });
 
+  test('orphan cleanup preserves steps buffered by a replacement during the lookup', async () => {
+    const store = new PartialRunStepJobStore();
+    const owner = createManagerWithStore(store);
+    manager = owner;
+    const streamId = 'cleanup-replacement';
+    const job = await owner.createJob(streamId, 'user');
+    const step = {
+      id: 'new',
+      runId: 'response',
+      index: 0,
+      stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call', name: 'probe', args: '{}' }] },
+    };
+    await owner.emitChunk(streamId, { event: 'on_run_step', data: { ...step, id: 'old' } });
+
+    // The runtime pass sees the job, then the buffer pass observes its removal.
+    const exists = store.hasJob.bind(store);
+    jest
+      .spyOn(store, 'hasJob')
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(async () => {
+        await store.deleteJob(streamId, job.createdAt);
+        const present = await exists(streamId);
+        await owner.createJob(streamId, 'user');
+        await owner.emitChunk(streamId, { event: 'on_run_step', data: step });
+        return present;
+      });
+
+    await owner['cleanup']();
+    expect((await owner.getResumeState(streamId))?.runSteps).toEqual([step]);
+  });
+
   test('does not carry live content or run steps into a replacement job with the same stream id', async () => {
     const store = new InMemoryJobStore({ ttlAfterComplete: 60000 });
     manager = createManagerWithStore(store);

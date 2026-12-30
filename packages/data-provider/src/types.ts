@@ -492,6 +492,53 @@ export type TDeleteChatProjectResponse = {
   modifiedCount: number;
 };
 
+export type THandOverProjectRequest = {
+  projectId: string;
+  /** A person the project is shared with by name. */
+  userId: string;
+  /** The old owner leaves the project instead of staying as an editor. */
+  leave?: boolean;
+};
+
+export type THandOverProjectResponse = {
+  projectId: string;
+  owner: string;
+};
+
+/** Why a project was not handed over; the client and the Admin Panel map these to their copy. */
+export type HandOverErrorCode =
+  | 'not_found'
+  | 'forbidden'
+  | 'not_member'
+  | 'self'
+  | 'no_projects'
+  /** They cannot leave: a group, their role or everyone would still let them in. */
+  | 'shared_around'
+  | 'limit'
+  | 'busy';
+
+/** What managing projects shows of one: never its description, instructions, files or chats. */
+export type TOwnedProject = {
+  id: string;
+  name: string;
+  createdAt?: string;
+  /** People it is shared with by name, who are the ones it can be handed to. */
+  people: number;
+  /** Groups, roles and everyone, each counting as one. */
+  others: number;
+};
+
+export type TOwnedProjectListResponse = {
+  projects: TOwnedProject[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type TProjectPeopleResponse = {
+  people: { id: string; name: string }[];
+};
+
 export type TAssignConversationToProjectRequest = {
   conversationId: string;
   projectId: string | null;

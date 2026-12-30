@@ -56,6 +56,9 @@ export function mcpFailure(cause: MCPFailureCause): MCPFailure {
   if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
     return { status: 'mcp_configuration_missing', detail: 'unattended_auth_required' };
   }
+  if (error instanceof OboTokenResolutionError && error.reason === 'setup_required') {
+    return { status: 'mcp_configuration_missing' };
+  }
   if (error instanceof IssuerError) return { status: 'mcp_reauth_required', signInRefused: true };
   if (
     reauth === true ||

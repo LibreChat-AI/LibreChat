@@ -245,16 +245,8 @@ export function useSteerState(): SteerState {
    *  server-reported list as a backstop for `failed` chips, which never rode
    *  that list at all. The intentional-abort path passes `statuses: ['failed']`
    *  since the run may still be live server-side there (see its call site). */
-  const convertLocalSteersToQueued = useCallback(
-    (
-      conversationId: string,
-      options?: {
-        claimParked?: boolean;
-        statuses?: readonly PendingSteer['status'][];
-        excludeSteerIds?: Iterable<string>;
-        generationProtocolVersion?: GenerationProtocolVersion;
-      },
-    ) => {
+  const convertLocalSteersToQueued = useCallback<SteerState['convertLocalSteersToQueued']>(
+    (conversationId, options) => {
       const chips = jotaiStore.get(pendingSteersByConvoId(conversationId));
       const generationProtocolVersion =
         options?.generationProtocolVersion ??

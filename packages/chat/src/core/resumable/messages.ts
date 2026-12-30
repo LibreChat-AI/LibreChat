@@ -211,6 +211,31 @@ export const mergeRegenerateFinalMessages = ({
   return finalMessages;
 };
 
+/**
+ * The rows before a finished turn, as the pane shows them now. `captured` is the list the turn
+ * started on. The history can have been read again since, so its rows are taken from `shown`, and
+ * the rows leading to `leafId` that it lacks are added.
+ */
+export const getShownHistory = (
+  captured: TMessage[],
+  shown: Map<string, TMessage>,
+  leafId?: string | null,
+): TMessage[] => {
+  const held = new Set<string>();
+  const history = captured.map((message) => {
+    held.add(message.messageId);
+    return shown.get(message.messageId) ?? message;
+  });
+  const missed: TMessage[] = [];
+  let row = leafId ? shown.get(leafId) : undefined;
+  while (row != null && !held.has(row.messageId)) {
+    held.add(row.messageId);
+    missed.push(row);
+    row = row.parentMessageId ? shown.get(row.parentMessageId) : undefined;
+  }
+  return [...history, ...missed.reverse()];
+};
+
 export const getExistingConversationAbortMessages = ({
   messages,
   currentMessages,

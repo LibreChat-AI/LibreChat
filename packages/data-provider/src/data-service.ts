@@ -1346,11 +1346,13 @@ export const createAgent = ({ avatar_file, ...data }: ag.AgentCreateParams): Pro
   return request.post(endpoints.agents({}), data);
 };
 
+/** A message waits for its agent, so the request ends even if the server never answers. */
 export const getAgentById = ({ agent_id }: { agent_id: string }): Promise<ag.Agent> => {
   return request.get(
     endpoints.agents({
       path: agent_id,
     }),
+    { timeout: getClientLimit('agentMs') },
   );
 };
 
@@ -1359,6 +1361,7 @@ export const getExpandedAgentById = ({ agent_id }: { agent_id: string }): Promis
     endpoints.agents({
       path: `${agent_id}/expanded`,
     }),
+    { timeout: getClientLimit('agentMs') },
   );
 };
 
@@ -1446,11 +1449,13 @@ export const saveOwnAgentSecret = ({
 export const deleteOwnAgentSecret = ({ agentId, name }: ag.AgentSecretRequest): Promise<void> =>
   request.delete(endpoints.ownAgentSecrets(agentId, name));
 
+/** A new chat waits for this list to pick its agent, one page per request. */
 export const listAgents = (params: ag.AgentListParams): Promise<ag.AgentListResponse> => {
   return request.get(
     endpoints.agents({
       options: params,
     }),
+    { timeout: getClientLimit('agentMs') },
   );
 };
 
@@ -1879,6 +1884,17 @@ export async function updateProject(
 
 export function deleteProject(projectId: string): Promise<t.TDeleteChatProjectResponse> {
   return request.delete(endpoints.projectById(projectId));
+}
+
+export function getSharedProjectCount(): Promise<{ count: number }> {
+  return request.get(endpoints.sharedProjectCount());
+}
+
+export function handOverProject({
+  projectId,
+  ...data
+}: t.THandOverProjectRequest): Promise<t.THandOverProjectResponse> {
+  return request.post(endpoints.projectOwner(projectId), data);
 }
 
 export function getProjectFiles(projectId: string): Promise<t.TChatProjectFile[]> {

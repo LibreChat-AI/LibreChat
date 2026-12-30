@@ -12,6 +12,7 @@ export const clientLimitsSchema = z
     cloudfrontMs: timeoutMs,
     logoutRetryMs: timeoutMs,
     codeStatusMs: timeoutMs,
+    agentMs: timeoutMs,
     uploadConcurrency: z.number().int().min(1).max(10).optional(),
   })
   .strict();
@@ -27,6 +28,7 @@ export const DEFAULT_CLIENT_LIMITS: Required<TClientLimits> = {
   logoutRetryMs: 3_000,
   /** Longer than the ten seconds the server waits for the machine, so its own answer comes first. */
   codeStatusMs: 15_000,
+  agentMs: 30_000,
   uploadConcurrency: 3,
 };
 

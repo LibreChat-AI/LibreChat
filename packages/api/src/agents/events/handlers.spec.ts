@@ -904,6 +904,26 @@ describe("a subscription's conditions", () => {
     }
   });
 
+  it('refuses a filters edit if the stored filters changed while it was checked', async () => {
+    const made = await create(await bind(), { filters: { labels: ['ready'] } });
+    const edit = (patch: object) =>
+      request(app).patch(`/subscriptions/${made.body.id}`).send(patch);
+    const get = subscriptions.get.bind(subscriptions);
+    const pending = jest.spyOn(subscriptions, 'get');
+    pending.mockImplementationOnce(async (...args) => {
+      const row = await get(...args);
+      await edit({ filters: { labels: ['review'] } }).expect(200);
+      return row;
+    });
+    try {
+      const stale = await edit({ filters: { labels: ['needs-agent'] } });
+      expect(stale.status).toBe(409);
+      expect(stale.body).toEqual({ code: 'subscription_conflict' });
+    } finally {
+      pending.mockRestore();
+    }
+  });
+
   it('stores conditions on fields the events carry, and returns them', async () => {
     const connection = await bind();
     const res = await create(connection, { when: labelled });

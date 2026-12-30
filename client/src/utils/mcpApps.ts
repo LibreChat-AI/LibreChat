@@ -11,7 +11,7 @@ import type {
   ListResourcesResult,
   ReadResourceResult,
   ListResourceTemplatesResult,
-} from '@modelcontextprotocol/sdk/types.js';
+} from '@modelcontextprotocol/client';
 import type { MCPAppCspLimits, UIResource } from 'librechat-data-provider';
 
 export { getResourceKey, isMcpAppResource, selectToolCallUIResources } from '@librechat/chat';

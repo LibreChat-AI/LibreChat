@@ -5,6 +5,7 @@ import type { EventHandlerContext } from './context';
 import type { TFinalResData } from '../../../core';
 import {
   hasRealTitle,
+  getShownHistory,
   getAllContentText,
   hasConcreteConversationId,
   keepLocalCodeApprovalMode,
@@ -249,6 +250,7 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
         }
 
         /* Reconcile the stream's final messages. */
+        const currentMsgMap = new Map(currentMessages.map((m) => [m.messageId, m]));
         let finalMessages: TMessage[] = [];
         if (runMessages) {
           finalMessages = [...runMessages];
@@ -259,7 +261,11 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
             initialResponseId: submission.initialResponse.messageId,
           });
         } else if (requestMessage != null && responseMessage != null) {
-          finalMessages = [...messages, requestMessage, responseMessage];
+          finalMessages = [
+            ...getShownHistory(messages, currentMsgMap, requestMessage.parentMessageId),
+            requestMessage,
+            responseMessage,
+          ];
         }
 
         /* Preserve files and streamed content identity from current messages:
@@ -267,7 +273,6 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
          * (compacted) content is stamped with the indexes it streamed at so
          * index-keyed renders don't remount the settled message. */
         if (finalMessages.length > 0) {
-          const currentMsgMap = new Map(currentMessages.map((m) => [m.messageId, m]));
           for (let i = 0; i < finalMessages.length; i++) {
             const msg = finalMessages[i];
             const currentMsg = currentMsgMap.get(msg.messageId);
@@ -290,6 +295,17 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
 
         if (finalMessages.length > 0) {
           setFinalMessages(conversation.conversationId, finalMessages);
+        }
+
+        /** The run was joined without the turn before it, whose read was too slow or failed. */
+        const answered = requestMessage?.parentMessageId;
+        if (
+          !isRegenerate &&
+          answered &&
+          answered !== Constants.NO_PARENT &&
+          !finalMessages.some((message) => message.messageId === answered)
+        ) {
+          queryClient.invalidateQueries([QueryKeys.messages, conversation.conversationId]);
         }
 
         if (isNewConvo && submissionConvo.conversationId) {
