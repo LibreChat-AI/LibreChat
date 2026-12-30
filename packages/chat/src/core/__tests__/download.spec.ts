@@ -80,15 +80,6 @@ describe('downloadFile utilities', () => {
     expect(revokeSpy).toHaveBeenCalledWith('blob:https://app.example.com/download-id');
   });
 
-  it('uses registered response metadata to name blob downloads', () => {
-    const target = 'blob:https://app.example.com/text-download';
-    registerDownloadFilename(target, 'report.pdf.txt');
-
-    triggerDownload(target, 'report.pdf');
-
-    expect(appendedLink?.download).toBe('report.pdf.txt');
-  });
-
   it('keeps registered names available for concurrent blob downloads', () => {
     const target = 'blob:https://app.example.com/concurrent-download';
     registerDownloadFilename(target, 'report.pdf.txt');

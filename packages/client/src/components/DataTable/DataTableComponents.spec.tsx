@@ -97,32 +97,15 @@ jest.mock('../Table', () => ({
 
 describe('DataTableComponents', () => {
   describe('SelectionCheckbox', () => {
-    it('should render checkbox with correct aria-label', () => {
-      render(<SelectionCheckbox checked={false} onChange={jest.fn()} ariaLabel="Select row 1" />);
+    it('should call onChange when clicked', () => {
+      const mockOnChange = jest.fn();
+      render(
+        <SelectionCheckbox checked={false} onChange={mockOnChange} ariaLabel="Select row 1" />,
+      );
 
       const checkbox = screen.getByRole('checkbox');
       expect(checkbox).toHaveAttribute('aria-label', 'Select row 1');
-    });
-
-    it('should render in checked state', () => {
-      render(<SelectionCheckbox checked={true} onChange={jest.fn()} ariaLabel="Select row" />);
-
-      const checkbox = screen.getByRole('checkbox');
-      expect(checkbox).toBeChecked();
-    });
-
-    it('should render in unchecked state', () => {
-      render(<SelectionCheckbox checked={false} onChange={jest.fn()} ariaLabel="Select row" />);
-
-      const checkbox = screen.getByRole('checkbox');
       expect(checkbox).not.toBeChecked();
-    });
-
-    it('should call onChange when clicked', () => {
-      const mockOnChange = jest.fn();
-      render(<SelectionCheckbox checked={false} onChange={mockOnChange} ariaLabel="Select row" />);
-
-      const checkbox = screen.getByRole('checkbox');
       fireEvent.click(checkbox);
 
       expect(mockOnChange).toHaveBeenCalledWith(true);
@@ -133,6 +116,7 @@ describe('DataTableComponents', () => {
       render(<SelectionCheckbox checked={true} onChange={mockOnChange} ariaLabel="Select row" />);
 
       const checkbox = screen.getByRole('checkbox');
+      expect(checkbox).toBeChecked();
       fireEvent.click(checkbox);
 
       expect(mockOnChange).toHaveBeenCalledWith(false);

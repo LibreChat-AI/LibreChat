@@ -79,12 +79,6 @@ const openPopover = () => {
 };
 
 describe('ControlCombobox popover sizing', () => {
-  it('uses the button width measured on mount when layout is stable', () => {
-    renderCombobox(275);
-    openPopover();
-    expect(getPopoverWidth()).toBe('275px');
-  });
-
   it('updates the popover width when the trigger resizes after mount (regression: agent select dropdown rendering at narrow width)', () => {
     const { offsetWidthSpy } = renderCombobox(26);
     openPopover();

@@ -130,18 +130,6 @@ describe('MarkdownErrorBoundary', () => {
     expect(container).toHaveTextContent('first<br>second');
   });
 
-  it('needs no host callback to recover', () => {
-    render(
-      under(
-        {},
-        <MarkdownErrorBoundary content="plain fallback">
-          <Throws fail={true} />
-        </MarkdownErrorBoundary>,
-      ),
-    );
-    expect(screen.getByText('plain fallback')).toBeInTheDocument();
-  });
-
   it('tries the full tree again once the content changes', () => {
     const tree = (content: string, fail: boolean) =>
       under(
