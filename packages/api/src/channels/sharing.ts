@@ -19,9 +19,10 @@ import type { PermissionWriteOptions } from '~/middleware/resources';
 import type { SlackWorkspacePrincipal } from './workspaces';
 import type { SlackManagerAudit } from './managers';
 import type { ServerRequest } from '~/types/http';
-import { permissionErrorBody } from '~/acl/accessControlService';
+import { permissionErrorBody, permissionErrorCode } from '~/acl/accessControlService';
 import { runPermissionUpdate } from '~/middleware/resources';
 import { getDirectoryAuthContext } from '~/acl/principals';
+import { PERMISSION_AUDIT_UNAVAILABLE } from '~/acl/codes';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { auditSlackManagers } from './managers';
 
@@ -198,16 +199,47 @@ export function createSlackBotSharing(deps: {
       : null;
   }
 
+  /** The groups, roles and everyone who manage the bot now; one a save has taken away is not. */
+  async function sharedWith(workspace: NonNullable<Awaited<ReturnType<typeof current>>>) {
+    const stored = await deps.entries(workspace.resourceId);
+    return stored.filter(
+      (entry) => !isSlackShareHeld(workspace.revoking, { ...entry, _id: entry.id }),
+    );
+  }
+
+  /** Who manages the bot now, as one value to compare. */
+  async function inEffect(workspace: NonNullable<Awaited<ReturnType<typeof current>>>) {
+    const entries = await sharedWith(workspace);
+    return [
+      ...workspace.managers.map(({ id }) => slackShareKey(PrincipalType.USER, id)),
+      ...entries.map((entry) => slackShareKey(entry.principalType, `${entry.principalId}`)),
+    ]
+      .sort()
+      .join();
+  }
+
+  /**
+   * Whether the audit log refused this save and nothing of it is in effect. Only then is that the
+   * answer; after anything else, and when it cannot be read, part of the change may have stayed.
+   */
+  async function refusedWhole(req: Request, cause: unknown, before: string): Promise<boolean> {
+    if (permissionErrorCode(cause)?.code !== PERMISSION_AUDIT_UNAVAILABLE) return false;
+    try {
+      const now = await current(req);
+      return now != null && (await inEffect(now)) === before;
+    } catch (error) {
+      logError(error);
+      return false;
+    }
+  }
+
   async function read(req: Request, res: Response): Promise<void> {
     const workspace = await current(req);
     if (!workspace) {
       res.sendStatus(404);
       return;
     }
-    const stored = await deps.entries(workspace.resourceId);
-    const entries = stored.filter(
-      (entry) => !isSlackShareHeld(workspace.revoking, { ...entry, _id: entry.id }),
-    );
+    const entries = await sharedWith(workspace);
     const people: TPrincipal[] = workspace.managers.map(({ id, name, email, avatar }) => ({
       type: PrincipalType.USER,
       id,
@@ -423,6 +455,8 @@ export function createSlackBotSharing(deps: {
       maxManagers: Math.max(workspace.max, workspace.managers.length),
     };
     /* What an unfinished save still holds is cleared by the next one, also one of people alone. */
+    const shares = added.length || taken.length || workspace.revoking.length;
+    const before = shares ? await inEffect(workspace) : null;
     const result = await auditSlackManagers({
       req: req as ServerRequest,
       resourceId: workspace.resourceId,
@@ -430,7 +464,7 @@ export function createSlackBotSharing(deps: {
       userIds,
       audit: { ...deps.audit, logger },
       save: async () =>
-        added.length || taken.length || workspace.revoking.length
+        shares
           ? await audited(req as ServerRequest, actorId, workspace.resourceId, (apply) =>
               deps.storage.setBotManagers({
                 ...list,
@@ -453,6 +487,14 @@ export function createSlackBotSharing(deps: {
               }),
             )
           : deps.storage.setBotManagers(list),
+    }).catch(async (error) => {
+      if (
+        before == null ||
+        !(error instanceof SlackBotSharingError) ||
+        !(await refusedWhole(req, error.cause, before))
+      )
+        throw error;
+      throw error.cause;
     });
     if (!result.ok) {
       if (result.code === 'workspace_changed') conflict(res);

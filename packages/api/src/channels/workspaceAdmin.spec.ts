@@ -1,4 +1,5 @@
 import '~/mcp/registry/__tests__/helpers/setupCredsEnv';
+import { Keyv } from 'keyv';
 import express from 'express';
 import mongoose from 'mongoose';
 import supertest from 'supertest';
@@ -292,24 +293,68 @@ describe('Slack workspace administration', () => {
   });
 });
 
-it('knows a gateway reads addresses without an app ID only after one has said so', async () => {
+it('keeps both kinds of gateway when two servers record them at the same time', async () => {
+  const cache = new Keyv();
+  const first = createSlackGatewayPulse(cache, jest.fn());
+  const second = createSlackGatewayPulse(cache, jest.fn());
+  first.beat();
+  second.beat({ tenantAddresses: true });
+  await new Promise(setImmediate);
+  await expect(first.read()).resolves.toEqual({ seen: true, addressed: true, outdated: true });
+});
+
+it('shares its check-ins with a server that has not been updated yet', async () => {
+  const cache = new Keyv();
+  const pulse = createSlackGatewayPulse(cache, jest.fn());
+  /* The two entries a server of the release before writes and reads. */
+  await cache.set('gateway', Date.now());
+  await cache.set('gateway:tenant-addresses', Date.now());
+  await expect(pulse.read()).resolves.toEqual({ seen: true, addressed: true, outdated: false });
+  await cache.clear();
+  /* All such a server records of an old gateway. */
+  await cache.set('gateway', Date.now());
+  await expect(pulse.read()).resolves.toEqual({ seen: true, addressed: false, outdated: true });
+  await cache.clear();
+  pulse.beat({ tenantAddresses: true });
+  await new Promise(setImmediate);
+  await expect(cache.get('gateway')).resolves.toEqual(expect.any(Number));
+  await expect(cache.get('gateway:tenant-addresses')).resolves.toEqual(expect.any(Number));
+});
+
+it('reads what the gateways that check in can do, judged by one clock', async () => {
   const values = new Map<string, number>();
   let now = 1_000_000;
-  const pulse = createSlackGatewayPulse(
-    {
-      get: async (key: string) => values.get(key),
-      set: async (key: string, value: number) => {
-        values.set(key, value);
-        return true;
-      },
-    } as Parameters<typeof createSlackGatewayPulse>[0],
-    jest.fn(),
-    () => now,
-  );
+  const cache = {
+    get: async (key: string) => values.get(key),
+    set: async (key: string, value: number) => {
+      values.set(key, value);
+      return true;
+    },
+  } as Parameters<typeof createSlackGatewayPulse>[0];
+  const pulse = createSlackGatewayPulse(cache, jest.fn(), () => now);
+  const written = () => new Promise(setImmediate);
+  const read = async (after: number) => {
+    await written();
+    now += after;
+    return pulse.read();
+  };
   pulse.beat();
-  expect([await pulse.seen(), await pulse.readsTenantAddresses()]).toEqual([true, false]);
+  expect(await read(0)).toEqual({ seen: true, addressed: false, outdated: true });
+  /* An updated gateway beside the old one: the old one still needs its update. */
+  now += 15_000;
   pulse.beat({ tenantAddresses: true });
-  expect(await pulse.readsTenantAddresses()).toBe(true);
-  now += 60 * 60 * 1000;
-  expect(await pulse.readsTenantAddresses()).toBe(false);
+  expect(await read(0)).toEqual({ seen: true, addressed: true, outdated: true });
+  /* The old one is gone and the updated one stops later: never old again, only offline. */
+  now += 120_000;
+  pulse.beat({ tenantAddresses: true });
+  expect(await read(0)).toEqual({ seen: true, addressed: true, outdated: false });
+  expect(await read(119_999)).toEqual({ seen: true, addressed: true, outdated: false });
+  expect(await read(1)).toEqual({ seen: false, addressed: false, outdated: false });
+  /* An updated gateway stops just after an old one: offline, and never read as old on the way. */
+  pulse.beat();
+  now += 10_000;
+  pulse.beat({ tenantAddresses: true });
+  now += 21_000;
+  pulse.beat({ tenantAddresses: true });
+  expect(await read(99_000)).toEqual({ seen: false, addressed: false, outdated: false });
 });

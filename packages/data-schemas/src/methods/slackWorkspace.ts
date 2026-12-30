@@ -132,6 +132,8 @@ export interface SlackWorkspaceStorage {
   route(appId: string, teamId: string): Promise<SlackWorkspaceMetadata | null>;
   /** Records that an event from this active team arrived, unless one was recorded within `intervalMs`. */
   markEvent(workspaceId: string, at: Date, intervalMs: number): Promise<void>;
+  /** Records that Slack accepted a whole answer, unless one was recorded within `intervalMs`. */
+  markAnswer(workspaceId: string, at: Date, intervalMs: number): Promise<void>;
 }
 
 function metadata(record: SlackWorkspaceRecord): SlackWorkspaceMetadata {
@@ -272,11 +274,43 @@ export function createSlackWorkspaceStorage(
         ...metadata(record),
         ...(appName ? { appName } : {}),
         ...(record.lastEventAt ? { lastEventAt: record.lastEventAt.toISOString() } : {}),
+        ...(record.lastAnswerAt ? { lastAnswerAt: record.lastAnswerAt.toISOString() } : {}),
       };
     });
   }
 
   const ownerKey = (appId: string) => ({ partition: SLACK_APP_OWNER_PARTITION, appId });
+
+  /** When Slack last reached the bot and accepted its answer. Reconnecting keeps both. */
+  const activity = ({
+    lastEventAt,
+    lastAnswerAt,
+  }: Pick<SlackWorkspaceRecord, 'lastEventAt' | 'lastAnswerAt'>) => ({
+    ...(lastEventAt && { lastEventAt }),
+    ...(lastAnswerAt && { lastAnswerAt }),
+  });
+
+  /** Writes a time on an active workspace, leaving one younger than `intervalMs` as it is. */
+  async function stamp(
+    field: 'lastEventAt' | 'lastAnswerAt',
+    workspaceId: string,
+    at: Date,
+    intervalMs: number,
+  ): Promise<void> {
+    await workspaces.updateOne(
+      {
+        workspaceId,
+        tenantId: tenant() ?? null,
+        status: 'active',
+        $or: [
+          { [field]: { $exists: false } },
+          { [field]: { $lt: new Date(at.getTime() - intervalMs) } },
+        ],
+      },
+      { $set: { [field]: at } },
+      { timestamps: false },
+    );
+  }
 
   const hasForeignActive = async (appId: string, tenantId?: string, workspaceId?: string) =>
     (await workspaces
@@ -571,11 +605,11 @@ export function createSlackWorkspaceStorage(
         },
       );
       if (!changed.matchedCount) return null;
-      /* Messages that arrived under the old secret say nothing about the new one. */
+      /* Messages and answers under the old secret say nothing about the new one. */
       if (encryptedSigningSecret && current.clientId)
         await workspaces.updateMany(
           { appId, tenantId: tenantId ?? null },
-          { $unset: { lastEventAt: 1 } },
+          { $unset: { lastEventAt: 1, lastAnswerAt: 1 } },
         );
       const savedName = name === undefined ? current.name : name;
       const verifiedAt = encryptedSigningSecret ? undefined : current.eventsVerifiedAt;
@@ -774,6 +808,7 @@ export function createSlackWorkspaceStorage(
               ...(active.createdBy && { createdBy: active.createdBy }),
               ...(active.revoking?.length && { revoking: active.revoking }),
               ...(active.unchecked && { unchecked: true }),
+              ...activity(active),
             };
             // A disconnect that comes later finds the new revision and starts over.
             const replaced = await workspaces.replaceOne(
@@ -811,6 +846,7 @@ export function createSlackWorkspaceStorage(
             ...(createdBy && { createdBy }),
             managers: { revision, userIds: added ? installer : [] },
             unchecked: true,
+            ...(current && isOwn && current.removedAt == null && activity(current)),
           };
           const owner = ownership.revision;
           const activate = async (): Promise<SlackWorkspaceInstallResult | null> => {
@@ -1076,19 +1112,10 @@ export function createSlackWorkspaceStorage(
       });
     },
     async markEvent(workspaceId, at, intervalMs) {
-      await workspaces.updateOne(
-        {
-          workspaceId,
-          tenantId: tenant() ?? null,
-          status: 'active',
-          $or: [
-            { lastEventAt: { $exists: false } },
-            { lastEventAt: { $lt: new Date(at.getTime() - intervalMs) } },
-          ],
-        },
-        { $set: { lastEventAt: at } },
-        { timestamps: false },
-      );
+      await stamp('lastEventAt', workspaceId, at, intervalMs);
+    },
+    async markAnswer(workspaceId, at, intervalMs) {
+      await stamp('lastAnswerAt', workspaceId, at, intervalMs);
     },
   };
 }

@@ -22,12 +22,13 @@ import {
   runAsSystem,
 } from '@librechat/data-schemas';
 import type { AppConfig, SlackWorkspaceStorage } from '@librechat/data-schemas';
-import type { SlackWorkspaceApp, SlackWorkspaceService } from './workspaces';
+import type { SlackWorkspaceApp, SlackWorkspaceService, SlackGatewayState } from './workspaces';
 import type { ServerRequest } from '~/types/http';
 import { capabilityContextMiddleware, generateCapabilityCheck } from '~/middleware/capabilities';
 import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { createSlackWorkspaceRuntime } from './workspaceRuntime';
 import { createSlackWorkspaceHandlers } from './workspaceHttp';
+import { createSlackAnswerMarker } from './workspaceAdmin';
 import { createSlackWorkspaceService } from './workspaces';
 import { createPeoplePickerAccess } from '~/acl/search';
 import { setOAuthSession } from '~/oauth/csrf';
@@ -655,8 +656,8 @@ describe('Slack workspace installation', () => {
     return supertest(server);
   }
 
-  it('puts the callback addresses in the first link once the gateway can read them', async () => {
-    let reads = false;
+  /** The handlers as the server builds them, with what a gateway reports left to the test. */
+  const built = (gateway: () => SlackGatewayState) => {
     const runtime = createSlackWorkspaceRuntime({
       storage,
       audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
@@ -679,12 +680,18 @@ describe('Slack workspace installation', () => {
       findUser: async () => ({ ...principal, role: 'WORKSPACE_ADMIN' }),
       isPrincipalActive: async () => true,
       hasCapability: async () => true,
-      gatewayReadsTenantAddresses: async () => reads,
+      gateway: async () => gateway(),
       browserSessions: createDiscordBrowserSessionStorage(db),
       sessionSecret: 'slack-workspace-test-secret',
       fetch: request,
       logError: jest.fn(),
     });
+    return runtime;
+  };
+
+  it('puts the callback addresses in the first link once the gateway can read them', async () => {
+    let reads = false;
+    const runtime = built(() => ({ seen: true, addressed: reads, outdated: !reads }));
     const manifest = async () =>
       (
         await http(runtime)
@@ -703,6 +710,73 @@ describe('Slack workspace installation', () => {
       'https://api.example/slack/interactions/org-a',
     );
     expect(full.features.slash_commands[0].url).toBe('https://api.example/slack/commands/org-a');
+  });
+
+  it('says a gateway is old beside a current one, and nothing of its age once none checks in', async () => {
+    let state: SlackGatewayState = { seen: true, addressed: true, outdated: true };
+    const runtime = built(() => state);
+    const { flow } = await start();
+    const installed = await scoped(() => service.finish(flow, 'code', signedIn));
+    if (!installed.ok) throw new Error(installed.error.code);
+    const detail = async () =>
+      (
+        await http(runtime)
+          .get(`/workspaces/${installed.value.workspaceId}`)
+          .set('x-test-user', 'yes')
+          .set('x-test-tenant', 'org-a')
+          .expect(200)
+      ).body;
+    expect(await detail()).toMatchObject({ gatewaySeen: true, gatewayOutdated: true });
+    state = { seen: false, addressed: false, outdated: false };
+    expect(await detail()).toMatchObject({ gatewaySeen: false });
+    expect(await detail()).not.toHaveProperty('gatewayOutdated');
+    state = { seen: true, addressed: true, outdated: false };
+    expect(await detail()).not.toHaveProperty('gatewayOutdated');
+  });
+
+  it('keeps when Slack last accepted an answer until the signing secret changes', async () => {
+    const save = (signingSecret: string, expectedRevision?: string) =>
+      scoped(() =>
+        service.configureApp(principal, {
+          appId: 'A123',
+          clientId: '123.456',
+          clientSecret: 'test-client-secret',
+          signingSecret,
+          expectedRevision,
+        }),
+      );
+    const saved = await save('first-signing-secret');
+    if (!saved.ok) throw new Error(saved.error.code);
+    const { flow } = await start();
+    const installed = await scoped(() => service.finish(flow, 'code', signedIn));
+    if (!installed.ok) throw new Error(installed.error.code);
+    const { workspaceId } = installed.value;
+    const answered = () =>
+      scoped(async () => (await storage.metadata(workspaceId, principal.id))?.lastAnswerAt);
+    const at = Date.now();
+    await scoped(() => storage.markAnswer(workspaceId, new Date(at), 60_000));
+    await scoped(() => storage.markAnswer(workspaceId, new Date(at + 30_000), 60_000));
+    expect(await answered()).toBe(new Date(at).toISOString());
+    await scoped(() => storage.markAnswer(workspaceId, new Date(at + 90_000), 60_000));
+    expect(await answered()).toBe(new Date(at + 90_000).toISOString());
+    /* The server's marker, with its write awaited. */
+    let written = Promise.resolve();
+    const mark = createSlackAnswerMarker(
+      { markAnswer: (...args) => (written = storage.markAnswer(...args)) },
+      jest.fn(),
+      () => at + 120_000,
+    );
+    const marked = async () => {
+      await scoped(async () => {
+        mark(workspaceId);
+        await written;
+      });
+      return answered();
+    };
+    await marked();
+    expect((await save('next-signing-secret', saved.value.revision)).ok).toBe(true);
+    expect(await answered()).toBeUndefined();
+    expect(await marked()).toBe(new Date(at + 120_000).toISOString());
   });
 
   it('lets a capability-authorized workspace admin find and grant managers without legacy people-picker access', async () => {

@@ -38,6 +38,7 @@ const { getHeldCapabilities } = require('~/server/middleware/roles/capabilities'
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const backgroundSignIn = require('./BackgroundSignIn');
 const readSlackProfile = require('./SlackProfile');
+const { markAnswer } = require('./SlackHealth');
 const db = require('~/models');
 const { storage, text, authority, responseCredentials, policy } = require('./ChannelAuthority');
 const { channelName, permalink } = require('./SlackWorkspaceAdmin');
@@ -126,6 +127,7 @@ const runs = createChannelRunHandlers({
   resolvePrincipal: authority.resolvePrincipal,
   requireSignIn: backgroundSignIn.requireInChannel,
   readSlackProfile,
+  markAnswer,
   advance: execution.advance,
   summarize: summary.summarize,
   retireForAuthorityLoss: execution.retireForAuthorityLoss,

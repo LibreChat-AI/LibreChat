@@ -20,6 +20,16 @@ import { signsSlackRequest } from './signing';
 
 export const SLACK_WORKSPACE_CALLBACK_PATH = '/api/channels/workspaces/oauth/callback';
 
+/** What the channel gateways that check in can do, as one read of their latest check-ins. */
+export interface SlackGatewayState {
+  /** A gateway is checking in. */
+  seen: boolean;
+  /** One of them reads callback addresses that name no app. */
+  addressed: boolean;
+  /** One of them does not read those, so it needs an update. */
+  outdated: boolean;
+}
+
 export interface SlackWorkspacePrincipal {
   id: string;
   tenantId?: string;

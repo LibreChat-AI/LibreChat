@@ -88,6 +88,8 @@ export interface ChannelRunDependencies {
   ) => Promise<void>;
   /** Reads the asking person's time zone. Never throws, and a run without one goes ahead. */
   readSlackProfile?: SlackProfileReader;
+  /** Notes that Slack accepted a whole answer from this workspace's bot. Returns at once. */
+  markAnswer?: (workspaceId: string) => void;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
   advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
@@ -1815,12 +1817,16 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       const parsed = fenceBody.safeParse(req.body);
       const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
       if (!binding) return;
-      res.json(
-        await presentRun(
-          channel,
-          await deps.storage.commitDelivery(channel.tenantId ?? '_', binding.fence, now()),
-        ),
-      );
+      const run = await deps.storage.commitDelivery(channel.tenantId ?? '_', binding.fence, now());
+      /* A delivered failure notice is not an answer, so only a completed response counts. */
+      if (
+        channel.type === 'slack' &&
+        channel.workspaceId &&
+        run.state === 'delivered' &&
+        run.snapshot?.status === 'completed'
+      )
+        deps.markAnswer?.(channel.workspaceId);
+      res.json(await presentRun(channel, run));
     }),
   };
 }

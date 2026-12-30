@@ -734,6 +734,30 @@ describe('organization-owned Slack workspaces', () => {
     });
   });
 
+  it('reconnect keeps when Slack last reached the bot and accepted its answer', async () => {
+    await scoped('org-a', async () => {
+      await start('initial');
+      await finish('initial');
+      const [first] = (await store.list()).workspaces;
+      const at = new Date('2026-12-28T04:00:00.000Z');
+      await store.markEvent(first.workspaceId, at, 60_000);
+      await store.markAnswer(first.workspaceId, at, 60_000);
+      const kept = { lastEventAt: at.toISOString(), lastAnswerAt: at.toISOString() };
+      const reconnect = async (hash: string) => {
+        const [current] = (await store.list()).workspaces;
+        await start(hash, {
+          workspaceId: current.workspaceId,
+          workspaceRevision: current.revision,
+        });
+        expect((await finish(hash)).ok).toBe(true);
+        return (await store.list()).workspaces[0];
+      };
+      expect(await reconnect('while-connected')).toMatchObject(kept);
+      await store.disconnect(first.workspaceId);
+      expect(await reconnect('after-disconnect')).toMatchObject({ status: 'active', ...kept });
+    });
+  });
+
   it('reconnect cannot silently attach a different workspace', async () => {
     await scoped('org-a', async () => {
       await start('initial');

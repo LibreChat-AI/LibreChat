@@ -6,7 +6,7 @@ import type {
   DiscordBrowserSessionStorage,
 } from '@librechat/data-schemas';
 import type { ChannelConfig, SlackWorkspaceManifest } from 'librechat-data-provider';
-import type { SlackWorkspacePrincipal, SlackWorkspaceFetch } from './workspaces';
+import type { SlackWorkspacePrincipal, SlackWorkspaceFetch, SlackGatewayState } from './workspaces';
 import type { SlackWorkspaceHandlers } from './workspaceHttp';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { SlackWorkspaceApp } from './workspaces';
@@ -109,12 +109,11 @@ export function createSlackWorkspaceRuntime(
     publicBaseUrl: string;
     clientBaseUrl: string;
     fetch: SlackWorkspaceFetch;
-    gatewaySeen?: () => Promise<boolean>;
     routed?: (workspaceIds: string[]) => Promise<string[]>;
     browserSessions: DiscordBrowserSessionStorage;
     sessionSecret: string;
-    /** Whether that gateway reads the addresses a manifest needs before Slack assigns an app ID. */
-    gatewayReadsTenantAddresses?: () => Promise<boolean>;
+    /** What the gateways that check in can do; absent, none is checked for. */
+    gateway?: () => Promise<SlackGatewayState>;
     logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
   },
 ): SlackWorkspaceHandlers {
@@ -134,10 +133,7 @@ export function createSlackWorkspaceRuntime(
     canManage,
     readConfig: deps.readAppConfig,
     settings: async () => {
-      const [{ channels }, addressed] = await Promise.all([
-        readSettings(),
-        deps.gatewayReadsTenantAddresses?.(),
-      ]);
+      const [{ channels }, gateway] = await Promise.all([readSettings(), deps.gateway?.()]);
       const configured =
         channels.enabled && channels.transport === 'webhook' && channels.slackApp?.enabled === true;
       const redirectUri = getOAuthCallbackUrl(deps.publicBaseUrl, SLACK_WORKSPACE_CALLBACK_PATH);
@@ -173,7 +169,7 @@ export function createSlackWorkspaceRuntime(
       };
       /* Without public HTTPS callbacks, the manifest still creates the app without them. */
       const manifest = configured
-        ? ((addressed ? build(true) : undefined) ?? build(false))
+        ? ((gateway?.addressed ? build(true) : undefined) ?? build(false))
         : undefined;
       return {
         configured,

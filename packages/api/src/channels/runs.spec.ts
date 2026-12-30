@@ -202,6 +202,42 @@ describe('channel run retry and conversationUrl', () => {
   });
 });
 
+describe('the time of the last answer', () => {
+  it.each([
+    ['a completed answer Slack accepted', 'delivered', 'completed', 1],
+    ['a delivered failure notice', 'delivered', 'failed', 0],
+    ['an answer Slack refused', 'failed', 'completed', 0],
+  ] as const)('after %s', async (_name, state, status, marks) => {
+    const run = failedRun({ state: 'delivering', workspaceId: 'workspace-1' });
+    const done = { ...run, state, snapshot: { ...run.snapshot!, status } };
+    const storage = {
+      read: jest.fn(async () => run),
+      commitDelivery: jest.fn(async () => done),
+    } as unknown as ChannelRunStorage;
+    const config = channelConfigSchema.parse({ enabled: true });
+    const markAnswer = jest.fn();
+    const handlers = createChannelRunHandlers({
+      storage,
+      markAnswer,
+      guard: (handler) => (req, res, next) => {
+        const bound = { ...channel, workspaceId: 'workspace-1' };
+        Promise.resolve(handler(req, res, bound, config)).catch(next);
+      },
+      resolvePrincipal: async () => principal,
+      advance: jest.fn(),
+      retireForAuthorityLoss: jest.fn(),
+    });
+    const app = express();
+    app.use(express.json());
+    app.post('/runs/:runId/commit', handlers.commit);
+    await request(app)
+      .post(`/runs/${run.runId}/commit`)
+      .send({ fence: { runId: run.runId, owner: 'worker-1', epoch: 1 } })
+      .expect(200);
+    expect(markAnswer.mock.calls).toEqual(marks ? [['workspace-1']] : []);
+  });
+});
+
 describe('response projection transient failure classification', () => {
   function projectWith(response: Partial<Response>) {
     const baseRun = failedRun({ state: 'executing', snapshot: undefined });
