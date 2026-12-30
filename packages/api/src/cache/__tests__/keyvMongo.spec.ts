@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
-import { logger } from '@librechat/data-schemas';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { logger, buildMissingIndexes } from '@librechat/data-schemas';
 import type { CreateIndexesOptions } from 'mongodb';
 import keyvMongo from '../keyvMongo';
 
@@ -36,6 +36,15 @@ describe('KeyvMongo key index', () => {
 
     await waitFor(async () => (await keyIndexNames('keyv_indexed')).length === 1);
     await expect(store.get('ban:user-1')).resolves.toBe('value');
+  });
+
+  it('builds the indexes that `migrate:indexes` looks for in the same collection', async () => {
+    const logs = mongoose.connection.db!.collection('logs');
+    await keyvMongo.get('anything');
+    await waitFor(async () => (await logs.indexes()).length === 3);
+    await expect(
+      buildMissingIndexes({ models: {}, connection: mongoose.connection }),
+    ).resolves.toEqual({ built: 0, failed: 0 });
   });
 
   it('builds no index when the deployment disables auto indexing', async () => {

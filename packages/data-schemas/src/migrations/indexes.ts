@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { IndexDefinition, IndexOptions } from 'mongoose';
-import type { Collection, IndexSpecification } from 'mongodb';
+import type { Collection, IndexSpecification, IndexDescriptionInfo } from 'mongodb';
+import type { IndexDefinition, IndexOptions, Mongoose } from 'mongoose';
 import { buildIndexWithRetry, readIndexes } from '~/utils/retry';
 import { getTenantIndexMigrationHint } from './tenantIndexes';
 import logger from '~/config/winston';
@@ -8,7 +8,7 @@ import logger from '~/config/winston';
 type DeclaredIndex = [keys: IndexDefinition, options?: IndexOptions];
 
 /** A collection and the indexes it should have, in the shape of a Mongoose model. */
-export interface IndexOwner {
+interface IndexOwner {
   schema: { indexes(): DeclaredIndex[]; options?: { autoIndex?: boolean } };
   collection: Pick<Collection, 'collectionName' | 'createIndex' | 'listIndexes' | 'findOne'>;
   /** Mongoose's memo of `init()`, which every explicit index build of a model waits for. */
@@ -25,12 +25,21 @@ interface MissingIndexes {
   indexes: DeclaredIndex[];
 }
 
-export const BUILD_INDEXES_COMMAND = 'npm run migrate:indexes';
+/** What the build of an index needs of Mongoose: its models and the open connection. */
+type Database = Pick<Mongoose, 'models' | 'connection'>;
+
+/** The indexes that `KeyvMongo` builds for its collection of bans and violations, which has no model. */
+const LOGS = 'logs';
+const LOG_INDEXES: DeclaredIndex[] = [[{ key: 1 }], [{ expiresAt: 1 }, { expireAfterSeconds: 0 }]];
+
+const BUILD_INDEXES_COMMAND = 'npm run migrate:indexes';
 
 /** Longer than another server needs for the empty collections of a new installation. */
 const RECHECK_MS = 60_000;
 
 const DUPLICATE_KEY = 11000;
+/** `IndexOptionsConflict` and `IndexKeySpecsConflict`. */
+const CONFLICTS: unknown[] = [85, 86];
 
 const CLOSED = new Set([
   'MongoClientClosedError',
@@ -46,6 +55,19 @@ const nameOf = ([keys, options]: DeclaredIndex): string =>
     .map(([field, direction]) => `${field}_${direction}`)
     .join('_');
 
+/**
+ * Whether an index does what the declared one should. A unique one also serves where none has to be.
+ * A collation is not compared: a collection can have one of its own, which its indexes take over.
+ */
+function serves(found: IndexDescriptionInfo, declared: IndexOptions = {}): boolean {
+  return (
+    (found.unique === true || !declared.unique) &&
+    Boolean(found.sparse) === Boolean(declared.sparse) &&
+    found.expireAfterSeconds === declared.expireAfterSeconds &&
+    isDeepStrictEqual(found.partialFilterExpression, declared.partialFilterExpression)
+  );
+}
+
 /** The declared indexes that a collection does not have. Reads their definitions, no documents. */
 async function findMissing({ schema, collection }: IndexOwner): Promise<DeclaredIndex[]> {
   const found = await readIndexes(collection);
@@ -58,10 +80,10 @@ async function findMissing({ schema, collection }: IndexOwner): Promise<Declared
     /** Only their names tell apart indexes with the same keys. */
     const named = declared.filter(([other]) => sameKeys(other, keys)).length > 1;
     return !found.some(
-      ({ key, name, unique }) =>
-        sameKeys(key, keys) &&
-        (unique === true || !options?.unique) &&
-        (!named || name === nameOf(index)),
+      (other) =>
+        sameKeys(other.key, keys) &&
+        serves(other, options) &&
+        (!named || other.name === nameOf(index)),
     );
   });
 }
@@ -74,8 +96,13 @@ function explain([keys]: DeclaredIndex, collectionName: string, error: unknown):
     const fields = Object.keys(keys).join(', ');
     return `more than one document has the same values in: ${fields}. Remove or change the duplicates, then run \`${BUILD_INDEXES_COMMAND}\``;
   }
-  const hint = getTenantIndexMigrationHint(collectionName, error);
-  return `the database refused it (${codeName ?? code ?? error.name})${hint ? `. ${hint}` : ''}`;
+  if (!CONFLICTS.includes(code)) {
+    return `the database refused it (${codeName ?? code ?? error.name})`;
+  }
+  return (
+    `an index with the same keys or the same name but other options is in the way. Drop that one, then run \`${BUILD_INDEXES_COMMAND}\`. ` +
+    (getTenantIndexMigrationHint(collectionName, error) ?? '')
+  ).trimEnd();
 }
 
 /** Builds one index after the other and goes on after one that cannot be built. */
@@ -135,12 +162,21 @@ async function report(owners: IndexOwner[], recheckMs: number): Promise<void> {
     .map(({ owner: { collection }, indexes }) => `${collection.collectionName} (${indexes.length})`)
     .join(', ');
   logger.warn(
-    `[indexes] ${indexes.length} database indexes are missing in collections that already hold data: ${collections}. ` +
+    `[indexes] ${indexes.length} database indexes are missing, or have other options, in collections that already hold data: ${collections}. ` +
       (unique > 0
         ? `${unique} of them are unique: without them there can be, for example, two accounts with one address. `
         : '') +
       `They are not built at the start, because that can block a large collection. Run \`${BUILD_INDEXES_COMMAND}\` at a quiet time. See UPGRADING.md.`,
   );
+}
+
+function ownersOf({ models, connection }: Database): IndexOwner[] {
+  const { db } = connection;
+  if (!db) throw new Error('The database is not connected');
+  return [
+    ...Object.values(models),
+    { schema: { indexes: () => LOG_INDEXES }, collection: db.collection(LOGS) },
+  ];
 }
 
 /**
@@ -151,10 +187,10 @@ async function report(owners: IndexOwner[], recheckMs: number): Promise<void> {
  * documents. `settled` resolves when the builds and the report are done, and never rejects.
  */
 export async function prepareIndexes(
-  owners: IndexOwner[],
+  database: Database,
   { recheckMs = RECHECK_MS }: { recheckMs?: number } = {},
 ): Promise<{ settled: Promise<void> }> {
-  const managed = owners.filter(({ schema }) => schema.options?.autoIndex !== false);
+  const managed = ownersOf(database).filter(({ schema }) => schema.options?.autoIndex !== false);
   const failed = (error: unknown) => {
     if (isClosed(error)) {
       logger.debug('[indexes] The connection closed before the indexes were checked');
@@ -180,9 +216,9 @@ export async function prepareIndexes(
 }
 
 /** Builds every index that is missing, one collection at a time. Can be run again. */
-export async function buildMissingIndexes(owners: IndexOwner[]): Promise<IndexBuildResult> {
+export async function buildMissingIndexes(database: Database): Promise<IndexBuildResult> {
   const total: IndexBuildResult = { built: 0, failed: 0 };
-  for (const owner of owners) {
+  for (const owner of ownersOf(database)) {
     const indexes = await findMissing(owner);
     if (indexes.length === 0) continue;
     const { collectionName } = owner.collection;

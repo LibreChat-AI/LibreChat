@@ -1,8 +1,5 @@
-import { logger, cleanMongoUri, mongoQueryStart, prepareIndexes } from '@librechat/data-schemas';
-import type { IndexOwner } from '@librechat/data-schemas';
-import type { Db } from 'mongodb';
+import { logger, cleanMongoUri, mongoQueryStart } from '@librechat/data-schemas';
 import { optionalEnabled } from '~/utils/common';
-import { logIndexes } from '~/cache/keyvMongo';
 
 /** Applied when `MONGO_MAX_IDLE_TIME_MS` is unset or invalid and the URI does not set `maxIdleTimeMS`. */
 export const DEFAULT_MAX_IDLE_TIME_MS = 60000;
@@ -26,11 +23,10 @@ export interface MongoConnectionOptions {
 export interface MongoConnectionLike {
   readonly readyState: number;
   readonly config?: { autoCreate?: boolean; autoIndex?: boolean };
-  readonly db?: Pick<Db, 'collection'>;
   readonly models?: Readonly<
     Record<
       string,
-      IndexOwner & {
+      {
         schema: { options: { autoCreate?: boolean | null } };
         createCollection(): Promise<unknown>;
       }
@@ -55,6 +51,8 @@ export interface MongoConnectorConfig<TConn extends MongoConnectionLike = MongoC
   uri: string | undefined;
   env?: NodeJS.ProcessEnv;
   cacheHost?: { mongoose?: MongoConnectionCache<TConn> };
+  /** Looks after the indexes where Mongoose switched its own builds off by itself. */
+  prepareIndexes?: () => Promise<unknown>;
 }
 
 /**
@@ -158,18 +156,21 @@ export function buildMongoConnectionOptions(
  * retention-only updates, so those are awaited. Indexes are only built where a collection is still
  * empty: on a filled one a build can take long and block it, so the operator chooses the time.
  */
-async function prepareModels(connection: MongoConnectionLike, opts: MongoConnectionOptions) {
-  const models = Object.values(connection.models ?? {});
+async function prepareModels(
+  connection: MongoConnectionLike,
+  opts: MongoConnectionOptions,
+  prepareIndexes?: () => Promise<unknown>,
+) {
   if (connection.config?.autoCreate === false && opts.autoCreate === undefined) {
     // Model.createCollection handles existing collections and concurrent creation.
     await Promise.all(
-      models
+      Object.values(connection.models ?? {})
         .filter((model) => model.schema.options.autoCreate == null)
         .map((model) => model.createCollection()),
     );
   }
   if (connection.config?.autoIndex === false && opts.autoIndex === undefined) {
-    await prepareIndexes(connection.db ? [...models, logIndexes(connection.db)] : models);
+    await prepareIndexes?.();
   }
 }
 
@@ -206,6 +207,7 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
   uri,
   env,
   cacheHost,
+  prepareIndexes,
 }: MongoConnectorConfig<TConn>): (
   extra?: Pick<MongoConnectionOptions, 'monitorCommands'>,
 ) => Promise<TConn> {
@@ -240,7 +242,7 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
       const pending = mongoose
         .connect(address, opts)
         .then(async ({ connection }) => {
-          await prepareModels(connection, opts);
+          await prepareModels(connection, opts, prepareIndexes);
           return connection;
         })
         .catch((err) => {

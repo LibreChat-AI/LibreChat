@@ -426,7 +426,7 @@ export * from './postgres/import';
 export * from './postgres/mongo';
 
 export { prepareIndexes, buildMissingIndexes } from './migrations/indexes';
-export type { IndexOwner, IndexBuildResult } from './migrations/indexes';
+export type { IndexBuildResult } from './migrations/indexes';
 export { migrateMCPReservationIndex } from './migrations/mcpReservations';
 export {
   LEGACY_SLACK_ACTIVE_APP_INDEX,

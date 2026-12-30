@@ -1,20 +1,26 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import type { IndexOwner } from './indexes';
 import { buildMissingIndexes, prepareIndexes } from './indexes';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { createModels } from '~/models';
 import logger from '~/config/winston';
 
 const recheckMs = 1;
+/** The indexes of the collection for bans, which has no model. */
+const LOGS = 2;
 let mongo: MongoMemoryServer;
-let owners: IndexOwner[];
+let owners: Array<(typeof mongoose.models)[string]>;
 let warn: jest.SpyInstance;
 let error: jest.SpyInstance;
 
 const db = () => mongoose.connection.db!;
 const names = async (name: string) =>
   (await db().collection(name).indexes()).map((index) => index.name);
+/** The database with this one model. */
+const only = (name: string) => ({
+  models: { [name]: mongoose.models[name] },
+  connection: mongoose.connection,
+});
 const said = (spy: jest.SpyInstance) => spy.mock.calls.map(([line]) => String(line));
 
 /** Index builds, by collection, as the server gets them. */
@@ -33,9 +39,8 @@ function builds(): Array<{ collection: string; background?: boolean }> {
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(`${mongo.getUri()}?readPreference=secondaryPreferred`);
-  owners = Object.values(createModels(mongoose)).filter(
-    ({ schema }) => schema.indexes().length > 0,
-  );
+  createModels(mongoose);
+  owners = Object.values(mongoose.models).filter(({ schema }) => schema.indexes().length > 0);
 }, 60_000);
 
 afterAll(async () => {
@@ -55,7 +60,7 @@ afterEach(() => jest.restoreAllMocks());
 describe('prepareIndexes', () => {
   it('builds every declared index of an empty database, and finds it complete afterwards', async () => {
     await (
-      await prepareIndexes(owners, { recheckMs })
+      await prepareIndexes(mongoose, { recheckMs })
     ).settled;
 
     const declared = owners.reduce((sum, { schema }) => sum + schema.indexes().length, 0);
@@ -70,7 +75,7 @@ describe('prepareIndexes', () => {
     );
     const seen = builds();
     await (
-      await prepareIndexes(owners, { recheckMs })
+      await prepareIndexes(mongoose, { recheckMs })
     ).settled;
     expect(seen).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
@@ -78,7 +83,7 @@ describe('prepareIndexes', () => {
   }, 60_000);
 
   it('knows which collections are empty before the first document is written', async () => {
-    const { settled } = await prepareIndexes(owners, { recheckMs });
+    const { settled } = await prepareIndexes(mongoose, { recheckMs });
     await db().collection('users').insertOne({ email: 'a@example.com' });
     await settled;
     expect(await names('users')).toContain('email_1_tenantId_1');
@@ -87,7 +92,7 @@ describe('prepareIndexes', () => {
 
   it('builds nothing in a filled collection and says once what is missing and what to do', async () => {
     await (
-      await prepareIndexes(owners, { recheckMs })
+      await prepareIndexes(mongoose, { recheckMs })
     ).settled;
     await db().collection('users').insertOne({ email: 'a@example.com' });
     await db().collection('users').dropIndex('email_1_tenantId_1');
@@ -96,7 +101,7 @@ describe('prepareIndexes', () => {
     const seen = builds();
 
     await (
-      await prepareIndexes(owners, { recheckMs })
+      await prepareIndexes(mongoose, { recheckMs })
     ).settled;
 
     expect(seen.filter(({ collection }) => ['users', 'messages'].includes(collection))).toEqual([]);
@@ -113,16 +118,16 @@ describe('prepareIndexes', () => {
 
   it('says nothing when another server finishes the indexes meanwhile', async () => {
     await db().collection('users').insertOne({ email: 'a@example.com' });
-    const { settled } = await prepareIndexes([mongoose.models.User], { recheckMs: 3_000 });
-    await buildMissingIndexes([mongoose.models.User]);
+    const { settled } = await prepareIndexes(only('User'), { recheckMs: 3_000 });
+    await buildMissingIndexes(only('User'));
     await settled;
     expect(warn).not.toHaveBeenCalled();
   });
 
   it('lets two servers start at once on an empty database', async () => {
     const [first, second] = await Promise.all([
-      prepareIndexes(owners, { recheckMs: 2_000 }),
-      prepareIndexes(owners, { recheckMs: 2_000 }),
+      prepareIndexes(mongoose, { recheckMs: 2_000 }),
+      prepareIndexes(mongoose, { recheckMs: 2_000 }),
     ]);
     await Promise.all([first.settled, second.settled]);
     expect(await names('users')).toContain('email_1_tenantId_1');
@@ -131,7 +136,7 @@ describe('prepareIndexes', () => {
   }, 60_000);
 
   it('has an explicit build of the same model wait for its own', async () => {
-    const { settled } = await prepareIndexes([mongoose.models.User], { recheckMs });
+    const { settled } = await prepareIndexes(only('User'), { recheckMs });
     await createIndexesWithRetry(mongoose.models.User);
     await settled;
     expect(error).not.toHaveBeenCalled();
@@ -145,7 +150,7 @@ describe('prepareIndexes', () => {
     });
     const seen = builds();
     await (
-      await prepareIndexes([User], { recheckMs })
+      await prepareIndexes(only('User'), { recheckMs })
     ).settled;
     expect(seen).toEqual([]);
     expect(said(warn)).toEqual(['[indexes] The database indexes could not be checked (Error)']);
@@ -159,12 +164,12 @@ describe('buildMissingIndexes', () => {
     const seen = builds();
 
     const declared = owners.reduce((sum, { schema }) => sum + schema.indexes().length, 0);
-    expect(await buildMissingIndexes(owners)).toEqual({ built: declared, failed: 0 });
+    expect(await buildMissingIndexes(mongoose)).toEqual({ built: declared + LOGS, failed: 0 });
     expect(seen.every(({ background }) => background === true)).toBe(true);
     const order = seen.map(({ collection }) => collection);
     expect(order.filter((name, i) => name !== order[i - 1])).toHaveLength(new Set(order).size);
 
-    expect(await buildMissingIndexes(owners)).toEqual({ built: 0, failed: 0 });
+    expect(await buildMissingIndexes(mongoose)).toEqual({ built: 0, failed: 0 });
     expect(seen).toHaveLength(declared);
   }, 60_000);
 
@@ -174,25 +179,57 @@ describe('buildMissingIndexes', () => {
     const { User } = mongoose.models;
 
     const declared = User.schema.indexes().length;
-    expect(await buildMissingIndexes([User])).toEqual({ built: declared - 1, failed: 1 });
+    expect(await buildMissingIndexes(only('User'))).toEqual({
+      built: declared - 1 + LOGS,
+      failed: 1,
+    });
     const [line] = said(error);
     expect(line).toContain('users: the index email_1_tenantId_1 was not built');
     expect(line).toContain('the same values in: email, tenantId');
     expect([...said(error), ...said(warn)].join()).not.toContain('a@example.com');
 
     await users.deleteOne({ email: 'a@example.com' });
-    expect(await buildMissingIndexes([User])).toEqual({ built: 1, failed: 0 });
+    expect(await buildMissingIndexes(only('User'))).toEqual({ built: 1, failed: 0 });
     expect(await names('users')).toContain('email_1_tenantId_1');
   });
 
-  it('tells apart indexes with the same keys, and explains one that another index is in the way of', async () => {
+  it('tells apart indexes with the same keys', async () => {
     const files = db().collection('files');
-    await buildMissingIndexes([mongoose.models.File]);
+    await buildMissingIndexes(only('File'));
     await files.dropIndex('project_file_picker');
-    expect(await buildMissingIndexes([mongoose.models.File])).toEqual({ built: 1, failed: 0 });
+    expect(await buildMissingIndexes(only('File'))).toEqual({ built: 1, failed: 0 });
+  });
 
-    await db().collection('users').createIndex({ email: 1, tenantId: 1 });
-    expect(await buildMissingIndexes([mongoose.models.User])).toMatchObject({ failed: 1 });
-    expect(said(error)[0]).toMatch(/the database refused it \(Index\w+\).*migrate:tenant-indexes/);
+  it.each([
+    ['Session', { expiration: 1 }, {}, 'an expiry date is not looked at'],
+    ['User', { email: 1, tenantId: 1 }, {}, 'two accounts can have one address'],
+    [
+      'User',
+      { email: 1, tenantId: 1 },
+      { unique: true, partialFilterExpression: { provider: 'local' } },
+      'it covers only some accounts',
+    ],
+  ])('says what is in the way of an index of %s: %j %j', async (name, keys, options, _why) => {
+    const { collectionName } = mongoose.models[name].collection;
+    const collection = db().collection(collectionName);
+    await collection.insertOne({});
+    await buildMissingIndexes(only(name));
+    const [index] = (await collection.indexes()).filter(
+      ({ key }) => JSON.stringify(key) === JSON.stringify(keys),
+    );
+    await collection.dropIndex(index.name!);
+    await collection.createIndex(keys as { [key: string]: 1 }, options);
+
+    await (
+      await prepareIndexes(only(name), { recheckMs })
+    ).settled;
+    expect(said(warn)[0]).toContain(`${collectionName} (1)`);
+
+    expect(await buildMissingIndexes(only(name))).toEqual({ built: 0, failed: 1 });
+    expect(said(error)[0]).toContain(`${collectionName}: the index ${index.name} was not built`);
+    expect(said(error)[0]).toContain('other options is in the way. Drop that one');
+
+    await collection.dropIndex(index.name!);
+    expect(await buildMissingIndexes(only(name))).toEqual({ built: 1, failed: 0 });
   });
 });

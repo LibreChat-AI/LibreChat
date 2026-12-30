@@ -1,7 +1,7 @@
 import { Mongoose } from 'mongoose';
 import { EventEmitter } from 'events';
-import { logger } from '@librechat/data-schemas';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { logger, prepareIndexes } from '@librechat/data-schemas';
 import type { MongoConnectionCache, MongoConnectionLike, MongooseLike } from './connect';
 import {
   DEFAULT_MAX_IDLE_TIME_MS,
@@ -170,6 +170,7 @@ describe('createMongoConnector', () => {
           mongoose,
           uri: `${server.getUri(db)}?readPreference=secondaryPreferred`,
           env,
+          prepareIndexes: () => prepareIndexes(mongoose),
         })();
 
       const managed = await connect('managed', {});

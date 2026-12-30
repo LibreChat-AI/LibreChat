@@ -3,7 +3,6 @@ import { EventEmitter } from 'events';
 import { GridFSBucket } from 'mongodb';
 import { buildIndexWithRetry, logger } from '@librechat/data-schemas';
 import type { Db, Collection, ReadPreference, IndexDescriptionInfo } from 'mongodb';
-import type { IndexOwner } from '@librechat/data-schemas';
 
 interface KeyvMongoOptions {
   url?: string;
@@ -26,10 +25,6 @@ interface CollectionClient {
 type Client = GridFSClient | CollectionClient;
 
 const storeMap = new Map<string, Client>();
-
-const KEY_INDEX = { key: 1 } as const;
-const EXPIRY_INDEX = { expiresAt: 1 } as const;
-const EXPIRY_OPTIONS = { expireAfterSeconds: 0 };
 
 /** Whether every lookup by `key` can use this index. */
 const servesKey = ({
@@ -109,7 +104,7 @@ class KeyvMongoCustom extends EventEmitter {
          *  Built in the background, and skipped when the deployment disables auto indexing. */
         if (mongoose.connection.config?.autoIndex !== false) {
           buildIndexWithRetry(
-            () => store.createIndex(KEY_INDEX).catch((error) => acceptExisting(store, error)),
+            () => store.createIndex({ key: 1 }).catch((error) => acceptExisting(store, error)),
             `KeyvMongo "${collection}" key index`,
           ).catch((error: unknown) => {
             logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
@@ -117,7 +112,7 @@ class KeyvMongoCustom extends EventEmitter {
           /** `set` stamps `expiresAt` from the ttl (null when there is none, which a TTL index
            *  ignores), so entries Keyv already treats as expired are also removed from disk. */
           buildIndexWithRetry(
-            () => store.createIndex(EXPIRY_INDEX, EXPIRY_OPTIONS),
+            () => store.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
             `KeyvMongo "${collection}" expiry index`,
           ).catch((error: unknown) => {
             logger.warn(`[KeyvMongo] Could not add expiry index to "${collection}"`, error);
@@ -318,16 +313,8 @@ class KeyvMongoCustom extends EventEmitter {
   }
 }
 
-const LOGS = 'logs';
-
 const keyvMongo: KeyvMongoCustom = new KeyvMongoCustom({
-  collection: LOGS,
-});
-
-/** The collection behind `keyvMongo` with the indexes that `_getClient` builds for it. */
-export const logIndexes = (db: Pick<Db, 'collection'>): IndexOwner => ({
-  schema: { indexes: () => [[KEY_INDEX], [EXPIRY_INDEX, EXPIRY_OPTIONS]] },
-  collection: db.collection(LOGS),
+  collection: 'logs',
 });
 
 keyvMongo.on('error', (err) => logger.error('KeyvMongo connection error:', err));

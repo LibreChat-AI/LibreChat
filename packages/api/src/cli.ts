@@ -4,7 +4,6 @@
  * the main server barrel (which eagerly connects Redis clients and rate-limiter stores).
  */
 export { buildMongoConnectionOptions, createMongoConnector } from './db/connect';
-export { logIndexes } from './cache/keyvMongo';
 export { instrumentMongooseQueryMetrics } from './app/metrics';
 export {
   runCodeUploadRecoveryCommand,

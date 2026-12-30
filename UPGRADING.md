@@ -162,7 +162,8 @@ docker compose run --rm --no-deps -w /app api npm run migrate:indexes
   with `background: true`, so DocumentDB goes on answering meanwhile.
 - Until the unique indexes exist, two accounts can have the same address. The
   command names an index that duplicates hold up, with its collection and fields.
-  Remove or change the duplicates and run it again.
+  Remove or change the duplicates and run it again. If an index with other options
+  is in the way, drop that one first.
 - Once their indexes exist, the database removes expired sessions, tokens and
   temporary chats that are still stored.
 - It can be run again at any time and builds only what is missing.
