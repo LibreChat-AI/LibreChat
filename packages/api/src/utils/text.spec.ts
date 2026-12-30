@@ -545,6 +545,46 @@ describe('processTextWithTokenLimit', () => {
     });
   });
 
+  describe('where the text is cut', () => {
+    const perCharacter = (text: string): number => text.length;
+    const cut = async (text: string, tokenLimit: number, reserve?: number) =>
+      (await processTextWithTokenLimit({ text, tokenLimit, tokenCountFn: perCharacter, reserve }))
+        .text;
+
+    it('ends after a whole word at every limit', async () => {
+      const words = createRealisticText(60).split(' ');
+      const text = words.join(' ');
+      for (let limit = 20; limit < text.length; limit++) {
+        const kept = (await cut(text, limit)).split(' ');
+        expect(kept).toEqual(words.slice(0, kept.length));
+      }
+    });
+
+    it('never leaves half of a surrogate pair', async () => {
+      const text = '😀'.repeat(200);
+      for (let limit = 1; limit < 60; limit++) {
+        expect(await cut(text, limit)).toMatch(/^(?:😀)*$/);
+      }
+    });
+
+    it('cuts text without spaces where the limit is', async () => {
+      const kept = await cut(`start ${'漢'.repeat(5000)}`, 1000);
+      expect(kept.length).toBeGreaterThan(900);
+      expect(kept.length).toBeLessThanOrEqual(1000);
+    });
+
+    it('keeps some of a first word that is longer than the limit', async () => {
+      expect(await cut(`\n\n${'a'.repeat(500)}`, 50)).toMatch(/^\n\na+$/);
+    });
+
+    it('leaves the reserve free only when it cuts', async () => {
+      expect((await cut('a'.repeat(100), 100, 40)).length).toBe(100);
+      const kept = await cut('a'.repeat(101), 100, 40);
+      expect(kept.length).toBeGreaterThan(50);
+      expect(kept.length).toBeLessThanOrEqual(60);
+    });
+  });
+
   describe('direct comparison with OLD binary search implementation', () => {
     it('should produce equivalent results to the old implementation', async () => {
       const oldCounter = createMockTokenCounter();
