@@ -2949,6 +2949,28 @@ describe('Agent Methods', () => {
       expect(deletingUserMultiAcl).toHaveLength(1);
     });
 
+    test('hands over the pictures of the agents that are deleted with their author', async () => {
+      const userId = new mongoose.Types.ObjectId();
+      const agentId = `agent_${uuidv4()}`;
+      await createAgent({
+        id: agentId,
+        name: 'Picture Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: userId,
+        avatar: { filepath: '/images/current.png', source: 'local' },
+      });
+      const cleanPictures = jest.fn().mockResolvedValue(undefined);
+      await deleteUserAgents(userId.toString(), cleanPictures);
+      expect(cleanPictures).toHaveBeenCalledWith([
+        expect.objectContaining({
+          id: agentId,
+          avatar: { filepath: '/images/current.png', source: 'local' },
+        }),
+      ]);
+      expect(await getAgent({ id: agentId })).toBeNull();
+    });
+
     test('should delete legacy agents that have author but no ACL entries', async () => {
       const legacyUserId = new mongoose.Types.ObjectId();
       const legacyAgentId = `agent_${uuidv4()}`;
