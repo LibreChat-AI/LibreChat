@@ -165,7 +165,7 @@ describe('upload validation and refusal contracts', () => {
     ).not.toThrow();
   });
 
-  it('enforces agent destination, capability, text-parsing, and image delivery refusals in TypeScript', () => {
+  it('enforces agent destination, capability, text-parsing, and image delivery refusals with stable translation keys', () => {
     const legacyErr = catchError(() =>
       assertLegacyAgentToolResource({
         agentId: 'agent_1',
@@ -175,6 +175,9 @@ describe('upload validation and refusal contracts', () => {
       }),
     );
     expect(resolveUploadErrorStatus(legacyErr)).toBe(400);
+    expect(resolveUploadErrorMessage(legacyErr as Error, undefined, false)).toBe(
+      'com_error_files_upload',
+    );
 
     const contextDisabled = catchError(() =>
       assertAgentUploadDestination({
@@ -185,8 +188,24 @@ describe('upload validation and refusal contracts', () => {
       }),
     );
     expect(resolveUploadErrorStatus(contextDisabled)).toBe(403);
+    expect(resolveUploadErrorMessage(contextDisabled as Error, undefined, false)).toBe(
+      'com_error_files_context_disabled',
+    );
     expect(resolveUploadErrorMessage(contextDisabled as Error, undefined, true)).toBe(
-      'The context capability is disabled for Agents',
+      'com_error_files_context_disabled',
+    );
+
+    const noAgentResource = catchError(() =>
+      assertAgentUploadDestination({
+        destination: { rejection: 'no-agent-resource' },
+        mimeType: 'image/png',
+        messageAttachment: false,
+        agentId: 'agent_1',
+      }),
+    );
+    expect(resolveUploadErrorStatus(noAgentResource)).toBe(415);
+    expect(resolveUploadErrorMessage(noAgentResource as Error, undefined, false)).toBe(
+      'com_error_files_no_agent_resource',
     );
 
     const badResource = catchError(() =>
@@ -197,10 +216,29 @@ describe('upload validation and refusal contracts', () => {
       }),
     );
     expect(resolveUploadErrorStatus(badResource)).toBe(415);
+    expect(resolveUploadErrorMessage(badResource as Error, undefined, false)).toBe(
+      'com_error_files_unsupported',
+    );
 
     const ocrDisabled = catchError(() => assertAgentUploadCapability(false, 'ocr'));
     expect(resolveUploadErrorStatus(ocrDisabled)).toBe(403);
     expect((ocrDisabled as Error).message).toBe('OCR capability is not enabled for Agents');
+    expect(resolveUploadErrorMessage(ocrDisabled as Error, undefined, false)).toBe(
+      'com_error_files_ocr_disabled',
+    );
+    expect(resolveUploadErrorMessage(ocrDisabled as Error, undefined, true)).toBe(
+      'com_error_files_ocr_disabled',
+    );
+
+    const codeDisabled = catchError(() => assertAgentUploadCapability(false, 'execute_code'));
+    expect(resolveUploadErrorMessage(codeDisabled as Error, undefined, false)).toBe(
+      'com_error_files_code_disabled',
+    );
+
+    const searchDisabled = catchError(() => assertAgentUploadCapability(false, 'file_search'));
+    expect(resolveUploadErrorMessage(searchDisabled as Error, undefined, false)).toBe(
+      'com_error_files_file_search_disabled',
+    );
 
     const unsupportedText = catchError(() => assertTextUploadSupported(false, 'text/plain'));
     expect(resolveUploadErrorStatus(unsupportedText)).toBe(415);
@@ -217,5 +255,8 @@ describe('upload validation and refusal contracts', () => {
       }),
     );
     expect(resolveUploadErrorStatus(disallowedImage)).toBe(415);
+    expect(resolveUploadErrorMessage(disallowedImage as Error, undefined, false)).toBe(
+      'com_error_files_no_consumer',
+    );
   });
 });

@@ -96,7 +96,7 @@ export async function parseDocument({
     throw new UploadRefusalError(
       `File "${file.originalname}" exceeds the ${limitMB}MB document parser limit (${sizeMB}MB).`,
       413,
-      { redactedMessage: 'File exceeds the document parser size limit' },
+      { userMessage: 'com_error_files_server_size_limit' },
     );
   }
 
@@ -290,7 +290,7 @@ function extractOdtContentXml(filePath: string): Promise<string> {
                 new UploadRefusalError(
                   `ODT content.xml exceeds the ${ODT_MAX_DECOMPRESSED_SIZE / megabyte}MB decompressed limit`,
                   413,
-                  { redactedMessage: 'Document exceeds the decompressed size limit' },
+                  { userMessage: 'com_error_files_document_unreadable' },
                 ),
               );
               return;

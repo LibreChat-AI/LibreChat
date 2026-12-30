@@ -115,7 +115,7 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
                 new UploadRefusalError(
                   `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${PPTX_MAX_ENTRY_SIZE / megabyte}MB decompressed limit`,
                   413,
-                  { redactedMessage: 'Document exceeds the decompressed size limit' },
+                  { userMessage: 'com_error_files_document_unreadable' },
                 ),
               );
               return;
@@ -362,7 +362,7 @@ export async function pptxToText(buffer: Buffer): Promise<string> {
     throw new UploadRefusalError(
       `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`,
       413,
-      { redactedMessage: 'com_error_files_document_unreadable' },
+      { userMessage: 'com_error_files_document_unreadable' },
     );
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));

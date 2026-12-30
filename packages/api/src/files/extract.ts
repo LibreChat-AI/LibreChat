@@ -239,7 +239,7 @@ export async function persistExtractedTextFile<TResult>({
     throw new UploadRefusalError(
       `Extracted text from "${filename}" exceeds the ${maxTextBytes / megabyte}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
       413,
-      { redactedMessage: 'Extracted text exceeds the storage size limit' },
+      { userMessage: 'com_error_files_server_size_limit' },
     );
   }
   if (hasActiveFieldPolicy(filters, [isTranscript ? 'transcript' : 'extracted_text'])) {

@@ -21,10 +21,22 @@ const TOOL_RESOURCE_LABELS: Record<string, string> = {
 
 export type UploadCapabilityRefusal = 'execute_code' | 'file_search' | 'ocr';
 
-const CAPABILITY_REFUSAL_MESSAGES: Record<UploadCapabilityRefusal, string> = {
-  execute_code: 'Code execution is not enabled for Agents',
-  file_search: 'File search is not enabled for Agents',
-  ocr: 'OCR capability is not enabled for Agents',
+const CAPABILITY_REFUSALS: Record<
+  UploadCapabilityRefusal,
+  { message: string; userMessage: string }
+> = {
+  execute_code: {
+    message: 'Code execution is not enabled for Agents',
+    userMessage: 'com_error_files_code_disabled',
+  },
+  file_search: {
+    message: 'File search is not enabled for Agents',
+    userMessage: 'com_error_files_file_search_disabled',
+  },
+  ocr: {
+    message: 'OCR capability is not enabled for Agents',
+    userMessage: 'com_error_files_ocr_disabled',
+  },
 };
 
 export interface ValidateUploadedFileInput {
@@ -175,7 +187,9 @@ export function assertLegacyAgentToolResource({
   legacyUploadUX,
 }: LegacyAgentToolResourceInput): void {
   if (agentId && !toolResource && !messageAttachment && legacyUploadUX) {
-    throw new UploadRefusalError('No tool resource provided for agent file upload', 400);
+    throw new UploadRefusalError('No tool resource provided for agent file upload', 400, {
+      userMessage: 'com_error_files_upload',
+    });
   }
 }
 
@@ -193,21 +207,21 @@ export function assertAgentUploadDestination({
     throw new UploadRefusalError(
       `Files of type ${mimeType} are not sent to the model here, and this conversation has no agent whose tools could read them. Attach it to an agent with the code interpreter or file search enabled, or upload a supported file type.`,
       415,
-      { redactedMessage: 'File type is not supported in this conversation' },
+      { userMessage: 'com_error_files_no_consumer' },
     );
   }
   if (destination.rejection === 'context-disabled') {
     throw new UploadRefusalError(
       `Files of type ${mimeType} are saved to an agent as extracted text, and the context capability is disabled. Enable it for Agents, or attach the file to a message instead.`,
       403,
-      { redactedMessage: 'The context capability is disabled for Agents' },
+      { userMessage: 'com_error_files_context_disabled' },
     );
   }
   if (destination.rejection === 'no-agent-resource') {
     throw new UploadRefusalError(
       `Files of type ${mimeType} cannot be saved to an agent on their own. Attach the file to a message, or enable the code interpreter or file search so the agent has somewhere to keep it.`,
       415,
-      { redactedMessage: 'File type cannot be saved to an agent on its own' },
+      { userMessage: 'com_error_files_no_agent_resource' },
     );
   }
 
@@ -216,12 +230,14 @@ export function assertAgentUploadDestination({
     throw new UploadRefusalError(
       `Files of type ${mimeType} cannot be read by ${TOOL_RESOURCE_LABELS[effectiveToolResource] ?? effectiveToolResource}.`,
       415,
-      { redactedMessage: 'File type cannot be used with this upload destination' },
+      { userMessage: 'com_error_files_unsupported' },
     );
   }
 
   if (!messageAttachment && !agentId) {
-    throw new UploadRefusalError('No agent ID provided for agent file upload', 400);
+    throw new UploadRefusalError('No agent ID provided for agent file upload', 400, {
+      userMessage: 'com_error_files_upload',
+    });
   }
 
   return effectiveToolResource;
@@ -233,7 +249,10 @@ export function assertAgentUploadCapability(
   capability: UploadCapabilityRefusal,
 ): void {
   if (!enabled) {
-    throw new UploadRefusalError(CAPABILITY_REFUSAL_MESSAGES[capability], 403);
+    const refusal = CAPABILITY_REFUSALS[capability];
+    throw new UploadRefusalError(refusal.message, 403, {
+      userMessage: refusal.userMessage,
+    });
   }
 }
 
@@ -257,7 +276,7 @@ export function assertImageUploadAllowed({
     throw new UploadRefusalError(
       `Files of type ${mimeType} are not sent to the model here, and this conversation has no agent whose tools could read them.`,
       415,
-      { redactedMessage: 'File type is not supported in this conversation' },
+      { userMessage: 'com_error_files_no_consumer' },
     );
   }
 }
