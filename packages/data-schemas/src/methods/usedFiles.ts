@@ -323,7 +323,13 @@ export async function findReusedFiles<T extends Candidate>(
                   row._id.getTimestamp() > file.trashedAt)
               ) {
                 certain.add(file);
-              } else if (getTrashUsageBaseline(file) !== undefined && row.conversationId) {
+              } else if (
+                // Keep turn-grace discovery for pre-upgrade dev rows that recorded trashUsage before
+                // trashUsageAt existed (never as a usage baseline, and never when trashUsageAt mismatches).
+                (getTrashUsageBaseline(file) !== undefined ||
+                  (file.trashUsage != null && file.trashUsageAt == null)) &&
+                row.conversationId
+              ) {
                 const chat = chats.get(row.conversationId) ?? new Set<T>();
                 chat.add(file);
                 chats.set(row.conversationId, chat);

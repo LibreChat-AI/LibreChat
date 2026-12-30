@@ -683,24 +683,45 @@ it('ignores a stale trashUsage left by a v0.9.0 restore and re-trash, and handle
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(await File.findOne({ file_id: 'notes' }).lean()).toBeNull();
 
-  // A pre-PR dev row with trashUsage but missing trashUsageAt stays until purgeAfter and never auto-restores from usage.
+  // A pre-PR dev row with trashUsage but missing trashUsageAt never auto-restores from usage,
+  // yet still preserves turn-grace deferral for an unmarked continuation instead of deleting early.
   await writeFile(bytes(), 'notes');
-  const futurePurge = new Date(Date.now() + 5 * day);
+  const legacyTrashAt = new Date(Date.now() - 31 * day);
+  const legacyTurnAt = new Date(Date.now() - 2 * day);
   await addFile({
     embedded: false,
     usage: 2,
     trashUsage: 1,
-    trashedAt: new Date(Date.now() - day),
-    purgeAfter: futurePurge,
+    trashedAt: legacyTrashAt,
+    purgeAfter: new Date(Date.now() - day),
   });
-  const earlySweep = startTrashPurge(
+  const legacyBefore = new Date(legacyTrashAt.getTime() - day);
+  await mongoose.models.Message.collection.insertMany([
+    {
+      _id: mongoose.Types.ObjectId.createFromTime(Math.floor(legacyBefore.getTime() / 1000)),
+      messageId: 'm-legacy-orig',
+      conversationId: 'c-legacy-dev',
+      user: userId,
+      files: [{ file_id: 'notes', user: userId }],
+      createdAt: legacyBefore,
+    },
+    {
+      messageId: 'm-legacy-turn',
+      conversationId: 'c-legacy-dev',
+      user: userId,
+      createdAt: legacyTurnAt,
+    },
+  ]);
+  const legacySweep = startTrashPurge(
     { appConfig: config(true) },
     { ...methods, processDeleteRequest: deleter(true), runAsSystem },
   );
-  await earlySweep.stop();
+  await legacySweep.stop();
   await new Promise<void>((resolve) => setImmediate(resolve));
-  expect((await File.findOne({ file_id: 'notes' }).lean())?.purgeAfter?.getTime()).toBe(
-    futurePurge.getTime(),
+  const legacyRow = await File.findOne({ file_id: 'notes' }).lean();
+  expect(legacyRow?.trashedAt).toBeTruthy();
+  expect(legacyRow?.purgeAfter?.toISOString()).toBe(
+    new Date(legacyTurnAt.getTime() + 30 * day).toISOString(),
   );
 });
 
