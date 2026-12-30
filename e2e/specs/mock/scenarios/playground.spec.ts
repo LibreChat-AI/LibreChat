@@ -388,6 +388,24 @@ async function twoTurns(page: Page) {
   await expect(messagesView(page).locator('[id^="playground-add-"]')).toHaveCount(4);
 }
 
+test('the add message card has even insets and ends before the navigation rail @scenario:playground-ui-insertion', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await twoTurns(page);
+  await messagesView(page).getByRole('button', { name: 'Add message' }).first().click();
+  const editor = page.getByRole('form', { name: 'Add message' });
+  const rail = page.getByRole('navigation', { name: 'Message navigation' });
+  await expect(rail).toBeVisible();
+  await expect(editor.getByRole('textbox')).toBeVisible();
+  const card = (await editor.boundingBox())!;
+  const field = (await editor.getByRole('textbox').boundingBox())!;
+  const left = field.x - card.x;
+  const right = card.x + card.width - field.x - field.width;
+  expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
+  expect(card.x + card.width).toBeLessThanOrEqual((await rail.boundingBox())!.x);
+});
+
 /** Where an element starts in the thread, however far the thread is scrolled. Shortly after a reply
  *  the thread still follows its end, and playground mode makes it longer. */
 function topInThread(element: Element) {
