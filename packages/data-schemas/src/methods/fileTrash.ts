@@ -831,97 +831,99 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         await Promise.all(group.map((file) => retryTrashedFile(file, true)));
         continue;
       }
-      // Start independent per-owner policy lookups concurrently before consuming the batch.
-      const pendingPolicies = group.map((file) => {
-        const inUse = hasUsageIncreasedSinceTrash(file);
-        const certain = inUse || reused.certain.has(file);
-        if (certain) return null;
-        const policy = resolveRetentionMs(file);
-        policy.catch(() => undefined);
-        return policy;
-      });
-      for (let index = 0; index < group.length; index++) {
-        const file = group[index];
-        // An older server can increment usage before it saves the new message.
-        const pendingPolicy = pendingPolicies[index];
-        const certain = pendingPolicy == null;
-        let fileRetentionMs = defaultRetentionMs;
-        if (pendingPolicy != null) {
-          try {
-            fileRetentionMs = await pendingPolicy;
-          } catch {
-            logger.error(
-              '[files/trash] Could not resolve Trash retention policy. Retrying on the next sweep.',
-            );
-            await retryTrashedFile(file, true);
-            continue;
+      // Start independent per-owner policy lookups and legacy backing-storage checks in parallel,
+      // bounded by this batch's claim `limit`.
+      const outcomes = await Promise.all(
+        group.map(async (file) => {
+          // An older server can increment usage before it saves the new message.
+          const inUse = hasUsageIncreasedSinceTrash(file);
+          const certain = inUse || reused.certain.has(file);
+          let fileRetentionMs = defaultRetentionMs;
+          if (!certain) {
+            try {
+              fileRetentionMs = await resolveRetentionMs(file);
+            } catch {
+              logger.error(
+                '[files/trash] Could not resolve Trash retention policy. Retrying on the next sweep.',
+              );
+              await retryTrashedFile(file, true);
+              return null;
+            }
+            if (file.purgeClaim) file.purgeClaim.retentionMs = fileRetentionMs;
           }
-          if (file.purgeClaim) file.purgeClaim.retentionMs = fileRetentionMs;
-        }
-        const extended = certain
-          ? null
-          : getExtendedPurgeAfter(file, reused.unmarkedTurnAt.get(file), fileRetentionMs);
-        const defer = !certain && extended != null && extended > now;
-        if (!certain && !defer) {
-          pending.push(file);
-          continue;
-        }
-        // A prior attempt might already have removed a copy. Verify actual bytes for
-        // legacy attempts that lack a current-claim purgeIntact before restoring or extending Trash.
-        let intact = file.purgeIntact === true;
-        if (!intact) {
-          try {
-            intact = await verifyLegacyIntact(file, verifyIntact);
-          } catch {
-            logger.error(
-              '[files/trash] Could not verify stored file bytes. Retrying on the next sweep.',
-            );
+          const extended = certain
+            ? null
+            : getExtendedPurgeAfter(file, reused.unmarkedTurnAt.get(file), fileRetentionMs);
+          const defer = !certain && extended != null && extended > now;
+          if (!certain && !defer) {
+            return file;
+          }
+          // A prior attempt might already have removed a copy. Verify actual bytes for
+          // legacy attempts that lack a current-claim purgeIntact before restoring or extending Trash.
+          let intact = file.purgeIntact === true;
+          if (!intact) {
+            try {
+              intact = await verifyLegacyIntact(file, verifyIntact);
+            } catch {
+              logger.error(
+                '[files/trash] Could not verify stored file bytes. Retrying on the next sweep.',
+              );
+              await retryTrashedFile(file);
+              return null;
+            }
+          }
+          if (!intact) {
             await retryTrashedFile(file);
-            continue;
+            return null;
           }
-        }
-        if (!intact) {
-          await retryTrashedFile(file);
-          continue;
-        }
-        const guard = {
-          ...idleStorage,
-          _id: file._id,
-          user: file.user,
-          tenantId,
-          trashedAt: file.trashedAt,
-          expiredAt: file.expiredAt ?? null,
-          purgeStartedAt: now,
-          // Reclassify instead of extending Trash if an older server bumped usage mid-sweep.
-          ...(!certain && { usage: file.usage ?? null }),
-          ...(file.purgeIntact && { purgeIntact: true, purgeIntactAt: now }),
-        };
-        const hold = certain ? deadline(file) : undefined;
-        const updated = await files().updateOne(
-          guard,
-          certain
-            ? {
-                ...(hold && { $max: { retentionHold: hold } }),
-                $unset: {
-                  ...(hold && { expiredAt: 1 }),
-                  trashedAt: 1,
-                  purgeAfter: 1,
-                  purgeStartedAt: 1,
-                  purgeRetryable: 1,
-                  purgeIntact: 1,
-                  purgeIntactAt: 1,
-                  trashUploadExpiry: 1,
-                  trashUsage: 1,
-                  trashUsageAt: 1,
+          const guard = {
+            ...idleStorage,
+            _id: file._id,
+            user: file.user,
+            tenantId,
+            trashedAt: file.trashedAt,
+            expiredAt: file.expiredAt ?? null,
+            purgeStartedAt: now,
+            // Reclassify instead of extending Trash if an older server bumped usage mid-sweep.
+            ...(!certain && { usage: file.usage ?? null }),
+            ...(file.purgeIntact && { purgeIntact: true, purgeIntactAt: now }),
+          };
+          const hold = certain ? deadline(file) : undefined;
+          const updated = await files().updateOne(
+            guard,
+            certain
+              ? {
+                  ...(hold && { $max: { retentionHold: hold } }),
+                  $unset: {
+                    ...(hold && { expiredAt: 1 }),
+                    trashedAt: 1,
+                    purgeAfter: 1,
+                    purgeStartedAt: 1,
+                    purgeRetryable: 1,
+                    purgeIntact: 1,
+                    purgeIntactAt: 1,
+                    trashUploadExpiry: 1,
+                    trashUsage: 1,
+                    trashUsageAt: 1,
+                  },
+                }
+              : {
+                  $set: { purgeAfter: extended! },
+                  $unset: {
+                    purgeStartedAt: 1,
+                    purgeRetryable: 1,
+                    purgeIntact: 1,
+                    purgeIntactAt: 1,
+                  },
                 },
-              }
-            : {
-                $set: { purgeAfter: extended! },
-                $unset: { purgeStartedAt: 1, purgeRetryable: 1, purgeIntact: 1, purgeIntactAt: 1 },
-              },
-          { timestamps: false },
-        );
-        if (!updated.matchedCount) await retryTrashedFile(file, file.purgeIntact === true);
+            { timestamps: false },
+          );
+          if (!updated.matchedCount) await retryTrashedFile(file, file.purgeIntact === true);
+          return null;
+        }),
+      );
+      for (const file of outcomes) {
+        if (file) pending.push(file);
       }
     }
     return pending;

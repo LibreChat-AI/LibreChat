@@ -1046,4 +1046,21 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
   } finally {
     releaseFirebase?.();
   }
+
+  // Sweep batches verify independent reused legacy files concurrently within the batch limit.
+  let batchVerifyInFlight = 0;
+  let maxBatchVerifyInFlight = 0;
+  const claimed = await methods.claimTrashedFile(new Date(), undefined, undefined, {
+    limit: 4,
+    additional: [],
+    verifyIntact: async () => {
+      batchVerifyInFlight += 1;
+      maxBatchVerifyInFlight = Math.max(maxBatchVerifyInFlight, batchVerifyInFlight);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      batchVerifyInFlight -= 1;
+      return true;
+    },
+  });
+  expect(claimed).toBeNull();
+  expect(maxBatchVerifyInFlight).toBeGreaterThanOrEqual(2);
 });
