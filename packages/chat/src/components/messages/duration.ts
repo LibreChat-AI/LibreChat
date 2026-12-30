@@ -123,7 +123,7 @@ export function getElapsedDurationLabels(
   durationMs: number,
   language?: string,
 ): RunStepDurationLabels {
-  const { key, values } = getRunStepDurationLabels(durationMs, language);
+  const { key, values, announcedValues } = getRunStepDurationLabels(durationMs, language);
   const totalSeconds = durationMs / MS_PER_SECOND;
 
   if (Math.round(totalSeconds) < SECONDS_PER_MINUTE) {
@@ -136,14 +136,5 @@ export function getElapsedDurationLabels(
     };
   }
 
-  const announcedMinutes = Math.round(totalSeconds / SECONDS_PER_MINUTE);
-  return {
-    key,
-    values,
-    announcedKey: 'com_ui_elapsed_announced_minutes',
-    announcedValues: {
-      count: announcedMinutes,
-      value: formatDurationValue(announcedMinutes, language),
-    },
-  };
+  return { key, values, announcedKey: 'com_ui_elapsed_announced_minutes', announcedValues };
 }

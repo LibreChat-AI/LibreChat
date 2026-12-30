@@ -114,53 +114,23 @@ export default function BadgeRowProvider({
 
       const initialValues: Record<string, boolean | string> = {};
 
-      if (codeToggleValue !== null) {
-        try {
-          initialValues[Tools.execute_code] = JSON.parse(codeToggleValue);
-        } catch (e) {
-          console.error('Failed to parse code toggle value:', e);
+      const parseToggle = (key: string, value: string | null, label: string) => {
+        if (value === null) {
+          return;
         }
-      }
+        try {
+          initialValues[key] = JSON.parse(value);
+        } catch (e) {
+          console.error('Failed to parse ' + label + ' toggle value:', e);
+        }
+      };
 
-      if (webSearchToggleValue !== null) {
-        try {
-          initialValues[Tools.web_search] = JSON.parse(webSearchToggleValue);
-        } catch (e) {
-          console.error('Failed to parse web search toggle value:', e);
-        }
-      }
-
-      if (fileSearchToggleValue !== null) {
-        try {
-          initialValues[Tools.file_search] = JSON.parse(fileSearchToggleValue);
-        } catch (e) {
-          console.error('Failed to parse file search toggle value:', e);
-        }
-      }
-
-      if (artifactsToggleValue !== null) {
-        try {
-          initialValues[AgentCapabilities.artifacts] = JSON.parse(artifactsToggleValue);
-        } catch (e) {
-          console.error('Failed to parse artifacts toggle value:', e);
-        }
-      }
-
-      if (skillsToggleValue !== null) {
-        try {
-          initialValues[AgentCapabilities.skills] = JSON.parse(skillsToggleValue);
-        } catch (e) {
-          console.error('Failed to parse skills toggle value:', e);
-        }
-      }
-
-      if (memoryToggleValue !== null) {
-        try {
-          initialValues[Tools.memory] = JSON.parse(memoryToggleValue);
-        } catch (e) {
-          console.error('Failed to parse memory toggle value:', e);
-        }
-      }
+      parseToggle(Tools.execute_code, codeToggleValue, 'code');
+      parseToggle(Tools.web_search, webSearchToggleValue, 'web search');
+      parseToggle(Tools.file_search, fileSearchToggleValue, 'file search');
+      parseToggle(AgentCapabilities.artifacts, artifactsToggleValue, 'artifacts');
+      parseToggle(AgentCapabilities.skills, skillsToggleValue, 'skills');
+      parseToggle(Tools.memory, memoryToggleValue, 'memory');
 
       const hasOverrides = Object.keys(initialValues).length > 0;
 
