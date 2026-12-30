@@ -217,6 +217,7 @@ export class KeptCall {
   private report?: RequestOptions['onprogress'];
 
   private readonly asked: Asked[] = [];
+  private pending = 0;
   private refuseTimer?: NodeJS.Timeout;
   private wake?: () => void;
   private count = 0;
@@ -249,7 +250,7 @@ export class KeptCall {
       this.isSettled = true;
       this.clock.stop();
       calls.delete(this);
-      if (this.asked.length === 0) this.closeStream();
+      if (!this.hasQuestions) this.closeStream();
     };
     this.outcome = current.run(this, () =>
       send({
@@ -275,45 +276,65 @@ export class KeptCall {
     this.notes.add(text);
   }
 
+  private get hasQuestions(): boolean {
+    return this.asked.length > 0 || this.pending > 0;
+  }
+
   /** The server asks. Answered by the person, or with `cancel` where that cannot be. */
   async ask(params: Question['params'], signal: AbortSignal): Promise<ElicitResult> {
     const { access, owner } = this.options;
-    if (this.isEnded) return CANCEL;
+    const queue = (show: boolean): Promise<ElicitResult> =>
+      new Promise<ElicitResult>((resolve) => {
+        const question = { method: 'elicitation/create' as const, params };
+        const entry: Asked = {
+          question,
+          reply: (result: ElicitResult) => {
+            signal.removeEventListener('abort', withdraw);
+            const index = this.asked.indexOf(entry);
+            if (index >= 0) this.asked.splice(index, 1);
+            this.goOn();
+            if (!this.hasQuestions && (this.isEnded || this.isSettled)) this.closeStream();
+            resolve(result);
+          },
+        };
+        const withdraw = () => entry.reply(CANCEL);
+        if (
+          signal.aborted ||
+          (!show && (!this.controller.signal.aborted || this.stream.signal.aborted))
+        ) {
+          return entry.reply(CANCEL);
+        }
+        signal.addEventListener('abort', withdraw, { once: true });
+        this.asked.push(entry);
+        if (show) this.wake?.();
+        else this.refuseRest();
+      });
+    if (this.isEnded) return queue(false);
     this.count += 1;
     if (this.count > access.rounds) {
       this.note(`The server "${owner.serverName}" asked the user more often than one call may.`);
       return CANCEL;
     }
     this.clock.stop();
-    this.keeping ??= this.keep();
-    const obstacle = await this.keeping;
+    this.pending += 1;
+    let obstacle: string | undefined;
+    try {
+      this.keeping ??= this.keep();
+      obstacle = await this.keeping;
+    } finally {
+      this.pending -= 1;
+    }
+    if (this.isEnded) return queue(false);
     if (obstacle) {
       this.goOn();
+      if (!this.hasQuestions && this.isSettled) this.closeStream();
       this.note(
         `The server "${owner.serverName}" wanted to ask the user something. ${obstacle}, so this ` +
           'question was not shown.',
       );
       return CANCEL;
     }
-    return new Promise<ElicitResult>((resolve) => {
-      const question = { method: 'elicitation/create' as const, params };
-      const entry = {
-        question,
-        reply: (result: ElicitResult) => {
-          signal.removeEventListener('abort', withdraw);
-          const index = this.asked.indexOf(entry);
-          if (index >= 0) this.asked.splice(index, 1);
-          this.goOn();
-          if (this.asked.length === 0 && (this.isEnded || this.isSettled)) this.closeStream();
-          resolve(result);
-        },
-      };
-      const withdraw = () => entry.reply(CANCEL);
-      if (signal.aborted || this.isEnded) return entry.reply(CANCEL);
-      signal.addEventListener('abort', withdraw, { once: true });
-      this.asked.push(entry);
-      this.wake?.();
-    });
+    return queue(true);
   }
 
   /**
@@ -396,7 +417,7 @@ export class KeptCall {
 
   /** The time of the server runs again once nobody has to answer it. */
   private goOn(): void {
-    if (this.asked.length === 0 && !this.isEnded && !this.isSettled) this.clock.start();
+    if (!this.hasQuestions && !this.isEnded && !this.isSettled) this.clock.start();
   }
 
   private finish(): void {
@@ -428,7 +449,7 @@ export class KeptCall {
       for (const { reply } of [...this.asked]) reply(CANCEL);
       this.closeStream();
     };
-    if (this.controller.signal.aborted && this.asked.length > 0) {
+    if (this.controller.signal.aborted && this.hasQuestions) {
       this.refuseTimer ??= setTimeout(refuse, WITHDRAW_MS).unref();
     } else {
       refuse();

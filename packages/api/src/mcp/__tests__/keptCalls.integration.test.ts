@@ -440,9 +440,30 @@ describe('the end of an open call', () => {
     runB.abort();
     await until(() => cancelled === 1);
 
+    let releaseCheck = (_allowed: boolean) => undefined as void;
+    let checkStarted = false;
+    const stepD = new AbortController();
+    const startingD = call(
+      {
+        keep: createKeep({
+          isAllowed: () => {
+            checkStarted = true;
+            return new Promise<boolean>((resolve) => (releaseCheck = resolve));
+          },
+        }),
+      },
+      stepD.signal,
+    );
+    startingD.catch(() => undefined);
+    await until(() => checkStarted);
+    stepD.abort();
+    await expect(startingD).rejects.toThrow();
+    await until(() => cancelled === 2);
+    releaseCheck(true);
+
     silent = true;
     await expect(call({ keep: createKeep() })).rejects.toThrow(/timed out/i);
-    await until(() => cancelled === 2);
+    await until(() => cancelled === 3);
     await until(() => pending.size === 1);
 
     await pause(5_200);
@@ -451,8 +472,8 @@ describe('the end of an open call', () => {
     const result = await call({ keep: keepA, reply: { answer: accept('Inbox'), state: stateA } });
     expect(readText(result)).toContain('Inbox');
     expect(responses).toEqual([{ action: 'accept', content: { folder: 'Inbox' } }]);
-    expect(calls).toHaveLength(3);
-  }, 15_000);
+    expect(calls).toHaveLength(4);
+  }, 20_000);
 
   it('comes when nobody answers in time', async () => {
     const keep = createKeep({ maxMs: 200 });
