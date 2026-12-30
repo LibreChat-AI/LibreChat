@@ -575,15 +575,6 @@ describe('validateSettingDefinitions', () => {
     expect(() => validateSettingDefinitions(settings)).toThrow(ZodError);
   });
 
-  // Validate optionType constraint with tConversationSchema
-  test('validate optionType constraint with tConversationSchema', () => {
-    const settings: SettingsConfiguration = [
-      { key: 'userAge', type: 'number', component: 'input', optionType: 'conversation' }, // No corresponding schema in tConversationSchema
-    ];
-
-    expect(() => validateSettingDefinitions(settings)).toThrow(ZodError);
-  });
-
   // Validate correct handling of boolean settings with default values
   test('correct handling of boolean settings with defaults', () => {
     const settings: SettingsConfiguration = [

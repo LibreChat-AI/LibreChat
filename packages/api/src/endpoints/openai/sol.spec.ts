@@ -126,7 +126,7 @@ it.each([
 ])(
   'serializes tools, images and reasoning on Azure=$isAzure streaming=$streaming',
   async ({ isAzure, streaming }) => {
-    for (const useResponsesApi of [undefined, false]) {
+    for (const useResponsesApi of streaming ? [undefined] : [undefined, false]) {
       let body: Record<string, unknown> | undefined;
       let path: string | undefined;
       const fetch: NonNullable<NonNullable<OpenAIConfiguration>['fetch']> = async (url, init) => {

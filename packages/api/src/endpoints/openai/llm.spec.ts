@@ -853,7 +853,6 @@ describe('getOpenAILLMConfig', () => {
         },
       });
 
-      expect(result.llmConfig).toHaveProperty('reasoning');
       expect(result.llmConfig.reasoning).toEqual({
         effort: ReasoningEffort.medium,
         summary: ReasoningSummary.detailed,

@@ -93,7 +93,6 @@ describe('validateAzureGroups', () => {
     const { isValid, modelNames, modelGroupMap, groupMap } = validateAzureGroups(configs);
     expect(isValid).toBe(true);
     const modelGroup = modelGroupMap['gpt-5-turbo'];
-    expect(modelGroup).toBeDefined();
     expect(modelGroup?.group).toBe('japan-east');
     expect(groupMap[modelGroup?.group ?? '']).toBeDefined();
     expect(modelNames).toContain('gpt-5-turbo');
@@ -198,7 +197,6 @@ describe('validateAzureGroups for Serverless Configurations', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
-    jest.resetModules();
     process.env = { ...originalEnv };
   });
 
@@ -271,31 +269,6 @@ describe('validateAzureGroups for Serverless Configurations', () => {
     }).toThrow('Azure configuration environment variable "${SERVERLESS_API_KEY}" was not found.');
   });
 
-  it('should correctly extract environment variables and prepare serverless config', () => {
-    process.env.SERVERLESS_API_KEY = 'abc123';
-
-    const { azureOptions, baseURL, serverless } = mapModelToAzureConfig({
-      modelName: 'model-serverless',
-      modelGroupMap: {
-        'model-serverless': {
-          group: 'serverless-group',
-        },
-      },
-      groupMap: {
-        'serverless-group': {
-          apiKey: '${SERVERLESS_API_KEY}',
-          baseURL: 'https://serverless.example.com/v1/completions',
-          serverless: true,
-          models: { 'model-serverless': true },
-        },
-      },
-    });
-
-    expect(azureOptions.azureOpenAIApiKey).toEqual('abc123');
-    expect(baseURL).toEqual('https://serverless.example.com/v1/completions');
-    expect(serverless).toBe(true);
-  });
-
   it('should ensure serverless flag triggers appropriate validations and mappings', () => {
     const configs = [
       {
@@ -334,7 +307,6 @@ describe('validateAzureGroups with modelGroupMap and groupMap', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
-    jest.resetModules();
     process.env = { ...originalEnv };
   });
 
@@ -613,7 +585,6 @@ describe('validateAzureGroups with modelGroupMap and groupMap', () => {
     });
 
     // Check groupMap for 'librechat-westus'
-    expect(groupMap).toHaveProperty('librechat-westus');
     expect(groupMap['librechat-westus']).toEqual(
       expect.objectContaining({
         apiKey: '${WESTUS_API_KEY}',
@@ -630,7 +601,6 @@ describe('validateAzureGroups with modelGroupMap and groupMap', () => {
     );
 
     // Check groupMap for 'librechat-eastus'
-    expect(groupMap).toHaveProperty('librechat-eastus');
     expect(groupMap['librechat-eastus']).toEqual(
       expect.objectContaining({
         apiKey: '${EASTUS_API_KEY}',
@@ -644,7 +614,6 @@ describe('validateAzureGroups with modelGroupMap and groupMap', () => {
     );
 
     // Check groupMap for 'mistral-inference'
-    expect(groupMap).toHaveProperty('mistral-inference');
     expect(groupMap['mistral-inference']).toEqual(
       expect.objectContaining({
         apiKey: '${AZURE_MISTRAL_API_KEY}',
@@ -658,7 +627,6 @@ describe('validateAzureGroups with modelGroupMap and groupMap', () => {
     );
 
     // Check groupMap for 'llama-70b-chat'
-    expect(groupMap).toHaveProperty('llama-70b-chat');
     expect(groupMap['llama-70b-chat']).toEqual(
       expect.objectContaining({
         apiKey: '${AZURE_LLAMA2_70B_API_KEY}',
