@@ -424,7 +424,6 @@ scheduleSchema.index(
   { partialFilterExpression: { 'cadence.at': { $exists: true } } },
 );
 scheduleSchema.index({ endsAt: 1 }, { partialFilterExpression: { endsAt: { $exists: true } } });
-scheduleSchema.index({ maxRuns: 1 }, { partialFilterExpression: { maxRuns: { $exists: true } } });
 scheduleSchema.index(
   { finishedAt: 1 },
   { partialFilterExpression: { finishedAt: { $exists: true } } },

@@ -274,6 +274,58 @@ describe('schedules with a start or a number of runs', () => {
     expect(await stored()).toMatchObject({ runsUsed, enabled: runsUsed === 0 });
   });
 
+  /** Both look at it at the same moment, and once more. */
+  async function reconcile(...services: ReturnType<typeof server>[]): Promise<void> {
+    const engines = services.map(({ engineDeps }) => startScheduleEngine(engineDeps));
+    for (let pass = 0; pass < 2; pass++) {
+      await Promise.all(engines.map((engine) => engine.reconcile()));
+    }
+    engines.forEach((engine) => engine.stop());
+  }
+
+  it('has its tenth run again when that was refused, with two servers looking', async () => {
+    const refused = async () => {
+      throw new AgentTriggerServiceUnavailableError('The queue is closed');
+    };
+    await make({ maxRuns: 10, runsUsed: 9 });
+    const closed = [server({ enqueue: refused }), server({ enqueue: refused })];
+    await tick(...closed);
+    await reconcile(...closed);
+    const waiting = await stored();
+    expect(waiting).toMatchObject({ enabled: true, runsUsed: 9 });
+    expect(waiting?.finishedAt).toBeUndefined();
+    expect(waiting?.nextRunAt?.getTime()).toBeGreaterThan(Date.now());
+
+    const open = [server(), server()];
+    await fallDue();
+    await tick(...open);
+    expect(await statuses()).toEqual(['error', 'started']);
+    await settle('success');
+    await reconcile(...open);
+    expect(await stored()).toMatchObject({ runsUsed: 10, finishedAt: expect.any(Date) });
+  });
+
+  it('gives a tenth run back once when two servers find that it was given up', async () => {
+    await make({ maxRuns: 10, runsUsed: 9 });
+    await tick(server());
+    expect(await stored()).toMatchObject({ runsUsed: 10 });
+    await database.models.ScheduleRun.updateMany({}, { firedAt: new Date(Date.now() - HOUR_MS) });
+    const lastError = { code: 'FIRE_REJECTED', status: 403, message: 'No', certainty: 'definite' };
+    const getTriggerDelivery = (async () => ({
+      status: 'dead',
+      lastError,
+    })) as unknown as SchedulesServiceDeps['getTriggerDelivery'];
+    const found = () => {
+      const service = server();
+      return { ...service, engineDeps: { ...service.engineDeps, getTriggerDelivery } };
+    };
+    await reconcile(found(), found());
+    const again = await stored();
+    expect(again).toMatchObject({ enabled: true, runsUsed: 9 });
+    expect(again?.finishedAt).toBeUndefined();
+    expect(again?.nextRunAt?.getTime()).toBeGreaterThan(Date.now());
+  });
+
   it('puts no run on record as missed that comes after the last one', async () => {
     const minutely = { frequency: 'cron' as const, expression: '* * * * *' };
     const nextRunAt = new Date(Date.now() - 5 * 60_000);

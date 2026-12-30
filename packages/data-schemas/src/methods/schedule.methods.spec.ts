@@ -4555,6 +4555,25 @@ describe('schedules with a number of runs', () => {
     expect(await getSchedule(schedule.id)).toMatchObject({ enabled: true, runsUsed: 1 });
   });
 
+  it('get nothing back from a run counted before the number was removed and set again', async () => {
+    const schedule = await limited({ runsUsed: 1, runsUsedFor: [due], nextRunAt: soon });
+    const { id, user } = schedule;
+    await ScheduleRun.create(runData(schedule, { scheduledFor: due }));
+    const cleared = { maxRuns: 1, runsUsed: 1, runsUsedFor: 1 } as const;
+    await methods.updateScheduleById(id, user, {}, cleared);
+    await methods.updateScheduleById(id, user, { maxRuns: 2, runsUsed: 0 });
+    const { claimToken } = (await methods.acquireManualRunLease(id, user, 60_000))!;
+    await methods.takeRun(id, claimToken!, soon, 2);
+    await methods.recordRunOutcome({
+      scheduleId: id,
+      scheduledFor: due,
+      status: 'missed',
+      error: 'not_started',
+      autoDisableAfterFailures: 5,
+    });
+    expect(await used(id)).toEqual({ runsUsed: 1, runsUsedFor: [soon] });
+  });
+
   it('are finished by the outcome of their last run, and not while it is going', async () => {
     const schedule = await limited({ runsUsed: 2, runsUsedFor: [due], nextRunAt: undefined });
     const { id } = schedule;

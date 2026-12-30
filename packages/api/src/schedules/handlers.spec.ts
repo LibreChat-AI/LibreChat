@@ -2454,6 +2454,14 @@ describe('updateSchedule on when a schedule ends', () => {
     expect(cleared.unset).toEqual({ maxRuns: 1, runsUsed: 1, runsUsedFor: 1, retryAt: 1 });
   });
 
+  it('keeps the count when an edit sends the same number again', async () => {
+    const { set, unset } = await edit({ maxRuns: 10, runsUsed: 4 }, { maxRuns: 10, name: 'Same' });
+    expect(set).toMatchObject({ name: 'Same' });
+    expect(set).not.toHaveProperty('maxRuns');
+    expect(set).not.toHaveProperty('runsUsed');
+    expect(unset).toBeUndefined();
+  });
+
   it('refuses a number of runs it has had, and goes on with a higher one', async () => {
     const refused = { status: 400, body: { code: 'max_runs_used' } };
     const stored = { maxRuns: 10, runsUsed: 4 };

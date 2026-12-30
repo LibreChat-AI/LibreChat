@@ -139,6 +139,12 @@ function readTiming(
   if (start === null) {
     return refuse('invalid_time', `\`from\` must be a real time like 2026-01-31T09:00. ${clock}`);
   }
+  if (start && horizon && start >= horizon) {
+    return refuse(
+      'start_after_end',
+      `\`from\` must be before ${showTime(horizon, timezone)}, since runs may be at most ${limits.maxDays} days ahead here.`,
+    );
+  }
   const rest = { cadence, startsAt: start?.toISOString(), maxRuns };
   if (until == null) {
     const [first] = nextRunInstants(cadence, timezone, 1, start);

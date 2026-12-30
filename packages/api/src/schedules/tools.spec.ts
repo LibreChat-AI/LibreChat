@@ -578,12 +578,23 @@ describe('limits', () => {
     const month = new Date(Date.now() + 40 * 1440 * MINUTE).getUTCMonth() + 1;
     const yearly = await create({ cron: `0 9 28 ${month} *` });
     expect(yearly.error?.code).toBe('too_far_ahead');
-    const from = new Date(Date.now() + 9 * 1440 * MINUTE).toISOString();
-    expect((await create({ cron: '0 9 * * *', from })).error?.code).toBe('too_far_ahead');
-    const { created } = await create({ cron: '0 9 * * *' });
-    expect(created?.until).toBeDefined();
-    const [{ endsAt }] = await stored();
-    expect(Math.abs(Number(endsAt) - Date.now() - 7 * 1440 * MINUTE)).toBeLessThan(MINUTE);
+    const start = (days: number) => ({
+      cron: '0 9 * * *',
+      from: new Date(Date.now() + days * 1440 * MINUTE).toISOString(),
+    });
+    const after = await create(start(9));
+    expect(after.error).toMatchObject({ code: 'start_after_end' });
+    expect(after.error?.message).toContain('7 days');
+    /** A later start leaves the end where it is: counted from now. */
+    for (const args of [{ cron: '0 9 * * *' }, start(3)]) {
+      const { created } = await create(args);
+      expect(created?.until).toBeDefined();
+    }
+    const ends = (await stored()).map(({ endsAt }) => Number(endsAt));
+    expect(ends).toHaveLength(2);
+    for (const end of ends) {
+      expect(Math.abs(end - Date.now() - 7 * 1440 * MINUTE)).toBeLessThan(MINUTE);
+    }
   });
 
   it("applies the person's own limits as the form does", async () => {
