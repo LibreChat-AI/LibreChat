@@ -233,9 +233,8 @@ export const getResponseSender = (endpointOption: Partial<t.TEndpointOption>): s
   const modelDisplayLabel = _mdl ?? '';
   const chatGptLabel = _cgl ?? '';
   const modelLabel = _ml ?? '';
-  if (
-    [EModelEndpoint.openAI, EModelEndpoint.bedrock, EModelEndpoint.azureOpenAI].includes(endpoint)
-  ) {
+
+  const resolveLabel = (): string | undefined => {
     if (modelLabel) {
       return modelLabel;
     } else if (chatGptLabel) {
@@ -255,15 +254,17 @@ export const getResponseSender = (endpointOption: Partial<t.TEndpointOption>): s
       const gptVersion = extractGPTVersion(model);
       return gptVersion || 'GPT';
     }
-    return (alternateName[endpoint] as string | undefined) ?? 'AI';
+    return undefined;
+  };
+
+  if (
+    [EModelEndpoint.openAI, EModelEndpoint.bedrock, EModelEndpoint.azureOpenAI].includes(endpoint)
+  ) {
+    return resolveLabel() ?? (alternateName[endpoint] as string | undefined) ?? 'AI';
   }
 
   if (endpoint === EModelEndpoint.anthropic) {
     return modelLabel || 'Claude';
-  }
-
-  if (endpoint === EModelEndpoint.bedrock) {
-    return modelLabel || alternateName[endpoint];
   }
 
   if (endpoint === EModelEndpoint.google) {
@@ -277,29 +278,7 @@ export const getResponseSender = (endpointOption: Partial<t.TEndpointOption>): s
   }
 
   if (endpoint === EModelEndpoint.custom || endpointType === EModelEndpoint.custom) {
-    if (modelLabel) {
-      return modelLabel;
-    } else if (chatGptLabel) {
-      // @deprecated - prefer modelLabel
-      return chatGptLabel;
-    } else if (model && extractOmniVersion(model)) {
-      return extractOmniVersion(model);
-    } else if (model && (model.includes('mistral') || model.includes('codestral'))) {
-      return 'Mistral';
-    } else if (model && model.includes('deepseek')) {
-      return 'Deepseek';
-    } else if (model && model.includes('kimi')) {
-      return 'Kimi';
-    } else if (model && model.includes('moonshot')) {
-      return 'Moonshot';
-    } else if (model && model.includes('gpt-')) {
-      const gptVersion = extractGPTVersion(model);
-      return gptVersion || 'GPT';
-    } else if (modelDisplayLabel) {
-      return modelDisplayLabel;
-    }
-
-    return 'AI';
+    return resolveLabel() ?? (modelDisplayLabel || 'AI');
   }
 
   return '';
