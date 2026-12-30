@@ -2447,6 +2447,30 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     expect(groups[2].memberIds).toContain(userEntraId);
   });
 
+  it('adds only directory memberships using the stored and returned Entra ID casing', async () => {
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const stored = 'Aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const created = 'Bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    const unrelated = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const excluded = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    await Group.create({ name: 'Existing', source: 'entra', idOnTheSource: stored });
+    getUserEntraGroups.mockResolvedValue([stored.toLowerCase(), created.toUpperCase(), excluded]);
+    getEntraGroupDetailsBatch.mockResolvedValueOnce([
+      { id: created, name: 'New' },
+      { id: unrelated, name: 'Non-member' },
+      { id: excluded, name: 'Excluded' },
+    ]);
+
+    const allowed = new Set([stored.toLowerCase(), created.toLowerCase(), unrelated]);
+    await syncUserEntraGroupMemberships(user, 'token', null, allowed);
+
+    const groups = await Group.find({ source: 'entra' }).sort({ name: 1 }).lean();
+    expect(groups.map(({ idOnTheSource, memberIds }) => [idOnTheSource, memberIds])).toEqual([
+      [stored, [userEntraId]],
+      [created, [userEntraId]],
+    ]);
+  });
+
   it('syncs only listed groups and preserves earlier memberships outside the list', async () => {
     const { configSchema } = require('librechat-data-provider');
     const { createEntraGroupFilter } = require('@librechat/api');

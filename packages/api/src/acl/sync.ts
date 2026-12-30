@@ -65,6 +65,7 @@ export interface EntraGroupSyncDeps<TSession = unknown> {
     idsOnTheSource: string[],
     source: 'entra',
     session?: TSession,
+    ignoreCase?: boolean,
   ) => Promise<Array<{ idOnTheSource?: string }>>;
   upsertGroupByExternalId: (
     idOnTheSource: string,
@@ -154,24 +155,29 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
 
       // Step 2: Only inspect and write groups the user is not already a member of
       if (toAddGroupIds.length > 0) {
-        const existingGroups = await deps.findGroupsByExternalIds(
-          toAddGroupIds,
-          'entra',
-          activeSession,
-        );
-        const existingSet = new Set(
-          existingGroups
-            .map((group) => group.idOnTheSource)
-            .filter((id): id is string => Boolean(id)),
-        );
+        const existingGroups = allowed
+          ? await deps.findGroupsByExternalIds(toAddGroupIds, 'entra', activeSession, true)
+          : await deps.findGroupsByExternalIds(toAddGroupIds, 'entra', activeSession);
+        const existing = new Map<string, string | null>();
+        for (const { idOnTheSource: id } of existingGroups) {
+          if (!id) {
+            continue;
+          }
+          const key = allowed ? id.toLowerCase() : id;
+          // Prefer the exact key. Do not choose between multiple other case variants.
+          if (existing.get(key) !== key) {
+            existing.set(key, id === key || !existing.has(key) ? id : null);
+          }
+        }
 
         const existingToAdd: string[] = [];
         const missingGroupIds: string[] = [];
         for (const id of toAddGroupIds) {
-          if (existingSet.has(id)) {
-            existingToAdd.push(id);
-          } else {
+          const stored = existing.get(id);
+          if (stored === undefined) {
             missingGroupIds.push(id);
+          } else if (stored !== null) {
+            existingToAdd.push(stored);
           }
         }
 
@@ -201,8 +207,9 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
             missingGroupIds,
           );
 
-          const groupDetails = allowed
-            ? fetched?.filter(({ id }) => allowed.has(id.toLowerCase()))
+          const pending = allowed ? new Set(missingGroupIds) : undefined;
+          const groupDetails = pending
+            ? fetched?.filter(({ id }) => pending.delete(id.toLowerCase()))
             : fetched;
           if (Array.isArray(groupDetails) && groupDetails.length > 0) {
             deps.logger.info(`${LOG_PREFIX} Creating ${groupDetails.length} new groups`);
@@ -218,7 +225,9 @@ export function createEntraGroupSync<TSession = unknown>(deps: EntraGroupSyncDep
 
             await deps.bulkUpdateGroups(
               {
-                idOnTheSource: { $in: missingGroupIds },
+                idOnTheSource: {
+                  $in: allowed ? groupDetails.map(({ id }) => id) : missingGroupIds,
+                },
                 source: 'entra',
                 memberIds: { $ne: user.idOnTheSource },
               },
