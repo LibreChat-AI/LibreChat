@@ -82,8 +82,9 @@ export interface ChatProjectAccessMethods {
     viewer: ChatProjectViewer,
     options?: SharedProjectsOptions,
   ): Promise<SharedChatProjects>;
-  /** How many people, groups and roles a project is shared with, everyone counting as one. */
-  countChatProjectShares(projectId: string): Promise<number>;
+  /** How many people, groups and roles a project is shared with, everyone counting as one. A grant
+   *  of `owner`, which an interrupted hand-over can leave behind, is not counted. */
+  countChatProjectShares(projectId: string, owner?: string): Promise<number>;
 }
 
 export interface ChatProjectAccessDeps {
@@ -297,11 +298,15 @@ export function createChatProjectAccessMethods(
     return { projects: projects.slice(0, limit), hasMore: projects.length > limit };
   }
 
-  async function countChatProjectShares(projectId: string): Promise<number> {
+  async function countChatProjectShares(projectId: string, owner?: string): Promise<number> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     return AclEntry.countDocuments({
       resourceType: ResourceType.PROJECT,
       resourceId: new mongoose.Types.ObjectId(projectId),
+      ...(owner &&
+        isValidObjectIdString(owner) && {
+          principalId: { $ne: new mongoose.Types.ObjectId(owner) },
+        }),
       $nor: [{ expiredAt: { $lte: new Date() } }],
     });
   }

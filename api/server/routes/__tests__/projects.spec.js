@@ -62,6 +62,7 @@ jest.mock('@librechat/api', () => ({
     previewFile: mockHandler,
   }),
   createProjectHandlers: mockCreateProjectHandlers,
+  createProjectHandOver: () => ({ handOver: mockHandler }),
 }));
 jest.mock('~/models', () => ({
   getRoleByName: (...args) => mockGetRoleByName(...args),
@@ -181,6 +182,12 @@ const routeCases = [
     name: 'remove project files',
     method: 'delete',
     path: '/api/projects/project-id/files/file-id',
+    resolvesConfig: false,
+  },
+  {
+    name: 'hand projects over',
+    method: 'post',
+    path: '/api/projects/project-id/owner',
     resolvesConfig: false,
   },
   {

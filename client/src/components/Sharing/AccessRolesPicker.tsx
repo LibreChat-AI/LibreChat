@@ -19,6 +19,14 @@ const rankOf = ({ accessRoleId }: AccessRole): number => {
 /** Who may do more comes later. The server lists a role that is new to a deployment last. */
 const byRank = (a: AccessRole, b: AccessRole): number => rankOf(a) - rankOf(b);
 
+/** Something else to do with the member, below the roles; it acts at once and not on saving. */
+export interface RoleAction {
+  label: string;
+  description: string;
+  onClick: () => void;
+  disabled?: boolean;
+}
+
 interface AccessRolesPickerProps {
   id?: string;
   ariaLabel?: string;
@@ -27,6 +35,7 @@ interface AccessRolesPickerProps {
   onRoleChange: (roleId: AccessRoleIds) => void;
   disabled?: boolean;
   className?: string;
+  action?: RoleAction;
 }
 
 export default function AccessRolesPicker({
@@ -37,6 +46,7 @@ export default function AccessRolesPicker({
   onRoleChange,
   disabled = false,
   className = '',
+  action,
 }: AccessRolesPickerProps) {
   const localize = useLocalize();
   const menuContainer = useContext(MenuContainerContext);
@@ -93,6 +103,29 @@ export default function AccessRolesPicker({
       ),
     };
   });
+
+  if (action) {
+    dropdownItems.push(
+      { separate: true },
+      {
+        id: 'action',
+        label: action.label,
+        disabled: action.disabled,
+        onClick: () => {
+          action.onClick();
+          setIsOpen(false);
+        },
+        render: (props) => (
+          <button {...props}>
+            <div className="flex flex-col items-start gap-0.5 text-start">
+              <span className="text-text-primary font-medium">{action.label}</span>
+              <span className="text-text-secondary text-xs">{action.description}</span>
+            </div>
+          </button>
+        ),
+      },
+    );
+  }
 
   return (
     <div className={className}>

@@ -27,6 +27,7 @@ import { detachProjectChats, unshareProjectChat, unshareProjects } from './proje
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { withProjectSlot } from './chatProjectOwner';
 import { runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
 import { createIndexGate } from '~/utils/gate';
@@ -173,14 +174,6 @@ const projectFileRefusal = {
   storage: () =>
     new ChatProjectError('CHAT_PROJECT_STORAGE_LIMIT', 'Project storage limit reached'),
 };
-
-const DUPLICATE_KEY = 11000;
-
-/** A duplicate-key error on the per-user slot index, which a concurrent capped create caused. */
-function isSlotConflict(error: unknown): boolean {
-  const err = error as { code?: number; keyPattern?: Record<string, unknown> } | null;
-  return err?.code === DUPLICATE_KEY && err.keyPattern != null && 'slot' in err.keyPattern;
-}
 
 type ProjectLean = IChatProject & { _id: Types.ObjectId };
 
@@ -360,40 +353,13 @@ export function createChatProjectMethods(
       return omitInternalProjectStats(project.toObject<IChatProject>());
     }
     await ensureSlotIndex();
-    /* Every project counts against the cap, including ones created before it was set (which
-     * hold no slot); the slot index is what makes two concurrent creates unable to share the
-     * last place. Each collision moves to a distinct slot, so cap + 1 attempts suffice. */
-    for (let attempt = 0; attempt <= cap; attempt++) {
-      /* Reading `cap` rows is enough: below the cap that is every project, and at the cap it is
-       * already enough to refuse, however many projects predate it. */
-      const owned = await ChatProject.find({ user })
-        .select('slot')
-        .limit(cap)
-        .lean<{ slot?: number }[]>();
-      if (owned.length >= cap) {
-        throw projectLimitReached();
-      }
-      const taken = new Set(owned.map((project) => project.slot));
-      let slot = 0;
-      while (taken.has(slot)) {
-        slot++;
-      }
-      if (slot >= cap) {
-        throw projectLimitReached();
-      }
-      try {
-        const project = await ChatProject.create({
-          ...fields,
-          slot,
-        });
-        return omitInternalProjectStats(project.toObject<IChatProject>());
-      } catch (error) {
-        if (!isSlotConflict(error)) {
-          throw error;
-        }
-      }
+    const created = await withProjectSlot(ChatProject, user, cap, (slot) =>
+      ChatProject.create({ ...fields, slot }),
+    );
+    if (!created) {
+      throw projectLimitReached();
     }
-    throw projectLimitReached();
+    return omitInternalProjectStats(created.value.toObject<IChatProject>());
   }
 
   async function getOwnedChatProject(

@@ -347,6 +347,7 @@ export enum MutationKeys {
   createProject = 'createProject',
   updateProject = 'updateProject',
   deleteProject = 'deleteProject',
+  handOverProject = 'handOverProject',
   assignConversationToProject = 'assignConversationToProject',
   addProjectFile = 'addProjectFile',
   removeProjectFile = 'removeProjectFile',

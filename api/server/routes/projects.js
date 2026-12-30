@@ -3,6 +3,7 @@ const { Permissions } = require('librechat-data-provider');
 const {
   createFileResponder,
   createProjectHandlers,
+  createProjectHandOver,
   createProjectChatHandlers,
   isRagEnabled,
   requireFileViewer,
@@ -16,6 +17,7 @@ const optionalShareFileAuth = require('~/server/middleware/optionalShareFileAuth
 const optionalJwtAuth = require('~/server/middleware/optionalJwtAuth');
 const { createForkLimiters, createShareLimiters } = require('~/server/middleware/limiters');
 const { forkSharedConversation } = require('~/server/utils/import/fork');
+const { grantPermission } = require('~/server/services/PermissionService');
 const { getAppConfig } = require('~/server/services/Config/app');
 const db = require('~/models');
 
@@ -45,6 +47,7 @@ const handlers = createProjectHandlers({
   serveFile,
   getAvailableProjectFiles: db.getAvailableProjectFiles,
 });
+const { handOver } = createProjectHandOver({ ...db, grantPermission, getAppConfig });
 const checkProjectsUse = requireProjectsPermission(Permissions.USE, db);
 const checkProjectsCreate = requireProjectsPermission(Permissions.CREATE, db);
 const checkShareChats = requireProjectsPermission(Permissions.SHARE_CHATS, db);
@@ -115,6 +118,7 @@ router.get('/:projectId/files', handlers.listProjectFiles);
 router.post('/:projectId/files', configMiddleware, handlers.addProjectFile);
 router.get('/:projectId/files/:fileId', configMiddleware, handlers.openProjectFile);
 router.delete('/:projectId/files/:fileId', handlers.removeProjectFile);
+router.post('/:projectId/owner', handOver);
 router.get('/:projectId', handlers.getProject);
 router.patch('/:projectId', configMiddleware, handlers.updateProject);
 router.delete('/:projectId', configMiddleware, handlers.deleteProject);

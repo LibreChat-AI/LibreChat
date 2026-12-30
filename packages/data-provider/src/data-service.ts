@@ -1881,6 +1881,13 @@ export function deleteProject(projectId: string): Promise<t.TDeleteChatProjectRe
   return request.delete(endpoints.projectById(projectId));
 }
 
+export function handOverProject({
+  projectId,
+  ...data
+}: t.THandOverProjectRequest): Promise<t.THandOverProjectResponse> {
+  return request.post(endpoints.projectOwner(projectId), data);
+}
+
 export function getProjectFiles(projectId: string): Promise<t.TChatProjectFile[]> {
   return request.get(endpoints.projectFiles(projectId));
 }
