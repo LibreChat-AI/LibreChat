@@ -7,6 +7,7 @@ import {
   isMemoryTool,
   isFailedToolOutput,
   parseCommandOutput,
+  isBlockedToolOutput,
   isMemoryFailureOutput,
 } from 'librechat-data-provider';
 import type { EventHandler, ToolExecuteResult, ToolExecuteBatchRequest } from '@librechat/agents';
@@ -16,7 +17,6 @@ import type { ToolRater } from '~/agents/rating/rater';
 import type { EndedCall, TurnUsage } from './record';
 import { isInterruptedToolResult } from '~/agents/steering/tools';
 import { SEARCH_WORKSPACE_TOOL_NAME } from '~/agents/tools';
-import { isBlockedToolOutput } from '~/agents/hitl/blocked';
 import { workspaceCause } from '~/code/workspace';
 import { isAbortError } from '~/utils/errors';
 import { readFault } from './faults';

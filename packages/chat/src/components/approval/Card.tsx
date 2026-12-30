@@ -301,6 +301,8 @@ export type ApprovalCardProps = {
   localize: ApprovalReviewCopy;
   /** The call's place in a batch, shown before its title. Omitted for a single call. */
   index?: number;
+  /** A decision already sent, where the card has no controls that could record it. */
+  decision?: DecisionType;
   /** The decision controls, or the notice that stands in for them. */
   children: ReactNode;
 };
@@ -317,6 +319,7 @@ export default function ApprovalCard({
   preview,
   localize,
   index,
+  decision,
   children,
 }: ApprovalCardProps): ReactElement {
   const { getDecision } = useApprovalContext();
@@ -355,7 +358,7 @@ export default function ApprovalCard({
         <ActionMark
           toolName={toolName}
           skill={preview.skill != null}
-          decision={getDecision(actionId, toolCallId)?.decision}
+          decision={decision ?? getDecision(actionId, toolCallId)?.decision}
         />
         <div className="flex min-h-8 min-w-0 flex-1 flex-col justify-center gap-0.5">
           <h3 id={titleId} className="text-text-primary text-sm font-medium wrap-anywhere">

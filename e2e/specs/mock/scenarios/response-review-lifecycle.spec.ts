@@ -138,6 +138,12 @@ for (const mode of ['light', 'dark']) {
       expect(decisions[0]).toEqual(expected);
       await expect(page.getByRole('textbox')).toHaveCount(0);
       await expect(page.getByRole('button', { name: /Submitting/ })).toBeDisabled();
+      const saved = page.getByRole('group', { name: /^Your decision\./ });
+      await expect(saved).toContainText('You approved this call with your changes.');
+      await expect(saved).toContainText('"path": "new.ts"');
+      await expect(saved).toContainText('You rejected this call.');
+      await expect(saved).toContainText('Keep the existing file.');
+      await expect(saved).not.toContainText(/tool_call_id|editedArguments/);
       acknowledgement.resolve();
       await expect(page.getByRole('alert')).toBeVisible();
       await expect(page.getByRole('textbox')).toHaveCount(0);
