@@ -3478,6 +3478,7 @@ describe('sweepExpiredFiles', () => {
       expect.objectContaining({
         getExpiredFiles: db.getExpiredFiles,
         releaseHeldFiles: db.releaseHeldFiles,
+        getUserById: expect.any(Function),
         processDeleteRequest: expect.any(Function),
         incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
         deferExpiredFile: db.deferExpiredFile,

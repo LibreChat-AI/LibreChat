@@ -1,5 +1,6 @@
-import { FileSources } from 'librechat-data-provider';
+import { SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
+import { getSafeErrorMetadata } from '../utils/errors';
 
 const DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_FILE_RETENTION_MAX_ATTEMPTS = 10;
@@ -35,6 +36,18 @@ type SweepLogger = {
   error: (message: string, error?: unknown) => void;
 };
 
+export type SweepConfigLoader = (options?: {
+  userId?: string;
+  role?: string;
+  idOnTheSource?: string | null;
+  tenantId?: string;
+  failClosed?: boolean;
+}) => Promise<AppConfig | undefined>;
+
+export type SweepUserLookup = (
+  userId: string,
+) => Promise<{ role?: string | null; idOnTheSource?: string | null } | null>;
+
 type SweepDependencies = {
   getExpiredFiles: (limit: number) => Promise<ExpiredFile[] | null | undefined>;
   processDeleteRequest: (params: {
@@ -45,6 +58,7 @@ type SweepDependencies = {
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
   /** Releases the files a permanent holder was keeping once none is left; a bounded pass of `limit`. */
   releaseHeldFiles?: (limit: number) => Promise<{ examined: number; released: number }>;
+  getUserById?: SweepUserLookup;
   isShuttingDown?: () => boolean;
   logger: SweepLogger;
 };
@@ -60,7 +74,7 @@ type StartSweepDependencies = {
 export type ExpiredFileSweepOptions = {
   appConfig?: AppConfig;
   limit?: number;
-  loadAppConfig?: () => Promise<AppConfig | undefined>;
+  loadAppConfig?: SweepConfigLoader;
 };
 
 export type ExpiredFileSweepResult = {
@@ -142,6 +156,31 @@ export function getExpiredFileRetryDelay(attempts: number, maxAttempts: number):
   return Math.min(base * 2 ** exponent, FILE_RETENTION_RETRY_MAX_MS);
 }
 
+function normalizeTenantId(tenantId?: string | null): string | undefined {
+  return tenantId && tenantId !== SYSTEM_TENANT_ID ? tenantId : undefined;
+}
+
+/** Runs work in the file owner's tenant scope, keeping system scope for tenantless records. */
+export function runInOwnerTenant<T>(
+  owner: { user: string; tenantId?: string | null },
+  fn: () => Promise<T>,
+): Promise<T> {
+  const tenantId = normalizeTenantId(owner.tenantId);
+  return tenantStorage.run(
+    { userId: owner.user, tenantId: tenantId ?? SYSTEM_TENANT_ID },
+    async () => await fn(),
+  );
+}
+
+function getConfigRetryDelay(): number {
+  const interval = getFileRetentionSweepInterval();
+  const base = Math.max(
+    interval > 0 ? interval : DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS,
+    MIN_FILE_RETENTION_RETRY_BASE_MS,
+  );
+  return Math.min(base * 2, FILE_RETENTION_RETRY_MAX_MS);
+}
+
 export function createExpiredFileSweepRequest({
   appConfig,
   file,
@@ -162,30 +201,49 @@ export function createExpiredFileSweepRequest({
     config: appConfig,
     user: {
       id: userId,
-      tenantId: file.tenantId,
+      tenantId: normalizeTenantId(file.tenantId),
     },
   };
 }
 
-export async function resolveExpiredFileSweepConfig({
+/** Resolves and memoizes each file owner's merged config for one sweep pass, failing closed. */
+export function createOwnerConfigResolver({
   appConfig,
-  file,
   loadAppConfig,
+  getUserById,
 }: {
   appConfig?: AppConfig;
-  file: ExpiredFile;
-  loadAppConfig?: () => Promise<AppConfig | undefined>;
-}): Promise<AppConfig | undefined> {
-  const source = file.source ?? FileSources.local;
-  if (
-    source !== FileSources.azure ||
-    appConfig?.endpoints?.azureOpenAI != null ||
-    typeof loadAppConfig !== 'function'
-  ) {
-    return appConfig;
+  loadAppConfig?: SweepConfigLoader;
+  getUserById?: SweepUserLookup;
+}): (owner: { user: string; tenantId?: string }) => Promise<AppConfig | undefined> {
+  if (!loadAppConfig) {
+    return () => Promise.resolve(appConfig);
   }
-
-  return (await loadAppConfig()) ?? appConfig;
+  const configs = new Map<string, Promise<AppConfig>>();
+  return (owner) => {
+    const tenantId = normalizeTenantId(owner.tenantId);
+    const key = `${tenantId ?? ''}\0${owner.user}`;
+    let pending = configs.get(key);
+    if (!pending) {
+      pending = runInOwnerTenant({ user: owner.user, tenantId }, async () => {
+        const user = getUserById ? await getUserById(owner.user) : null;
+        const resolved = await loadAppConfig({
+          userId: owner.user,
+          role: user?.role || undefined,
+          idOnTheSource: user ? (user.idOnTheSource ?? null) : undefined,
+          tenantId,
+          failClosed: true,
+        });
+        if (!resolved) {
+          throw new Error('App configuration could not be loaded');
+        }
+        return resolved;
+      });
+      pending.catch(() => undefined);
+      configs.set(key, pending);
+    }
+    return pending;
+  };
 }
 
 export async function sweepExpiredFiles(
@@ -196,6 +254,7 @@ export async function sweepExpiredFiles(
     incrementFileDeletionAttempts,
     deferExpiredFile,
     releaseHeldFiles,
+    getUserById,
     isShuttingDown = () => false,
     logger,
   }: SweepDependencies,
@@ -222,7 +281,11 @@ export async function sweepExpiredFiles(
     }
   }
   const files = (await getExpiredFiles(limit)) ?? [];
-  let resolvedAppConfig = appConfig;
+  const resolveOwnerConfig = createOwnerConfigResolver({
+    appConfig,
+    loadAppConfig,
+    getUserById,
+  });
   let deleted = 0;
   let failed = 0;
 
@@ -276,14 +339,33 @@ export async function sweepExpiredFiles(
       continue;
     }
 
+    const tenantId = normalizeTenantId(file.tenantId);
+    let ownerConfig: AppConfig | undefined;
     try {
-      resolvedAppConfig = await resolveExpiredFileSweepConfig({
-        appConfig: resolvedAppConfig,
-        file,
-        loadAppConfig,
-      });
-      const req = createExpiredFileSweepRequest({ appConfig: resolvedAppConfig, file, userId });
-      const { deletedFileIds, failedFileIds } = await processDeleteRequest({ req, files: [file] });
+      ownerConfig = await resolveOwnerConfig({ user: userId, tenantId });
+    } catch (error) {
+      failed++;
+      logger.error(
+        `[sweepExpiredFiles] Could not load configuration for expired file ${file.file_id}; retrying on a later pass:`,
+        getSafeErrorMetadata(error),
+      );
+      try {
+        await deferExpiredFile(file.file_id, new Date(sweepStartedAt + getConfigRetryDelay()));
+      } catch (deferError) {
+        logger.error(
+          `[sweepExpiredFiles] Error deferring expired file ${file.file_id}:`,
+          deferError,
+        );
+      }
+      continue;
+    }
+
+    try {
+      const req = createExpiredFileSweepRequest({ appConfig: ownerConfig, file, userId });
+      const { deletedFileIds, failedFileIds } = await runInOwnerTenant(
+        { user: userId, tenantId },
+        () => processDeleteRequest({ req, files: [file] }),
+      );
       if (failedFileIds.includes(file.file_id)) {
         await recordFailure(file);
         continue;
