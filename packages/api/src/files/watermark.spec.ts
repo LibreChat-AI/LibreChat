@@ -102,8 +102,8 @@ describe('sanitizeWatermarkText and escapeSvgText', () => {
 describe('buildWatermarkOverlay', () => {
   it.each(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const)(
     'places and bounds the pill inside the %s corner',
-    (position) => {
-      const overlay = buildWatermarkOverlay({
+    async (position) => {
+      const overlay = await buildWatermarkOverlay({
         width: 768,
         height: 512,
         text: '<AI & "Co">',
@@ -136,8 +136,8 @@ describe('buildWatermarkOverlay', () => {
     [2000, 16],
     [16, 2000],
     [64, 48],
-  ])('always fits within extreme %ix%i dimensions', (width, height) => {
-    const overlay = buildWatermarkOverlay({
+  ])('always fits within extreme %ix%i dimensions', async (width, height) => {
+    const overlay = await buildWatermarkOverlay({
       width,
       height,
       text: 'A very long watermark label that exceeds narrow image widths easily',
@@ -151,8 +151,8 @@ describe('buildWatermarkOverlay', () => {
     expect(overlay.top + overlay.height).toBeLessThanOrEqual(height);
   });
 
-  it('applies the configured color to the pill', () => {
-    const overlay = buildWatermarkOverlay({
+  it('applies the configured color to the pill', async () => {
+    const overlay = await buildWatermarkOverlay({
       width: 768,
       height: 512,
       text: 'AI-generated',
@@ -165,8 +165,8 @@ describe('buildWatermarkOverlay', () => {
     expect(overlay.svg).toContain('fill-opacity="0.72"');
   });
 
-  it('draws a round icon badge when size is small', () => {
-    const overlay = buildWatermarkOverlay({
+  it('draws a round icon badge when size is small', async () => {
+    const overlay = await buildWatermarkOverlay({
       width: 768,
       height: 512,
       text: '{{0}} Generated',
@@ -180,8 +180,8 @@ describe('buildWatermarkOverlay', () => {
     expect(overlay.text).toBeNull();
   });
 
-  it('replaces the icon token with the AI mark', () => {
-    const overlay = buildWatermarkOverlay({
+  it('replaces the icon token with the AI mark', async () => {
+    const overlay = await buildWatermarkOverlay({
       width: 768,
       height: 512,
       text: '{{0}} Generated',
@@ -192,6 +192,127 @@ describe('buildWatermarkOverlay', () => {
     expect(overlay.svg).toContain('<path');
     expect(overlay.svg).toContain('Generated');
     expect(overlay.text).toBe('Generated');
+  });
+
+  it.each([
+    [1024, 1024],
+    [1100, 620],
+  ])('keeps the end icon off the last letter of Gemaakt met on %ix%i', async (width, height) => {
+    const overlay = await buildWatermarkOverlay({
+      width,
+      height,
+      text: 'Gemaakt met {{0}}',
+      position: 'bottom-right',
+      color: 'black',
+      size: 'large',
+    });
+    const icon = overlay.svg.match(/translate\(([^ ]+) /);
+    const clip = overlay.svg.match(
+      /<clipPath id="label"><rect x="([^"]+)" y="[^"]+" width="([^"]+)"/,
+    );
+    expect(icon).not.toBeNull();
+    expect(clip).not.toBeNull();
+    const iconX = Number(icon?.[1]);
+    const textEnd = Number(clip?.[1]) + Number(clip?.[2]);
+    expect(textEnd).toBeLessThanOrEqual(iconX);
+
+    const input = await solidImage(width, height);
+    const labelled = await applyImageWatermark(input, {
+      enabled: true,
+      text: 'Gemaakt met {{0}}',
+      position: 'bottom-right',
+      color: 'black',
+      size: 'large',
+    });
+    const { data, info } = await sharp(labelled.buffer)
+      .extract({
+        left: overlay.left,
+        top: overlay.top,
+        width: overlay.width,
+        height: overlay.height,
+      })
+      .greyscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const darkCols: number[] = [];
+    for (let x = 0; x < info.width; x++) {
+      let dark = 0;
+      for (let y = 0; y < info.height; y++) {
+        if (data[y * info.width + x] > 200) {
+          dark++;
+        }
+      }
+      if (dark > 0) {
+        darkCols.push(x);
+      }
+    }
+    const runs: Array<[number, number]> = [];
+    let start: number | null = null;
+    for (let i = 0; i < darkCols.length; i++) {
+      if (start == null) {
+        start = darkCols[i];
+      }
+      const next = darkCols[i + 1];
+      if (next == null || next > darkCols[i] + 1) {
+        runs.push([start, darkCols[i]]);
+        start = null;
+      }
+    }
+    expect(runs.length).toBeGreaterThanOrEqual(2);
+    const textRun = runs[runs.length - 2];
+    const iconRun = runs[runs.length - 1];
+    expect(iconRun[0] - textRun[1]).toBeGreaterThanOrEqual(2);
+  });
+
+  it.each([16, 24])('keeps the small badge icon inside a %ipx-high image', async (height) => {
+    const width = 200;
+    const overlay = await buildWatermarkOverlay({
+      width,
+      height,
+      text: '{{0}} Generated',
+      position: 'bottom-right',
+      color: 'black',
+      size: 'small',
+    });
+    expect(overlay.left).toBeGreaterThanOrEqual(0);
+    expect(overlay.top).toBeGreaterThanOrEqual(0);
+    expect(overlay.left + overlay.width).toBeLessThanOrEqual(width);
+    expect(overlay.top + overlay.height).toBeLessThanOrEqual(height);
+
+    const icon = overlay.svg.match(/translate\(([^ ]+) ([^)]+)\) scale\(([^ ]+) ([^)]+)\)/);
+    expect(icon).not.toBeNull();
+    const iconX = Number(icon?.[1]);
+    const iconY = Number(icon?.[2]);
+    const iconW = Number(icon?.[3]) * 22;
+    const iconH = Number(icon?.[4]) * 16;
+    expect(iconX).toBeGreaterThanOrEqual(1);
+    expect(iconY).toBeGreaterThanOrEqual(1);
+    expect(iconX + iconW).toBeLessThanOrEqual(overlay.width - 1);
+    expect(iconY + iconH).toBeLessThanOrEqual(overlay.height - 1);
+
+    const { data, info } = await sharp(Buffer.from(overlay.svg))
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let minX = info.width;
+    let maxX = 0;
+    let minY = info.height;
+    let maxY = 0;
+    for (let y = 0; y < info.height; y++) {
+      for (let x = 0; x < info.width; x++) {
+        const i = (y * info.width + x) * 4;
+        if (data[i] > 200 && data[i + 3] > 40) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    expect(minX).toBeGreaterThanOrEqual(1);
+    expect(minY).toBeGreaterThanOrEqual(1);
+    expect(maxX).toBeLessThanOrEqual(info.width - 2);
+    expect(maxY).toBeLessThanOrEqual(info.height - 2);
   });
 });
 

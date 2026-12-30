@@ -307,19 +307,32 @@ export function buildWatermarkOverlay(options: {
   const maxPillHeight = Math.max(1, height - 2 * margin);
 
   if (options.size === 'small') {
-    const fontSize = Math.max(10, Math.min(MAX_FONT_SIZE, Math.round(width * 0.024)));
-    const iconHeight = fontSize;
-    const iconWidth = Math.round(iconHeight * IMAGE_WATERMARK_ICON_ASPECT);
-    const badgePadX = Math.round(fontSize * 0.8);
+    const fontSize = Math.max(
+      6,
+      Math.min(MAX_FONT_SIZE, Math.round(Math.min(width, height) * 0.024)),
+    );
+    const badgePadX = Math.max(2, Math.round(fontSize * 0.8));
+    const desiredIconHeight = fontSize;
+    const desiredIconWidth = Math.round(desiredIconHeight * IMAGE_WATERMARK_ICON_ASPECT);
     const diameter = Math.min(
       maxPillWidth,
       maxPillHeight,
-      Math.max(iconWidth, iconHeight) + badgePadX * 2,
+      Math.max(desiredIconWidth, desiredIconHeight) + badgePadX * 2,
     );
+    const inset = diameter >= 6 ? 1 : 0;
+    const maxIconWidth = Math.max(1, diameter - inset * 2);
+    const maxIconHeight = Math.max(1, diameter - inset * 2);
+    let iconHeight = Math.min(desiredIconHeight, maxIconHeight);
+    let iconWidth = Math.round(iconHeight * IMAGE_WATERMARK_ICON_ASPECT);
+    if (iconWidth > maxIconWidth) {
+      iconWidth = maxIconWidth;
+      iconHeight = Math.max(1, Math.round(iconWidth / IMAGE_WATERMARK_ICON_ASPECT));
+    }
     const { left, top } = resolveCornerCoords(width, height, diameter, diameter, margin, position);
+    const radius = Math.max(0.5, diameter / 2 - 0.5);
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${diameter}" height="${diameter}">` +
-      `<circle cx="${diameter / 2}" cy="${diameter / 2}" r="${diameter / 2}" fill="${paint.fill}" fill-opacity="${paint.opacity}"/>` +
+      `<circle cx="${diameter / 2}" cy="${diameter / 2}" r="${radius}" fill="${paint.fill}" fill-opacity="${paint.opacity}"/>` +
       aiMarkSvg(
         (diameter - iconWidth) / 2,
         (diameter - iconHeight) / 2,
@@ -355,7 +368,10 @@ export function buildWatermarkOverlay(options: {
     if (fontSize * neededEm <= maxPillWidth || (hasIcon && !candidate)) {
       label = candidate;
     } else {
-      label = truncateTextToFit(candidate, MIN_FONT_SIZE, maxPillWidth);
+      const reservedPx = hasIcon
+        ? Math.round(MIN_FONT_SIZE * IMAGE_WATERMARK_ICON_ASPECT) + Math.round(MIN_FONT_SIZE * 0.35)
+        : 0;
+      label = truncateTextToFit(candidate, MIN_FONT_SIZE, maxPillWidth - reservedPx);
       fontSize = MIN_FONT_SIZE;
     }
   }
@@ -391,44 +407,45 @@ export function buildWatermarkOverlay(options: {
   const iconWidth = iconWidthFor(fontSize, hasIcon);
   const iconHeight = hasIcon ? fontSize : 0;
   const gap = hasIcon && displayLabel ? Math.round(fontSize * 0.35) : 0;
-  const textWidth = displayLabel ? fontSize * estimateTextEmWidth(displayLabel) : 0;
-  const contentWidth = iconWidth + gap + textWidth;
-  let cursor = Math.round((pillWidth - contentWidth) / 2);
+  const padX = Math.max(4, Math.round((fontSize * PILL_HORIZONTAL_PADDING_EM) / 2));
   const iconY = (pillHeight - iconHeight) / 2;
-  let content = '';
-  const drawIcon = () => {
-    content += aiMarkSvg(cursor, iconY, iconWidth, iconHeight, paint.foreground);
-    cursor += iconWidth;
-  };
-  const drawText = (anchor: 'middle' | 'start', x: number) => {
-    if (!displayLabel) {
-      return;
-    }
-    content +=
-      `<text x="${x}" y="${textY}" text-anchor="${anchor}" ` +
-      `font-family="DejaVu Sans, Liberation Sans, Arial, Helvetica, sans-serif" ` +
-      `font-size="${fontSize}" font-weight="600" fill="${paint.foreground}" fill-opacity="${paint.textOpacity}">${escapeSvgText(displayLabel)}</text>`;
-  };
-
-  if (!hasIcon) {
-    drawText('middle', Math.round(pillWidth / 2));
-  } else if (!iconAtEnd) {
-    drawIcon();
-    if (displayLabel) {
-      cursor += gap;
-    }
-    drawText('start', cursor);
-  } else {
-    drawText('start', cursor);
-    if (displayLabel) {
-      cursor += textWidth + gap;
-    }
-    drawIcon();
+  let iconX = padX;
+  let textX = Math.round(pillWidth / 2);
+  let textAnchor: 'middle' | 'start' = 'middle';
+  let textClipX = 0;
+  let textClipWidth = pillWidth;
+  if (hasIcon && iconAtEnd) {
+    iconX = Math.max(0, pillWidth - padX - iconWidth);
+    textX = padX;
+    textAnchor = 'start';
+    textClipX = padX;
+    textClipWidth = Math.max(1, iconX - gap - textClipX);
+  } else if (hasIcon) {
+    iconX = padX;
+    textX = padX + iconWidth + gap;
+    textAnchor = 'start';
+    textClipX = textX;
+    textClipWidth = Math.max(1, pillWidth - padX - textClipX);
   }
 
+  let content = '';
+  if (hasIcon) {
+    content += aiMarkSvg(iconX, iconY, iconWidth, iconHeight, paint.foreground);
+  }
+  if (displayLabel) {
+    const textNode =
+      `<text x="${textX}" y="${textY}" text-anchor="${textAnchor}" ` +
+      `font-family="DejaVu Sans, Liberation Sans, Arial, Helvetica, sans-serif" ` +
+      `font-size="${fontSize}" font-weight="600" fill="${paint.foreground}" fill-opacity="${paint.textOpacity}">${escapeSvgText(displayLabel)}</text>`;
+    content += hasIcon ? `<g clip-path="url(#label)">${textNode}</g>` : textNode;
+  }
+
+  const labelClip = hasIcon
+    ? `<clipPath id="label"><rect x="${textClipX}" y="0" width="${textClipWidth}" height="${pillHeight}"/></clipPath>`
+    : '';
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${pillWidth}" height="${pillHeight}">` +
-    `<defs><clipPath id="p"><rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="${rx}"/></clipPath></defs>` +
+    `<defs><clipPath id="p"><rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="${rx}"/></clipPath>${labelClip}</defs>` +
     `<g clip-path="url(#p)">` +
     `<rect x="0.5" y="0.5" width="${Math.max(1, pillWidth - 1)}" height="${Math.max(1, pillHeight - 1)}" rx="${rx}" ` +
     `fill="${paint.fill}" fill-opacity="${paint.opacity}" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1"/>` +
