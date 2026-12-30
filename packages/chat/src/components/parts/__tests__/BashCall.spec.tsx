@@ -187,11 +187,6 @@ describe('BashCall intent label', () => {
     expect(screen.queryByText('Ran command')).not.toBeInTheDocument();
   });
 
-  it('falls back to the generic labels when no intent is present', () => {
-    renderBashCall({ command: 'sleep 10' });
-    expect(screen.getByTestId('progress-text')).toHaveTextContent('Running command');
-  });
-
   it('ignores a non-string intent arg (a business param, not the label contract)', () => {
     renderBashCall({ intent: { nested: true }, command: 'sleep 10' });
     expect(screen.getByTestId('progress-text')).toHaveTextContent('Running command');

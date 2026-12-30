@@ -9,7 +9,6 @@ import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { ActiveSubagentPanel } from '../../../react/subagents/state';
 import type { ChatSurface } from '../../../react/subagents/surface';
 import type { SubagentsHost } from '../../../react/subagents/host';
-import type { MessagePartsHost } from '../../../react/host';
 import { createSubagentsHost } from '../../../__fixtures__/subagentsHost';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { useOpenSubagentPanel } from '../../../react/subagents/surface';
@@ -17,8 +16,6 @@ import { ChatSurfaceProvider } from '../../../react/subagents/provider';
 import { SubagentsHostProvider } from '../../../react/subagents/host';
 import { activeSubagentPanel } from '../../../react/subagents/state';
 import { MessagesHostProvider } from '../../../react/messages/host';
-import { MessagePartsHostProvider } from '../../../react/host';
-import { emptyToolCallChrome } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import SharedSubagentActivityDialog from '../shared';
 
@@ -33,18 +30,6 @@ jest.mock('../transcript', () => ({
   ...jest.requireActual('../transcript'),
   SubagentActivityScrollSurface: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="shared-scroll-surface">{children}</div>
-  ),
-  SubagentActivity: ({
-    activity,
-  }: {
-    activity: { title: string; items: Array<{ type: string; text?: string }> };
-  }) => (
-    <div data-testid="shared-subagent-activity">
-      <span>{activity.title}</span>
-      {activity.items.map((item, index) => (
-        <span key={index}>{item.text ?? item.type}</span>
-      ))}
-    </div>
   ),
 }));
 
@@ -88,40 +73,6 @@ jest.mock('../conversation', () => ({
   },
 }));
 
-const partsHost: MessagePartsHost = {
-  useMessage: () => ({ messageId: 'shared-parent' }),
-  renderMarkdown: ({ content }) => content,
-  useSmoothStreaming: () => false,
-  useAgent: () => undefined,
-  renderAgentIcon: () => null,
-  renderAgentAvatar: () => null,
-  renderContentParts: () => null,
-  renderImage: () => null,
-  renderFilePreview: () => null,
-  useFontSize: () => 'text-base',
-  useShowThinking: () => false,
-  useAutoExpandTools: () => false,
-  useLaTeXParsing: () => false,
-  useChatDirection: () => 'ltr',
-  useUserTextPreferences: () => ({
-    usernameDisplay: false,
-    enableUserMsgMarkdown: false,
-    collapseLongUserMessages: false,
-  }),
-  useUser: () => undefined,
-  useFileMap: () => undefined,
-  useToast: () => jest.fn(),
-  useSandboxStarting: () => false,
-  usePtcTrace: () => ({ entries: [], dropped: 0 }),
-  useLoadedSkill: () => undefined,
-  useToolArtifactClaim: () => [null, jest.fn()],
-  useSteerEscalating: () => false,
-  usePaneConversationId: () => null,
-  useLiveAppliedSteer: () => [false, jest.fn()],
-  useShare: () => ({}),
-  useToolCallChrome: emptyToolCallChrome,
-};
-
 const messagesHost = createMessagesHost({
   renderMessageIcon: ({ iconData }) => (
     <span data-testid="author-face" data-icon={iconData?.iconURL} />
@@ -158,11 +109,9 @@ function ChatSurfaceHarness({ children }: { children: React.ReactNode }) {
   return (
     <JotaiProvider store={store}>
       <MessagesHostProvider host={messagesHost}>
-        <MessagePartsHostProvider host={partsHost}>
-          <SubagentsHostProvider host={subagentsHost}>
-            <ChatSurfaceProvider value={surface}>{children}</ChatSurfaceProvider>
-          </SubagentsHostProvider>
-        </MessagePartsHostProvider>
+        <SubagentsHostProvider host={subagentsHost}>
+          <ChatSurfaceProvider value={surface}>{children}</ChatSurfaceProvider>
+        </SubagentsHostProvider>
       </MessagesHostProvider>
     </JotaiProvider>
   );
