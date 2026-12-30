@@ -150,11 +150,16 @@ describe('createMongoConnector', () => {
     jest.spyOn(logger, 'error').mockImplementation(() => logger);
   });
 
-  test('prepares collections before secondaryPreferred transactions unless explicitly disabled', async () => {
+  test('prepares collections and indexes with secondaryPreferred unless explicitly disabled', async () => {
     const server = await MongoMemoryServer.create();
     const mongoose = new Mongoose();
     try {
-      mongoose.model('ChannelReply', new mongoose.Schema({ conversationId: String }));
+      const address = { type: String, unique: true };
+      const Reply = mongoose.model(
+        'ChannelReply',
+        new mongoose.Schema({ conversationId: String, address }),
+      );
+      const names = async () => Object.keys(await Reply.collection.indexInformation());
       const connect = (db: string, env: NodeJS.ProcessEnv) =>
         createMongoConnector({
           mongoose,
@@ -166,8 +171,22 @@ describe('createMongoConnector', () => {
       expect(await managed.listCollections()).toContainEqual(
         expect.objectContaining({ name: 'channelreplies' }),
       );
+      await Reply.init();
+      expect(await names()).toEqual(['_id_', 'address_1']);
+      const Later = mongoose.model('Later', new mongoose.Schema({ address }));
+      await Later.init();
+      expect(Object.keys(await Later.collection.indexInformation())).toContain('address_1');
+      mongoose.deleteModel('Later');
       await mongoose.disconnect();
-      const manual = await connect('manual', { MONGO_AUTO_CREATE: 'false' });
+
+      await connect('unindexed', { MONGO_AUTO_INDEX: 'false' });
+      expect(await names()).toEqual(['_id_']);
+      await mongoose.disconnect();
+
+      const manual = await connect('manual', {
+        MONGO_AUTO_CREATE: 'false',
+        MONGO_AUTO_INDEX: 'false',
+      });
       expect(await manual.listCollections()).toEqual([]);
     } finally {
       await mongoose.disconnect();

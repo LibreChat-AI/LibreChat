@@ -140,17 +140,22 @@ requirements.
 
 As of v0.8.9, conversation saves can use transactions on DocumentDB. A missing
 collection can abort the entire save with error 303, even for an update that
-matches no documents. With `readPreference=secondaryPreferred`, Mongoose skips
-automatic collection and index creation. LibreChat now creates registered
-collections before startup completes unless you set `MONGO_AUTO_CREATE=false`.
+matches no documents. With `readPreference=secondaryPreferred`, which the
+connection string in the AWS console contains, Mongoose skips automatic
+collection and index creation. LibreChat then creates the registered collections
+before startup completes, and builds their indexes in the background, as it does
+without that setting.
 
-Before upgrading, verify the schema indexes on the primary, especially unique
-indexes. If you manage collections yourself, create missing collections before
-starting the API. To use Mongoose's automatic setup, remove the secondary read
-preference and leave `MONGO_AUTO_CREATE` and `MONGO_AUTO_INDEX` unset. Check
-the startup logs for failed index builds and resolve duplicate data before
-retrying unique indexes. Setting either option to `true` with
-`secondaryPreferred` prevents Mongoose from connecting.
+Up to v0.9.0 the indexes were not built with `secondaryPreferred`. The first
+start of a later version builds the missing ones, which takes time and database
+load on large collections. Check the startup logs for failed index builds and
+resolve duplicate data before restarting: until its unique index exists, a
+collection can hold two accounts with one address.
+
+To manage them yourself, set `MONGO_AUTO_CREATE=false` or
+`MONGO_AUTO_INDEX=false`, and create what is missing before starting the API.
+Setting either option to `true` with `secondaryPreferred` prevents Mongoose from
+connecting.
 
 ## Native-only web search after v0.8.8-rc2
 
