@@ -324,6 +324,28 @@ describe('browser tab ownership of unsaved-chat drafts', () => {
     expect(first).toBe(getBrowserTabId());
   });
 
+  it('recognizes its own attachments when session storage refuses writes', () => {
+    const write = Storage.prototype.setItem;
+    const blocked = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (this === sessionStorage) {
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
+      write.call(this, key, value);
+    });
+
+    setFilesDraft(Constants.NEW_CONVO, { fileIds: ['file-1'], pendingPastes: {} });
+    const draft = getFilesDraft(Constants.NEW_CONVO);
+    expect(isFilesDraftOwnedByThisTab(draft)).toBe(true);
+    expect(getBrowserTabId()).toBe(draft.tabId);
+    blocked.mockRestore();
+    expect(getBrowserTabId()).toBe(draft.tabId);
+    expect(sessionStorage.getItem('librechat-tab-session')).toBe(draft.tabId);
+  });
+
   it('still attributes a tab when session storage is unusable', () => {
     /** Session storage can be blocked or quota-exhausted while localStorage still works. Returning
      * an empty id left the document unattributed, and every ownership and liveness guard reads
