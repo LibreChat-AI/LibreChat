@@ -86,6 +86,15 @@ const links = () => screen.queryAllByRole('button', { name: /Click to (open|clos
 
 beforeEach(() => jest.clearAllMocks());
 
+it('has the focus once it is clicked, also where the browser leaves that on the area around it', () => {
+  const { container } = draw([call({ output: saved() })]);
+  const [link] = links();
+  container.tabIndex = -1;
+  container.focus();
+  fireEvent.click(link);
+  expect(link).toHaveFocus();
+});
+
 it('opens what a call published, and closes it again', () => {
   const { unmount } = draw([call({ output: saved() })]);
   expect(screen.getByRole('button', { name: /Created Report/ })).toBeInTheDocument();

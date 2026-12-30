@@ -29,6 +29,16 @@ once the web process has started with it:
   kubectl rollout restart --namespace {{ .Release.Namespace }} deployment/{{ include "librechat.fullname" . }} deployment/{{ include "librechat.agentHost.fullname" . }}
 
 {{ end -}}
+{{- if include "librechat.mcpPrograms.enabled" . }}
+MCP servers of type stdio run in {{ include "librechat.mcpPrograms.fullname" . }}. A server that uses a file or a private address needs it
+there: see "MCP programs in their own pod" in the chart readme. LibreChat names such servers in its log at start.
+{{- if not (include "librechat.mcpPrograms.settings" . | fromYaml).separateUsers }}
+
+WARNING: mcpPrograms.separateUsers is false. All these programs run as one user, so each can read the files and
+variables of the others, including values that people saved for a server. Run only programs you trust with that.
+{{- end }}
+
+{{ end -}}
 {{- $serviceType := (.Values.service).type | default "ClusterIP" -}}
 1. Get the application URL by running these commands:
 {{- if .Values.ingress.enabled }}

@@ -2068,6 +2068,37 @@ describe('Skill CRUD methods', () => {
 });
 
 describe('SkillFile methods', () => {
+  it('keeps the file count correct when a parent write is interrupted', async () => {
+    const { skill } = await methods.createSkill(makeSkillInput());
+    const input = {
+      skillId: skill._id,
+      relativePath: 'references/note.md',
+      file_id: 'first',
+      filename: 'note.md',
+      filepath: '/tmp/note',
+      source: 'local',
+      mimeType: 'text/markdown',
+      bytes: 10,
+      author: owner._id,
+    };
+    const interrupt = () =>
+      jest
+        .spyOn(Skill.collection, 'findOneAndUpdate')
+        .mockRejectedValueOnce(new Error('interrupted'));
+    interrupt();
+    await methods.upsertSkillFile({ ...input, createOnly: true });
+    expect(await methods.getSkillById(skill._id)).toMatchObject({ fileCount: 1, version: 2 });
+    await methods.upsertSkillFile({ ...input, file_id: 'second' });
+    interrupt().mockRejectedValueOnce(new Error('interrupted'));
+    await expect(methods.deleteSkillFile(skill._id, input.relativePath)).rejects.toThrow(
+      'interrupted',
+    );
+    await expect(methods.deleteSkillFile(skill._id, input.relativePath)).resolves.toEqual({
+      deleted: false,
+    });
+    expect(await methods.getSkillById(skill._id)).toMatchObject({ fileCount: 0, version: 4 });
+  });
+
   it('allows exactly one conditional writer and rejects a stale or deleted revision', async () => {
     await mongoose.models.SkillUploadIntent.init();
     const { skill } = await methods.createSkill(makeSkillInput());

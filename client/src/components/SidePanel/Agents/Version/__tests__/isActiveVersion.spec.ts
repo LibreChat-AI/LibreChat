@@ -751,6 +751,7 @@ describe('isActiveVersion', () => {
       ['stateful_code_sessions', true],
       ['stateful_code_environment', 'agent-user'],
       ['agent_ids', ['agent-child']],
+      ['plugins', [{ id: 'plugin-1', version: 1 }]],
       ['conversation_starters', ['Hi']],
       ['category', 'finance'],
       ['support_contact', { name: 'Help', email: 'help@example.com' }],

@@ -35,6 +35,8 @@ import type { InstructionsPromptLinkErrorResponse } from './instructions/errors'
 import type { AgentManagementProjectionSource } from './management';
 import type { AgentCodeEnvironmentError } from './workspace';
 import type { AgentToolFilterDeps } from './attachable';
+import type { AgentPluginProblem } from '~/plugins';
+import type { CheckAgentPlugins } from './plugins';
 import type { GrantPermission } from './host/own';
 import {
   validateStatefulCodeEnvironment,
@@ -61,6 +63,7 @@ import { applyAgentInferenceInput } from './input';
 import { getSafeErrorText } from '~/utils/errors';
 import { applySdkAgentBindingWrite } from './sdk';
 import { agentCreateSchema } from './validation';
+import { findPluginProblem } from './plugins';
 import { replaceEdgeSourceId } from './edges';
 import { grantOwner } from './host/own';
 
@@ -168,6 +171,7 @@ export function getAgentReferenceErrorResponse(
 export type CreateAgentError =
   | { code: 'invalid_request'; details: z.ZodIssue[] }
   | { code: 'instructions_prompt_rejected'; details: InstructionsPromptLinkErrorResponse }
+  | { code: AgentPluginProblem | 'plugin_limit' }
   | AgentCodeEnvironmentError
   | AgentContentFilterError
   | AgentReferenceError;
@@ -237,6 +241,8 @@ export interface CreateAgentDeps extends AgentToolFilterDeps {
     subagents: AgentSubagentsConfig | undefined,
     allowedMissingIds: Set<string>,
   ) => Promise<AgentReferenceCheck | null>;
+  /** Whether the user may give these plugins to an agent of the author. */
+  checkPlugins: CheckAgentPlugins;
   instructionsPromptAccess: Pick<InstructionsPromptAccess, 'validateLinkWrite'>;
   grantPermission: GrantPermission;
 }
@@ -403,6 +409,16 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
     };
   }
 
+  const pluginProblem = await findPluginProblem(agentRecord.plugins, {
+    user,
+    config,
+    author: user.id,
+    check: deps.checkPlugins,
+  });
+  if (pluginProblem) {
+    return { ok: false, error: { code: pluginProblem } };
+  }
+
   const hasMCPTools = tools.some((tool) => tool?.includes(Constants.mcp_delimiter));
   /** Resolved during authorization, so persistence indexes the real server rather
    *  than a suffix guess. */
@@ -463,6 +479,17 @@ export function createAgentErrorResponse(error: CreateAgentError): {
       return { status: 400, body: { error: 'Invalid request data', details: error.details } };
     case 'instructions_prompt_rejected':
       return { status: error.details.status, body: error.details.body };
+    case 'plugin_not_found':
+      return { status: 404, body: { error: 'Plugin not found', code: error.code } };
+    case 'plugin_limit':
+      return { status: 400, body: { error: 'Too many plugins', code: error.code } };
+    case 'plugin_version_conflict':
+      return { status: 409, body: { error: 'The plugin has a newer version', code: error.code } };
+    case 'plugin_author_access':
+      return {
+        status: 400,
+        body: { error: 'The author of the agent cannot use the plugin', code: error.code },
+      };
     case 'edge_agents_missing':
     case 'edge_agents_forbidden':
     case 'edge_agents_runtime':

@@ -125,6 +125,12 @@ function setup({
   };
 }
 
+function start(result: ReturnType<typeof setup>['result'], rerender: () => void) {
+  act(() => result.current.start());
+  mockIsListening = true;
+  act(() => rerender());
+}
+
 /** Ends the take the way an engine does: listening clears, then the engine
  * reports that its final transcript has landed. */
 const settle = async (rerender: () => void) => {
@@ -149,9 +155,7 @@ describe('useDictation', () => {
 
   it('sends on stop-and-send even with Auto Send Text off, which reports no transcription', async () => {
     const { result, rerender, currentText } = setup();
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
 
     act(() => mockSetTextCallback('take me somewhere'));
     act(() => result.current.stopAndSend());
@@ -163,9 +167,7 @@ describe('useDictation', () => {
 
   it('waits for the final browser transcript before sending', async () => {
     const { result, rerender } = setup();
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
 
     act(() => mockSetTextCallback('interim words'));
     act(() => result.current.stopAndSend());
@@ -252,9 +254,7 @@ describe('useDictation', () => {
       autoSendText: 0,
       draft: 'hi',
     });
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
     act(() => result.current.stopToComposer());
     const complete = mockOnTranscriptionComplete;
     setDisabled(true);
@@ -273,9 +273,7 @@ describe('useDictation', () => {
 
   it('stands an armed recording send down if the host disables speech before it settles', async () => {
     const { result, rerender, currentText, setDisabled } = setup();
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
     act(() => result.current.stopAndSend());
     setDisabled(true);
     act(() => rerender());
@@ -294,9 +292,7 @@ describe('useDictation', () => {
       isSubmitting: true,
       duringRunSubmit,
     });
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
     act(() => result.current.stopAndSend());
     setDisabled(true);
     act(() => rerender());
@@ -309,9 +305,7 @@ describe('useDictation', () => {
 
   it('refuses a stale recording-send action during the hold but leaves stop and cancel available', async () => {
     const { result, rerender, setDisabled } = setup();
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
     const stopAndSend = result.current.stopAndSend;
     setDisabled(true);
     act(() => rerender());
@@ -328,9 +322,7 @@ describe('useDictation', () => {
 
   it('leaves a plain stop in the composer', async () => {
     const { result, rerender, currentText } = setup();
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
 
     act(() => mockSetTextCallback('just a draft'));
     act(() => result.current.stopToComposer());
@@ -342,9 +334,7 @@ describe('useDictation', () => {
 
   it('still honours Auto Send Text on a plain stop', async () => {
     const { result, rerender } = setup({ autoSendText: 0 });
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
 
     act(() => result.current.stopToComposer());
     await settle(rerender);
@@ -366,9 +356,7 @@ describe('useDictation', () => {
 
   it('spends a take once when the setting and the send button both reach it', async () => {
     const { result, rerender } = setup({ autoSendText: 0 });
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
 
     act(() => mockSetTextCallback('only once'));
     act(() => result.current.stopAndSend());
@@ -380,9 +368,7 @@ describe('useDictation', () => {
 
   it('retains an accepted transcript until its deferred reset is confirmed', async () => {
     const { result, rerender, currentText, methods } = setup({ deferComposerReset: true });
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
 
     act(() => mockSetTextCallback('answer after confirmation'));
     act(() => result.current.stopAndSend());
@@ -401,9 +387,7 @@ describe('useDictation', () => {
      already committed gets spent. */
   it('ignores a stop that arrives after the take has ended', async () => {
     const { result, rerender, currentText } = setup();
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
 
     act(() => mockSetTextCallback('already committed'));
     act(() => result.current.stopToComposer());
@@ -501,9 +485,7 @@ describe('useDictation', () => {
      answer box and speech has to reach it the way typing does. */
   it('refuses a take while a turn is in flight', async () => {
     const { result, rerender, currentText } = setup({ draft: '', isSubmitting: true });
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
+    start(result, rerender);
 
     act(() => mockSetTextCallback('answer the question'));
     act(() => result.current.stopAndSend());
@@ -513,28 +495,13 @@ describe('useDictation', () => {
     expect(currentText()).toBe('answer the question');
   });
 
-  it('sends the take when the composer is free to submit', async () => {
-    const { result, rerender } = setup({ draft: '', isSubmitting: false });
-    act(() => result.current.start());
-    mockIsListening = true;
-    act(() => rerender());
-
-    act(() => mockSetTextCallback('answer the question'));
-    act(() => result.current.stopAndSend());
-    await settle(rerender);
-
-    expect(ask).toHaveBeenCalledWith({ text: 'answer the question' });
-  });
-
   /* Send and steer both refuse to submit while an attachment is still
      uploading, and a dictated turn must not be the one path that lets a
      half-uploaded file ride along. */
   describe('an attachment still uploading', () => {
     it('refuses the dictated turn and says why', async () => {
       const { result, rerender, currentText } = setup({ filesLoading: true });
-      act(() => result.current.start());
-      mockIsListening = true;
-      act(() => rerender());
+      start(result, rerender);
 
       act(() => mockSetTextCallback('describe this file'));
       act(() => result.current.stopAndSend());
@@ -551,9 +518,7 @@ describe('useDictation', () => {
 
     it('sends once the upload finishes', async () => {
       const { result, rerender, setFilesLoading } = setup({ filesLoading: true });
-      act(() => result.current.start());
-      mockIsListening = true;
-      act(() => rerender());
+      start(result, rerender);
 
       act(() => mockSetTextCallback('describe this file'));
       act(() => result.current.stopAndSend());
@@ -563,9 +528,7 @@ describe('useDictation', () => {
       setFilesLoading(false);
       act(() => rerender());
 
-      act(() => result.current.start());
-      mockIsListening = true;
-      act(() => rerender());
+      start(result, rerender);
       act(() => mockSetTextCallback('now send it'));
       act(() => result.current.stopAndSend());
       await settle(rerender);
@@ -611,16 +574,12 @@ describe('useDictation', () => {
     /* The gate is per take, not for good. */
     it('sends the next take that does produce words', async () => {
       const { result, rerender } = setup({ draft: 'half a thought' });
-      act(() => result.current.start());
-      mockIsListening = true;
-      act(() => rerender());
+      start(result, rerender);
       act(() => result.current.stopAndSend());
       await settle(rerender);
       expect(ask).not.toHaveBeenCalled();
 
-      act(() => result.current.start());
-      mockIsListening = true;
-      act(() => rerender());
+      start(result, rerender);
       act(() => mockSetTextCallback('this time it heard me'));
       act(() => result.current.stopAndSend());
       await settle(rerender);

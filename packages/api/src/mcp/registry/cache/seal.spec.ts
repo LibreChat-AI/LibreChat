@@ -64,6 +64,20 @@ describe('the shared copy of an inspected server', () => {
     },
   );
 
+  it('does not cache a read that was still opening a server during an update', async () => {
+    const own = sealerOf('key')!;
+    const store = open(own);
+    await store.add('notes', server);
+    const updated = { ...server, url: 'https://mcp.example.com/updated' };
+    const decrypt = own.open;
+    jest.spyOn(own, 'open').mockImplementationOnce(async (value) => {
+      await store.update('notes', updated);
+      return decrypt(value);
+    });
+    await expect(store.get('notes')).resolves.toMatchObject(server);
+    await expect(store.get('notes')).resolves.toMatchObject(updated);
+  });
+
   it('keeps them sealed through every other write', async () => {
     const store = open();
     await store.add('notes', { ...server, inspectionFailed: true });

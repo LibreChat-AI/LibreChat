@@ -45,12 +45,15 @@ jest.mock('~/server/services/Files/Code/process', () => ({
   writeSandboxFile: jest.fn(),
 }));
 
+jest.mock('~/server/services/pluginLibrary', () => ({
+  withSkills: (methods) => methods,
+  agents: {},
+}));
+
 jest.mock('@librechat/api', () => ({
   canAuthorSkillFiles: jest.fn(),
   checkAccess: jest.fn(),
   createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
-  createArtifactStore: jest.fn(),
-  createPluginSkills: () => ({ withSkills: (methods) => methods }),
   createDeploymentSkillMethods: (...args) => mockCreateDeploymentSkillMethods(...args),
   createSkillStrategies: ({ getStrategyFunctions }) => getStrategyFunctions,
   createSkillFileSaver: (...args) => mockCreateSkillFileSaver(...args),

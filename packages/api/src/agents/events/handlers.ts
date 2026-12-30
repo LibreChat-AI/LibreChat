@@ -917,6 +917,8 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       // either can still stop it.
       const stopping =
         patch.enabled === false && Object.keys(patch).every((key) => key === 'enabled');
+      const ruleEdit =
+        patch.events !== undefined || patch.when !== undefined || patch.filters !== undefined;
       const windowEdit =
         patch.window !== undefined || patch.group !== undefined || patch.after !== undefined;
       if (shapes(patch) || !stopping) {
@@ -990,15 +992,14 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
           .grants()
           .extend(identityOf(current, req.user), authorization, current.revision + 1)
           .catch(refused));
+      const projectCheck = projectEdit || (patch.enabled === true && project != null);
       const written = await deps.subscriptions.update(
         current.id,
         req.user.id,
         patch,
-        // Grouping and replies can be edited separately; hold validation to the same revision.
+        // An edit checked against other stored fields must commit against that same revision.
         expectedRevision ??
-          (renewal || windowEdit || projectEdit || (patch.enabled === true && project != null)
-            ? current.revision
-            : undefined),
+          (renewal || ruleEdit || windowEdit || projectCheck ? current.revision : undefined),
         renewal,
         current.connection,
       );

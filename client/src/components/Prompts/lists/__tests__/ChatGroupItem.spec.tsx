@@ -8,7 +8,6 @@ import type { TPromptGroup } from 'librechat-data-provider';
 import { navigationGenerationAtom } from '~/store/navigation';
 import ChatGroupItem from '../ChatGroupItem';
 
-const mockMutate = jest.fn();
 const mockRecordUsageMutate = jest.fn();
 const mockSubmitPrompt = jest.fn();
 const mockShowToast = jest.fn();
@@ -21,7 +20,7 @@ const mockResolve = jest.fn((group: TPromptGroup) =>
 
 jest.mock('~/data-provider', () => ({
   useRecordPromptUsage: () => ({ mutate: mockRecordUsageMutate }),
-  useDeletePromptGroup: () => ({ mutate: mockMutate, isLoading: false }),
+  useDeletePromptGroup: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -155,20 +154,6 @@ beforeEach(() => {
 });
 
 describe('ChatGroupItem menu', () => {
-  beforeEach(() => {
-    mockMutate.mockClear();
-  });
-
-  afterEach(() => {
-    mockRecordUsageMutate.mockClear();
-    mockSubmitPrompt.mockClear();
-    mockShowToast.mockClear();
-    mockResolve.mockReset();
-    mockResolve.mockImplementation((group: TPromptGroup) =>
-      Promise.resolve(group.productionPrompt?.prompt ?? ''),
-    );
-  });
-
   it('shows Edit and Delete for a native group owned by the caller', async () => {
     const user = userEvent.setup();
     renderGroup(makeGroup(), FULL_BITS);
@@ -203,6 +188,17 @@ describe('ChatGroupItem menu', () => {
 });
 
 describe('ChatGroupItem chat-route click', () => {
+  function deferPrompt() {
+    let finish: (value: string) => void = () => {};
+    mockResolve.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    return (value: string) => finish(value);
+  }
+
   afterEach(() => {
     mockRecordUsageMutate.mockClear();
     mockSubmitPrompt.mockClear();
@@ -229,13 +225,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('ignores a second click while a Langfuse resolve is pending', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     renderChatGroup(makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }));
 
     const button = getCardButton();
@@ -311,13 +301,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('discards a Langfuse resolve that completes after the row unmounts', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     const { unmount } = renderChatGroup(
       makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }),
     );
@@ -335,13 +319,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('discards a Langfuse resolve and clears the busy state when the conversation changes first', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'convo-1' };
     const { rerender } = renderChatGroup(
       makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }),
@@ -372,13 +350,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('discards a Langfuse resolve and clears the busy state when a new-chat reset renews the draft token', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'new' };
     const { rerender } = renderChatGroup(
       makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }),
@@ -412,13 +384,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('discards a Langfuse resolve and clears the busy state when a navigation starts, before the target conversation commits', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'convo-1' };
     renderChatGroup(makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }));
 
@@ -443,13 +409,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('discards a Langfuse resolve and clears the busy state when the route pathname changes, before the conversation updates', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'convo-1' };
     renderChatGroupWithNavigateAway(
       makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }),
@@ -478,13 +438,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('lets a pending Langfuse resolve complete when a navigation changes the router location but keeps the same draft token', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'new' };
     renderDraftChatGroup(makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }));
 
@@ -505,13 +459,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('lets a pending Langfuse resolve complete when a parameter edit replaces the conversation object on a draft chat', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'new' };
     const { rerender } = renderChatGroup(
       makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }),
@@ -545,13 +493,7 @@ describe('ChatGroupItem chat-route click', () => {
 
   it('lets a pending Langfuse resolve complete when a same-chat update replaces the conversation object with the same id', async () => {
     const user = userEvent.setup();
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'convo-1' };
     const { rerender } = renderChatGroup(
       makeGroup({ source: 'langfuse', sourcePromptName: 'my-prompt' }),

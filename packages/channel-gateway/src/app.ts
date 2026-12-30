@@ -52,11 +52,16 @@ const stateValue = z
       .array(z.object({ value: z.string() }))
       .nullable()
       .optional(),
+    selected_date: z.string().nullable().optional(),
+    /** Up to the last second of the year 9999. */
+    selected_date_time: z.number().int().min(0).max(253_402_300_799).nullable().optional(),
   })
   .transform((value) => ({
     value: value.value ?? undefined,
     selected_option: value.selected_option ?? undefined,
     selected_options: value.selected_options ?? undefined,
+    selected_date: value.selected_date ?? undefined,
+    selected_date_time: value.selected_date_time ?? undefined,
   }));
 export type ShortcutPromptCache = Map<string, { prompt: string; expiresAt: number }>;
 
@@ -310,6 +315,8 @@ export class GatewayApp {
           blocks: callback.message?.blocks,
           view: callback.view
             ? {
+                id: callback.view.id,
+                hash: callback.view.hash,
                 callbackId: callback.view.callback_id ?? '',
                 privateMetadata: callback.view.private_metadata ?? '',
                 values: callback.view.state?.values,

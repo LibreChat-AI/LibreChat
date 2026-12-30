@@ -67,6 +67,7 @@ import { validateHandoffReferences } from './specs';
 import { applyAgentInferenceInput } from './input';
 import { applySdkAgentBindingWrite } from './sdk';
 import { retainAgentMCPGrants } from './grants';
+import { findPluginProblem } from './plugins';
 import { checkAgentContent } from './content';
 import { replaceEdgeSourceId } from './edges';
 
@@ -105,6 +106,7 @@ export interface UpdateAgentDeps
   extends Pick<
     CreateAgentDeps,
     | 'getFiles'
+    | 'checkPlugins'
     | 'getCachedTools'
     | 'resolveConfigServers'
     | 'filterAuthorizedTools'
@@ -430,6 +432,17 @@ async function runUpdateAgent(
     : null;
   if (subagentError) {
     return { ok: false, error: subagentError };
+  }
+
+  const pluginProblem = await findPluginProblem(updateData.plugins, {
+    user,
+    config,
+    check: deps.checkPlugins,
+    previous: existingAgent.plugins,
+    author: existingAgent.author ?? user.id,
+  });
+  if (pluginProblem) {
+    return { ok: false, error: { code: pluginProblem } };
   }
 
   convertOcrToContextInPlace(updateData);

@@ -215,7 +215,7 @@ describe('RedisSubagentTaskControlTransport', () => {
             reject(error);
           });
       });
-      expect(observed).toEqual(['first generation', undefined]);
+      expect(observed).toStrictEqual(['first generation', undefined]);
     } finally {
       await transport.destroy();
       generation.disable();

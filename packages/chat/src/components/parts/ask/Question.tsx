@@ -132,7 +132,8 @@ function AskUserQuestionsCard({
   return (
     <div
       className={cn(
-        'bg-surface-secondary rounded-theme-surface-lg my-2 flex w-full flex-col p-2',
+        'bg-surface-secondary rounded-theme-surface-lg my-2 flex flex-col p-2',
+        NAV_CLEARANCE.edge,
         live && '[view-transition-name:ask-question]',
         reserved && 'invisible',
       )}
@@ -389,19 +390,15 @@ function AskUserQuestionSingle({
     <div
       ref={cardRef}
       className={cn(
-        'border-border-light bg-surface-primary-alt rounded-theme-surface my-2 flex w-full flex-col gap-2.5 border p-3',
+        'border-border-light bg-surface-primary-alt rounded-theme-surface my-2 flex flex-col gap-2.5 border p-3',
+        NAV_CLEARANCE.edge,
         showPlaceholder && 'invisible',
         isLivePause && !showPlaceholder && '[view-transition-name:ask-question]',
       )}
       aria-hidden={showPlaceholder || undefined}
       onKeyDown={handleCardKeyDown}
     >
-      <div
-        className={cn(
-          'text-text-secondary flex items-start justify-between gap-2',
-          NAV_CLEARANCE.pad,
-        )}
-      >
+      <div className="text-text-secondary flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <span
             aria-hidden="true"
@@ -470,7 +467,7 @@ function AskUserQuestionSingle({
         aria-label={localize('com_ui_your_answer')}
       />
 
-      <div className={cn('flex items-center gap-3', NAV_CLEARANCE.pad)}>
+      <div className="flex items-center gap-3">
         <Button size="compact" variant="outline" disabled={locked} onClick={handleSkip}>
           {localize('com_ui_skip')}
         </Button>

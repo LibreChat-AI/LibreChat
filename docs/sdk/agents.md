@@ -314,7 +314,7 @@ const model = createHostModelService({
     version: 1,
     reference: 'primary',
     provider: 'openAI',
-    model: 'gpt-4.1-mini',
+    model: 'gpt-6-luna',
     streaming: true,
     tools: authorizedToolSchemas,
   },

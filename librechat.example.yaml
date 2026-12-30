@@ -1437,11 +1437,11 @@ endpoints:
   #     graceMs: 2000
   #     recoverAfterMs: 30000
   #     startWithinMs: 120000
-  #   # (optional) Default recursion depth for agents, defaults to 25
+  #   # (optional) Default recursion depth for agents, defaults to 50
   #   recursionLimit: 50
   #   # Maximum provider error characters retained without content protection (0 hides detail).
   #   maxProviderErrorChars: 2000
-  #   # (optional) Max recursion depth for agents, defaults to 25
+  #   # (optional) Max recursion depth for agents, no maximum by default
   #   maxRecursionLimit: 100
   #   # (optional) Abort a run once a single streamed tool call's arguments exceed this many bytes.
   #   # Guards against runaway malformed tool-call generation. Defaults to 65536 (64 KiB); 0 disables.
@@ -2524,7 +2524,7 @@ endpoints:
 #       # hideBadgeRow: true  # Optional: hides the tool badge row for this spec
 #       preset:
 #         endpoint: "openAI"
-#         model: "gpt-4o-mini"
+#         model: "gpt-6-luna"
 #
 #     # Example 6: Multilingual label and description
 #     # label and description accept either a plain string (as above) or a
@@ -2547,7 +2547,9 @@ endpoints:
 # summarization:
 #   enabled: true
 #   provider: "openAI"
-#   model: "gpt-4o-mini"
+#   model: "gpt-6-luna"
+#   parameters:
+#     reasoning_effort: "none" # Chat Completions summaries can inherit the agent’s tools.
 #   retainRecent:
 #     turns: 2 # Keep the newest complete user/assistant turns outside the summary
 #     tokens: 2000 # Also preserve up to this many recent tokens
@@ -2916,11 +2918,11 @@ endpoints:
 #     # Option 1: Use existing agent by ID
 #     id: "your-memory-agent-id"
 #     # Option 2: Define agent inline
-#     # provider: "openai"
-#     # model: "gpt-4o-mini"
+#     # provider: "openAI"
+#     # model: "gpt-6-luna"
 #     # instructions: "You are a memory management assistant. Store and manage user information accurately."
 #     # model_parameters:
-#     #   temperature: 0.1
+#     #   reasoning_effort: "none" # Required for Luna tools on Chat Completions.
 
 # Apply opt-in content filters to source-classified submitted and reusable content.
 # `filters` is base-config-only: database overrides and tombstones cannot add,

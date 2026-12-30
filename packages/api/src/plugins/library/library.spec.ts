@@ -278,13 +278,16 @@ describe('looking at a package', () => {
   });
 
   it('leaves no folder behind, whether it works or not', async () => {
-    const left = async () =>
-      (await fs.readdir(os.tmpdir())).filter((name) => name.startsWith('librechat-plugin-'));
-    const before = await left();
+    /** Other tests that run now use the shared folder. */
+    const own = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-look-'));
+    const tmpdir = jest.spyOn(os, 'tmpdir').mockReturnValue(own);
     await look(caller(), { origin: { file: await zip(basic) } });
     const broken = await zip({ 'plugin.json': manifest('kit'), 'skills/a:b/SKILL.md': 'x' });
     expect(codeOf(await service().preview(caller(), { origin: { file: broken } }))).not.toBe('ok');
-    expect(await left()).toEqual(before);
+    expect(tmpdir).toHaveBeenCalled();
+    expect(await fs.readdir(own)).toEqual([]);
+    tmpdir.mockRestore();
+    await fs.rm(own, { recursive: true });
   });
 
   it('gives the same checksum for the same files, however they were packed', async () => {

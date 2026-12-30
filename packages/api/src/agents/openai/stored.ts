@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { getTenantId } from '@librechat/data-schemas';
-import { Constants, scheduleMCPOutcomeSchema } from 'librechat-data-provider';
+import { Constants, isFailedToolOutput, scheduleMCPOutcomeSchema } from 'librechat-data-provider';
 import type { PluginNote } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { ChatMessage, ChatCompletionResponse, ToolCall, ServerToolResult } from './types';
@@ -245,7 +245,8 @@ function readInputs(messages: StoredChatInput[]) {
 
 /** The parts of an answer. A caller who asked for the tool results reads back exactly those it was
  *  sent, so a subagent then only adds its steps to its own result. Without them, its call is kept
- *  for the conversation alone. */
+ *  for the conversation alone. How a call ended is for the conversation too, which shows a call
+ *  that does not say so as cancelled. */
 function readAnswer(
   { content, reasoning, tool_calls, tool_results }: AnswerMessage,
   subagents: readonly FinishedSubagent[] = [],
@@ -259,7 +260,11 @@ function readAnswer(
     parts.push(nativeCall(call.id, call.function.name, call.function.arguments));
   for (const { call_id: id, name, arguments: args, output } of tool_results ?? []) {
     const subagent = subagents.find((call) => call.id === id && call.name === name);
-    parts.push({ type: 'tool_call', tool_call: { ...subagent, id, name, args, output } });
+    const runStepStatus = isFailedToolOutput(output) ? 'failed' : 'completed';
+    parts.push({
+      type: 'tool_call',
+      tool_call: { ...subagent, id, name, args, output, runStepStatus },
+    });
   }
   return parts;
 }

@@ -132,6 +132,9 @@ jest.mock('@librechat/api', () => ({
   },
 }));
 
+const mockFindServers = jest.fn();
+jest.mock('./pluginLibrary', () => ({ findServers: mockFindServers }));
+
 jest.mock('./Config/mcp', () => ({
   get updateMCPServerTools() {
     return mockUpdateMCPServerTools;
@@ -235,6 +238,7 @@ describe('initializeMCPs', () => {
         },
         undefined,
         undefined,
+        mockFindServers,
       );
     });
 
@@ -262,6 +266,7 @@ describe('initializeMCPs', () => {
         },
         undefined,
         undefined,
+        mockFindServers,
       );
     });
 
@@ -270,7 +275,7 @@ describe('initializeMCPs', () => {
 
       await initializeMCPs({ sealed: true });
 
-      expect(mockCreateMCPServersRegistry.mock.calls[0].at(-2)).toBe(true);
+      expect(mockCreateMCPServersRegistry.mock.calls[0].at(-3)).toBe(true);
       expect(mockStartMCPAuthorizationFenceRetryWorker).not.toHaveBeenCalled();
     });
 
@@ -281,7 +286,7 @@ describe('initializeMCPs', () => {
 
       await initializeMCPs({ programs });
 
-      expect(mockCreateMCPServersRegistry.mock.calls[0].at(-1)).toBe(programs.start);
+      expect(mockCreateMCPServersRegistry.mock.calls[0].at(-2)).toBe(programs.start);
       expect(programs.recover).toHaveBeenCalledWith(expect.objectContaining({ servers }));
     });
 
@@ -308,6 +313,7 @@ describe('initializeMCPs', () => {
         },
         undefined,
         undefined,
+        mockFindServers,
       );
     });
 

@@ -211,6 +211,14 @@ export function createConfig(
             customPatterns: [{ id: 'golden', label: 'unwanted word', regex: UNWANTED }],
           },
         },
+        ...(asking && {
+          toolArguments: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [{ id: 'golden', label: 'blocked word', regex: BLOCKED }],
+            },
+          },
+        }),
       },
     }),
     ...(reported && { filters: createReported() }),

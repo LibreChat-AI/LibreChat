@@ -202,6 +202,7 @@ const createAgent = (
       replaceSubagentGraphAgentId: (subagents) => subagents,
       classifyAgentReferences: async () => ({ missing: [], unauthorized: [] }),
       checkSubagentReferences: async () => null,
+      checkPlugins: async () => null,
       instructionsPromptAccess: instructionsPromptAccess(),
       ...toolFilterDeps(),
       grantPermission: (grant) => grantPermission(grant),

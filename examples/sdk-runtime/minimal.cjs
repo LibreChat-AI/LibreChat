@@ -26,7 +26,7 @@ async function createMinimalRun({
           tools: [],
           toolDefinitions: hostTools?.toolDefinitions,
           clientOptions: {
-            model: agent.model?.name ?? 'gpt-4.1-mini',
+            model: agent.model?.name ?? 'gpt-6-luna',
             streaming: agent.model?.streaming ?? true,
           },
         },

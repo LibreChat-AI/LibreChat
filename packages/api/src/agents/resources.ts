@@ -947,7 +947,6 @@ export const primeResources = async ({
     /**
      * Set of file IDs already added to the attachments array
      * Used to prevent duplicate files from being added multiple times
-     * Pre-populated with files from non-OCR tool_resources to prevent re-adding them
      */
     const attachmentFileIds = new Set<string>();
     /**
@@ -972,23 +971,9 @@ export const primeResources = async ({
       tool_resources[resourceType as keyof AgentToolResources] = {
         ...resource,
         // Deep copy arrays to prevent mutations
-        ...(resource.files && { files: [...resource.files] }),
         ...(resource.file_ids && { file_ids: [...resource.file_ids] }),
         ...(resource.vector_store_ids && { vector_store_ids: [...resource.vector_store_ids] }),
       } as AgentBaseResource;
-
-      // Now track existing files
-      if (resource.files && Array.isArray(resource.files)) {
-        for (const file of resource.files) {
-          if (file?.file_id) {
-            processedResourceFiles.add(`${resourceType}:${file.file_id}`);
-            // Files from non-context resources should not be added to attachments from _attachments
-            if (resourceType !== EToolResources.context && resourceType !== EToolResources.ocr) {
-              attachmentFileIds.add(file.file_id);
-            }
-          }
-        }
-      }
     }
 
     const isContextEnabled = (

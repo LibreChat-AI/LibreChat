@@ -174,6 +174,12 @@ describe('getRoleByName cache is scoped to the active tenant', () => {
 });
 
 describe('getRoleByName with a field selection', () => {
+  it('selects only the requested fields when it creates a system role', async () => {
+    const selected = await getRoleByName(SystemRoles.USER, '_id');
+    expect(Object.keys(selected)).toEqual(['_id']);
+    expect(usePromptsPermission(await getRoleByName(SystemRoles.USER))).toBe(true);
+  });
+
   it('leaves the whole role for the next caller', async () => {
     await seedRole(TENANT_A, true);
     await runAs(TENANT_A, async () => {

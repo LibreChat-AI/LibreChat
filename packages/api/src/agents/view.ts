@@ -705,13 +705,10 @@ export function createSubagentThreadViewHandler(deps: SubagentThreadViewDependen
       for (const record of selectedRecords) {
         if (!publicSourceIds.has(record.messageId)) publicSource.push(record);
       }
-      const selectedAssistantRecord = selectedRecords.find(
-        (message) => message.messageId === `${requestedTaskId}:assistant`,
-      );
       const selectedAssistantProjection =
-        selectedAssistantRecord == null
+        selectedMessage == null
           ? undefined
-          : publicMessage(selectedAssistantRecord, MAX_MESSAGE_TEXT_BYTES);
+          : publicMessage(selectedMessage, MAX_MESSAGE_TEXT_BYTES);
       const projectedById = new Map<string, SubagentThreadMessage>();
       if (selectedAssistantProjection != null) {
         projectedById.set(

@@ -179,6 +179,7 @@ export async function setUpRemoteAgentRun(
         canCreateSkill: services.canCreateSkill,
         findAccessibleResources: deps.findAccessibleResources,
         findPluginSkillIds: deps.findPluginSkillIds,
+        findPluginServers: deps.findPluginServers,
         withDeploymentSkillIds: deps.withDeploymentSkillIds,
       },
       loadTools: loadToolsForSignal(signal),

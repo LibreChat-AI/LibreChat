@@ -681,7 +681,7 @@ export function layerSkillMethods<T extends DeploymentSkillBaseMethods>(
         'always-apply',
       );
       const dbPageBoundary = getDbPageBoundary(dbResult);
-      return mergeAlwaysApplyPage({
+      return mergeSkillPage({
         dbResult: {
           ...dbResult,
           skills: filteredDb.rows,
@@ -1188,40 +1188,17 @@ async function listForModel(
   };
 }
 
-function mergeSkillPage({
+function mergeSkillPage<T extends Pick<SkillSummaryRow, '_id' | 'updatedAt'>>({
   dbResult,
   dbPageBoundary,
   deploymentRows,
   limit,
 }: {
-  dbResult: ListSkillsByAccessResult;
+  dbResult: { skills: T[]; has_more?: boolean };
   dbPageBoundary?: Cursor | null;
-  deploymentRows: SkillSummaryRow[];
+  deploymentRows: T[];
   limit: number;
-}): ListSkillsByAccessResult {
-  const boundedLimit = Math.min(Math.max(1, limit || 20), 100);
-  const merged = [...deploymentRows, ...dbResult.skills].sort(compareBySkillCursor);
-  const sliced = merged.slice(0, boundedLimit);
-  const hasMore = merged.length > boundedLimit || dbResult.has_more === true;
-  const cursorRow = getMergedPageCursor(sliced, boundedLimit, dbPageBoundary);
-  return {
-    skills: sliced,
-    has_more: hasMore,
-    after: hasMore && cursorRow ? encodeCursor(cursorRow) : null,
-  };
-}
-
-function mergeAlwaysApplyPage({
-  dbResult,
-  dbPageBoundary,
-  deploymentRows,
-  limit,
-}: {
-  dbResult: ListAlwaysApplyResult;
-  dbPageBoundary?: Cursor | null;
-  deploymentRows: AlwaysApplySkillRow[];
-  limit: number;
-}): ListAlwaysApplyResult {
+}) {
   const boundedLimit = Math.min(Math.max(1, limit || 20), 100);
   const merged = [...deploymentRows, ...dbResult.skills].sort(compareBySkillCursor);
   const sliced = merged.slice(0, boundedLimit);

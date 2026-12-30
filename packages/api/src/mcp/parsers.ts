@@ -117,21 +117,6 @@ const RECOGNIZED_PROVIDERS = new Set([
 ]);
 
 const imageFormatters: Record<string, undefined | t.ImageFormatter> = {
-  // google: (item) => ({
-  //   type: 'image',
-  //   inlineData: {
-  //     mimeType: item.mimeType,
-  //     data: item.data,
-  //   },
-  // }),
-  // anthropic: (item) => ({
-  //   type: 'image',
-  //   source: {
-  //     type: 'base64',
-  //     media_type: item.mimeType,
-  //     data: item.data,
-  //   },
-  // }),
   default: (item) => ({
     type: 'image_url',
     image_url: {

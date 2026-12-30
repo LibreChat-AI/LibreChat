@@ -32,6 +32,14 @@ export interface SkillUploadRecoveryCliDeps {
   writeError: (message: string) => void;
 }
 
+const describeIntent = (intent: RecoveryIntent) => ({
+  fileId: intent.fileId,
+  writerId: intent.writerId,
+  skillId: intent.skillId.toString(),
+  state: intent.state,
+  cleanupHoldOwner: intent.cleanupHoldOwner,
+});
+
 const usage =
   'Usage: recover-skill-upload inspect-skill <skillId> | inspect <fileId> | recover <fileId> <writerId> --confirm-writers-drained | recover-cleanup <fileId> <holdOwner> --confirm-writers-drained. Stop or drain all Skill upload and sync writers before recovery.';
 
@@ -70,17 +78,7 @@ export async function runSkillUploadRecoveryCli(
     connected = true;
     if (inspectSkill) {
       const intents = await deps.runAsSystem(() => deps.listIntents(fileId));
-      deps.write(
-        JSON.stringify(
-          intents.map((intent) => ({
-            fileId: intent.fileId,
-            writerId: intent.writerId,
-            skillId: intent.skillId.toString(),
-            state: intent.state,
-            cleanupHoldOwner: intent.cleanupHoldOwner,
-          })),
-        ),
-      );
+      deps.write(JSON.stringify(intents.map(describeIntent)));
       return 0;
     }
     if (inspect) {
@@ -89,15 +87,7 @@ export async function runSkillUploadRecoveryCli(
         deps.writeError(`No upload intent found for ${fileId}`);
         return 1;
       }
-      deps.write(
-        JSON.stringify({
-          fileId: intent.fileId,
-          writerId: intent.writerId,
-          skillId: intent.skillId.toString(),
-          state: intent.state,
-          cleanupHoldOwner: intent.cleanupHoldOwner,
-        }),
-      );
+      deps.write(JSON.stringify(describeIntent(intent)));
       return 0;
     }
 

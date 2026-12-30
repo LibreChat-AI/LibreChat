@@ -4035,6 +4035,11 @@ describe('Gemini published rates by prompt size', () => {
 
   it('keeps image generation on its own rates', () => {
     expect(resolveRates('gemini-2.5-flash-image', 1000).slice(0, 3)).toEqual([0.15, 30, null]);
+    expect(resolveRates('gemini-3.1-flash-lite-image', 1000).slice(0, 2)).toEqual([0.25, 30]);
+    expect(resolveRates('google/gemini-3.1-flash-lite-image-001', 1000).slice(0, 2)).toEqual([
+      0.25, 30,
+    ]);
+    expect(resolveRates('gemini-3.1-flash-lite', 1000).slice(0, 2)).toEqual([0.25, 1.5]);
   });
 });
 

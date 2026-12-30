@@ -313,7 +313,7 @@ describe('createRemoteRun', () => {
     });
 
     await expect(run.execute()).rejects.toThrow('aborted');
-    expect(settleUsage.mock.calls[1]).toEqual(['stopped', undefined]);
+    expect(settleUsage.mock.calls[1]).toStrictEqual(['stopped', undefined]);
   });
 
   describe('when the provider reports no usage', () => {

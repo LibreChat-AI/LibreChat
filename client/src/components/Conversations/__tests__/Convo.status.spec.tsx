@@ -156,16 +156,11 @@ describe('Conversation row status', () => {
     expect(rowLink()).toContainElement(ring);
   });
 
-  it('sizes the ring in rem so it follows the avatar box at any UI scale', () => {
-    renderRow({ isGenerating: true });
-
-    expect(screen.getByTestId('status-ring').getAttribute('class')).toContain('size-[2.125rem]');
-  });
-
-  it('offsets the ring in rem so it stays centered on the avatar at any UI scale', () => {
+  it('sizes and offsets the ring in rem so it stays centered on the avatar at any UI scale', () => {
     renderRow({ isGenerating: true });
 
     const className = screen.getByTestId('status-ring').getAttribute('class') ?? '';
+    expect(className).toContain('size-[2.125rem]');
     expect(className).toContain('-top-[0.4375rem]');
     expect(className).toContain('-inset-s-[0.4375rem]');
     expect(className).not.toMatch(/\[\d+px\]/);

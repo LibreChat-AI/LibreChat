@@ -171,7 +171,7 @@ describe('planTurnContext', () => {
       ['Quote prices in EUR.', WEB_SEARCH_RUNTIME, 'Likes tea.'].join('\n\n'),
     );
     expect(plan.currentEntries).toEqual([]);
-    expect(texts).toEqual([undefined]);
+    expect(texts).toStrictEqual([undefined]);
     expect(plan.memoryTexts).toEqual(['Likes tea.']);
   });
 
@@ -378,7 +378,7 @@ describe('planTurnContext', () => {
     const { plan, texts } = convo.send({ project: 'Quote prices in EUR.' }, minutes(0));
     expect(plan.anchor).toEqual([{ key: 'project', value: 'Quote prices in EUR.' }]);
     expect(plan.block).toBe('Quote prices in EUR.');
-    expect(texts).toEqual([undefined, undefined, undefined]);
+    expect(texts).toStrictEqual([undefined, undefined, undefined]);
   });
 
   it('shows queued upload files with their own message only', () => {

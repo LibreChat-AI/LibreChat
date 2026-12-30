@@ -87,19 +87,23 @@ describe('createEntityResolver', () => {
     await createAgent('agent_shared', ['f1'], { shared: true });
     await createAgent('agent_private', ['f1']);
     await createAgent('agent_other_file', ['f2'], { shared: true });
-    expect(await createResolver()(file('f1'))).toEqual(['agent_own', 'agent_shared', undefined]);
+    expect(await createResolver()(file('f1'))).toStrictEqual([
+      'agent_own',
+      'agent_shared',
+      undefined,
+    ]);
   });
 
   it('stops listing an agent once its share is revoked', async () => {
     const resourceId = await createAgent('agent_a', ['f1'], { shared: true });
-    expect(await createResolver()(file('f1', ['agent_a']))).toEqual(['agent_a', undefined]);
+    expect(await createResolver()(file('f1', ['agent_a']))).toStrictEqual(['agent_a', undefined]);
     await methods.revokePermission({
       principalType: PrincipalType.USER,
       principalId: user.id,
       resourceType: ResourceType.AGENT,
       resourceId,
     });
-    expect(await createResolver()(file('f1', ['agent_a']))).toEqual([undefined]);
+    expect(await createResolver()(file('f1', ['agent_a']))).toStrictEqual([undefined]);
   });
 
   it('puts the agent recorded on the file before the others', async () => {

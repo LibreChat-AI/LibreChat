@@ -78,6 +78,7 @@ describe('updateGroupFieldsInPlace', () => {
     const groupC = makeGroup({ _id: 'c', name: 'Group C' });
 
     const data = makeInfiniteData([{ promptGroups: [groupA, groupB, groupC] }]);
+    const snapshot = JSON.stringify(data);
 
     const result = updateGroupFieldsInPlace(data, { _id: 'b', name: 'Group B Updated' });
 
@@ -85,11 +86,14 @@ describe('updateGroupFieldsInPlace', () => {
       _id: 'b',
       name: 'Group B Updated',
     });
+    expect(result.pages[0][InfiniteCollections.PROMPT_GROUPS][1].updatedAt).toBeUndefined();
     // Neighbours are unchanged
     expect(result.pages[0][InfiniteCollections.PROMPT_GROUPS][0]).toMatchObject({ _id: 'a' });
     expect(result.pages[0][InfiniteCollections.PROMPT_GROUPS][2]).toMatchObject({ _id: 'c' });
     // Length is preserved
     expect(result.pages[0][InfiniteCollections.PROMPT_GROUPS]).toHaveLength(3);
+    expect(JSON.stringify(data)).toBe(snapshot);
+    expect(result.pageParams).toEqual(data.pageParams);
   });
 
   it('does NOT move the group to page 0 (stays on original page)', () => {
@@ -108,15 +112,6 @@ describe('updateGroupFieldsInPlace', () => {
     // Page 0 is unchanged
     expect(result.pages[0][InfiniteCollections.PROMPT_GROUPS]).toHaveLength(1);
     expect(result.pages[0][InfiniteCollections.PROMPT_GROUPS][0]).toMatchObject({ _id: 'a' });
-  });
-
-  it('does NOT set updatedAt on the updated group', () => {
-    const groupA = makeGroup({ _id: 'a', name: 'Group A' });
-    const data = makeInfiniteData([{ promptGroups: [groupA] }]);
-
-    const result = updateGroupFieldsInPlace(data, { _id: 'a', name: 'Changed' });
-
-    expect(result.pages[0][InfiniteCollections.PROMPT_GROUPS][0].updatedAt).toBeUndefined();
   });
 
   it('returns data unchanged when the group is not found', () => {
@@ -142,16 +137,6 @@ describe('updateGroupFieldsInPlace', () => {
     });
   });
 
-  it('does not mutate the original data', () => {
-    const groupA = makeGroup({ _id: 'a', name: 'Group A' });
-    const data = makeInfiniteData([{ promptGroups: [groupA] }]);
-    const snapshot = JSON.stringify(data);
-
-    updateGroupFieldsInPlace(data, { _id: 'a', name: 'Changed' });
-
-    expect(JSON.stringify(data)).toBe(snapshot);
-  });
-
   it('handles an empty pages array without throwing', () => {
     const data = makeInfiniteData([]);
     expect(() => updateGroupFieldsInPlace(data, { _id: 'a', name: 'Ghost' })).not.toThrow();
@@ -161,15 +146,6 @@ describe('updateGroupFieldsInPlace', () => {
     const data = makeInfiniteData([{ promptGroups: [] }]);
     const result = updateGroupFieldsInPlace(data, { _id: 'a', name: 'Ghost' });
     expect(result.pages[0][InfiniteCollections.PROMPT_GROUPS]).toHaveLength(0);
-  });
-
-  it('preserves pageParams on the returned data', () => {
-    const groupA = makeGroup({ _id: 'a', name: 'Group A' });
-    const data = makeInfiniteData([{ promptGroups: [groupA] }]);
-
-    const result = updateGroupFieldsInPlace(data, { _id: 'a', name: 'Changed' });
-
-    expect(result.pageParams).toEqual(data.pageParams);
   });
 
   it('handles groups across three pages, updating only the matching page', () => {

@@ -67,3 +67,39 @@ for (const { entry, results } of cases) {
     assert.doesNotMatch(JSON.stringify(body), /plain echo deep/);
   });
 }
+
+for (const entry of ENTRIES.filter(({ route }) => route === 'completions')) {
+  test(
+    `${entry.route} ${entry.mode} stores how a tool call ended`,
+    { timeout: 60_000 },
+    async () => {
+      const run = new Case(harness);
+      const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+      run.script(
+        'main',
+        { tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }] },
+        { tools: [{ name: 'echo_mcp_plain', args: { value: 5 } }] },
+        { text: ['Done'] },
+      );
+      const extra = { store: true, include: ['server_tool_results'] };
+      await remote.run(entry, ask(entry.route, agent, 'Try both', extra));
+
+      const rows = harness.store.db.collection('messages');
+      const saved = await rows.findOne({ model: agent, isCreatedByUser: false });
+      assert.ok(saved);
+      const calls = (saved.content as Json[]).filter((part) => at(part, 'type') === 'tool_call');
+      const states = calls.map((part) => at(part, 'tool_call', 'runStepStatus'));
+      assert.deepEqual(states, ['completed', 'failed']);
+
+      const { body } = await harness.client.send(
+        `/api/agents/v1/chat/completions/${text(saved, 'messageId')}`,
+        { token: harness.owner.key },
+      );
+      const read = at(body, 'choices', 0, 'message', 'tool_results') as Json[];
+      assert.deepEqual(
+        read.map((result) => Object.keys(result).sort()),
+        calls.map(() => ['arguments', 'call_id', 'name', 'output']),
+      );
+    },
+  );
+}

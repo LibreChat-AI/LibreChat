@@ -101,6 +101,28 @@ describe('prepareAgentRun', () => {
     expect(access).toMatchObject({ codeEnvAvailable: true, fileSearchAvailable: false });
   });
 
+  it.each<[string, Partial<Agent>, boolean, string[]]>([
+    ['a chat with skills on', { id: 'ephemeral' }, true, ['kit-docs']],
+    ['a chat with skills off', { id: 'ephemeral' }, false, []],
+    ['an agent with all skills', { skills_enabled: true }, false, ['kit-docs']],
+    ['an agent with chosen skills', { skills_enabled: true, skills: ['one'] }, true, []],
+    ['an agent without skills', {}, true, []],
+  ])('gives the servers of the plugins a person has to %s as it should', async (...row) => {
+    const [, fields, skillsToggle, expected] = row;
+    const { run, host } = setup({ skillsToggle });
+    const agent = { id: 'agent_saved', provider: 'openAI', ...fields } as Agent;
+    host.admit.mockResolvedValue(agent);
+    const findPluginServers = async () => ['kit-docs'];
+    await prepareAgentRun(run, { ...host, skills: { ...host.skills, findPluginServers } });
+    expect(host.initializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginServers: expected }),
+    );
+    const [[connected]] = host.discoverConnectedAgents.mock.calls as unknown as [
+      [{ computePluginServers: (agent: Agent) => string[] }],
+    ];
+    expect(connected.computePluginServers(agent)).toEqual(expected);
+  });
+
   it('does not read the role while code, file search and skills are off', async () => {
     const { run, host } = setup({ capabilities: [] });
     const { access } = await prepareAgentRun(run, host);

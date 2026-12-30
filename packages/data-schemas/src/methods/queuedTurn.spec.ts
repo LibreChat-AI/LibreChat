@@ -1360,6 +1360,47 @@ describe('agent queued turn methods', () => {
     ).resolves.toMatchObject({ outcome: 'not_cancellable' });
   });
 
+  it('keeps the published receipt when scheduling finishes during cancellation', async () => {
+    const { turn } = await methods.enqueueAgentQueuedTurn(enqueueInput());
+    const delivery = {
+      user,
+      tenantId: 'tenant-1',
+      conversationId: 'conversation-1',
+      queuedTurnId: turn.queuedTurnId,
+      deliveryKey: 'cancel-race',
+    };
+    await methods.reserveAgentQueuedTurnDelivery(delivery);
+    const write = Turn.collection.findOneAndUpdate.bind(Turn.collection);
+    const pending = jest
+      .spyOn(Turn.collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        const row = await write(...args);
+        await methods.markQueuedTurnScheduled({ ...delivery, scheduledAt: START });
+        return row;
+      });
+    try {
+      await methods.cancelAgentQueuedTurn(delivery);
+    } finally {
+      pending.mockRestore();
+    }
+    const receipt = { status: 'cancelled', deliveryState: 'published', scheduledAt: START };
+    expect(await Turn.findById(turn.queuedTurnId).lean()).toMatchObject(receipt);
+
+    // A retry also repairs the inconsistent receipt left by an earlier writer.
+    for (const change of [
+      { $set: { deliveryState: 'publishing' } },
+      { $unset: { deliveryState: 1 } },
+      { $set: { deliveryState: null } },
+    ]) {
+      await Turn.updateOne({ _id: turn.queuedTurnId }, change);
+      await expect(
+        methods.markQueuedTurnScheduled({ ...delivery, scheduledAt: LATER }),
+      ).resolves.toMatchObject({ outcome: 'already_scheduled', turn: receipt });
+      expect(await Turn.findById(turn.queuedTurnId).lean()).toMatchObject(receipt);
+      expect(await methods.findQueuedTurnsNeedingDelivery()).toEqual([]);
+    }
+  });
+
   it('says that a message waits, and lets it be cancelled between two tries', async () => {
     const { turn } = await methods.enqueueAgentQueuedTurn(enqueueInput());
     const scope = {

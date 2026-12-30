@@ -10,7 +10,6 @@ import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import useAskQuestionsForm from '../../../react/parts/questionsForm';
 import { getSubmitFailure } from '../../../react/parts/ask';
 import { localizeQuestion } from './remote';
-import { NAV_CLEARANCE } from '../rows';
 import AutoHeight from '../AutoHeight';
 import AskOptions from '../AskOptions';
 
@@ -278,12 +277,7 @@ export default function AskUserQuestions({
             {localize('com_ui_question_step', { 0: activeIndex + 1, 1: total })}
           </p>
         )}
-        <div
-          className={cn(
-            'text-text-secondary flex shrink-0 items-start justify-between gap-2 px-3 pt-3',
-            NAV_CLEARANCE.pad,
-          )}
-        >
+        <div className="text-text-secondary flex shrink-0 items-start justify-between gap-2 px-3 pt-3">
           <div className="flex min-w-0 flex-1 items-start gap-3">
             <span
               aria-hidden="true"
@@ -451,7 +445,6 @@ export default function AskUserQuestions({
       <div
         className={cn(
           'flex shrink-0 items-center gap-2 px-3 pt-2.5 pb-3',
-          NAV_CLEARANCE.pad,
           stepped ? 'justify-between' : 'justify-end',
         )}
       >

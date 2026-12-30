@@ -43,6 +43,7 @@ import { createChannelAuthority, channelExternalIdentity } from './authority';
 import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { canonicalResponseJSON } from '~/agents/responses/background';
 import { createChannelResponseCredentials } from './credentials';
+import { ContentFilterError } from '~/middleware/contentFilter';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { createChannelArtifactService } from './artifacts';
 import { createChannelCleanupRuntime } from './cleanup';
@@ -1218,6 +1219,25 @@ it.each(['per_user', 'shared'] as const)(
         responseId,
         { actionId: 'native-action', answer: 'yes' },
       );
+      jest.mocked(interactive.submitInteractiveReview).mockRejectedValueOnce(
+        new ContentFilterError({
+          source: 'message',
+          field: 'answer',
+          ruleId: 'rule',
+          label: 'Rule',
+          detectorId: 'pii-pattern',
+          provenance: 'user',
+          fragmentId: 'answer',
+          fragmentPath: '/answer',
+        }),
+      );
+      const refused = await post(`${base}/review/decision`)
+        .send({
+          ...body,
+          decision: { actionId: 'native-action', answer: 'Private refused answer' },
+        })
+        .expect(400);
+      expect(refused.body).toEqual({ error: 'content_filter_block' });
       value(
         await authority.identity.revoke(
           { tenantId, userId: users[0].id, accountLabel: 'A' },
@@ -1229,7 +1249,7 @@ it.each(['per_user', 'shared'] as const)(
       await post(`${base}/review/decision`)
         .send({ ...body, decision: { actionId: 'native-action', answer: 'yes' } })
         .expect(403);
-      expect(interactive.submitInteractiveReview).toHaveBeenCalledTimes(1);
+      expect(interactive.submitInteractiveReview).toHaveBeenCalledTimes(2);
       expect(invoked).toHaveLength(0);
     }),
 );

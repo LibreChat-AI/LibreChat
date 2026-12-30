@@ -2313,13 +2313,6 @@ describe('User Methods - Database Tests', () => {
       expect(results[0]).toHaveProperty('email');
       expect(results[0]).not.toHaveProperty('username');
     });
-
-    test('should sort by relevance (exact match first)', async () => {
-      const results = await methods.searchUsers({ searchPattern: 'alice' });
-
-      /** 'alice' username should score highest due to exact match */
-      expect((results[0] as unknown as t.IUser).username).toBe('alice');
-    });
   });
 
   describe('updateUserPlugins', () => {

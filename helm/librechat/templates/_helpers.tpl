@@ -343,6 +343,11 @@ resources:
 {{- if (include "librechat.extraction.settings" . | fromYaml).enabled }}true{{ end -}}
 {{- end }}
 
+{{/* Not empty when the MCP programs run in a Deployment of their own (_mcp-programs.tpl). */}}
+{{- define "librechat.mcpPrograms.enabled" -}}
+{{- if (.Values.mcpPrograms).enabled }}true{{ end -}}
+{{- end }}
+
 {{/*
 The service that reads uploaded documents, as a second container of a pod. The two talk over the
 pod's own loopback address, and the token between them is made when the pod starts, so there is

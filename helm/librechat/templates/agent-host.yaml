@@ -122,6 +122,9 @@ spec:
             {{- if include "librechat.extraction.enabled" . }}
             {{- include "librechat.extraction.tokenMount" . | nindent 12 }}
             {{- end }}
+            {{- if include "librechat.mcpPrograms.enabled" . }}
+            {{- include "librechat.mcpPrograms.tokenMount" . | nindent 12 }}
+            {{- end }}
             {{- with $host.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -162,6 +165,9 @@ spec:
         {{- end }}
         {{- if include "librechat.extraction.enabled" . }}
         {{- include "librechat.extraction.volumes" . | nindent 8 }}
+        {{- end }}
+        {{- if include "librechat.mcpPrograms.enabled" . }}
+        {{- include "librechat.mcpPrograms.tokenVolume" . | nindent 8 }}
         {{- end }}
         {{- with $host.volumes }}
         {{- toYaml . | nindent 8 }}

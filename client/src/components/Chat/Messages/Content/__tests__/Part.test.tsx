@@ -37,9 +37,6 @@ jest.mock('@librechat/chat/dist/components/parts/SubagentCall.cjs', () => ({
   ),
 }));
 jest.mock('../toolCallSlots', () => ({}));
-jest.mock('@librechat/chat/components', () => ({
-  ...jest.requireActual('@librechat/chat/components'),
-}));
 
 const asPart = (part: Record<string, unknown>) => part as unknown as TMessageContentParts;
 

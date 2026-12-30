@@ -572,6 +572,31 @@ describe('ActivityPhaseGroup failure fast path', () => {
     expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
   });
 
+  test.each([1, 2])(
+    'says beside the title that %i calls were stopped, before the rest',
+    (count) => {
+      const stopped = Array.from({ length: count }, (_, i) =>
+        toPart({ name: 'lookup', output: '', runStepStatus: 'cancelled' }, `s${i}`),
+      );
+      const emptyCall = toPart(
+        { name: 'lookup', output: '[]', runStepStatus: 'completed', cause: 'empty' },
+        'e1',
+      );
+      render(
+        <ActivityPhaseGroup
+          labelPart={labelPart}
+          hasContent
+          spanParts={[okCall, emptyCall, ...stopped]}
+        >
+          <div />
+        </ActivityPhaseGroup>,
+      );
+      expect(
+        screen.getByRole('button', { name: `${LABEL}, ${count} cancelled, 1 empty` }),
+      ).toHaveTextContent(`· ${count} cancelled· 1 empty`);
+    },
+  );
+
   test('counts only tool calls in the phase, not reasoning, labels or missing stream slots', () => {
     const thought = {
       type: ContentTypes.THINK,
