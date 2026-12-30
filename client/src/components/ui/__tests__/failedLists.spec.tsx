@@ -212,6 +212,7 @@ describe.each(panels)('the $name panel', ({ Panel, list, failed, empty, nothing 
 
     expect(screen.getByRole('alert')).toHaveTextContent(failed);
     expect(retry).toHaveAttribute('aria-busy', 'true');
+    expect(retry).toHaveAccessibleName(en.com_agents_error_retrying);
     expect(retry).toHaveFocus();
 
     answer(nothing);
