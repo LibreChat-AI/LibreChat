@@ -1,15 +1,20 @@
 import { z } from 'zod';
 import express from 'express';
+import { DEFAULT_PLUGIN_GUARD_FAILURE } from 'librechat-data-provider';
 import { logger, getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type { Request, Response, Router } from 'express';
 import type { HostedSubmission, SubmissionHost, SubmissionVerdict } from '../hooks/source';
 import type { RunHostSettings } from './settings';
+import { acceptPlugins, describePlugins } from './plugins';
 import { checkSubmissionHere } from '../hooks/submission';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createExitSignal } from '~/app/shutdown';
 
 /** Where a web process has a message checked by the programs of plugins, which run here only. */
 export const SUBMISSION_PATH = '/api/agents/checks';
+
+/** Older peers use the same strict JSON body and exchange no guard settings. */
+const FAILURE_HEADER = 'x-lc-plugins-on-guard-failure';
 
 /** As much as the agent host takes. */
 const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
@@ -70,10 +75,15 @@ async function readAnswer({ body }: globalThis.Response): Promise<unknown> {
  * was lost. Rejects when there is none in time, and for every answer but a verdict.
  */
 export function createSubmissionAsker({ host }: Pick<RunHostSettings, 'host'>): SubmissionHost {
-  return async (check, signal) => {
+  return async (check, signal, onGuardFailure = DEFAULT_PLUGIN_GUARD_FAILURE) => {
     const response = await fetch(new URL(SUBMISSION_PATH, host.url), {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${host.token}`,
+        ...describePlugins(),
+        [FAILURE_HEADER]: onGuardFailure,
+      },
       body: JSON.stringify({ ...check, tenantId: getTenantId() }),
       redirect: 'error',
       signal,
@@ -104,11 +114,15 @@ export function createSubmissionRouter(): Router {
     res.once('close', () => left.abort());
     try {
       const signal = AbortSignal.any([left.signal, exiting]);
-      const verdict = await tenantStorage.run({ tenantId, userId: check.userId }, async () =>
-        checkSubmissionHere(check, signal),
-      );
+      const verdict = acceptPlugins(req.headers)
+        ? await tenantStorage.run({ tenantId, userId: check.userId }, async () =>
+            checkSubmissionHere(check, signal, req.get(FAILURE_HEADER)),
+          )
+        : undefined;
       if (verdict === undefined) {
-        logger.warn('[agent host] It has other plugins that read messages than the web process');
+        logger.warn(
+          '[agent host] Message check declined. Match the plugins and agentPlugins guard settings on both servers.',
+        );
         res.status(409).json({ error: { code: 'plugins_differ' } });
         return;
       }
