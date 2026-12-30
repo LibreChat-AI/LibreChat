@@ -4,6 +4,7 @@ import type { AgentInputs } from '@librechat/agents';
 import type { IUser } from '@librechat/data-schemas';
 import { ContextPartKeys, contributeContext } from '~/agents/systemParts';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
+import { visualsPrompt } from '~/prompts/visuals';
 import { createRun } from '~/agents/run';
 
 jest.mock('winston', () => ({
@@ -249,6 +250,38 @@ describe('run-level prompt cache identity', () => {
     expect(cacheKey(selfEntry!.agentInputs!)).not.toBe(cacheKey(rootInput));
     expect(cacheKey(selfEntry!.agentInputs!)).toBe(cacheKey(plainInput));
   });
+});
+
+describe('instructions for visuals', () => {
+  it.each([false, true])(
+    'reach the agent a person talks to, and none of its subagents (stable context: %s)',
+    async (stableContext) => {
+      const told = (overrides: Partial<TestAgent> = {}) => {
+        const agent = makeAgent({ instructions: 'Plan.', ...overrides });
+        contributeContext(agent, ContextPartKeys.visuals, visualsPrompt);
+        contributeContext(agent, ContextPartKeys.skills, 'The skills.');
+        return agent;
+      };
+      const child = told({ id: 'agent-child' });
+      const agent = told({ subagents: { enabled: true }, subagentAgentConfigs: [child] });
+      const [root] = await captureRun({ agent, user: 'user-a', stableContext });
+      const textOf = (inputs: AgentInputs) =>
+        [
+          inputs.instructions,
+          inputs.conversation_instructions,
+          inputs.additional_instructions,
+        ].join('|');
+      expect(textOf(root)).toContain(visualsPrompt);
+      const inputs = (root.subagentConfigs ?? []).map(
+        (config) => config.agentInputs as AgentInputs,
+      );
+      expect(inputs).toHaveLength(2);
+      for (const input of inputs) {
+        expect(textOf(input)).toContain('The skills.');
+        expect(textOf(input)).not.toContain('# Visuals');
+      }
+    },
+  );
 });
 
 describe('GPT-5.6 Responses prefix without a turn ledger', () => {

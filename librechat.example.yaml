@@ -1599,7 +1599,7 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr", "secrets", "visuals"]
   #   # "visuals" tells agents how to draw small charts, comparisons, flows, timelines and calculators
-  #   # inside an answer. It adds about 600 tokens to the instructions of each chat.
+  #   # inside an answer. It adds about 470 tokens to the instructions of each chat.
   #   # The following capabilities are opt-in and must be added explicitly:
   #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule", "subscribe"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.

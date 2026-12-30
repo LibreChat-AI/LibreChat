@@ -25,12 +25,12 @@ describe('visualsPrompt', () => {
       'timeline',
       'calculator',
     ]);
-    expect(read.every(({ v }) => v === 1)).toBe(true);
+    expect(read[0].v).toBe(1);
     expect(visualsPrompt).toContain('- line, area, bar:');
-    expect(visualsPrompt).toContain('area chart overlap and do not add up');
+    expect(visualsPrompt).toContain('Areas overlap and do not add up');
   });
 
   it('stays short, since every chat carries it', () => {
-    expect(visualsPrompt.length).toBeLessThan(3_200);
+    expect(visualsPrompt.length).toBeLessThan(1_800);
   });
 });

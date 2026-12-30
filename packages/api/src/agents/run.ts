@@ -316,6 +316,7 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createToolProfiler } from './hooks/profile';
 import { applyTestRunHook } from '~/agents/testHook';
+import { withoutVisuals } from '~/prompts/visuals';
 import { frameDynamicInstructions } from './tail';
 import { askingToolHandler } from './hitl/input';
 import { getToolNameAliases } from '~/mcp/alias';
@@ -3659,7 +3660,7 @@ function outgoingHandoffEdges(edges: readonly GraphEdge[] | undefined, agentId: 
  * when subagents are disabled or no spawn targets are available.
  */
 function buildIsolatedAgentInputs(child: RunAgent, toInput: BuildAgentInput): AgentInputs {
-  const childInputs = toInput(child, { isSubagent: true });
+  const childInputs = withoutVisuals(toInput(child, { isSubagent: true }));
   if ((child.backgroundToolNames?.length ?? 0) > 0) {
     childInputs.toolDefinitions = stripBackgroundFromToolDefinitions(
       childInputs.toolDefinitions,
@@ -3802,7 +3803,9 @@ function buildSubagentConfigs(
     /**
      * Provided even when nothing needs sanitizing while a cache key is in play.
      */
+    const quietInput = withoutVisuals(agentInput);
     const needsOwnInputs =
+      quietInput !== agentInput ||
       hasBackground ||
       hasInjectedIntent ||
       hasPlannedTools ||
@@ -3813,7 +3816,7 @@ function buildSubagentConfigs(
       selfChildInputs = ownSealableInputs(
         hasBackground || hasInjectedIntent || hasPlannedTools
           ? {
-              ...agentInput,
+              ...quietInput,
               ...(liveSelfInstructions !== undefined ? { instructions: liveSelfInstructions } : {}),
               toolDefinitions: shareDeferredDefinitions(
                 stripIntentFromToolDefinitions(
@@ -3833,7 +3836,7 @@ function buildSubagentConfigs(
                   ? new Map(sanitizedToolRegistry)
                   : sanitizedToolRegistry,
             }
-          : agentInput,
+          : quietInput,
       );
       delete (selfChildInputs as AgentInputs & { graphTools?: unknown }).graphTools;
       if (hasPlannedTools) {

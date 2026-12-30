@@ -44,6 +44,21 @@ If an app serves several people with one key, create that key with "Only chats
 this key has taken part in". Such a key is not offered these tools, so the people
 who use the app cannot make its owner get these questions.
 
+## Small visuals in answers
+
+Agents and models can draw a small chart, comparison, flow, timeline or
+calculator inside an answer. This is on by default and adds about 470 tokens of
+instructions to each chat in the browser.
+
+There are two ways to turn it off:
+
+- For everyone: set `endpoints.agents.capabilities` in `librechat.yaml` to a list
+  without `visuals`. If your file already has such a list, visuals stay off until
+  you add `visuals` to it.
+- For one agent: turn off "Small visuals in answers" in its advanced settings.
+
+Visuals that are already in a chat stay visible.
+
 ## Deleting files from File Search and the Code Interpreter
 
 Back up the database and stop all v0.8.9 and v0.9.0 servers and workers
