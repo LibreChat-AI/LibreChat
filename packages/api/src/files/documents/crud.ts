@@ -66,6 +66,8 @@ export interface ParseDocumentParams {
   req?: Pick<TurnCaller, 'config'>;
   /** Reads the document in place of the parser here, which then never opens it. */
   read?: FileParseFn;
+  /** Aborts queued or running parser work when the caller disconnects or cancels. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -79,8 +81,9 @@ export async function parseDocument({
   file,
   req,
   read,
+  signal,
 }: ParseDocumentParams): Promise<MistralOCRUploadResult> {
-  const parseFn = getParserForMimeType(file.mimetype, req?.config?.spreadsheetParsing);
+  const parseFn = getParserForMimeType(file.mimetype, req?.config?.spreadsheetParsing, signal);
   if (!parseFn) {
     throw new UploadRefusalError(
       `Unsupported file type in document parser: ${file.mimetype}`,
@@ -125,6 +128,7 @@ export async function parseDocument({
 function getParserForMimeType(
   mimetype: string,
   configured?: Partial<SpreadsheetParsing>,
+  signal?: AbortSignal,
 ): FileParseFn | undefined {
   const normalized = mimetype.split(';', 1)[0].trim().toLowerCase();
   if (normalized === 'application/pdf') {
@@ -137,7 +141,7 @@ function getParserForMimeType(
     excelMimeTypes.test(normalized) ||
     normalized === 'application/vnd.oasis.opendocument.spreadsheet'
   ) {
-    return (file) => spreadsheetToText(file, configured);
+    return (file) => spreadsheetToText(file, configured, signal);
   }
   if (normalized === 'application/vnd.oasis.opendocument.text') {
     return odtToText;

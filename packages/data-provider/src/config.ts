@@ -2483,6 +2483,8 @@ export const spreadsheetParsingSchema = z
   .object({
     timeoutMs: z.number().int().min(100).max(60_000).default(5000),
     maxConcurrent: z.number().int().min(1).max(8).default(2),
+    maxQueued: z.number().int().min(0).max(64).default(16),
+    queueTimeoutMs: z.number().int().min(0).max(60_000).default(15_000),
   })
   .strict();
 

@@ -78,7 +78,7 @@ export async function parseDocument({
 }): Promise<MistralOCRUploadResult> {
   const client = getDocumentService();
   if (!client) {
-    return parseInProcess(params);
+    return parseInProcess({ ...params, signal });
   }
   const read = async ({ path, mimetype }: DocumentFile) => {
     /* As in `./crud`: a type may come in capitals or with parameters. */
