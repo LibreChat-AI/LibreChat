@@ -48,16 +48,20 @@ test.describe('agent grid columns', () => {
 
       const row = page.locator('[role="presentation"][data-index]').filter({ has: card });
       await expect(row).toHaveCount(1);
-      const layout = await row.evaluate((element) => ({
-        declared: (element as HTMLElement).style.getPropertyValue('--agent-columns'),
-        display: getComputedStyle(element).display,
-        tracks: getComputedStyle(element).gridTemplateColumns.split(' ').length,
-      }));
+      // The grid widens while the page opens, and a new number of columns replaces the row. A row
+      // that was just replaced has no computed style, so read again until both agree.
+      await expect(async () => {
+        const layout = await row.evaluate((element) => ({
+          declared: (element as HTMLElement).style.getPropertyValue('--agent-columns'),
+          display: getComputedStyle(element).display,
+          tracks: getComputedStyle(element).gridTemplateColumns.split(' ').length,
+        }));
 
-      const declaredTracks = Number(layout.declared.match(/^repeat\((\d+),/)?.[1]);
-      expect(layout.display).toBe('grid');
-      expect(declaredTracks).toBeGreaterThanOrEqual(1);
-      expect(layout.tracks).toBe(declaredTracks);
+        const declaredTracks = Number(layout.declared.match(/^repeat\((\d+),/)?.[1]);
+        expect(layout.display).toBe('grid');
+        expect(declaredTracks).toBeGreaterThanOrEqual(1);
+        expect(layout.tracks).toBe(declaredTracks);
+      }).toPass({ timeout: 10000 });
     } finally {
       await cleanupAgent(page, agentId);
     }
