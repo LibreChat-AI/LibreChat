@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import React, { useState, useEffect, useContext, useMemo } from 'react';
+import { SubagentNotice } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Provider as JotaiProvider, createStore, useAtomValue, useStore } from 'jotai';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -594,6 +595,18 @@ describe('SubagentCall', () => {
     expect(rendered.getSelection()).toEqual(
       expect.objectContaining({ toolCallId: 'failed-child' }),
     );
+  });
+
+  it('explains an edited subagent on the saved call and in its details', () => {
+    const rendered = renderWithState({
+      toolCallId: 'edited',
+      initialProgress: 1,
+      runStepStatus: 'completed',
+      output: SubagentNotice.changed,
+    });
+    expect(screen.getByText('com_ui_subagent_edited')).toBeInTheDocument();
+    rendered.reveal();
+    expect(rendered.getSelection()?.legacyOutput).toBe('com_ui_subagent_edited');
   });
 
   it('does not reveal a cancelled subagent with error-shaped output', () => {
