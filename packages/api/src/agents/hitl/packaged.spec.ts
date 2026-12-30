@@ -1,4 +1,5 @@
 import type { Agents, ToolApprovalGrantBinding } from 'librechat-data-provider';
+import type { ToolApprovalExecution, ToolApprovalInvocation } from '~/tools/approval';
 import type { PluginToolReviewOptions } from './packaged';
 import type { ReviewedToolApprovals } from './modes';
 import type { PluginTool } from '~/agents/skills';
@@ -65,7 +66,7 @@ const start = (more: Partial<PluginToolReviewOptions> = {}) => {
   }
   const callTool = async (
     toolUseId: string,
-    executingAgentId = 'main',
+    executingAgentId: string | undefined = 'main',
     run?: string,
     toolName = 'web_search',
   ) =>
@@ -242,6 +243,47 @@ describe('the tools that skills of plugins bring', () => {
       expect(await at(late, 'four')).toEqual({ decision: 'ask' });
     });
 
+    it('hold a call to the account it was allowed for until it is sent', async () => {
+      const storage = createStore({ account: 'first' });
+      const options = { storage, agents };
+      const yes = approve('one');
+      const reviewed = await pauseAt(start(options), 'one', yes, 'main', undefined, name);
+      const resumed = start({ ...options, reviewed });
+      await at(resumed, 'one');
+      const session: Required<Pick<ToolApprovalExecution, 'validateTransport'>> &
+        ToolApprovalExecution = {
+        validateExecution: jest.fn(async () => undefined),
+        validateTransport: jest.fn(async () => undefined),
+      };
+      const guard = resumed.guard(session);
+      const send = async (
+        invocation: ToolApprovalInvocation,
+        { server = 'docs', account = 'first' as string | null, tool = name } = {},
+      ) => {
+        await guard.validateExecution({ name: tool }, invocation);
+        /** As the connection asks: before it connects, and again right before it sends. */
+        await guard.validateTransport(server, account, invocation, false);
+        await guard.validateTransport(server, account, invocation, true);
+      };
+      const call = { agentId: 'main', toolCallId: 'one' };
+      await expect(send({ ...call })).resolves.toBeUndefined();
+      expect(session.validateTransport).toHaveBeenCalledTimes(2);
+      await expect(send({ ...call }, { account: 'second' })).rejects.toThrow('has changed');
+      await expect(send({ ...call }, { account: null })).rejects.toThrow('has changed');
+      await expect(send({ ...call }, { server: 'other' })).rejects.toThrow('has changed');
+      /** A program reaches the tool without the id of its call. */
+      await expect(send({}, { account: 'second' })).rejects.toThrow('has changed');
+      /** Other tools and calls are left to the session. */
+      await expect(send({}, { account: 'second', tool: 'else' })).resolves.toBeUndefined();
+      const own = { agentId: 'main', toolCallId: 'own' };
+      await expect(send(own, { account: 'second' })).resolves.toBeUndefined();
+      storage.login.account = 'second';
+      await expect(send({ ...call })).rejects.toThrow('has changed');
+      storage.getToolApprovalGrants.mockRejectedValue(new Error('down'));
+      storage.login.account = 'first';
+      await expect(send({ ...call })).rejects.toThrow('has changed');
+    });
+
     it('cannot be kept while the sign-in is unknown', async () => {
       const review = start({ storage: createStore({}), agents });
       expect(await at(review, 'one')).toEqual({ decision: 'ask' });
@@ -291,6 +333,16 @@ describe('the tools that skills of plugins bring', () => {
     const images = bring('image_gen_oai');
     const kit = start({ agents: [{ id: 'main', pluginTools: images }] });
     expect(await kit.callTool('four', 'main', undefined, 'image_edit_oai')).toEqual(ask);
+    const provided = new Map([['schedule', ['list_schedules', 'cancel_schedule']]]);
+    const capable = { ...bring('schedule'), provided };
+    const plans = start({ agents: [{ id: 'main', pluginTools: capable }] });
+    expect(await plans.callTool('six', 'main', undefined, 'list_schedules')).toEqual(ask);
+    expect(await plans.callTool('seven', 'main', undefined, 'cancel_schedule')).toEqual(ask);
+    const bindings = plans.capture(cardFor('six', 'seven')).pluginToolBindings;
+    expect([bindings?.six.group, bindings?.seven.group]).toEqual(provided.get('schedule'));
+    const having = { ...capable, own: ['schedule'] };
+    const mine = start({ agents: [{ id: 'main', pluginTools: having }] });
+    expect(await mine.callTool('eight', 'main', undefined, 'list_schedules')).toEqual({});
     const covered = bring('search_mcp_docs', web, ['sys__all__sys_mcp_docs']);
     const own = start({ agents: [{ id: 'main', pluginTools: covered }] });
     expect(await own.callTool('five', 'main', undefined, 'search_mcp_docs')).toEqual({});
@@ -327,7 +379,7 @@ describe('the tools that skills of plugins bring', () => {
   it('are refused where nobody can answer, with a reason for the model', async () => {
     const result = await start({ canAsk: false }).callTool('one');
     expect(result).toMatchObject({
-      decision: 'ask',
+      decision: 'deny',
       reason: expect.stringContaining('Harbor Tools'),
     });
   });
@@ -345,9 +397,39 @@ describe('the tools that skills of plugins bring', () => {
     await each.callTool('one');
     expect(each.capture(cardFor('one'))).toEqual({});
     expect(each.describe(cardFor('one')).review_configs[0]).not.toHaveProperty('plugin_tool');
-    const never = start({ canRemember: false });
-    await never.callTool('one');
+    const storage = createStore();
+    const reviewed = await pauseAt(start({ storage }), 'one', approve('one', true));
+    await start({ storage, reviewed }).callTool('one');
+    expect(await start({ storage }).callTool('two')).toEqual({});
+    /** Switched off later, it also ends what was kept before. */
+    const never = start({ storage, canRemember: false });
+    expect(await never.callTool('one')).toEqual({ decision: 'ask' });
     expect(never.describe(cardFor('one')).review_configs[0].plugin_tool?.always).toBe(false);
+    storage.rememberToolApprovalGrants.mockClear();
+    await start({ storage, reviewed, canRemember: false }).callTool('one');
+    expect(storage.rememberToolApprovalGrants).not.toHaveBeenCalled();
+  });
+
+  it('are asked about too when a call names no agent of the run', async () => {
+    const storage = createStore();
+    const own = { id: 'own' };
+    const agents = [own, { id: 'main', pluginTools: bring() }];
+    const ask = { decision: 'ask' };
+    const review = start({ storage, agents });
+    expect(await review.callTool('one', 'nobody')).toEqual(ask);
+    expect(review.capture(cardFor('one')).pluginToolBindings?.one.agentId).toBe('main');
+    const unnamed = { hook_event_name: 'PreToolUse', runId: 'run', toolInput: {} };
+    const call = async (toolName: string) =>
+      review.hook(
+        { ...unnamed, toolName, toolUseId: toolName } as Parameters<typeof review.hook>[0],
+        new AbortController().signal,
+      );
+    expect(await call('web_search')).toEqual(ask);
+    /** No plugin brings this one, and an agent of the run that has the tool itself is not asked. */
+    expect(await call('calculator')).toEqual({});
+    expect(await review.callTool('two', 'own')).toEqual({});
+    review.addAgent({ id: 'nobody' });
+    expect(await review.callTool('three', 'nobody')).toEqual({});
   });
 
   it('cost nothing for agents without them', async () => {

@@ -6,6 +6,7 @@ import type {
   ToolApprovalGrantBinding,
 } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
+import type { ToolApprovalExecution, ToolApprovalInvocation } from '~/tools/approval';
 import type { PluginTool, PluginTools } from '~/agents/skills';
 import type { RunApprovals } from '~/agents/host/context';
 import type { ResolvedToolApprovalHook } from './hooks';
@@ -33,6 +34,7 @@ type Answer = Agents.PluginToolAnswer;
 type Definition = AgentApprovalDefinition;
 
 export interface PluginToolReviewOptions {
+  /** All agents of the run. A call of any other is asked about like one of an agent listed here. */
   agents: readonly PluginToolAgent[];
   scope?: ToolApprovalGrantScope;
   storage?: RunApprovals;
@@ -47,8 +49,12 @@ export interface PluginToolReviewOptions {
 
 export interface PluginToolReview {
   hook: HookCallback<'PreToolUse'>;
+  /** An agent that joins during the run. */
+  addAgent: (agent: PluginToolAgent) => void;
   /** Adds to the card where the tool comes from and how long an answer may last. */
   describe: (payload: Agents.ToolApprovalInterruptPayload) => Agents.ToolApprovalInterruptPayload;
+  /** Holds a call to the sign-in it was allowed for, up to the moment it is sent. */
+  guard: <T extends ToolApprovalExecution>(execution: T) => T;
   /** What has to survive a pause. */
   capture: (
     payload: Agents.HumanInterruptPayload,
@@ -61,6 +67,15 @@ const keyOf = ({ agentId, group, run }: Omit<Answer, 'identity'>): string =>
 /** Whether the tool belongs to a server that people sign in to. */
 const signsIn = (definition?: Definition): boolean =>
   definition?.serverName !== undefined && getToolApprovalAuthKind(definition) !== 'other';
+
+/** The sign-in to a server that a call was allowed for. */
+interface Consent {
+  serverName: string;
+  grant: ToolApprovalGrantBinding;
+}
+
+const callKey = (agentId?: string, callId?: string, run?: string): string =>
+  JSON.stringify([agentId ?? null, callId ?? null, run ?? null]);
 
 /** What a call uses now, and what is stored about it. */
 interface Subject {
@@ -75,8 +90,9 @@ interface Subject {
  * Asks before the first use of a tool that an agent has only because skills of plugins bring it.
  * An approval covers the tool in this agent until the answer ends, and "Always allow" covers it for
  * this person and these skills in every chat. Either covers only what the person was asked about:
- * with other skills, another connection or another sign-in they are asked again. It only ever asks:
- * rules that refuse a tool, or ask about each call, stay as they are.
+ * with other skills, another connection or another sign-in they are asked again. It never
+ * allows more than the rules do: one that refuses a tool, or asks about each call, stays as it is.
+ * Where nobody can answer it refuses the call.
  */
 export function createPluginToolReview({
   agents,
@@ -87,12 +103,10 @@ export function createPluginToolReview({
   rules,
   reviewed,
 }: PluginToolReviewOptions): PluginToolReview | undefined {
-  const owners = new Map(
-    agents.flatMap((agent) => (agent.pluginTools ? [[agent.id, agent] as const] : [])),
-  );
-  if (owners.size === 0) {
+  if (!hasPluginTools(agents)) {
     return undefined;
   }
+  const known = new Map(agents.map((agent) => [agent.id, agent]));
   const { bindings, answers = [] } = reviewed?.pluginTools ?? {};
   const allowed = new Map(answers.map((answer) => [keyOf(answer), answer]));
   /** Asked again on the way back, so that the decision finds its call. */
@@ -106,7 +120,21 @@ export function createPluginToolReview({
   const remembered = new Set(
     (reviewed ? collectRememberedPluginTools(reviewed) : []).map(({ binding }) => binding),
   );
+  /** By call, and by tool for the calls of a program, which reach the tool without an id. */
+  const consents = new Map<string, Consent>();
+  const latest = new Map<string, Consent>();
   const asked = new Map<string, Agents.PluginToolBinding & { plugin: string; lasts: boolean }>();
+
+  const bringsTool = (agent: PluginToolAgent, name: string): boolean =>
+    agent.pluginTools !== undefined && getPluginTool(agent.pluginTools, name) !== undefined;
+
+  /**
+   * The agent whose tool a call uses. One that names no agent of the run counts as a call of the
+   * first agent that a plugin brings the tool to, so that it never goes ahead without a question.
+   */
+  const findOwner = (id: string | undefined, name: string): PluginToolAgent | undefined =>
+    (id === undefined ? undefined : known.get(id)) ??
+    [...known.values()].find((agent) => bringsTool(agent, name));
 
   /** One per skill. A tool of a server is only the same one while its connection is. */
   function toGrants(
@@ -200,7 +228,7 @@ export function createPluginToolReview({
     return {
       grants,
       identity: identify(epoch),
-      isRemembered: isRemembered && isPinned,
+      isRemembered: isRemembered && isPinned && canRemember,
       isLasting: grants.length > 0 && isPinned && epoch !== undefined,
     };
   }
@@ -208,7 +236,7 @@ export function createPluginToolReview({
   /** Stores "Always allow" as the call goes on. Without the store the person is asked next time. */
   async function remember(grants: ToolApprovalGrantBinding[]): Promise<void> {
     const wanted = grants.filter(({ binding }) => remembered.delete(binding));
-    if (!scope || !storage || wanted.length === 0) {
+    if (!scope || !storage || !canRemember || wanted.length === 0) {
       return;
     }
     try {
@@ -219,8 +247,12 @@ export function createPluginToolReview({
   }
 
   return {
+    addAgent(agent) {
+      known.set(agent.id, agent);
+    },
+
     async hook({ executingAgentId, toolName, toolUseId, executionContext }) {
-      const agent = executingAgentId == null ? undefined : owners.get(executingAgentId);
+      const agent = findOwner(executingAgentId, toolName);
       const tool = agent?.pluginTools && getPluginTool(agent.pluginTools, toolName);
       if (!agent || !tool) {
         return {};
@@ -241,23 +273,34 @@ export function createPluginToolReview({
         (review ?? earlier)?.identity,
       );
       const answer = { ...place, identity };
+      const [grant] = grants;
+      /** Without one that asks for a sign-in, nothing can change before the call is sent. */
+      const allow = () => {
+        if (grant?.authKind === 'oauth' && grant.serverName !== undefined) {
+          const consent = { grant, serverName: grant.serverName };
+          consents.set(callKey(executingAgentId, toolUseId, run), consent);
+          latest.set(toolName, consent);
+        }
+        return {};
+      };
       if (review) {
         if (keyOf(review) !== key || review.identity !== identity) {
           return { decision: 'deny', reason: 'The tool has changed. Ask for approval again.' };
         }
         if (review.isApproved) {
           allowed.set(key, answer);
+          allow();
           await remember(review.grants);
         }
       } else if (earlier?.identity === identity) {
-        return {};
+        return allow();
       } else if (isRemembered) {
         allowed.set(key, answer);
-        return {};
+        return allow();
       }
       if (!canAsk) {
         return {
-          decision: 'ask',
+          decision: 'deny',
           reason: `The plugin "${tool.plugin}" brings this tool, and the person has to allow it first. Nobody can answer in this run, so continue without it.`,
         };
       }
@@ -265,6 +308,43 @@ export function createPluginToolReview({
       const always = lasts && canRemember && storage != null && isLasting;
       asked.set(toolUseId, { ...answer, grants, always, lasts, plugin: tool.plugin });
       return { decision: 'ask' };
+    },
+
+    guard(execution) {
+      const pinned = new WeakMap<ToolApprovalInvocation, Consent>();
+      return {
+        ...execution,
+        async validateExecution(tool, invocation) {
+          await execution.validateExecution(tool, invocation);
+          const { agentId, toolCallId, executionScope } = invocation;
+          const consent =
+            toolCallId === undefined
+              ? latest.get(tool.name)
+              : consents.get(callKey(agentId, toolCallId, executionScope));
+          if (consent) {
+            pinned.set(invocation, consent);
+          }
+        },
+        async validateTransport(serverName, oauthEpoch, invocation, checkStorage) {
+          const consent = pinned.get(invocation);
+          if (consent) {
+            const { grant } = consent;
+            const now = { ...grant };
+            if (checkStorage) {
+              /** Unknown until the store answers, which is no match either. */
+              now.oauthEpoch = undefined;
+              await look([now]);
+            }
+            const isSame = [oauthEpoch, now.oauthEpoch].every(
+              (epoch) => epoch === grant.oauthEpoch,
+            );
+            if (consent.serverName !== serverName || !isSame) {
+              throw new Error('The sign-in to this server has changed. Ask for approval again.');
+            }
+          }
+          await execution.validateTransport?.(serverName, oauthEpoch, invocation, checkStorage);
+        },
+      };
     },
 
     describe(payload) {

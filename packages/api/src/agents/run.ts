@@ -5608,6 +5608,7 @@ export async function createRun({
       guarded: attachedHook != null && approvalWiring != null,
     });
     agentApprovalSession.addAgent(resolvedAgent);
+    pluginToolReview?.addAgent(resolvedAgent);
     grantPolicy?.registerAgent(resolvedAgent);
     signInTools.addAgent(resolvedAgent);
     for (const agentId of collectNativeEditFileAgentIds([resolvedAgent])) {
@@ -6031,7 +6032,12 @@ export async function createRun({
     });
     run.Graph.overrideModel = assistantModel;
   }
-  if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
+  if (approvalWiring != null) {
+    bindRunToolApprovalSession(
+      run,
+      pluginToolReview?.guard(agentApprovalSession) ?? agentApprovalSession,
+    );
+  }
   if (pluginToolReview) bindRunPluginToolReview(run, pluginToolReview);
   runMCPToolAliases.set(run, mcpToolAliases);
   registerA2APausedTasks(run, a2aChildPauses);

@@ -2199,6 +2199,8 @@ export interface PluginTool {
 export interface PluginTools {
   added: ReadonlyMap<string, PluginTool>;
   own: readonly string[];
+  /** The tools behind an entry that names a capability, such as `schedule`. */
+  provided?: ReadonlyMap<string, readonly string[]>;
 }
 
 /**
@@ -2226,16 +2228,18 @@ const ALL_TOOLS_OF = `${Constants.mcp_all}${Constants.mcp_delimiter}`;
 
 /**
  * Whether a tool of a run comes in through skills of plugins alone. One entry can stand for several
- * tools: a toolkit brings its other tools along, and an entry for all tools of a server each of
- * them, also those that a sign-in adds later.
+ * tools: a toolkit brings its other tools along, a capability the tools it consists of, and an
+ * entry for all tools of a server each of them, also those that a sign-in adds later. Only a
+ * toolkit is one question; the others can do very different things.
  */
 export function getPluginTool(
-  { added, own }: PluginTools,
+  { added, own, provided }: PluginTools,
   toolName: string,
 ): PluginTool | undefined {
   const names = [toolName, toolkitParent[toolName]];
   const covers = (entry: string): boolean =>
     names.includes(entry) ||
+    provided?.get(entry)?.includes(toolName) === true ||
     (entry.startsWith(ALL_TOOLS_OF) &&
       toolName.endsWith(`${Constants.mcp_delimiter}${entry.slice(ALL_TOOLS_OF.length)}`));
   const entry = [...added.keys()].find(covers);
@@ -2243,7 +2247,7 @@ export function getPluginTool(
     return undefined;
   }
   const tool = added.get(entry);
-  return tool && entry.startsWith(ALL_TOOLS_OF) ? { ...tool, group: toolName } : tool;
+  return tool && !names.includes(entry) ? { ...tool, group: toolName } : tool;
 }
 
 /**

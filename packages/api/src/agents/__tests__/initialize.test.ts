@@ -3,6 +3,7 @@ import { HumanMessage } from '@langchain/core/messages';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
 import { pluginSkillId } from '~/plugins/library/ids';
 import { createTurnUsage } from '~/insights/record';
+import { getPluginTool } from '~/agents/skills';
 import { injectSkillPrimes } from '../skills';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
@@ -4177,15 +4178,29 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
     const setUp = async (
       more: Partial<Parameters<typeof initializeAgent>[0]>,
       toolApproval?: object,
+      brought = 'web_search',
     ) => {
       const { agent, req, res, loadTools, db } = createMocks();
       agent.tools = ['calculator'];
+      if (brought === AgentCapabilities.schedule) {
+        req.user = { id: 'user-1', role: 'USER' } as never;
+        const permissions = { SCHEDULES: { USE: true, CREATE: true } };
+        db.getRoleByName = jest.fn().mockResolvedValue({ permissions });
+        loadTools.mockResolvedValue({
+          tools: [],
+          toolContextMap: {},
+          toolRegistry: new Map(),
+          toolDefinitions: [],
+          hasDeferredTools: false,
+          scheduleToolsEnabled: true,
+        });
+      }
       req.config = { ...req.config, endpoints: { agents: { toolApproval } } } as typeof req.config;
       const { Types } = await import('mongoose');
       const skillId = new Types.ObjectId(pluginSkillId({ pluginId: 'kit', since: 1 }, 'hint'));
       const getSkillByName = buildGetSkillByName(
         'hint',
-        ['calculator', 'web_search'],
+        ['calculator', brought],
         skillId,
         req.user!.id,
       );
@@ -4213,6 +4228,18 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
         ['web_search', { group: 'web_search', plugin: '', skills: [{ id: skillId }] }],
       ]);
       expect(result.pluginTools?.own).toEqual(['calculator']);
+    });
+
+    it('are marked with all tools that a capability consists of', async () => {
+      const asks = { asksForPluginTools: true };
+      const { result } = await setUp(asks, undefined, AgentCapabilities.schedule);
+      const names = result.toolDefinitions?.map(({ name }) => name) ?? [];
+      expect(names).toEqual(expect.arrayContaining(['create_schedule', 'list_schedules']));
+      const { pluginTools } = result;
+      for (const name of ['create_schedule', 'list_schedules', 'cancel_schedule']) {
+        expect(pluginTools && getPluginTool(pluginTools, name)).toMatchObject({ group: name });
+      }
+      expect(pluginTools && getPluginTool(pluginTools, 'calculator')).toBeUndefined();
     });
 
     it.each([

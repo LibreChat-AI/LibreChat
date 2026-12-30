@@ -3538,7 +3538,11 @@ export async function initializeAgent(
     },
     shownSkillIds,
     ...(addedPluginTools.size > 0 && {
-      pluginTools: { added: addedPluginTools, own: baseToolNames },
+      pluginTools: {
+        added: addedPluginTools,
+        own: baseToolNames,
+        provided: capabilityToolNames,
+      },
     }),
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(

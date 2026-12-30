@@ -102,7 +102,7 @@ it('tells the model why where nobody can be asked', async () => {
   const { run, decide } = await build(undefined, false, { pluginTools });
   expect(run.humanInTheLoop).toBeUndefined();
   expect(await decide('web_search')).toMatchObject({
-    decision: 'ask',
+    decision: 'deny',
     reason: expect.stringContaining('The plugin "Kit" brings this tool'),
   });
 });
