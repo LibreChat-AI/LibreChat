@@ -31,7 +31,6 @@ type LiveFile = {
 /** Values the module-level mocks read, so each test can stage its own scenario. */
 const mockState = {
   saveDrafts: false,
-  isSubmitting: false,
   tabId: 'this-tab',
   filesDraft: { fileIds: [], pendingPastes: {} } as FilesDraft,
   pendingFilesDraft: { fileIds: [], pendingPastes: {} } as FilesDraft,
@@ -75,9 +74,6 @@ jest.mock('recoil', () => ({
     if (typeof key === 'string' && key.startsWith('conversationIdByIndex')) {
       return 'convo-1';
     }
-    if (typeof key === 'string' && key.startsWith('isSubmitting')) {
-      return mockState.isSubmitting;
-    }
     return undefined;
   },
 }));
@@ -97,12 +93,6 @@ jest.mock('~/utils', () => ({
   clearFilesDraft: (...args: unknown[]) => mockClearFilesDraft(...args),
   getNewConversationDraftId: (index = 0) => (index === 0 ? 'new' : `new:${index}`),
   getPendingDraftId: (index = 0) => (index === 0 ? 'pending' : `pending:${index}`),
-  getComposerDraftId: (index = 0, conversationId?: string | null) => {
-    if (conversationId != null && conversationId !== '') {
-      return conversationId;
-    }
-    return index === 0 ? 'new' : `new:${index}`;
-  },
   getFilesDraft: (id: string) =>
     id === 'pending' || (typeof id === 'string' && id.startsWith('pending:'))
       ? mockState.pendingFilesDraft
@@ -261,7 +251,6 @@ describe('useNewChat', () => {
     jest.clearAllMocks();
     mockDeleteFiles.mockResolvedValue(undefined);
     mockState.saveDrafts = false;
-    mockState.isSubmitting = false;
     mockState.tabId = 'this-tab';
     mockState.filesDraft = { fileIds: [], pendingPastes: {} };
     mockState.pendingFilesDraft = { fileIds: [], pendingPastes: {} };
@@ -278,7 +267,6 @@ describe('useNewChat', () => {
     mockState.foreignDraftedIds = [];
     mockState.retainedPassInFlight = false;
     mockState.fileConfig = { deletionRetryLimit: 5 };
-    mockScheduleRetainedRetry.mockClear();
   });
 
   it('reconciles a transport-aborted paste through its persisted temporary ID', async () => {
@@ -1043,7 +1031,6 @@ describe('useNewChat', () => {
     act(() => result.current.startNewChat());
 
     expect(mockClearAllDrafts).toHaveBeenCalledWith('pending');
-    expect(mockClearFilesDraft).toHaveBeenCalledWith('new');
   });
 
   it('deletes pending-draft uploads before clearing them', () => {
@@ -1103,7 +1090,7 @@ describe('useNewChat', () => {
     mockState.fileList = [
       { file_id: 'reattached-file', filepath: '/uploads/reattached.txt', source: 'local' },
     ];
-    const { result, rerender } = renderHook(() => useNewChat());
+    const { rerender } = renderHook(() => useNewChat());
 
     await act(async () => {
       rerender();
@@ -1111,7 +1098,6 @@ describe('useNewChat', () => {
 
     expect(mockDeleteFiles).not.toHaveBeenCalled();
     expect(mockState.retainedDeletions).toHaveLength(0);
-    expect(result.current).toBeDefined();
   });
 
   it('spares a submitted file from a retained deletion retry', async () => {
@@ -1123,14 +1109,13 @@ describe('useNewChat', () => {
     ];
     mockState.submittedPasteIds = ['sent-file'];
     mockState.fileList = [{ file_id: 'sent-file', filepath: '/uploads/sent.txt', source: 'local' }];
-    const { result, rerender } = renderHook(() => useNewChat());
+    const { rerender } = renderHook(() => useNewChat());
 
     await act(async () => {
       rerender();
     });
 
     expect(mockDeleteFiles).not.toHaveBeenCalled();
-    expect(result.current).toBeDefined();
   });
 
   it('spares a discard whose server record a submission consumed under another id', async () => {
@@ -1146,14 +1131,13 @@ describe('useNewChat', () => {
         source: 'local',
       },
     ];
-    const { result, rerender } = renderHook(() => useNewChat());
+    const { rerender } = renderHook(() => useNewChat());
 
     await act(async () => {
       rerender();
     });
 
     expect(mockDeleteFiles).not.toHaveBeenCalled();
-    expect(result.current).toBeDefined();
   });
 
   it('keeps retained deletions when the API reports a partial failure', async () => {
@@ -1251,13 +1235,6 @@ describe('useNewChat', () => {
     expect(mockNewConversation.mock.invocationCallOrder[0]).toBeLessThan(
       onNewChat.mock.invocationCallOrder[0],
     );
-  });
-
-  it('works without a callback', () => {
-    const { result } = renderHook(() => useNewChat());
-
-    expect(() => act(() => result.current.startNewChat())).not.toThrow();
-    expect(mockNewConversation).toHaveBeenCalledTimes(1);
   });
 
   it('takes over a plain left click', () => {

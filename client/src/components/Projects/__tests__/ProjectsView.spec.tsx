@@ -136,8 +136,7 @@ describe('ProjectsView', () => {
 
     renderView();
 
-    const list = await screen.findByRole('list', { name: 'com_ui_your_projects' });
-    expect(list).toBeInTheDocument();
+    await screen.findByRole('list', { name: 'com_ui_your_projects' });
     const projectItems = screen
       .getAllByRole('listitem')
       .filter((item) => item.hasAttribute('aria-posinset'));

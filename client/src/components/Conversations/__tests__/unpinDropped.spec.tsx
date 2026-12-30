@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import type {
   AssignDroppedConversation,
   ConversationDragItem,
@@ -19,10 +19,6 @@ let mockPendingAssignment: { token: number; projectId: string | null } | undefin
 
 jest.mock('~/data-provider/Projects/mutations', () => ({
   getPendingAssignment: () => mockPendingAssignment,
-}));
-
-jest.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ getQueryData: () => undefined }),
 }));
 
 jest.mock('~/data-provider', () => ({
@@ -48,7 +44,6 @@ const item = (pinned: boolean, conversationId = 'c1'): ConversationDragItem => (
 describe('useUnpinDroppedConversation', () => {
   beforeEach(() => {
     mockPin.mockReset();
-    mockAssign.mockReset();
   });
 
   it('unpins the dropped conversation', () => {
@@ -146,7 +141,7 @@ describe('a drop on Chats, filing and unpinning together', () => {
       pinned: true,
     });
 
-    await waitFor(() => expect(mockAssign).toHaveBeenCalled());
+    expect(mockAssign).toHaveBeenCalled();
     expect(mockPin).not.toHaveBeenCalled();
   });
 

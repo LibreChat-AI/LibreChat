@@ -111,17 +111,10 @@ describe('chatFacetParamsAtom', () => {
     store.set(toggleEndpointFilterAtom, 'openAI');
     store.set(toggleEndpointFilterAtom, 'agents');
     expect(store.get(endpointFilterAtom)).toEqual(['openAI', 'agents']);
+    expect(store.get(facetFilterCountAtom)).toBe(1);
 
     store.set(toggleEndpointFilterAtom, 'openAI');
     expect(store.get(endpointFilterAtom)).toEqual(['agents']);
-  });
-
-  it('counts a multi-value facet once', () => {
-    const store = createStore();
-    store.set(toggleEndpointFilterAtom, 'openAI');
-    store.set(toggleEndpointFilterAtom, 'agents');
-
-    expect(store.get(facetFilterCountAtom)).toBe(1);
   });
 
   it('returns every facet to its default on reset', () => {
