@@ -90,16 +90,23 @@ let web: http.Server;
 let tool: Tool;
 let calls: string[];
 let cancelled: number;
+let responses: unknown[];
 /** What each session said it can do, in the order in which they opened. */
 let sessions: (ClientCapabilities | undefined)[];
 /** Refuses a session that says it can answer. */
 let refusesAnswers: boolean;
 const transports = new Map<string, StreamableHTTPServerTransport>();
+const pending = new Set<http.ServerResponse>();
 
 async function serve(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   let body = '';
   for await (const chunk of req) body += chunk;
   const message = body ? JSON.parse(body) : undefined;
+  if (req.method === 'POST' && message && 'result' in message) responses.push(message.result);
+  if (message?.method === 'tools/call') {
+    pending.add(res);
+    res.on('close', () => pending.delete(res));
+  }
   if (message?.method === 'server/discover') {
     res.writeHead(400, { 'content-type': 'application/json' }).end('{}');
     return;
@@ -203,8 +210,9 @@ beforeEach(() => {
   readStored.mockImplementation(async () => stored);
   process.env.CREDS_KEY = key;
   calls = [];
-  sessions = [];
   cancelled = 0;
+  responses = [];
+  sessions = [];
   refusesAnswers = false;
   tool = async (ask) => text(await ask());
   const store = new Keyv();
@@ -241,6 +249,7 @@ afterEach(async () => {
   await manager.disconnectUserConnections(user.id);
   MCPConnection.clearCooldown(serverName);
   transports.clear();
+  pending.clear();
   jest.restoreAllMocks();
   process.env.CREDS_KEY = CREDS_KEY;
 });
@@ -417,6 +426,33 @@ describe('the end of an open call', () => {
     }
     expect(answers).toEqual([]);
   });
+
+  it('lets the server withdraw a cancelled question without disturbing sibling calls', async () => {
+    config = { ...config, timeout: 400, maxTimeout: 2_000 };
+    let silent = false;
+    tool = async (ask) => (silent ? new Promise(() => undefined) : text(await ask()));
+
+    const keepA = createKeep();
+    const { state: stateA } = await open(keepA);
+    const runB = new AbortController();
+    await open(createKeep({ signal: runB.signal }));
+
+    runB.abort();
+    await until(() => cancelled === 1);
+
+    silent = true;
+    await expect(call({ keep: createKeep() })).rejects.toThrow(/timed out/i);
+    await until(() => cancelled === 2);
+    await until(() => pending.size === 1);
+
+    await pause(5_200);
+    expect(responses).toEqual([]);
+
+    const result = await call({ keep: keepA, reply: { answer: accept('Inbox'), state: stateA } });
+    expect(readText(result)).toContain('Inbox');
+    expect(responses).toEqual([{ action: 'accept', content: { folder: 'Inbox' } }]);
+    expect(calls).toHaveLength(3);
+  }, 15_000);
 
   it('comes when nobody answers in time', async () => {
     const keep = createKeep({ maxMs: 200 });

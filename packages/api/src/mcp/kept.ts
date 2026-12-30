@@ -207,6 +207,7 @@ interface Asked {
 export class KeptCall {
   private readonly id = randomUUID();
   private readonly controller = new AbortController();
+  private readonly stream = new AbortController();
   private readonly clock: Clock;
   private outcome?: Promise<Outcome>;
   private isSettled = false;
@@ -216,6 +217,7 @@ export class KeptCall {
   private report?: RequestOptions['onprogress'];
 
   private readonly asked: Asked[] = [];
+  private refuseTimer?: NodeJS.Timeout;
   private wake?: () => void;
   private count = 0;
 
@@ -247,6 +249,7 @@ export class KeptCall {
       this.isSettled = true;
       this.clock.stop();
       calls.delete(this);
+      if (this.asked.length === 0) this.closeStream();
     };
     this.outcome = current.run(this, () =>
       send({
@@ -260,6 +263,11 @@ export class KeptCall {
     );
     this.outcome.then(settle, settle);
     this.isAllowed = watch();
+  }
+
+  /** Closes the POST stream once the call ends and no open question waits to be withdrawn. */
+  get streamSignal(): AbortSignal {
+    return this.stream.signal;
   }
 
   /** Added to the result, for the model. */
@@ -296,6 +304,7 @@ export class KeptCall {
           const index = this.asked.indexOf(entry);
           if (index >= 0) this.asked.splice(index, 1);
           this.goOn();
+          if (this.asked.length === 0 && (this.isEnded || this.isSettled)) this.closeStream();
           resolve(result);
         },
       };
@@ -404,6 +413,12 @@ export class KeptCall {
     }
   }
 
+  private closeStream(): void {
+    clearTimeout(this.refuseTimer);
+    this.refuseTimer = undefined;
+    this.stream.abort();
+  }
+
   /**
    * After a cancellation an answer could overtake it, and the tool would go on as if the person had
    * replied. So the server hears of the cancellation alone and has time to take its question back.
@@ -411,9 +426,13 @@ export class KeptCall {
   private refuseRest(): void {
     const refuse = () => {
       for (const { reply } of [...this.asked]) reply(CANCEL);
+      this.closeStream();
     };
-    if (this.controller.signal.aborted) setTimeout(refuse, WITHDRAW_MS).unref();
-    else refuse();
+    if (this.controller.signal.aborted && this.asked.length > 0) {
+      this.refuseTimer ??= setTimeout(refuse, WITHDRAW_MS).unref();
+    } else {
+      refuse();
+    }
   }
 
   private async nextQuestion(): Promise<Asked> {
@@ -605,6 +624,9 @@ export async function askInCall(
   }
   return CANCEL;
 }
+
+/** Signal that closes a kept call's POST stream after any open question has been withdrawn. */
+export const getKeptStreamSignal = (): AbortSignal | undefined => current.getStore()?.streamSignal;
 
 /** Whether a stored state names a call kept by one of our processes. */
 export const isKeptCall = (state: string | undefined): state is string =>

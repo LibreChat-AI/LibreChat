@@ -92,6 +92,7 @@ import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { DispatchedWebSocketTransport } from './websocket';
+import { askInCall, getKeptStreamSignal } from './kept';
 import { isOAuthServer, isToolAllowed } from './utils';
 import { DEFAULT_MAX_TOOL_TIMEOUT } from './deadline';
 import { normalizeExpiresAt } from '~/flow/manager';
@@ -111,7 +112,6 @@ import { ChangeListener } from './listener';
 import { RESOURCE_MIME_TYPE } from './apps';
 import { mcpConfig } from './mcpConfig';
 import { cleanList } from './clean';
-import { askInCall } from './kept';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
 type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
@@ -2868,7 +2868,8 @@ export class MCPConnection extends EventEmitter {
         await assertToolApprovalTransportEpoch(this.serverName, this.currentApprovalEpoch);
         // Earlier revisions cancel by notification alone. Close the pending POST too,
         // even when the SDK has already returned from send to read an SSE response.
-        const requestSignal = options?.requestSignal ?? getMCPDispatchSignal();
+        const requestSignal =
+          options?.requestSignal ?? getKeptStreamSignal() ?? getMCPDispatchSignal();
         requestSignal?.throwIfAborted();
         if (requestSignal) return originalSend(msg, { ...options, requestSignal });
       }
@@ -3615,6 +3616,7 @@ export class MCPConnection extends EventEmitter {
           isToolCall(request) &&
           this.revision === 'old' &&
           isStreamableHTTPOptions(this.options) &&
+          !getKeptStreamSignal() &&
           !getMCPDispatchSignal()
             ? await withMCPRequestSignal(undefined, dispatch, true)
             : await dispatch();
