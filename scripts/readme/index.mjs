@@ -58,11 +58,7 @@ for (const code of langs) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function complete(code, chunk) {
-  const { url, headers, body } = buildRequest(
-    { baseUrl, apiKey, model },
-    LANGUAGES[code].name,
-    chunk,
-  );
+  const { url, headers, body } = buildRequest({ baseUrl, apiKey, model }, code, chunk);
   const response = await fetch(url, {
     method: 'POST',
     headers,

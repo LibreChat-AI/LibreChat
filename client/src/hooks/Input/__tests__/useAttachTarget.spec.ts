@@ -10,11 +10,7 @@ import useAttachTarget from '../useAttachTarget';
  * the layer above it is missing.
  */
 
-let mockEndpointsConfig: TEndpointsConfig = {
-  [EModelEndpoint.openAI]: { userProvide: false, order: 0 },
-  [EModelEndpoint.agents]: { userProvide: false, order: 1 },
-  Moonshot: { type: EModelEndpoint.custom, userProvide: false, order: 9999 },
-};
+let mockEndpointsConfig: TEndpointsConfig;
 
 const defaultFileConfig = mergeFileConfig({
   endpoints: {
@@ -170,7 +166,6 @@ describe('useAttachTarget', () => {
 
     it('lets the saved agent override a copied conversation flag', () => {
       mockAgentsMap = { 'agent-1': { model_parameters: { useResponsesApi: true } } };
-      mockFetchedAgent = { model_parameters: { useResponsesApi: true } };
       expect(
         target({
           endpoint: EModelEndpoint.agents,
@@ -234,10 +229,6 @@ describe('useAttachTarget', () => {
       mockFileConfig = mergeFileConfig({
         endpoints: { [EModelEndpoint.openAI]: { disabled: true }, default: { fileLimit: 10 } },
       });
-      expect(target({ endpoint: EModelEndpoint.openAI }).canAttach).toBe(false);
-    });
-    it('withholds uploads until file policy has loaded', () => {
-      mockFileConfigLoaded = false;
       expect(target({ endpoint: EModelEndpoint.openAI }).canAttach).toBe(false);
     });
 

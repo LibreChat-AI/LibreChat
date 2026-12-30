@@ -17,6 +17,14 @@ data:
   EXTRACTION_TOKEN_FILE: {{ include "librechat.extraction.tokenFile" . }}
   {{- end }}
   {{- end }}
+  {{- if include "librechat.mcpPrograms.enabled" . }}
+  {{- if not (hasKey $configEnv "MCP_PROGRAMS_URL") }}
+  MCP_PROGRAMS_URL: {{ include "librechat.mcpPrograms.url" . }}
+  {{- end }}
+  {{- if not (hasKey $configEnv "MCP_PROGRAMS_TOKEN_FILE") }}
+  MCP_PROGRAMS_TOKEN_FILE: {{ include "librechat.mcpPrograms.tokenFile" . }}
+  {{- end }}
+  {{- end }}
   {{- if and (not (get $configEnv "MEILI_HOST")) .Values.meilisearch.enabled }}
   MEILI_HOST: http://{{ include "meilisearch.fullname" .Subcharts.meilisearch }}.{{ .Release.Namespace | lower }}.svc.cluster.local:7700
   {{- end }}

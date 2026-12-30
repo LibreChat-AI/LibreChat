@@ -114,6 +114,7 @@ export class ServerConfigsCacheRedisAggregateKey
   private localSnapshot: Record<string, ParsedServerConfig> | null = null;
   /** Milliseconds since epoch. 0 = epoch = always expired on first check. */
   private localSnapshotExpiry = 0;
+  private generation = 0;
 
   private readonly namespace: string;
 
@@ -129,6 +130,7 @@ export class ServerConfigsCacheRedisAggregateKey
   }
 
   private invalidateLocalSnapshot(): void {
+    this.generation++;
     this.localSnapshot = null;
     this.localSnapshotExpiry = 0;
   }
@@ -225,6 +227,7 @@ export class ServerConfigsCacheRedisAggregateKey
       }
     }
 
+    const generation = this.generation;
     const stored = Object.entries(await this.readStored());
     const opened = await Promise.all(
       stored.map(([name, config]) => unsealServer(name, config, this.sealer)),
@@ -234,7 +237,7 @@ export class ServerConfigsCacheRedisAggregateKey
       if (config) result[stored[index][0]] = config;
     });
 
-    if (ttl > 0) {
+    if (ttl > 0 && generation === this.generation) {
       this.localSnapshot = result;
       this.localSnapshotExpiry = Date.now() + ttl;
     }

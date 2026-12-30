@@ -20,7 +20,7 @@ function stoppedWithContent({ finish_reason, content, text }: TMessage): boolean
  * failed turns (`error === true` or a failure `ContentTypes.ERROR` part, such as an
  * expired approval/question or mid-stream error), and paused turns waiting on an
  * unresolved question, tool approval, or OAuth sign-in. A reply that a person stopped ends
- * with what was written; only an empty one shows the notice, in place of a bare author row.
+ * with what was written; only an empty one shows the notice, which then reads "Stopped".
  */
 export function shouldShowUnfinishedNotice(message?: TMessage | null): boolean {
   if (message == null || message.unfinished !== true || message.isCreatedByUser === true) {

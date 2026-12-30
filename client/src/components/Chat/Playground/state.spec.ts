@@ -53,7 +53,6 @@ describe('a draft whose anchor was removed', () => {
   const draft = { role: 'user' as const, text: 'Keep me' };
   const editor = {
     id: 'removed',
-    action: 'insert' as const,
     original: draft,
     draft,
     requestId: 'request',

@@ -219,7 +219,7 @@ export interface Setup {
   forgets?: boolean;
   /**
    * Agents may use memories. Instructions with the word `BLOCKED` and memories with the word
-   * `UNWANTED` may not reach a model.
+   * `UNWANTED` may not reach a model. With `asking`, neither may an answer to a tool with `BLOCKED`.
    */
   filtered?: boolean;
   /** `REPORTED` in messages, files and what goes to and comes from tools is reported, not refused. */

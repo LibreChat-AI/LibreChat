@@ -2,10 +2,14 @@
 
 An MCP server with a `command` is a program that LibreChat starts and talks to. It runs inside the
 LibreChat container, or with [`endpoints.agents.host`](agent-host.md) in the agent host. The Compose
-files can run all of them in a container of their own instead, the program service. Its image is
-LibreChat's own, so `node`, `npx`, `uvx` and `python3` are there.
+files and the Helm chart can run all of them in a container of their own instead, the program service.
+Its image is LibreChat's own, so `node`, `npx` and `uvx` are there. `python3` is too, except in the image
+of `deploy-compose.yml` (`librechat-api`, `librechat-dev-api`).
 
 Servers with a `url` are not affected.
+
+This page is about Docker Compose. For Kubernetes see "MCP programs in their own pod" in the
+[chart's readme](../helm/librechat/readme.md).
 
 ## Turning it on
 

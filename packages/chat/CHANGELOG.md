@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A reply that a person stopped before its first word reads "Stopped" in a quiet line, also after a reload. It showed the red notice of a reply that broke off.
 - Hosts can use `bindPauseCardText` to keep typed answers and approval notes between visits without restoring decisions.
 - `ChatPanel` shows a question of the `ask_user_question` tool once. It drew the question a second time above the card that takes the answer.
 - A question of a tool that a subagent runs shows below the row of the subagent and in its opened conversation, and names the subagent. The tool was told that nobody can answer.
