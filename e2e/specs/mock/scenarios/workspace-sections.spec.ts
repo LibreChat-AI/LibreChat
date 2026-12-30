@@ -358,12 +358,18 @@ test.describe('workspace sections', () => {
               left: Math.min(...cards.map((card) => card.left)) - box(panes).left,
               right: window.innerWidth - Math.max(...cards.map((card) => card.right)),
               columns: Math.round(Math.abs(ends[0] - ends[1])),
+              fields: new Set(
+                ['#name', '#category-selector', '#description'].map(
+                  (selector) => box(document.querySelector(selector)!).left,
+                ),
+              ).size,
               insets: new Set(spacing).size,
               rows: new Set(nodes.map((node) => getComputedStyle(node).rowGap)).size,
             };
           });
         await expect.poll(async () => (await read()).columns).toBe(0);
-        const { top, left, right, insets, rows } = await read();
+        const { top, left, right, fields, insets, rows } = await read();
+        expect(fields).toBe(1);
         expect(insets).toBe(1);
         expect(rows).toBe(1);
         expect(Math.abs(left - top)).toBeLessThanOrEqual(0.5);

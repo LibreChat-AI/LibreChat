@@ -60,6 +60,24 @@
   text-overflow: ellipsis;
 }
 
+/* The avatar and both captions share a track even when the other cards stack
+   their labels. The name, category and description then start on the same line. */
+[data-agent-column] > :has(> [data-agent-avatar]) {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
+
+[data-agent-column] > :has(> [data-agent-avatar]) > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+[data-agent-column] [data-agent-field]:has(#description) {
+  align-items: start;
+}
+
 /* Two columns once the form can fit the profile beside a full row of actions. Both end on
    one line: with height to spare that is the end of the screen, and otherwise the end of the
    longer one, with the page scrolling as a whole. */
@@ -93,11 +111,7 @@
   }
 
   @container page-panes (height < 62.75rem) {
-    [data-agent-avatar] {
-      display: grid;
-    }
-
-    [data-agent-avatar],
+    [data-agent-column] > :has(> [data-agent-avatar]),
     [data-agent-field],
     [data-agent-details] > section > .grid {
       grid-template-columns: max(3.5rem, var(--agent-label, 5.5rem)) minmax(0, 1fr);
@@ -132,10 +146,6 @@
     display: grid;
     align-items: center;
     overflow-wrap: normal;
-  }
-
-  [data-agent-field]:has(#description) {
-    align-items: start;
   }
 
   @container page-panes (height < 58rem) {
