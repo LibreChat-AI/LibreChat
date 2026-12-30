@@ -21,7 +21,7 @@ export default function Rows({
 }: {
   items: AutomationItem[];
   agentId?: string;
-  onOpen: (item: AutomationItem) => void;
+  onOpen: (item: AutomationItem, trigger: HTMLButtonElement | null) => void;
 }) {
   return (
     <List
@@ -38,7 +38,7 @@ export default function Rows({
           agentName=""
           canWrite={false}
           canDelete={false}
-          onOpen={() => onOpen(item)}
+          onOpen={(trigger) => onOpen(item, trigger)}
           onDeleted={() => {}}
           onError={() => {}}
           onActed={() => {}}

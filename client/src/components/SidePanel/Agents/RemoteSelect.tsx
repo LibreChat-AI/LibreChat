@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useContext, useEffect, useId, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { Alert, Button, Dropdown, Spinner, labelVariants } from '@librechat/client';
@@ -6,6 +6,7 @@ import type { A2AAgentOption } from 'librechat-data-provider';
 import type { RemoteChoice } from './remote';
 import type { AgentForm } from '~/common';
 import { isRemoteChoice, isRuntimeChanged, listCleared, listRefused } from './remote';
+import { AgentEditorContext } from '~/components/Automations/useAgentEditor';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { getRetryAfterSeconds } from '~/utils/errors';
 import { useA2AAgentQuery } from '~/data-provider';
@@ -134,7 +135,9 @@ export default function RemoteSelect({
   const captionId = useId();
   const noteId = useId();
   const { setValue } = useFormContext<AgentForm>();
+  const editor = useContext(AgentEditorContext);
   const remote = isRemoteChoice(choice);
+  const current = picked?.id ?? unlisted ?? LOCAL;
 
   const items = [
     { value: LOCAL, label: localize('com_agents_runs_on_model') },
@@ -161,16 +164,20 @@ export default function RemoteSelect({
         <Dropdown
           variant="field"
           sameWidth
-          value={picked?.id ?? unlisted ?? LOCAL}
+          value={current}
           options={items}
           testId="agent-runs-on"
           aria-labelledby={captionId}
           aria-describedby={remote ? noteId : undefined}
-          onChange={(id) =>
-            setValue('sdk_runtime', id === LOCAL ? null : { id, protocolVersion: 1 }, {
-              shouldDirty: true,
-            })
-          }
+          onChange={(id) => {
+            if (id === current) return;
+            const change = () =>
+              setValue('sdk_runtime', id === LOCAL ? null : { id, protocolVersion: 1 }, {
+                shouldDirty: true,
+              });
+            if (editor) editor.beforeChange(change);
+            else change();
+          }}
         />
         {picked && <RemoteSummary agent={picked} />}
         {remote && <RemoteNote id={noteId} unlisted={unlisted} />}

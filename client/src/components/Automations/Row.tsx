@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { Clock } from 'lucide-react';
 import { Button, Chip, TooltipAnchor } from '@librechat/client';
 import type { EntryProps } from './Menu';
@@ -10,9 +10,10 @@ import { cn } from '~/utils';
 import Menu from './Menu';
 import Fix from './Fix';
 
-interface RowProps extends EntryProps {
+interface RowProps extends Omit<EntryProps, 'onOpen'> {
   /** `div` inside a list that draws the list items itself. */
   as?: 'li' | 'div';
+  onOpen: (opener: HTMLButtonElement | null) => void;
 }
 
 /** Reserve the menu button's space so the status stays put on hover and focus. */
@@ -29,6 +30,8 @@ export default function Row({
 }: RowProps) {
   const localize = useLocalize();
   const statusId = useId();
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+  const open = () => onOpen(openerRef.current);
   const state = localize(
     item.enabled ? 'com_ui_automations_state_on' : 'com_ui_automations_state_off',
   );
@@ -52,11 +55,12 @@ export default function Row({
       className="group hover:bg-surface-hover focus-within:bg-surface-hover has-data-open:bg-surface-hover relative flex items-center rounded-lg"
     >
       <Button
+        ref={openerRef}
         type="button"
         variant="row-content"
         aria-describedby={statusId}
         className="min-w-0 flex-1"
-        onClick={onOpen}
+        onClick={open}
       >
         <span className="flex min-w-0 flex-1 items-center gap-3 py-2">
           <span
@@ -100,7 +104,11 @@ export default function Row({
       </Button>
       <span className="me-2 flex max-w-40 shrink-0 items-center gap-1">
         <span id={statusId} className="truncate text-xs">
-          {scheduled && item.finished !== true && <span className="sr-only">{state} </span>}
+          {scheduled &&
+            item.finished !== true &&
+            (item.enabled || item.note == null || item.attention != null) && (
+              <span className="sr-only">{state} </span>
+            )}
           {renderStatus()}
         </span>
         {canWrite && item.schedule != null && item.missing?.step != null && (
@@ -115,7 +123,7 @@ export default function Row({
           item={item}
           canWrite={canWrite}
           canDelete={canDelete}
-          onOpen={onOpen}
+          onOpen={open}
           onDeleted={onDeleted}
           onError={onError}
         />

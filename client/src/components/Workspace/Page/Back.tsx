@@ -1,7 +1,12 @@
 import { useCallback, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import { ChevronLeft } from 'lucide-react';
-import { LeaveHistoryGuard, useRegisterLeaveGuard, useUnloadGuard } from './guard';
+import {
+  useAskOtherLeaveGuards,
+  LeaveHistoryGuard,
+  useRegisterLeaveGuard,
+  useUnloadGuard,
+} from './guard';
 import { WorkspaceSearch } from '~/components/Workspace/presentation';
 import { cn } from '~/utils';
 import Leave from './Leave';
@@ -52,6 +57,7 @@ export default function Back({
   }, []);
   /* Registered while unsaved, so a route change from the sidebar or browser history asks here. */
   const guardId = useRegisterLeaveGuard(unsaved, guard);
+  const askOthers = useAskOtherLeaveGuards(guardId);
   const leave = target?.go ?? onLeave;
   const backRef = useRef<HTMLButtonElement>(null);
   return (
@@ -74,12 +80,13 @@ export default function Back({
                 within.onBack();
                 return;
               }
-              setTarget(null);
-              if (unsaved) {
-                setAsking(true);
-              } else {
-                onLeave();
-              }
+              askOthers(() => {
+                if (unsaved) {
+                  guard(onLeave);
+                } else {
+                  onLeave();
+                }
+              });
             }}
           >
             <ChevronLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
