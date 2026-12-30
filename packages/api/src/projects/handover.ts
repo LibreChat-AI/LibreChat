@@ -1,9 +1,10 @@
 import { sleep } from '@librechat/agents';
 import { logger, isValidObjectIdString } from '@librechat/data-schemas';
-import { Permissions, ResourceType, AccessRoleIds, PrincipalType } from 'librechat-data-provider';
+import { Permissions, ResourceType, AccessRoleIds } from 'librechat-data-provider';
 import type {
   IUser,
   AppConfig,
+  IAccessRole,
   ChatProjectMethods,
   ChatProjectAccessMethods,
   ChatProjectOwnerMethods,
@@ -25,6 +26,9 @@ export interface ProjectHandOverDeps
     Pick<ChatProjectMethods, 'releaseLostChats'>,
     Pick<ChatProjectAccessMethods, 'isChatProjectSharedAround'> {
   recordAuditEntry?: RecordAuditEntry;
+  findRoleByIdentifier: (
+    id: AccessRoleIds,
+  ) => Promise<Pick<IAccessRole, '_id' | 'permBits'> | null>;
   /** Display names by user id; somebody who is gone is left out. */
   getUserNames: (ids: string[]) => Promise<Map<string, string>>;
   getUserById: (
@@ -37,20 +41,6 @@ export interface ProjectHandOverDeps
     role?: string;
     tenantId?: string;
   }) => Promise<{ projects?: Partial<NonNullable<AppConfig['projects']>> } | undefined>;
-  grantPermission: (grant: {
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: ResourceType;
-    resourceId: string;
-    accessRoleId: AccessRoleIds;
-    grantedBy: string;
-  }) => Promise<unknown>;
-  revokePermission: (grant: {
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: ResourceType;
-    resourceId: string;
-  }) => Promise<number>;
 }
 
 type HandOverRequest = Request & ServerRequest;
@@ -66,13 +56,6 @@ export interface ProjectHandOverHandlers {
   /** How many of the caller's own projects others would lose with them. */
   countShared: Handler;
 }
-
-/**
- * How long an owner who stays keeps access if the server stops right after the write. The new owner
- * can share the project with them again until then. It repairs one interrupted request, so it is not
- * a setting.
- */
-const HOLD_MS = 24 * 60 * 60 * 1000;
 
 /** Waits before each try of a step without which a project could be left without an owner. */
 const RETRY_DELAYS = [0, 100, 500];
@@ -110,9 +93,15 @@ const refuse = (res: Response, code: HandOverErrorCode): Response =>
 const textOf = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined;
 
+interface Move {
+  projectId: string;
+  from: string;
+  to: string;
+}
+
 /** Ids only: a project's name can say as much as its content. */
 const handOverOf = (
-  { projectId, from, to }: { projectId: string; from: string; to: string },
+  { projectId, from, to }: Move,
   outcome: 'pending' | 'success' | 'failure',
 ): AdminAuditEvent => ({
   action: 'project.handed_over',
@@ -124,8 +113,10 @@ const handOverOf = (
 
 /**
  * Gives a project another owner. Ownership is the project's own `user`, so one write decides it,
- * and only the request that wrote it changes grants for good. Before it, an owner who stays gets
- * access that ends by itself: a request that loses to another, or stops, leaves nothing behind.
+ * and everything else must hold whatever happens to the project meanwhile. An owner who stays gets
+ * a grant of this request's own before it, which opens nothing they do not have already and is
+ * still there if this stops right after it. What is taken away afterwards is only what was seen
+ * before, unchanged: the project may have been handed on, shared again or deleted by then.
  */
 export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOverHandlers {
   const { recordAuditEntry } = deps;
@@ -134,13 +125,6 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
     recordAuditEntry,
     failClosed: isAuditFailClosed(),
     logPrefix: '[projects]',
-  });
-
-  const grantOf = (projectId: string, userId: string) => ({
-    principalType: PrincipalType.USER,
-    principalId: userId,
-    resourceType: ResourceType.PROJECT,
-    resourceId: projectId,
   });
 
   async function tidy(step: string, run: () => Promise<unknown>): Promise<void> {
@@ -173,6 +157,15 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
       );
       return 'busy';
     }
+  }
+
+  /** Whether the old owner has it again; a try that only lost to other edits is no answer. */
+  async function giveBack({ projectId, from, to }: Move): Promise<boolean> {
+    const back = await deps.moveChatProject({ projectId, from: to, to: from });
+    if (!back.ok && back.error.code !== 'not_found') {
+      throw new Error('The project could not be given back');
+    }
+    return back.ok;
   }
 
   /** What keeps `to` from becoming the owner, or the limit that then holds for them. */
@@ -215,7 +208,6 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
     const to = requested.toLowerCase();
 
     let record: ((outcome: 'success' | 'failure') => Promise<void>) | undefined;
-    let drop: (() => Promise<void>) | undefined;
     let moved = false;
     try {
       const viewer = {
@@ -243,19 +235,23 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
         return refuse(res, 'shared_around');
       }
 
+      const [seen, role] = await Promise.all([
+        deps.getChatProjectNamedGrants(projectId, [from, to]),
+        leave ? null : deps.findRoleByIdentifier(AccessRoleIds.PROJECT_EDITOR),
+      ]);
+      if (!leave && !role) {
+        throw new Error('The editor role is missing');
+      }
+
       const move = { projectId, from, to };
       await announce(req, handOverOf(move, 'pending'));
       record = (outcome) => audit(req, handOverOf(move, outcome));
 
-      const hold = { projectId, user: from, until: new Date(Date.now() + HOLD_MS) };
-      drop = async () => {
-        if (!leave) {
-          await tidy('the hold of the owner stays', () => deps.dropChatProjectHold(hold));
-        }
-      };
-      if (!leave) {
-        await deps.holdChatProject(hold);
-      }
+      const hold = role
+        ? await deps.holdChatProject({ projectId, user: from, role, grantedBy: actor })
+        : undefined;
+      const drop = () =>
+        hold && tidy('the grant of the owner stays', () => deps.dropChatProjectGrants([hold]));
 
       const written = await deps.moveChatProject({ ...move, maxProjects: recipient.maxProjects });
       if (!written.ok) {
@@ -266,36 +262,29 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
 
       const reason = await checkOwner(to);
       if (reason) {
-        const back = await insist(() => deps.moveChatProject({ projectId, from: to, to: from }));
+        const back = await insist(() => giveBack(move));
+        if (!back) {
+          /** It went with the account, or the new owner has handed it on. */
+          await record('success');
+          return refuse(res, 'not_found');
+        }
         moved = false;
         await Promise.all([record('failure'), drop()]);
-        /** `not_found`: it went with the account before it could be given back. */
-        return refuse(res, back.ok ? reason : back.error.code);
+        return refuse(res, reason);
       }
 
-      await tidy('the grant of the new owner stays', () =>
-        deps.revokePermission(grantOf(projectId, to)),
-      );
+      await tidy('earlier grants stay', () => deps.dropChatProjectGrants(seen));
       if (leave) {
-        await tidy('chats of the former owner stay', async () => {
-          await deps.revokePermission(grantOf(projectId, from));
-          await deps.releaseLostChats(from, { projectId });
-        });
-      } else {
-        await tidy('the access of the former owner ends', async () => {
-          await deps.keepChatProjectHold(projectId, from);
-          await deps.grantPermission({
-            ...grantOf(projectId, from),
-            accessRoleId: AccessRoleIds.PROJECT_EDITOR,
-            grantedBy: actor,
-          });
-        });
+        await tidy('chats of the former owner stay', () =>
+          deps.releaseLostChats(from, { projectId }),
+        );
       }
       await record('success');
       return res.status(200).json({ projectId, owner: to });
     } catch (error) {
-      /** Once written it holds, whatever failed after it. */
-      await Promise.all([record?.(moved ? 'success' : 'failure'), moved ? undefined : drop?.()]);
+      /** Once written it holds, whatever failed after it. When the write itself failed it may have
+       *  arrived all the same, so the old owner keeps the grant: it is theirs or opens nothing. */
+      await record?.(moved ? 'success' : 'failure');
       logger.error('[projects] Error handing a project over', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Error handing the project over' });
     }

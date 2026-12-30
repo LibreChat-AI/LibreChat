@@ -49,7 +49,7 @@ function activeGrantFilter(): { $nor: Array<{ expiredAt: { $lte: Date } }> } {
 }
 
 /** Names an entry after the grant it records, so two inserts of the same grant collide on `_id`. */
-export function grantEntryId(
+function grantEntryId(
   principalType: PrincipalType,
   principalId: string | Types.ObjectId | null | undefined,
   resourceType: ResourceType,

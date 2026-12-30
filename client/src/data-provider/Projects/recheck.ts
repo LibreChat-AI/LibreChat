@@ -11,8 +11,8 @@ const isAccessAnswer = (error: unknown): boolean => {
 
 /**
  * Asks for an open project again when another request about it is refused, so the page learns
- * that it was deleted, or that the person was removed, made a viewer or is no longer the owner. The project's own lookup
- * decides what that means; a server or network failure changes nothing.
+ * that it was deleted, or that the person was removed, made a viewer or is no longer the owner.
+ * The project's own lookup decides what that means; a server or network failure changes nothing.
  */
 export default function useProjectRecheck(projectId: string): void {
   const queryClient = useQueryClient();

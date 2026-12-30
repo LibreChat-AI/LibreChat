@@ -17,7 +17,6 @@ const optionalShareFileAuth = require('~/server/middleware/optionalShareFileAuth
 const optionalJwtAuth = require('~/server/middleware/optionalJwtAuth');
 const { createForkLimiters, createShareLimiters } = require('~/server/middleware/limiters');
 const { forkSharedConversation } = require('~/server/utils/import/fork');
-const { grantPermission } = require('~/server/services/PermissionService');
 const { getAppConfig } = require('~/server/services/Config/app');
 const db = require('~/models');
 
@@ -47,7 +46,7 @@ const handlers = createProjectHandlers({
   serveFile,
   getAvailableProjectFiles: db.getAvailableProjectFiles,
 });
-const { handOver, countShared } = createProjectHandOver({ ...db, grantPermission, getAppConfig });
+const { handOver, countShared } = createProjectHandOver({ ...db, getAppConfig });
 const checkProjectsUse = requireProjectsPermission(Permissions.USE, db);
 const checkProjectsCreate = requireProjectsPermission(Permissions.CREATE, db);
 const checkShareChats = requireProjectsPermission(Permissions.SHARE_CHATS, db);

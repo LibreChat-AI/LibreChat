@@ -35,44 +35,28 @@ const roleOf = async (user: string) => {
   return entry ? { 1: 'viewer', 3: 'editor' }[entry.permBits] : undefined;
 };
 
-const grantOf = (user: string) =>
-  grants()
-    .findOne({ principalId: new mongoose.Types.ObjectId(user), resourceType: ResourceType.PROJECT })
-    .select({ _id: 0, permBits: 1, expiredAt: 1 })
-    .lean<{ permBits: number; expiredAt?: Date }>();
+const grantsOf = async (user: string) =>
+  (
+    await grants()
+      .find({ principalId: new mongoose.Types.ObjectId(user), resourceType: ResourceType.PROJECT })
+      .lean<{ permBits: number }[]>()
+  ).map(({ permBits }) => permBits);
 
-const grantPermission: ProjectHandOverDeps['grantPermission'] = async ({
-  accessRoleId,
-  principalType,
-  principalId,
-  resourceType,
-  resourceId,
-  grantedBy,
-}) => {
+const letIn = async (
+  principalId: string,
+  accessRoleId = AccessRoleIds.PROJECT_VIEWER,
+  principalType = PrincipalType.USER,
+) => {
   const role = await methods.findRoleByIdentifier(accessRoleId);
   return methods.grantPermission(
     principalType,
     principalId,
-    resourceType,
-    resourceId,
+    ResourceType.PROJECT,
+    projectId,
     role?.permBits ?? 0,
-    grantedBy,
+    olga,
   );
 };
-
-const letIn = (
-  principalId: string,
-  accessRoleId = AccessRoleIds.PROJECT_VIEWER,
-  principalType = PrincipalType.USER,
-) =>
-  grantPermission({
-    principalType,
-    principalId,
-    accessRoleId,
-    resourceType: ResourceType.PROJECT,
-    resourceId: projectId,
-    grantedBy: olga,
-  });
 
 const addChat = (user: string, title: string) =>
   chats().create({
@@ -86,7 +70,6 @@ const addChat = (user: string, title: string) =>
 function setup(overrides: Partial<ProjectHandOverDeps> = {}): ProjectHandOverDeps {
   return {
     ...methods,
-    grantPermission,
     getAppConfig: async () => ({}),
     recordAuditEntry: async (entry) => {
       audit.push(entry);
@@ -451,7 +434,7 @@ describe('when it stops halfway', () => {
   });
 
   it('after the write: it is done, and what is left opens nothing', async () => {
-    expect((await handOver({ deps: { revokePermission: stop } })).status).toBe(200);
+    expect((await handOver({ deps: { dropChatProjectGrants: stop } })).status).toBe(200);
     expect(await roleOf(milo)).toBe('viewer');
     await finished();
     expect(await handOver()).toMatchObject({ status: 403 });
@@ -460,17 +443,13 @@ describe('when it stops halfway', () => {
     expect(await accessOf(milo)).toMatchObject({ ok: false });
   });
 
-  it('right after the write: the old owner is still in, for a while', async () => {
+  it('right after the write: the old owner stays in, whether or not the answer arrived', async () => {
     const moveChatProject: typeof methods.moveChatProject = async (move) => {
       await methods.moveChatProject(move);
       return stop();
     };
-    /** The server is gone, so nothing is tidied up either. */
-    await handOver({ deps: { moveChatProject, dropChatProjectHold: stop } });
-    expect((await stored()).user).toBe(milo);
-    expect(await accessOf(olga)).toMatchObject({ ok: true });
-    const { expiredAt } = (await grantOf(olga)) ?? {};
-    expect(expiredAt?.getTime()).toBeGreaterThan(Date.now());
+    expect((await handOver({ deps: { moveChatProject } })).status).toBe(500);
+    await finished();
   });
 
   it('after the write of somebody who leaves: their next project list moves the chats out', async () => {
@@ -578,7 +557,7 @@ describe('an account that is being deleted', () => {
     const answer = await handOver({ deps: { getUserById, moveChatProject } });
     expect(answer).toMatchObject({ status: 409, body: { code: 'busy' } });
     expect((await stored()).user).toBe(olga);
-    expect(await grantOf(olga)).toBeNull();
+    expect(await grantsOf(olga)).toEqual([]);
     expect(audit.map(({ outcome }) => outcome)).toEqual(['pending', 'failure']);
   });
 
@@ -591,7 +570,7 @@ describe('an account that is being deleted', () => {
       return methods.getUserById(...args);
     };
     expect((await handOver({ deps: { getUserById } })).status).toBe(200);
-    expect(await grantOf(olga)).toEqual({ permBits: 3 });
+    expect(await grantsOf(olga)).toEqual([3]);
   });
 
   it('says that the project is gone when it went with the account', async () => {
@@ -648,17 +627,18 @@ describe('at the same moment', () => {
     async (leave) => {
       const deps = overtakenBy(() => handOver({ to: eva }));
       expect(await handOver({ leave, deps })).toMatchObject({ status: 404 });
-      expect(await grantOf(olga)).toEqual({ permBits: 3 });
+      expect(await grantsOf(olga)).toEqual([3]);
     },
   );
 
   it('keeps the old owner in when a slower request takes its own hold back', async () => {
     const holdChatProject: typeof methods.holdChatProject = async (hold) => {
-      await methods.holdChatProject(hold);
+      const held = await methods.holdChatProject(hold);
       expect((await handOver({ to: eva })).status).toBe(200);
+      return held;
     };
     expect(await handOver({ deps: { holdChatProject } })).toMatchObject({ status: 404 });
-    expect(await grantOf(olga)).toEqual({ permBits: 3 });
+    expect(await grantsOf(olga)).toEqual([3]);
   });
 
   it('two hand-overs leave one owner, and the old one keeps the place they were given', async () => {
@@ -669,6 +649,111 @@ describe('at the same moment', () => {
     const { user } = await stored();
     expect([milo, eva]).toContain(user);
     expect(await roleOf(olga)).toBe('editor');
+  });
+
+  /** What others do once the project is written and before the request goes on. */
+  const thenBy = (other: () => Promise<unknown>): Partial<ProjectHandOverDeps> => ({
+    moveChatProject: async (move) => {
+      const moved = await methods.moveChatProject(move);
+      await other();
+      return moved;
+    },
+  });
+
+  it('leaves the new owner the access they kept when they handed it on already', async () => {
+    const deps = thenBy(() => handOver({ by: milo, to: eva }));
+    expect((await handOver({ deps })).status).toBe(200);
+    expect((await stored()).user).toBe(eva);
+    expect(await grantsOf(milo)).toEqual([3]);
+    expect(await grantsOf(olga)).toEqual([3]);
+  });
+
+  it('does not let the new owner back in when they handed it on and left', async () => {
+    const deps = thenBy(() => handOver({ by: milo, to: eva, leave: true }));
+    expect((await handOver({ deps })).status).toBe(200);
+    expect(await grantsOf(milo)).toEqual([]);
+  });
+
+  it('does not let the old owner back in when the new one removed them already', async () => {
+    const remove = () =>
+      methods.revokePermission({
+        principalType: PrincipalType.USER,
+        principalId: olga,
+        resourceType: ResourceType.PROJECT,
+        resourceId: projectId,
+      });
+    expect((await handOver({ deps: thenBy(remove) })).status).toBe(200);
+    expect(await grantsOf(olga)).toEqual([]);
+  });
+
+  it('leaves an old owner who left the access the new one gave them again', async () => {
+    await addChat(olga, 'Mine');
+    await letIn(olga, AccessRoleIds.PROJECT_EDITOR);
+    const deps = thenBy(() => letIn(olga));
+    expect((await handOver({ leave: true, deps })).status).toBe(200);
+    expect(await grantsOf(olga)).toEqual([1]);
+    expect(await chats().countDocuments({ user: olga, chatProjectId: projectId })).toBe(1);
+  });
+
+  it('leaves no grant behind when the new owner deleted the project already', async () => {
+    const deps = thenBy(() => methods.deleteChatProject(milo, projectId));
+    expect((await handOver({ deps })).status).toBe(200);
+    expect(await grants().countDocuments({})).toBe(0);
+  });
+
+  describe.each([
+    ['the project', () => methods.deleteChatProject(olga, projectId)],
+    ['the account of the old owner', () => methods.deleteUserChatProjects(olga)],
+  ])('deleting %s', (_name, remove) => {
+    /** Stops a deletion where it has started and nothing is cleared yet. */
+    const pauseClearing = () => {
+      const clear = grants().deleteMany.bind(grants());
+      let reached = () => {};
+      let go = () => {};
+      const started = new Promise<void>((resolve) => (reached = resolve));
+      const gate = new Promise<void>((resolve) => (go = resolve));
+      const spy = jest.spyOn(grants(), 'deleteMany').mockImplementationOnce(((
+        ...args: Parameters<typeof clear>
+      ) => {
+        reached();
+        return gate.then(() => clear(...args));
+      }) as never);
+      return { started, go, restore: () => spy.mockRestore() };
+    };
+
+    it('goes through when it started first, and the hand-over is refused', async () => {
+      const { started, go, restore } = pauseClearing();
+      const removed = remove();
+      await started;
+      expect(await handOver()).toMatchObject({ status: 404, body: { code: 'not_found' } });
+      expect((await stored()).user).toBe(olga);
+      go();
+      await removed;
+      restore();
+      expect(await stored()).toBeNull();
+      expect(await grants().countDocuments({})).toBe(0);
+    });
+
+    it('touches nothing when the hand-over came first', async () => {
+      const [theirs, mine] = [await addChat(milo, 'Theirs'), await addChat(olga, 'Mine')];
+      await handOver();
+      await remove();
+      expect((await stored()).user).toBe(milo);
+      expect(await grantsOf(olga)).toEqual([3]);
+      expect(await grantsOf(eva)).toEqual([3]);
+      for (const { conversationId } of [theirs, mine]) {
+        expect((await chats().findOne({ conversationId }).lean())?.chatProjectId).toBe(projectId);
+      }
+    });
+
+    it('can be repeated when it stopped after it started', async () => {
+      const spy = jest.spyOn(grants(), 'deleteMany').mockRejectedValueOnce(new Error('stopped'));
+      await expect(remove()).rejects.toThrow('stopped');
+      spy.mockRestore();
+      expect((await stored()).user).toBe(olga);
+      await remove();
+      expect(await stored()).toBeNull();
+    });
   });
 
   it('keeps a file that is added between the read and the write', async () => {

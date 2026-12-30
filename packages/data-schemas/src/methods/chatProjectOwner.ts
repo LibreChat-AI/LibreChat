@@ -5,11 +5,10 @@ import {
   ResourceType,
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { IAclEntry, IChatProject, IChatProjectDocument } from '~/types';
+import type { IAccessRole, IAclEntry, IChatProject, IChatProjectDocument } from '~/types';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { projectFileRefs } from '~/utils/projectFiles';
 import { createIndexGate } from '~/utils/gate';
-import { grantEntryId } from './aclEntry';
 
 const DUPLICATE_KEY = 11000;
 
@@ -31,17 +30,23 @@ export interface ChatProjectMove {
   maxProjects?: number;
 }
 
-/** Access an owner is given before they stop being one, in case nothing after that runs. */
 export interface ChatProjectHold {
   projectId: string;
   user: string;
-  /** Ends it, and tells it from every other grant. */
-  until: Date;
+  role: Pick<IAccessRole, '_id' | 'permBits'>;
+  grantedBy: string;
+}
+
+/** One grant as it was read; any later change moves its time. */
+export interface ChatProjectNamedGrant {
+  id: string;
+  user: string;
+  updatedAt?: Date;
 }
 
 export type ChatProjectMoveResult =
   | { ok: true }
-  /** `not_found`: `from` does not own it (any more). `busy`: it was edited all the while. */
+  /** `not_found`: `from` does not own it (any more), or it is being deleted. `busy`: it was edited all the while. */
   | { ok: false; error: { code: 'not_found' | 'limit' | 'busy' } };
 
 /** What managing projects shows of one: never its description, instructions, files or chats. */
@@ -64,12 +69,12 @@ export interface OwnedChatProjectsOptions {
 export interface ChatProjectOwnerMethods {
   /** Makes `to` the owner in one conditional write. Grants and permissions are the caller's. */
   moveChatProject(move: ChatProjectMove): Promise<ChatProjectMoveResult>;
-  /** Lets the user edit until then. A grant they have already stays as it is. */
-  holdChatProject(hold: ChatProjectHold): Promise<void>;
-  /** Takes back this hold, and no other grant. */
-  dropChatProjectHold(hold: ChatProjectHold): Promise<void>;
-  /** Makes whatever grant the user has one that does not end. */
-  keepChatProjectHold(projectId: string, user: string): Promise<void>;
+  /** Gives a user a grant of its own, whatever they have already, so nobody else changes it. */
+  holdChatProject(hold: ChatProjectHold): Promise<ChatProjectNamedGrant>;
+  /** The grants these users have by name, as they are now. */
+  getChatProjectNamedGrants(projectId: string, users: string[]): Promise<ChatProjectNamedGrant[]>;
+  /** Takes back these grants, but none that was changed since it was read. */
+  dropChatProjectGrants(grants: ChatProjectNamedGrant[]): Promise<void>;
   /** The people a project is shared with by name, whatever they reach through a group. */
   getChatProjectPeople(projectId: string): Promise<string[]>;
   listOwnedChatProjects(
@@ -158,7 +163,11 @@ export function createChatProjectOwnerMethods(
       await ensureSlotIndex();
     }
     for (let attempt = 0; attempt < MOVE_ATTEMPTS; attempt++) {
-      const project = await ChatProject.findOne({ _id, user: from })
+      const project = await ChatProject.findOne({
+        _id,
+        user: from,
+        deletionStartedAt: { $exists: false },
+      })
         .select('user file_ids contributed contextRevision')
         .lean<
           Pick<IChatProject, 'user' | 'file_ids' | 'contributed'> & { contextRevision?: number }
@@ -174,6 +183,7 @@ export function createChatProjectOwnerMethods(
           {
             _id,
             user: from,
+            deletionStartedAt: { $exists: false },
             /** Moves with every change of the files, which this write must not undo. */
             contextRevision: contextRevision ?? { $exists: false },
           },
@@ -210,46 +220,64 @@ export function createChatProjectOwnerMethods(
     return { ok: false, error: { code: 'busy' } };
   }
 
-  const grantOf = (projectId: string, user: string) => ({
-    principalType: PrincipalType.USER,
-    principalModel: PrincipalModel.USER,
-    principalId: new mongoose.Types.ObjectId(user),
-    resourceType: ResourceType.PROJECT,
-    resourceId: new mongoose.Types.ObjectId(projectId),
-  });
+  const namedGrant = ({
+    _id,
+    principalId,
+    updatedAt,
+  }: Pick<IAclEntry, 'principalId' | 'updatedAt'> & {
+    _id: { toString(): string };
+  }): ChatProjectNamedGrant => ({ id: _id.toString(), user: String(principalId), updatedAt });
 
-  async function holdChatProject({ projectId, user, until }: ChatProjectHold): Promise<void> {
+  async function holdChatProject({
+    projectId,
+    user,
+    role,
+    grantedBy,
+  }: ChatProjectHold): Promise<ChatProjectNamedGrant> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    try {
-      await AclEntry.updateOne(
-        grantOf(projectId, user),
-        {
-          $setOnInsert: {
-            _id: grantEntryId(PrincipalType.USER, user, ResourceType.PROJECT, projectId),
-            permBits: PermissionBits.VIEW | PermissionBits.EDIT,
-            grantedBy: new mongoose.Types.ObjectId(user),
-            grantedAt: new Date(),
-            expiredAt: until,
-          },
-        },
-        { upsert: true },
-      );
-    } catch (error) {
-      /** Another request gave them one at the same time. */
-      if ((error as { code?: number } | null)?.code !== DUPLICATE_KEY) {
-        throw error;
-      }
+    const entry = await AclEntry.create({
+      principalType: PrincipalType.USER,
+      principalModel: PrincipalModel.USER,
+      principalId: new mongoose.Types.ObjectId(user),
+      resourceType: ResourceType.PROJECT,
+      resourceId: new mongoose.Types.ObjectId(projectId),
+      permBits: role.permBits,
+      roleId: role._id,
+      grantedBy: new mongoose.Types.ObjectId(grantedBy),
+    });
+    return namedGrant(entry);
+  }
+
+  async function getChatProjectNamedGrants(
+    projectId: string,
+    users: string[],
+  ): Promise<ChatProjectNamedGrant[]> {
+    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
+    const entries = await AclEntry.find({
+      resourceType: ResourceType.PROJECT,
+      resourceId: new mongoose.Types.ObjectId(projectId),
+      principalType: PrincipalType.USER,
+      principalId: { $in: users.map((user) => new mongoose.Types.ObjectId(user)) },
+    })
+      .select('principalId updatedAt')
+      .lean<
+        Array<Pick<IAclEntry, 'principalId' | 'updatedAt'> & { _id: { toString(): string } }>
+      >();
+    return entries.map(namedGrant);
+  }
+
+  async function dropChatProjectGrants(grants: ChatProjectNamedGrant[]): Promise<void> {
+    if (grants.length === 0) {
+      return;
     }
-  }
-
-  async function dropChatProjectHold({ projectId, user, until }: ChatProjectHold): Promise<void> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    await AclEntry.deleteMany({ ...grantOf(projectId, user), expiredAt: until });
-  }
-
-  async function keepChatProjectHold(projectId: string, user: string): Promise<void> {
-    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    await AclEntry.updateMany(grantOf(projectId, user), { $unset: { expiredAt: '' } });
+    await AclEntry.deleteMany({
+      $or: grants.map(({ id, updatedAt }) => ({
+        _id: new mongoose.Types.ObjectId(id),
+        /** `null` also finds a grant without the field. */
+        updatedAt: updatedAt ?? null,
+      })),
+    });
   }
 
   async function getChatProjectPeople(projectId: string): Promise<string[]> {
@@ -347,8 +375,8 @@ export function createChatProjectOwnerMethods(
   return {
     moveChatProject,
     holdChatProject,
-    dropChatProjectHold,
-    keepChatProjectHold,
+    getChatProjectNamedGrants,
+    dropChatProjectGrants,
     getChatProjectPeople,
     listOwnedChatProjects,
     countOwnedSharedChatProjects,

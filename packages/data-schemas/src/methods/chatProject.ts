@@ -839,38 +839,42 @@ export function createChatProjectMethods(
       return { deletedCount: 0, modifiedCount: 0 };
     }
 
-    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-    const project = await ChatProject.findOne({
-      _id: new mongoose.Types.ObjectId(projectId),
-      user,
-    })
-      .select('_id')
-      .lean<Pick<IChatProject, '_id'>>();
-    return project
-      ? dropProjects(user, [String(project._id)])
-      : { deletedCount: 0, modifiedCount: 0 };
+    return dropProjects(user, { _id: new mongoose.Types.ObjectId(projectId), user });
   }
 
   async function deleteUserChatProjects(user: string): Promise<number> {
-    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-    const projects = await ChatProject.find({ user })
-      .select('_id')
-      .lean<Pick<IChatProject, '_id'>[]>();
-    const ids = projects.map((project) => String(project._id));
-    return ids.length > 0 ? (await dropProjects(user, ids)).deletedCount : 0;
+    return (await dropProjects(user, { user })).deletedCount;
   }
 
   /**
-   * The grants go first, which ends everybody else's access, and the projects last, so a run that
-   * stops halfway finds them again when it is repeated. Clearing once more afterwards catches a
-   * share or a chat that landed in between; what that misses opens nothing.
+   * Marking the projects comes first: in one write each, and only where `user` still owns them. A
+   * hand-over that came before leaves nothing to mark, and one that comes after is refused, so
+   * nothing is cleared that belongs to somebody else by now. Then the grants go, which ends
+   * everybody else's access, and the projects last, so a run that stops halfway finds them again
+   * when it is repeated. Clearing once more afterwards catches a share or a chat that landed in
+   * between; what that misses opens nothing.
    */
   async function dropProjects(
     user: string,
-    projectIds: string[],
+    owned: { _id?: Types.ObjectId; user: string },
   ): Promise<DeleteChatProjectResult> {
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const { matchedCount } = await ChatProject.updateMany(
+      owned,
+      { $set: { deletionStartedAt: new Date() } },
+      { timestamps: false },
+    );
+    if (matchedCount === 0) {
+      return { deletedCount: 0, modifiedCount: 0 };
+    }
+    const marked = await ChatProject.find({ ...owned, deletionStartedAt: { $exists: true } })
+      .select('_id')
+      .lean<Pick<IChatProject, '_id'>[]>();
+    const projectIds = marked.map((project) => String(project._id));
+    if (projectIds.length === 0) {
+      return { deletedCount: 0, modifiedCount: 0 };
+    }
     const _id = { $in: projectIds.map((id) => new mongoose.Types.ObjectId(id)) };
     const chatProjectId = { $in: projectIds };
     const clear = async (): Promise<number> => {

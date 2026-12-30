@@ -21,7 +21,6 @@ jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, res, next) =>
     req.headers.authorization ? next() : res.status(401).json({ message: 'Unauthorized' }),
 }));
-jest.mock('~/server/services/PermissionService', () => ({ grantPermission: jest.fn() }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/models', () => ({}));
 
