@@ -291,3 +291,26 @@ export function restorePdfImageLimitMetadata(
   if (!jobMetadata?.pdfImageLimit?.length) return;
   client.pdfImageLimitMetadata = { pdfImageLimit: jobMetadata.pdfImageLimit };
 }
+
+/**
+ * Returns updated message metadata when a resumed turn's PDF image-limit list grew (for example
+ * via live steering) before re-pausing, preserving any unrelated metadata keys already on the row.
+ */
+export async function resolveRePausePdfImageLimitMetadata(
+  client: Pick<PdfImageLimitClient, 'pdfImageLimitMetadata'> | null | undefined,
+  persisted: readonly PdfImageLimitFile[] | undefined,
+  loadMessage: () => Promise<{ metadata?: Record<string, unknown> | null } | null | undefined>,
+): Promise<(Record<string, unknown> & PdfImageLimitNote) | undefined> {
+  const current = client?.pdfImageLimitMetadata?.pdfImageLimit;
+  if (!current?.length) return undefined;
+  if (
+    persisted?.length === current.length &&
+    persisted.every(
+      (f, i) => f.file_id === current[i].file_id && f.filename === current[i].filename,
+    )
+  ) {
+    return undefined;
+  }
+  const existing = await loadMessage();
+  return { ...(existing?.metadata ?? {}), pdfImageLimit: current };
+}

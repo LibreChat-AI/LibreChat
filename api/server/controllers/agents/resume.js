@@ -63,7 +63,9 @@ const {
   assertCodeExecutionApprovalBinding,
   collectReachableAgents,
   rejectChangedResumeProjectContext,
+  persistPdfImageLimitMetadata,
   restorePdfImageLimitMetadata,
+  resolveRePausePdfImageLimitMetadata,
   projectsAccessFor,
   requestProjectReader,
   PROJECT_CONTEXT_CHANGED_REASON,
@@ -344,7 +346,15 @@ async function persistRePauseProgress({
     conversationId,
     messageId: responseMessageId,
   });
-  if (content.length === 0 && attachments.length === 0) {
+  const rePauseMetadata = await resolveRePausePdfImageLimitMetadata(
+    client,
+    meta.pdfImageLimit,
+    async () => {
+      const [existing] = (await getMessages({ messageId: responseMessageId, user: userId })) ?? [];
+      return existing;
+    },
+  );
+  if (content.length === 0 && attachments.length === 0 && !rePauseMetadata) {
     return;
   }
   const savedResponseMessage = await saveMessage(
@@ -365,6 +375,7 @@ async function persistRePauseProgress({
         ...resumedTokenCount(client, content),
       }),
       ...(attachments.length > 0 && { attachments }),
+      ...(rePauseMetadata && { metadata: rePauseMetadata }),
       ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
       ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
       unfinished: true,
@@ -389,6 +400,12 @@ async function persistRePauseProgress({
   await recoverResumedResponseReference(
     { userId, conversationId, client, savedResponseMessage },
     'api/server/controllers/agents/resume.js - recovered re-paused response reference',
+  );
+  await persistPdfImageLimitMetadata(
+    GenerationJobManager,
+    streamId,
+    rePauseMetadata,
+    job.createdAt,
   );
 }
 
