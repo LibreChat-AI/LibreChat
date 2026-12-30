@@ -2125,32 +2125,32 @@ describe('AgentPanel - full page', () => {
     },
   );
 
-  it('saves an explicit off choice for legacy skill picks and keeps chain order', async () => {
-    const { mockUpdateAgent } = setupMocks();
-    const agent = createMockAgent({
-      name: 'Test Agent',
-      description: 'Test description',
-      skills: ['garden'],
-      skills_enabled: true,
-      agent_ids: ['first', 'second'],
-    });
-    mockFormDefaults = {
-      agent: { ...agent, label: agent.name ?? '', value: agent.id },
-      skills: agent.skills,
-      skills_enabled: false,
-      skills_scope: SkillsScope.none,
-      agent_ids: ['second', 'first'],
-    };
-    mockUpdateAgent.mockResolvedValue(agent);
-    await renderAndSubmitForm();
-    await waitFor(() =>
-      expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual({
-        skills_enabled: false,
-        skills_scope: 'none',
+  it.each([SkillsScope.none, SkillsScope.selected, SkillsScope.all])(
+    'pins %s for legacy picks and keeps chain order',
+    async (scope) => {
+      const { mockUpdateAgent } = setupMocks();
+      const agent = createMockAgent({
+        name: 'Test Agent',
+        description: 'Test description',
+        skills: ['garden'],
+        skills_enabled: true,
+        agent_ids: ['first', 'second'],
+      });
+      const edits = {
+        skills_enabled: scope !== SkillsScope.none,
+        skills_scope: scope,
         agent_ids: ['second', 'first'],
-      }),
-    );
-  });
+      };
+      mockFormDefaults = {
+        agent: { ...agent, label: agent.name ?? '', value: agent.id },
+        skills: agent.skills,
+        ...edits,
+      };
+      mockUpdateAgent.mockResolvedValue({ ...agent, ...edits });
+      await renderAndSubmitForm();
+      await waitFor(() => expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(edits));
+    },
+  );
 
   it('keeps a model selection together with a picture even when only the picture is dirty', async () => {
     const { mockUpdateAgent } = setupMocks();

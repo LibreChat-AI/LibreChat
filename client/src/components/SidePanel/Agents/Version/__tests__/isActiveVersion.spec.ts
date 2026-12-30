@@ -48,6 +48,16 @@ describe('isActiveVersion', () => {
     ).toBeNull();
   });
 
+  test('matches legacy picks by the catalog available at runtime', () => {
+    const skills = ['garden'];
+    const selected = createVersion({ skills, skills_enabled: true, skills_scope: 'selected' });
+    const off = createVersion({ skills, skills_scope: 'none' });
+    for (const skills_enabled of [true, false, undefined]) {
+      const current = createAgentState({ skills, skills_enabled });
+      expect(findActiveVersion([selected, off], current)).toBe(skills_enabled ? selected : off);
+    }
+  });
+
   test.each(['tools', 'capabilities', 'skills'])(
     'prefers the saved shape of %s but recognizes an inherited empty list',
     (key) => {

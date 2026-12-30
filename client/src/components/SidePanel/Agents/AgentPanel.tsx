@@ -413,8 +413,14 @@ function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdatePa
       delete changes[key];
     }
   }
-  // Clearing legacy picks must not turn a selected catalog into the full catalog.
-  if ('skills' in changes || 'skills_scope' in changes || 'skills_enabled' in changes) {
+  // Pin the choice shown for legacy picks on the first save, even when it was left alone.
+  const legacyPicks = stored.skills_scope === undefined && stored.skills?.length;
+  if (
+    legacyPicks ||
+    'skills' in changes ||
+    'skills_scope' in changes ||
+    'skills_enabled' in changes
+  ) {
     changes.skills_scope = payload.skills_scope;
     changes.skills_enabled = payload.skills_enabled;
   }

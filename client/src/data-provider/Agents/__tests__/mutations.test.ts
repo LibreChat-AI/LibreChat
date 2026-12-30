@@ -1,7 +1,9 @@
 import { createElement } from 'react';
+import axios from 'axios';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, PermissionBits, QueryKeys } from 'librechat-data-provider';
+import { useUpdateResourcePermissionsMutation } from 'librechat-data-provider/react-query';
+import { dataService, PermissionBits, QueryKeys, ResourceType } from 'librechat-data-provider';
 import type { Agent, AgentListResponse, GraphEdge } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
@@ -11,6 +13,7 @@ import {
   useDuplicateAgentMutation,
   useUpdateAgentMutation,
   useUploadAgentAvatarMutation,
+  useRevertAgentVersionMutation,
   invalidateAgentMarketplaceQueries,
 } from '../mutations';
 
@@ -25,6 +28,7 @@ jest.mock('librechat-data-provider', () => {
       deleteAgent: jest.fn(),
       updateAgent: jest.fn(),
       uploadAgentAvatar: jest.fn(),
+      revertAgentVersion: jest.fn(),
       duplicateAgent: jest.fn(),
     },
   };
@@ -281,20 +285,39 @@ describe('useUpdateAgentMutation', () => {
     });
   });
 
-  it('keeps visibility and counts the versions returned with a new picture', async () => {
+  it('keeps the latest sharing choice through picture saves and restores', async () => {
     const client = new QueryClient();
     const id = 'agent_public';
     const key = [QueryKeys.agent, id, 'expanded'];
-    client.setQueryData(key, { ...createAgent(id), isPublic: true, version: 1 });
+    const agent = { ...createAgent(id), _id: 'db', isPublic: true, version: 1 };
+    const list = [QueryKeys.agents, { mine: 1 }];
+    client.setQueryData(key, agent);
+    client.setQueryData(list, { pages: [{ data: [agent] }], pageParams: [] });
+    const wrapper = createWrapper(client);
+    const share = renderHook(useUpdateResourcePermissionsMutation, { wrapper });
+    jest.spyOn(axios, 'put').mockResolvedValue({ data: { results: { public: false } } });
+    await act(async () => {
+      await share.result.current.mutateAsync({
+        resourceType: ResourceType.AGENT,
+        resourceId: 'db',
+        data: { public: false, updated: [], removed: [] },
+      });
+    });
+    expect(client.getQueryData(key)).toEqual({ ...agent, isPublic: false });
+    expect(client.getQueryData(list)).toMatchObject({ pages: [{ data: [{ isPublic: false }] }] });
     const saved = { ...createAgent(id), versions: [{}, {}] };
     jest.mocked(dataService.uploadAgentAvatar).mockResolvedValue(saved);
-    const { result } = renderHook(() => useUploadAgentAvatarMutation(), {
-      wrapper: createWrapper(client),
-    });
+    const { result } = renderHook(() => useUploadAgentAvatarMutation(), { wrapper });
     await act(async () => {
       await result.current.mutateAsync({ agent_id: id, formData: new FormData() });
     });
-    expect(client.getQueryData(key)).toMatchObject({ isPublic: true, version: 2 });
+    expect(client.getQueryData(key)).toMatchObject({ isPublic: false, version: 2 });
+    const restore = renderHook(() => useRevertAgentVersionMutation(), { wrapper });
+    jest.mocked(dataService.revertAgentVersion).mockResolvedValue(createAgent(id));
+    await act(async () => {
+      await restore.result.current.mutateAsync({ agent_id: id, version_index: 0 });
+    });
+    expect(client.getQueryData(key)).toMatchObject({ isPublic: false, version: 2 });
   });
 
   it('writes the server response straight into the expanded cache, redaction included', async () => {
@@ -499,6 +522,8 @@ describe('agent mutation callback invariants', () => {
 it('calls action update success once with absent list caches', async () => {
   const client = new QueryClient();
   const onSuccess = jest.fn();
+  const key = [QueryKeys.agent, 'owned'];
+  client.setQueryData(key, { ...createAgent('owned'), isPublic: true, version: 3 });
   jest
     .mocked(dataService.updateAgentAction)
     .mockResolvedValue([
@@ -517,6 +542,7 @@ it('calls action update success once with absent list caches', async () => {
     });
   });
   expect(onSuccess).toHaveBeenCalledTimes(1);
+  expect(client.getQueryData(key)).toMatchObject({ isPublic: true, version: 3 });
   client.clear();
 });
 

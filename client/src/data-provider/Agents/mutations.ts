@@ -395,7 +395,7 @@ export const useUpdateAgentAction = (
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
     onSuccess: (updateAgentActionResponse, variables, context) => {
       queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
-      const updatedAgent = updateAgentActionResponse[0];
+      const updatedAgent = savedAgent(queryClient, updateAgentActionResponse[0]);
       ((keys: t.AgentListParams[]) => {
         keys.forEach((key) => {
           const listRes = getAgentListQueryData(queryClient, [QueryKeys.agents, key]);
@@ -535,7 +535,8 @@ export const useRevertAgentVersionMutation = (
         return options?.onMutate?.(variables);
       },
       onError: (error, variables, context) => options?.onError?.(error, variables, context),
-      onSuccess: (revertedAgent, variables, context) => {
+      onSuccess: (saved, variables, context) => {
+        const revertedAgent = savedAgent(queryClient, saved);
         queryClient.setQueryData<t.Agent>([QueryKeys.agent, variables.agent_id], revertedAgent);
         queryClient.setQueryData<t.Agent>(
           [QueryKeys.agent, variables.agent_id, 'expanded'],

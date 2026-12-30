@@ -1,7 +1,8 @@
-import type { AgentToolResources, AgentBaseResource } from '../types/agents';
+import type { Agent, AgentToolResources, AgentBaseResource } from '../types/agents';
+import { resolveAgentSkillsScope } from '../schemas';
 import { FileSources } from '../types/files';
 
-type State = Record<string, unknown>;
+type State = Record<string, unknown> & Pick<Agent, 'skills' | 'skills_enabled' | 'skills_scope'>;
 type Equal = (a: unknown, b: unknown) => boolean;
 
 const hasOwn = (record: Record<string, unknown>, key: string): boolean =>
@@ -45,15 +46,8 @@ function comparableField(key: string, state: State): unknown {
     case 'description':
     case 'instructions':
       return value ?? '';
-    case 'skills_enabled':
-      return state.skills_scope === undefined && Array.isArray(state.skills) && state.skills.length
-        ? true
-        : (value ?? false);
     case 'skills_scope':
-      // Opening a legacy selection enables its picks even if the old switch was off.
-      if (value != null) return value;
-      if (Array.isArray(state.skills) && state.skills.length) return 'selected';
-      return state.skills_enabled === true ? 'all' : 'none';
+      return resolveAgentSkillsScope(state.skills, state.skills_enabled, state.skills_scope);
     case 'tool_resources':
       return fileKeys(optionalObject(value));
     case 'support_contact':
