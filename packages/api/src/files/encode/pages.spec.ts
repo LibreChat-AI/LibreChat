@@ -334,7 +334,7 @@ describe('collectPdfImageLimitNote', () => {
       { messageId: 'u2', isCreatedByUser: true },
     ];
     const turn2: PdfImageLimitClient = { responseMessageId: 'a2' };
-    initializePdfImageLimitNote(turn2, [{ content: documents }], branchMessages);
+    await initializePdfImageLimitNote(turn2, [{ content: documents }], branchMessages);
     expect(turn2.pdfImageLimitMetadata).toBeUndefined();
     expect(turn2.pdfImageLimitNoted).toEqual(['id:f3']);
 
@@ -401,12 +401,12 @@ describe('collectPdfImageLimitNote', () => {
       expect(resumed.pdfImageLimitNoted).toEqual(['id:f3']);
 
       // Steering f3 (already noted on an earlier branch answer) must not emit a duplicate note.
-      recordPdfImageLimitNote(resumed, documents);
+      await recordPdfImageLimitNote(resumed, documents);
       expect(resumed.pdfImageLimitMetadata).toBeUndefined();
 
       // Steering a new over-limit PDF f4 records it, then re-pause persists it while preserving
       // unrelated row metadata and keeping pdfImageLimitNoted intact across a second resume.
-      recordPdfImageLimitNote(resumed, steeredDocs);
+      await recordPdfImageLimitNote(resumed, steeredDocs);
       const getMessages = jest.fn(async () => [{ metadata: { mcpRefused: ['Calendar'] } }]);
       const rePauseMetadata = await resolveRePausePdfImageLimitMetadata({
         client: resumed,
@@ -433,17 +433,28 @@ describe('collectPdfImageLimitNote', () => {
         pdfImageLimit: [{ file_id: 'f4', filename: 'steered.pdf' }],
       });
       expect(resumedAgain.pdfImageLimitNoted).toEqual(['id:f3']);
-      recordPdfImageLimitNote(resumedAgain, documents);
+      await recordPdfImageLimitNote(resumedAgain, documents);
       expect(resumedAgain.pdfImageLimitMetadata).toEqual({
         pdfImageLimit: [{ file_id: 'f4', filename: 'steered.pdf' }],
       });
 
-      // Stopping the re-paused turn preserves pdfImageLimit alongside cumulative usage.
+      // Stopping the re-paused turn preserves pdfImageLimit in both the live FINAL event and DB metadata.
+      await jobStore.updateJob(
+        'pdf-limit-hitl-stream',
+        { createdEventEmitted: true },
+        job.createdAt,
+      );
       const aborted = await GenerationJobManager.abortJob('pdf-limit-hitl-stream', {
         expectedCreatedAt: job.createdAt,
         stopped: true,
       });
       expect(aborted.success).toBe(true);
+      expect(
+        (aborted.finalEvent as { responseMessage?: { metadata?: unknown } } | undefined)
+          ?.responseMessage?.metadata,
+      ).toEqual({
+        pdfImageLimit: [{ file_id: 'f4', filename: 'steered.pdf' }],
+      });
       expect(buildAbortedResponseMetadata(aborted.jobData)).toEqual({
         usage: {
           input: 100,
@@ -453,6 +464,37 @@ describe('collectPdfImageLimitNote', () => {
           cost: 0.002,
         },
         pdfImageLimit: [{ file_id: 'f4', filename: 'steered.pdf' }],
+      });
+
+      // Stopping a never-paused running turn after initial + steered PDFs also preserves both notices.
+      const liveJob = await GenerationJobManager.createJob('pdf-limit-live-stop', 'user-1');
+      await jobStore.updateJob(
+        'pdf-limit-live-stop',
+        { createdEventEmitted: true },
+        liveJob.createdAt,
+      );
+      const liveClient: PdfImageLimitClient = { responseMessageId: 'a-live' };
+      const liveTarget = {
+        manager: GenerationJobManager,
+        streamId: 'pdf-limit-live-stop',
+        createdAt: liveJob.createdAt,
+      };
+      await initializePdfImageLimitNote(liveClient, [{ content: documents }], [], liveTarget);
+      await recordPdfImageLimitNote(liveClient, steeredDocs, liveTarget);
+      const liveAborted = await GenerationJobManager.abortJob('pdf-limit-live-stop', {
+        expectedCreatedAt: liveJob.createdAt,
+        stopped: true,
+      });
+      const expectedLive = [
+        { file_id: 'f3', filename: 'handoff.pdf' },
+        { file_id: 'f4', filename: 'steered.pdf' },
+      ];
+      expect(
+        (liveAborted.finalEvent as { responseMessage?: { metadata?: unknown } } | undefined)
+          ?.responseMessage?.metadata,
+      ).toEqual({ pdfImageLimit: expectedLive });
+      expect(buildAbortedResponseMetadata(liveAborted.jobData)).toEqual({
+        pdfImageLimit: expectedLive,
       });
     } finally {
       await GenerationJobManager.destroy();

@@ -1,10 +1,10 @@
 import { ContentTypes, SteerEvents } from 'librechat-data-provider';
 import type { TSteerAppliedEvent } from 'librechat-data-provider';
 import type { FileRecord } from '@librechat/data-schemas';
+import type { PdfImageLimitClient, PdfImageLimitJobTarget } from '~/files/encode/pages';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { AgentAttachmentEndpointsByAgentId } from '../attachments';
 import type { SteerQueueItem } from '~/stream/interfaces/IJobStore';
-import type { PdfImageLimitClient } from '~/files/encode/pages';
 import type { SteerFileFetcher } from '../steering/request';
 import type { SteerOffsetState } from '../steering/offset';
 import type { SteerMediaClient } from '../steering/media';
@@ -293,7 +293,15 @@ export function wireSteering(
     SteerMediaClient &
     PdfImageLimitClient,
   streamId: string | undefined,
-  { support, getFiles }: { support: SteerSupport; getFiles: SteerFileFetcher },
+  {
+    support,
+    getFiles,
+    jobManager,
+  }: {
+    support: SteerSupport;
+    getFiles: SteerFileFetcher;
+    jobManager?: PdfImageLimitJobTarget['manager'];
+  },
 ): SteerWiring {
   if (!streamId || !support.steering()) {
     return undefined;
@@ -312,7 +320,11 @@ export function wireSteering(
         assertFilesAllowed: (files) => client.admitSteerAttachments(files, item.steerId),
       });
       client.admittedSteerAttachments.delete(item.steerId);
-      recordPdfImageLimitNote(client, media?.content);
+      await recordPdfImageLimitNote(client, media?.content, {
+        manager: jobManager,
+        streamId,
+        createdAt: client.jobCreatedAt,
+      });
       return media;
     },
   };

@@ -1,4 +1,5 @@
 import { Providers } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { DocumentRecipient, PayloadContentPart } from './document';
 import type { PdfImageLimitFile } from '~/files/validation';
@@ -189,6 +190,12 @@ type JobMetadataUpdater = {
   ): Promise<unknown>;
 };
 
+export interface PdfImageLimitJobTarget {
+  manager?: JobMetadataUpdater;
+  streamId?: string;
+  createdAt?: number;
+}
+
 type MessageMetadataReader = (filter: {
   messageId: string;
   user: string;
@@ -275,30 +282,65 @@ export function collectPdfImageLimitNote(
   return entries.length > 0 ? { pdfImageLimit: entries } : undefined;
 }
 
-/** Captures branch-noted keys and collects this turn's over-limit OpenAI PDFs after `limitRequestPages`. */
-export function initializePdfImageLimitNote(
+/**
+ * Captures branch-noted keys, collects this turn's over-limit OpenAI PDFs after `limitRequestPages`,
+ * and best-effort publishes them to the live job so Stop before any HITL pause still preserves them.
+ */
+export async function initializePdfImageLimitNote(
   client: PdfImageLimitClient,
   messages: ReadonlyArray<{ content?: string | readonly PagedContentPart[] | null }>,
   branchMessages?: readonly BranchMetadataMessage[],
-): void {
+  job?: PdfImageLimitJobTarget,
+): Promise<void> {
   const noted = notedPdfKeys(branchMessages, client.responseMessageId);
   client.pdfImageLimitNoted = noted.size > 0 ? [...noted] : undefined;
   client.pdfImageLimitMetadata = collectPdfImageLimitNote(messages, undefined, {
     notedKeys: client.pdfImageLimitNoted,
   });
+  if (!job?.manager || !job.streamId) return;
+  try {
+    await persistPdfImageLimitMetadata(
+      job.manager,
+      job.streamId,
+      {
+        pdfImageLimit: client.pdfImageLimitMetadata?.pdfImageLimit,
+        pdfImageLimitNoted: client.pdfImageLimitNoted,
+      },
+      job.createdAt,
+    );
+  } catch (error) {
+    logger.warn('[pdfImageLimit] Failed to publish job metadata', error);
+  }
 }
 
-/** Merges over-limit OpenAI PDFs from live-steered media onto the active reply client. */
-export function recordPdfImageLimitNote(
+/**
+ * Merges over-limit OpenAI PDFs from live-steered media onto the active reply client and, when a
+ * live job target is supplied and the list grew, publishes the update so Stop preserves it too.
+ */
+export async function recordPdfImageLimitNote(
   client: PdfImageLimitClient,
   media?: readonly PagedContentPart[] | null,
-): void {
+  job?: PdfImageLimitJobTarget,
+): Promise<void> {
   if (!media?.length) return;
+  const prevCount = client.pdfImageLimitMetadata?.pdfImageLimit.length ?? 0;
   client.pdfImageLimitMetadata = collectPdfImageLimitNote([{ content: media }], client.branchRows, {
     replacingMessageId: client.responseMessageId,
     existing: client.pdfImageLimitMetadata,
     notedKeys: client.pdfImageLimitNoted,
   });
+  const nextCount = client.pdfImageLimitMetadata?.pdfImageLimit.length ?? 0;
+  if (!job?.manager || !job.streamId || nextCount <= prevCount) return;
+  try {
+    await persistPdfImageLimitMetadata(
+      job.manager,
+      job.streamId,
+      client.pdfImageLimitMetadata,
+      job.createdAt,
+    );
+  } catch (error) {
+    logger.warn('[pdfImageLimit] Failed to publish steered job metadata', error);
+  }
 }
 
 /** Persists PDF image-limit notices and branch dedupe keys onto a paused job for HITL resume/stop. */

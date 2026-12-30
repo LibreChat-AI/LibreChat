@@ -5970,6 +5970,9 @@ class GenerationJobManagerClass {
               unfinished: true,
               error: false,
               isCreatedByUser: false,
+              ...(jobData.pdfImageLimit?.length && {
+                metadata: { pdfImageLimit: jobData.pdfImageLimit },
+              }),
               ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
               ...(userSubmittedMessageFieldPaths.length > 0 && {
                 userSubmittedMessageFieldPaths,
