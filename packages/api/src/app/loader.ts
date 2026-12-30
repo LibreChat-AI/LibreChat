@@ -303,12 +303,15 @@ export function createCustomConfigLoader({
   options?: CustomConfigLoadOptions,
 ) => Promise<TCustomConfig | null> {
   let hasLoggedSourceFailure = false;
+  // The app reads again after selecting storage. Only an absent default on both reads is safe.
+  let storageSource: 'absent' | 'loaded' | undefined;
 
   return async function loadCustomConfig(
     printConfig = true,
     options: CustomConfigLoadOptions = {},
   ): Promise<TCustomConfig | null> {
     const mode = options.mode ?? 'startup';
+    const requireSource = options.storageSelection || (mode === 'startup' && storageSource != null);
     const configPath = process.env.CONFIG_PATH || defaultConfigPath;
     const address = describeConfigPath(configPath);
     const previousMaxSubagents = getMaxSubagents();
@@ -322,8 +325,9 @@ export function createCustomConfigLoader({
       const detail = describeSourceError(cause);
       const summary = detail == null ? message : `${message}, ${detail}`;
       if (
-        options.storageSelection &&
+        requireSource &&
         !(
+          storageSource !== 'loaded' &&
           cause instanceof Error &&
           'code' in cause &&
           cause.code === 'ENOENT' &&
@@ -333,6 +337,7 @@ export function createCustomConfigLoader({
         const unavailable = 'Deployment config unavailable for storage selection';
         throw new ConfigReloadError(detail == null ? unavailable : `${unavailable}. ${summary}`);
       }
+      if (options.storageSelection) storageSource = 'absent';
       if (mode === 'reload') {
         logger.error(summary);
         throw new ConfigReloadError(summary);
@@ -384,6 +389,8 @@ export function createCustomConfigLoader({
           return failSourceLoad(`Failed to parse the YAML config from ${address}`, error, 'info');
         }
       }
+
+      if (options.storageSelection) storageSource = 'loaded';
 
       /** The checks below return copies, but `modelSpecs` is assigned onto this object later. */
       if (
@@ -459,12 +466,12 @@ export function createCustomConfigLoader({
           throw new ConfigReloadError('Invalid configuration containing persistence selection');
         }
         if (process.env.CONFIG_BYPASS_VALIDATION === 'true') {
+          if (mode === 'reload' || requireSource) {
+            throw new ConfigReloadError(message, result.error, result.error.issues);
+          }
           logger.warn(
             'CONFIG_BYPASS_VALIDATION is enabled. Continuing with default configuration despite validation errors.',
           );
-          if (mode === 'reload') {
-            throw new ConfigReloadError(message, result.error, result.error.issues);
-          }
           return null;
         }
         if (mode === 'reload') {
