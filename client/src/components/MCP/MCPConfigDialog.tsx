@@ -5,21 +5,20 @@ import {
   Button,
   Spinner,
   OGDialog,
-  CustomIcon,
-  SectionIcons,
   OGDialogTitle,
   OGDialogFooter,
   OGDialogContent,
 } from '@librechat/client';
 import type { MCPField } from './Field';
-import { getMCPControlState, getMCPDisplayStatus } from './mcpServerUtils';
-import { getMCPStatusColor, getMCPStatusLabelKey } from './mcpServerUtils';
+import { getMcpStatus } from '~/components/SidePanel/Agents/Tools/items/auth';
 import { useMCPAuthValuesQuery } from '~/data-provider/Tools/queries';
 import { useLocalize, useMCPServerManager } from '~/hooks';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
+import { getMCPControlState } from './mcpServerUtils';
 import { mcpFailureKeys } from '~/hooks/MCP/errors';
 import { mcpDialogServerAtom } from '~/store/mcp';
 import ErrorCard from '~/components/ui/ErrorCard';
+import ServerIcon from './ServerIcon';
 import Revoke from './Revoke';
 import SignIn from './SignIn';
 import { cn } from '~/utils';
@@ -57,6 +56,7 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
 
   const {
     getFailure,
+    getServerStatusIconProps,
     isRemoving,
     getOAuthUrl,
     clearFailure,
@@ -80,7 +80,9 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
   const unread = saved.data == null;
 
   /** The text in a control: what was typed, else the saved value where it may be shown. */
-  const textOf = (name: string) => typed[name] ?? values[name] ?? '';
+  const savedValue = (name: string) =>
+    fields[name].sensitive === false ? values[name] : undefined;
+  const textOf = (name: string) => typed[name] ?? savedValue(name) ?? '';
 
   const title = server?.title?.trim() || serverName;
   const status = connectionStatus?.[serverName];
@@ -94,23 +96,25 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
   const waiting = url != null || pending;
   const busy = removing || (initializing && url == null);
   const onDemand =
+    !pending &&
     (view?.requestScoped ?? status?.requestScoped) === true &&
     restingStates.has(view?.state ?? 'unknown');
   const connected = !onDemand && getMCPControlState(status, view) === 'connected';
 
-  const signedIn = saved.data?.signedIn ?? status?.authorizationState === 'authorized';
+  const canDisconnect = connected || status?.authorizationState === 'authorized';
+  const signedIn = saved.data?.signedIn || status?.authorizationState === 'authorized';
   const hasValues = names.some((name) => flags[name]);
   const removable = unread
-    ? connected && (names.length > 0 || status?.requiresOAuth === true)
+    ? canDisconnect && (names.length > 0 || status?.requiresOAuth === true)
     : hasValues || signedIn;
   const dirty = names.some(
-    (name) => (removed[name] && flags[name]) || textOf(name) !== (values[name] ?? ''),
+    (name) =>
+      (removed[name] && flags[name]) ||
+      (textOf(name).trim() ? textOf(name) : '') !== (savedValue(name) ?? ''),
   );
 
   const failure = getFailure(serverName);
-  /** A connection made since then settles a failed one. */
-  const showsFailure =
-    failure != null && !busy && !(connected && !['save', 'remove', 'disconnect'].includes(failure));
+  const showsFailure = failure != null && !busy && !(connected && failure === 'connect');
 
   /** While the dialog is open it reports for the server. Its report ends with it. */
   useEffect(() => {
@@ -148,12 +152,12 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
     for (const name of names) {
       const text = textOf(name);
       const optional = fields[name].optional === true;
-      const cleared = values[name] != null && text.trim() === '';
+      const cleared = savedValue(name) != null && text.trim() === '';
       if (flags[name] && (removed[name] || (cleared && optional))) {
         changes[name] = null;
       } else if (text.trim() === '') {
         if (!optional && (!flags[name] || cleared)) empty.push(name);
-      } else if (text !== values[name]) {
+      } else if (text !== savedValue(name)) {
         changes[name] = text;
       }
     }
@@ -165,24 +169,20 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
     void connectServer(serverName, changes, reset);
   };
 
-  const statusKey =
-    view?.state === 'succeeded' && !busy && !waiting
-      ? 'com_nav_mcp_status_connected'
-      : getMCPStatusLabelKey(status, busy, view, waiting);
-  const expired =
-    !busy && !waiting && signedIn && !connected && view?.state === 'needs_authorization';
-  const displayed =
-    view?.state === 'succeeded'
-      ? { requiresOAuth: false, connectionState: 'connected' as const }
-      : getMCPDisplayStatus(status, view);
-
+  const statusProps = getServerStatusIconProps(serverName);
+  const badge = getMcpStatus(
+    { isConfigured: server != null, isConnected: connected },
+    statusProps,
+    localize,
+  );
   const reconnects = connected && !dirty && !pending;
   let mainLabel = localize('com_nav_mcp_connect');
-  if (reconnects) mainLabel = localize('com_nav_mcp_reconnect');
+  if (pending) mainLabel = localize('com_ui_mcp_show_link');
+  else if (reconnects) mainLabel = localize('com_nav_mcp_reconnect');
   else if (connected || onDemand) mainLabel = localize('com_ui_save');
 
   let secondLabel = localize('com_ui_mcp_remove_sign_in');
-  if (connected) secondLabel = localize('com_ui_disconnect');
+  if (canDisconnect) secondLabel = localize('com_ui_disconnect');
   else if (hasValues) secondLabel = localize('com_ui_mcp_remove_values');
 
   const loadFailed = names.length > 0 && unread && saved.isError;
@@ -192,34 +192,19 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
   const hasActions = showsMain || showsSecond || waiting;
 
   const header = (
-    <div className="flex items-start gap-3 pe-10">
-      {server?.iconPath ? (
-        <span className="shrink-0 overflow-hidden rounded-lg">
-          <CustomIcon src={server.iconPath} className="block size-8 object-cover" alt="" />
-        </span>
-      ) : (
-        <span
-          className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-lg"
-          aria-hidden="true"
-        >
-          <SectionIcons.mcp className="size-5" />
-        </span>
-      )}
+    <div className="relative flex items-start gap-3 pe-10">
+      <ServerIcon src={statusProps.tool?.icon || server?.iconPath} />
       <div className="flex min-w-0 flex-col gap-0.5">
         <OGDialogTitle className="break-words">{title}</OGDialogTitle>
         <div role="status" className="text-text-secondary text-sm">
-          {(statusKey || expired) && (
-            <span className="flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className={cn(
-                  'size-2 shrink-0 rounded-full',
-                  getMCPStatusColor(displayed, busy, waiting || expired),
-                )}
-              />
-              {localize(expired || !statusKey ? 'com_ui_mcp_status_expired' : statusKey)}
-            </span>
-          )}
+          <span
+            aria-hidden="true"
+            className={cn(
+              'border-surface-dialog absolute start-6 top-6 size-3 rounded-full border-2',
+              badge.tone,
+            )}
+          />
+          {badge.label}
         </div>
       </div>
     </div>
@@ -296,13 +281,14 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
         {hasActions && (
           <OGDialogFooter>
             {waiting && (
-              <Button type="button" variant="outline" onClick={cancel}>
+              <Button type="button" className="h-10" variant="outline" onClick={cancel}>
                 {localize('com_ui_cancel')}
               </Button>
             )}
             {showsSecond && (
               <Button
                 ref={revokeRef}
+                className="h-10"
                 type="button"
                 variant="outline"
                 disabled={busy}
@@ -315,6 +301,7 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
             {showsMain && (
               <Button
                 ref={mainRef}
+                className="h-10"
                 data-autofocus
                 type={reconnects ? 'button' : 'submit'}
                 variant={reconnects ? 'outline' : 'submit'}
@@ -330,13 +317,12 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
       </form>
       <Revoke
         serverName={serverName}
-        connected={connected}
+        connected={canDisconnect}
         open={confirming}
         onOpenChange={setConfirming}
         triggerRef={revokeRef}
-        onConfirm={() => {
-          reset();
-          void disconnectServer(serverName, connected ? 'disconnect' : 'remove');
+        onConfirm={async () => {
+          if (await disconnectServer(serverName, canDisconnect ? 'disconnect' : 'remove')) reset();
         }}
       />
     </>

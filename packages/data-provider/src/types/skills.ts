@@ -15,6 +15,12 @@ export const SKILL_DESCRIPTION_SHORT_THRESHOLD = 20;
 export const SKILL_DISPLAY_TITLE_MAX_LENGTH = 128;
 export const SKILL_BODY_MAX_LENGTH = 100_000;
 
+/** Match the entire opening line after trimStart, including its line ending. */
+export function skillFrontmatterOpening(content: string): string | undefined {
+  // The comment consumes all trailing spaces. Matching them again would allow quadratic backtracking.
+  return /^---(?:[ \t]+#[^\r\n]*|[ \t]*)\r?\n/.exec(content)?.[0];
+}
+
 /** The longest title a revision keeps, the stored limit. */
 export const SKILL_EDIT_TITLE_MAX_LENGTH = 80;
 

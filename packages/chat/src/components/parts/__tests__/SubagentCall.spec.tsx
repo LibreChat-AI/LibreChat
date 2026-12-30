@@ -7,6 +7,7 @@ import { Provider as JotaiProvider, createStore, useAtomValue, useStore } from '
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   Agent,
+  Agents,
   AgentDisplay,
   PartMetadata,
   TAttachment,
@@ -47,6 +48,7 @@ import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { ChatSurfaceProvider } from '../../../react/subagents/provider';
 import { SubagentCallerContext } from '../../../react/subagents/author';
 import { SubagentsHostProvider } from '../../../react/subagents/host';
+import { pendingApprovalActionFamily } from '../../../react/approval';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { useIsPartsPreview } from '../../../react/parts/preview';
 import { StreamHostProvider } from '../../../react/stream/host';
@@ -339,6 +341,7 @@ function renderWithState(args: {
   subagentIdentity?: SubagentIdentity;
   runStepStatus?: PartMetadata['runStepStatus'];
   selection?: ActiveSubagentPanel;
+  pendingAction?: Agents.PendingAction;
 }) {
   const setter = { current: null as null | ((next: SubagentProgress | null) => void) };
   let selection: ActiveSubagentPanel | null = null;
@@ -356,7 +359,13 @@ function renderWithState(args: {
     return null;
   };
   const tree = (tick: number) => (
-    <Providers tick={tick} seed={(store) => store.set(activeSubagentPanel, args.selection ?? null)}>
+    <Providers
+      tick={tick}
+      seed={(store) => {
+        store.set(activeSubagentPanel, args.selection ?? null);
+        store.set(pendingApprovalActionFamily('parent-conversation'), args.pendingAction ?? null);
+      }}
+    >
       <SeedHelper />
       <SelectionObserver />
       <SubagentCall
@@ -889,6 +898,35 @@ describe('SubagentCall', () => {
       await waitFor(() => expect(mockRefetchIndex).toHaveBeenCalledTimes(1));
       expect(mockUseThreadChat).not.toHaveBeenCalled();
     });
+  });
+
+  it('shows what a tool of the child asks below its row, until the child is done', () => {
+    const pendingAction = {
+      actionId: 'pause',
+      payload: {
+        type: 'tool_input',
+        id: 'pause',
+        subagent: { agent_id: 'agent-1', parent_tool_call_id: 'asking-call' },
+        requests: [
+          {
+            tool_call_id: 'deep',
+            name: 'book',
+            arguments: {},
+            round: 1,
+            request: {
+              server: 'Calendar',
+              questions: [{ key: 'day', kind: 'form', message: 'Which day?', fields: [] }],
+            },
+          },
+        ],
+      },
+    } as unknown as Agents.PendingAction;
+    const state = { toolCallId: 'asking-call', isSubmitting: true, pendingAction };
+    const { unmount } = renderWithState({ ...state, initialProgress: 0.1 });
+    expect(screen.getByTestId('tool-input')).toHaveTextContent('Which day?');
+    unmount();
+    renderWithState({ ...state, initialProgress: 1, output: 'Done.' });
+    expect(screen.queryByTestId('tool-input')).toBeNull();
   });
 
   it('opens a foreground legacy invocation in the shared panel with persisted activity', () => {

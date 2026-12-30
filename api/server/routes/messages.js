@@ -20,8 +20,10 @@ const {
   requireFeedbackEnabled,
   createConversationWriteGuard,
   createContentFilter,
+  createLegacyPiiSelector,
+  messageFilterBlockResponse,
   extractFeedbackContent,
-  extractStoredMessageContent,
+  extractMessageWrite,
   assertStoredMessageMutationAllowed,
   assertChatMutationAllowed,
   assertStoredMessageBranchAllowed,
@@ -63,14 +65,20 @@ const db = require('~/models');
 const retentionStore = { stampForcedRetention: db.stampForcedRetention };
 
 const router = express.Router();
-const filterStoredMessageContent = createContentFilter({
+const getLegacyPii = createLegacyPiiSelector((req) => req.config);
+const storedMessageFilter = {
+  getLegacyPii,
+  blockResponse: messageFilterBlockResponse,
   messageCount: 1,
   onTraversalFailure: reportLocatorTraversalFailure,
   getFilters: (req) => req.config?.filters,
   getMessageRoles: (req) => [req.body?.role],
   getOpaqueFileInput: (req) => req.body,
   getFiles: db.getFiles,
-  extract: (req) => extractStoredMessageContent(req.body),
+};
+const filterStoredMessageContent = createContentFilter({
+  ...storedMessageFilter,
+  extract: (req) => extractMessageWrite(req.body),
 });
 const filterFeedbackContent = createContentFilter({
   onTraversalFailure: reportLocatorTraversalFailure,
@@ -98,6 +106,7 @@ const storedMessageMutationMiddleware = [
 
 router.use(requireJwtAuth);
 const playground = {
+  getLegacyPii,
   resolveAuthor: createPlaygroundAuthor({
     checkAccess,
     getRoleByName: db.getRoleByName,
@@ -128,7 +137,10 @@ router.post(
   requirePlayground,
   validateMessageReq,
   rejectToolCallPreviewWrites,
-  filterStoredMessageContent,
+  createContentFilter({
+    ...storedMessageFilter,
+    extract: (req) => extractMessageWrite(req.body, { playground: true }),
+  }),
   playgroundHandler(true, playground),
 );
 router.post(
@@ -381,7 +393,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
     await assertStoredMessageBranchAllowed(
       {
         filters: req.config?.filters,
-        legacyPii: req.config?.messageFilter?.pii,
+        legacyPii: getLegacyPii(req),
         message: newMessage,
         user: req.user,
       },
@@ -424,6 +436,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
 });
 
 const artifactEditDeps = {
+  getLegacyPii,
   getMessage: db.getMessage,
   saveMessage: db.saveMessage,
   rejectSubagentThreadWrite: rejectConversationWrite,
@@ -514,6 +527,7 @@ router.get('/:conversationId/:messageId/parts/:partIndex', readToolCallPart);
 router.get('/:conversationId/:messageId/subagent-calls', readSubagentAttachmentCalls);
 
 const messageEditDeps = {
+  getLegacyPii,
   getMessages: db.getMessages,
   updateMessage: db.updateMessage,
   countTokens,

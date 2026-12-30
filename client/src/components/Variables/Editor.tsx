@@ -38,6 +38,8 @@ interface VariableEditorProps {
   onBlur?: () => void;
   inputRef?: React.Ref<HTMLTextAreaElement>;
   placeholder?: string;
+  /** Large editors can leave the frame to their surrounding card or dialog. */
+  variant?: React.ComponentProps<typeof Textarea>['variant'];
   rows?: number;
   required?: boolean;
   invalid?: boolean;
@@ -71,6 +73,7 @@ export default function VariableEditor({
   onBlur,
   inputRef,
   placeholder,
+  variant,
   rows = 3,
   required,
   invalid,
@@ -160,6 +163,7 @@ export default function VariableEditor({
       </div>
       {actionsContainer && createPortal(actions, actionsContainer)}
       <Textarea
+        variant={variant}
         id={id}
         ref={inputRef}
         value={value}
@@ -183,6 +187,7 @@ export default function VariableEditor({
             <OGDialogTitle className="text-start">{label}</OGDialogTitle>
           </OGDialogHeader>
           <Textarea
+            variant={variant}
             value={value}
             onChange={(event) => onChange(event.target.value)}
             className="min-h-0 flex-1 resize-none text-base leading-relaxed"

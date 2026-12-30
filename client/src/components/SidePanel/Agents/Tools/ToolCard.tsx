@@ -8,6 +8,7 @@ import MCPServerContact, {
   shouldDisplayMCPServerContact,
   useMCPServerContactEnabled,
 } from '~/components/MCP/MCPServerContact';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { hasConfigurableSettings } from './items/configurable';
 import { useLocalize, useAuthContext } from '~/hooks';
 import { getIconForItem } from './items/icons';
@@ -16,6 +17,7 @@ import { cn } from '~/utils';
 interface ToolCardProps {
   item: AgentItem;
   selected: boolean;
+  readOnly?: boolean;
   onToggle: (item: AgentItem) => void;
   onConfigure?: (item: AgentItem) => void;
   isFavorited?: boolean;
@@ -89,6 +91,7 @@ function ItemIconView({ item, size }: ItemIconProps) {
 function ToolCardImpl({
   item,
   selected,
+  readOnly,
   onToggle,
   onConfigure,
   isFavorited = false,
@@ -101,17 +104,18 @@ function ToolCardImpl({
   const mcpServerContactEnabled = useMCPServerContactEnabled();
   const isNative = item.kind === 'builtin';
   const isSkill = item.kind === 'skill';
-  const kindLabel = isSkill ? null : localize(KIND_LABEL_KEYS[item.kind]);
+  const workspace = useWorkspace();
+  const serverStatus = item.kind === 'mcp' && onConfigure ? status : undefined;
+  const serverCard = workspace && item.kind === 'mcp' && onConfigure != null;
+  const kindLabel = isSkill
+    ? null
+    : localize(serverCard ? 'com_ui_mcp_server' : KIND_LABEL_KEYS[item.kind]);
   const canFavorite = onToggleFavorite !== undefined && item.kind !== 'action';
   const canConfigure = hasConfigurableSettings(item) && onConfigure !== undefined;
   const skill = item.kind === 'skill' ? item.skill : undefined;
   const isPublicSkill = skill?.isPublic === true;
   const isSharedSkill = skill != null && skill.author !== user?.id && Boolean(skill.authorName);
-  const showInfoOnly =
-    item.kind === 'builtin' &&
-    item.id === 'web_search' &&
-    !canConfigure &&
-    onConfigure !== undefined;
+  const showInfoOnly = !canConfigure && !readOnly && onConfigure !== undefined;
   const showMcpContact =
     mcpServerContactEnabled && item.kind === 'mcp' && shouldDisplayMCPServerContact(item.server);
   const DetailIcon = canConfigure ? Settings : Info;
@@ -126,23 +130,42 @@ function ToolCardImpl({
         'group touch:h-36 relative flex h-32 w-full flex-col overflow-hidden rounded-2xl border',
         selected
           ? 'border-status-success bg-status-success/10 shadow-xs'
-          : 'border-border-light hover:border-border-medium hover:bg-surface-tertiary bg-transparent hover:shadow-xs',
+          : 'border-border-control hover:bg-surface-tertiary bg-transparent hover:shadow-xs',
       )}
     >
       <button
         type="button"
         onClick={() => onToggle(item)}
-        aria-pressed={selected}
+        aria-pressed={readOnly ? undefined : selected}
         className={cn(
           'touch:pb-9 flex h-full w-full cursor-pointer flex-col gap-2 rounded-2xl p-4 text-start',
           isSkill && 'touch:pb-2.5 gap-1 py-2.5',
           isSkill && canFavorite && !isSharedSkill && !isPublicSkill && 'touch:pb-8 pb-8',
           showMcpContact && 'pb-9',
-          'focus-visible:ring-focus-control focus:outline-hidden focus-visible:ring-2',
+          'focus-visible:ring-focus-control focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
         )}
       >
         <div className="flex w-full items-start gap-3">
-          {!isSkill && <ItemIconView item={item} size="md" />}
+          {serverStatus?.label ? (
+            <span className="relative shrink-0">
+              <ItemIconView item={item} size="md" />
+              <TooltipAnchor
+                description={serverStatus.label}
+                tabIndex={-1}
+                render={
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'border-surface-dialog absolute end-0 bottom-0 size-3.5 rounded-full border-2',
+                      serverStatus.tone,
+                    )}
+                  />
+                }
+              />
+            </span>
+          ) : (
+            !isSkill && <ItemIconView item={item} size="md" />
+          )}
           <div className="min-w-0 flex-1">
             <div className="flex items-start gap-1.5">
               <p className="text-text-primary flex min-w-0 flex-1 items-center gap-1 text-sm font-semibold">
@@ -156,16 +179,22 @@ function ToolCardImpl({
                   </span>
                 )}
               </p>
-              {selected && (
-                <span
-                  className="bg-status-success-strong text-text-on-status flex size-5 shrink-0 items-center justify-center rounded-full"
-                  aria-hidden="true"
-                >
-                  <Check className="size-3" strokeWidth={3} />
-                </span>
-              )}
+              <span
+                className={cn('size-5 shrink-0', !selected && !onConfigure && 'hidden')}
+                aria-hidden="true"
+              >
+                {selected && (
+                  <span
+                    className="bg-status-success-strong text-text-on-status flex size-5 shrink-0 items-center justify-center rounded-full"
+                    aria-hidden="true"
+                  >
+                    <Check className="size-3" strokeWidth={3} />
+                  </span>
+                )}
+              </span>
             </div>
-            {status != null ? (
+            {serverStatus?.label && <span className="sr-only">{serverStatus.label}</span>}
+            {status != null && !serverStatus?.label && (
               <p className="text-text-secondary flex min-w-0 items-center gap-1.5 text-xs">
                 <span
                   aria-hidden="true"
@@ -173,12 +202,11 @@ function ToolCardImpl({
                 />
                 {status.label && <span className="truncate">{status.label}</span>}
               </p>
-            ) : (
-              kindLabel && (
-                <p className="text-text-secondary text-2xs truncate tracking-wide uppercase">
-                  {kindLabel}
-                </p>
-              )
+            )}
+            {(!status || serverCard) && kindLabel && (
+              <p className="text-text-secondary text-2xs truncate tracking-wide uppercase">
+                {kindLabel}
+              </p>
             )}
           </div>
         </div>
@@ -187,11 +215,14 @@ function ToolCardImpl({
             className={cn(
               'text-text-secondary text-xs',
               isSkill ? 'line-clamp-4 leading-tight wrap-anywhere' : 'line-clamp-3 leading-snug',
+              onConfigure && (isSkill ? 'line-clamp-3' : 'line-clamp-2'),
+              serverCard && showMcpContact && 'line-clamp-1',
             )}
           >
             {description}
           </p>
         ) : (
+          !serverCard &&
           kindLabel && (
             <p className="text-text-tertiary line-clamp-3 text-xs leading-snug italic">
               {isNative ? localize('com_ui_tools_native_short') : kindLabel}
@@ -202,7 +233,7 @@ function ToolCardImpl({
           <div
             className={cn(
               'mt-auto flex w-full flex-wrap items-center gap-1.5',
-              isSkill && canFavorite && 'pe-8',
+              isSkill && canFavorite && (showInfoOnly ? 'pe-16' : 'pe-8'),
             )}
           >
             {item.kind === 'action' && item.endpointCount > 0 && (

@@ -26,19 +26,25 @@ export interface PluginServer {
   options: PluginServerOptions;
 }
 
-/** Leaves room for the name of a tool, since models allow 64 characters for both. */
-const MAX_NAME = 24;
+/** With the end of a name 33 characters, which leaves room for the name of a tool: models allow 64
+ * for both and the delimiter between them. */
+const MAX_WORDS = 15;
 
 const cut = (text: string): string =>
   text
     .replace(/[^a-zA-Z0-9]+/g, '-')
-    .slice(0, MAX_NAME)
+    .slice(0, MAX_WORDS)
     .replace(/^-+|-+$/g, '');
 
 /**
  * The name of a server in LibreChat and in its tools. Sign-ins and keys are kept under it, so a
  * server with another address has another name and never gets what a person gave to the first one.
  * It depends on nothing else a person has.
+ *
+ * It ends with `-_` and 64 bits of the hash. A server that a person names has only letters, digits
+ * and hyphens (`generateServerNameFromTitle`), or `mcp-` and 16 characters, so the two never meet.
+ * The hyphen before the underscore keeps words such as `mcp` from reading as a delimiter in the
+ * name of a tool.
  */
 export function namePluginServer(
   { pluginId, name: plugin }: Pick<StoredPackage, 'pluginId' | 'name'>,
@@ -46,7 +52,7 @@ export function namePluginServer(
 ): string {
   const hash = createHash('sha256').update(JSON.stringify([pluginId, name, type, url]));
   const words = name === plugin ? name : `${plugin}-${name}`;
-  return `${cut(words)}-${hash.digest('hex').slice(0, 8)}`;
+  return `${cut(words)}-_${hash.digest('hex').slice(0, 16)}`;
 }
 
 /** The remote servers of an unpacked package. Local ones need a computer and are left out. */

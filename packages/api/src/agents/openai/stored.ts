@@ -6,6 +6,7 @@ import type { PluginNote } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { ChatMessage, ChatCompletionResponse, ToolCall, ServerToolResult } from './types';
 import type { ConversationWriteContext } from '~/conversations/save';
+import type { FinishedSubagent } from '../aggregation';
 import type { FindKeyAnswer } from '~/apiKeys/chats';
 import type { UsageRecord } from '../meter';
 import { requireResponseStorageWrite } from '../responses/foreground';
@@ -73,7 +74,12 @@ type AnswerMessage = ChatCompletionResponse['choices'][number]['message'];
 type Part =
   | { type: 'text'; text: string }
   | { type: 'think'; think: string }
-  | { type: 'tool_call'; tool_call: { id: string; name: string; args: string; output?: string } };
+  | {
+      type: 'tool_call';
+      tool_call: { id: string; name: string; args: string; output?: string } & Partial<
+        Pick<FinishedSubagent, 'runStepStatus' | 'subagentIdentity' | 'subagent_content'>
+      >;
+    };
 interface MessageRow {
   _id?: unknown;
   user: string;
@@ -237,14 +243,24 @@ function readInputs(messages: StoredChatInput[]) {
   return { rows, layout, parentMessageId: chain.parentMessageId };
 }
 
-function readAnswer({ content, reasoning, tool_calls, tool_results }: AnswerMessage): Part[] {
+/** The parts of an answer. A caller who asked for the tool results reads back exactly those it was
+ *  sent, so a subagent then only adds its steps to its own result. Without them, its call is kept
+ *  for the conversation alone. */
+function readAnswer(
+  { content, reasoning, tool_calls, tool_results }: AnswerMessage,
+  subagents: readonly FinishedSubagent[] = [],
+): Part[] {
   const parts: Part[] = [];
   if (reasoning) parts.push({ type: 'think', think: reasoning });
+  if (!tool_results)
+    for (const subagent of subagents) parts.push({ type: 'tool_call', tool_call: subagent });
   if (content !== null) parts.push({ type: 'text', text: content });
   for (const call of tool_calls ?? [])
     parts.push(nativeCall(call.id, call.function.name, call.function.arguments));
-  for (const result of tool_results ?? [])
-    parts.push(nativeCall(result.call_id, result.name, result.arguments, result.output));
+  for (const { call_id: id, name, arguments: args, output } of tool_results ?? []) {
+    const subagent = subagents.find((call) => call.id === id && call.name === name);
+    parts.push({ type: 'tool_call', tool_call: { ...subagent, id, name, args, output } });
+  }
   return parts;
 }
 
@@ -261,6 +277,8 @@ export interface StoredChat {
     signal?: AbortSignal;
     /** The context and the cost of the run. */
     record?: UsageRecord;
+    /** The finished calls of the run's subagents. The answer sent to the caller lacks their steps. */
+    subagents?: FinishedSubagent[];
   }): Promise<void>;
 }
 
@@ -399,7 +417,7 @@ export function createStoredChat({
         throw error;
       }
     },
-    async answer({ messages, response, signal, record }) {
+    async answer({ messages, response, signal, record, subagents }) {
       if (unsettled) {
         const stored = await unsettled.settle().catch(() => {
           throw new ChatStorageError();
@@ -421,7 +439,7 @@ export function createStoredChat({
             isUserSubmitted: false,
             sender: 'Assistant',
             text: assistant.content ?? '',
-            content: readAnswer(assistant),
+            content: readAnswer(assistant, subagents),
             ...(record && { metadata: record }),
           },
           (reservation) => ({

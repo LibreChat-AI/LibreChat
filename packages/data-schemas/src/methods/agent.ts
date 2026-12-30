@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   CacheKeys,
+  matchesAgentFields,
   Constants,
   FileSources,
   EToolResources,
@@ -1243,6 +1245,11 @@ function holdsState(
       continue;
     }
 
+    if (field === 'agent_ids') {
+      if (!isDeepStrictEqual(wouldBeValue ?? [], lastVersionValue ?? [])) return false;
+      continue;
+    }
+
     // Handle arrays
     if (Array.isArray(wouldBeValue) || Array.isArray(lastVersionValue)) {
       let wouldBeArr: unknown[];
@@ -1456,6 +1463,7 @@ type ExpectedMCPAccess = { names: string[]; updatedAt?: Date };
 type UpdateAgentOptions = {
   updatingUserId?: string | null;
   forceVersion?: boolean;
+  snapshotIfMissing?: boolean;
   skipVersioning?: boolean;
   /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
   preserveMCPAccess?: boolean;
@@ -1696,8 +1704,14 @@ export function createAgentMethods(
         agentData.skills_enabled = false;
       }
     }
-    /** Identity and the takedown flag are not part of an agent's history. */
-    const { author: _author, _id: _docId, marketplace: _marketplace, ...versionData } = agentData;
+    /** Identity, the takedown flag and live secret bindings stay outside version history. */
+    const {
+      author: _author,
+      _id: _docId,
+      marketplace: _marketplace,
+      secret_tools: _secretTools,
+      ...versionData
+    } = agentData;
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,
@@ -2044,6 +2058,21 @@ export function createAgentMethods(
       const versions = currentObject.versions;
       const versionData = toVersionState(currentObject);
       const { $push, $pull, $addToSet, $unset, ...directUpdates } = updateData;
+      const snapshot = options.snapshotIfMissing && Object.keys(updateData).length === 0;
+      if (snapshot && Array.isArray(versions)) {
+        for (let i = versions.length - 1; i >= 0; i--) {
+          const version = versions[i];
+          if (
+            isDeepStrictEqual(
+              version.instructionsPrompt ?? null,
+              versionData.instructionsPrompt ?? null,
+            ) &&
+            matchesAgentFields(version, versionData, isDeepStrictEqual)
+          ) {
+            return currentAgent.toObject();
+          }
+        }
+      }
 
       /** Self-heal: drop allowlist ids whose skill no longer exists in the
        *  database or the external registry.
@@ -2109,7 +2138,8 @@ export function createAgentMethods(
 
       const shouldCreateVersion =
         !skipVersioning &&
-        (forceVersion ||
+        (snapshot ||
+          forceVersion ||
           Object.keys(directUpdates).length > 0 ||
           $push ||
           $pull ||

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import {
+  needsAllowHttp,
   isCodeWorkerShell,
   createComputerSetupCommand,
   createCodeWorkerSetupCommand,
@@ -136,6 +137,11 @@ function WorkerCommand({ pairing }: { pairing: CodeEnvironmentPairingResponse['p
       <p className="text-text-secondary text-xs">
         {localize('com_ui_code_environment_pairing_description')}
       </p>
+      {needsAllowHttp(pairing.endpoint) && (
+        <p className="text-text-secondary text-xs">
+          {localize('com_ui_code_environment_pairing_http')}
+        </p>
+      )}
       <CommandBlock command={command} />
     </div>
   );

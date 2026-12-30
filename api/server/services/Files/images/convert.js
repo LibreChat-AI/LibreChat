@@ -20,7 +20,6 @@ async function convertImage(req, file, resolution = 'high', basename = '') {
     const appConfig = req.config;
     let inputBuffer;
 
-    // Check if the input is a buffer or a file path
     if (Buffer.isBuffer(file)) {
       inputBuffer = file;
     } else if (file && file.path) {
@@ -30,7 +29,6 @@ async function convertImage(req, file, resolution = 'high', basename = '') {
       throw new Error('Invalid input: file must be a buffer or contain a valid path.');
     }
 
-    // Resize the image buffer
     const {
       buffer: resizedBuffer,
       width,

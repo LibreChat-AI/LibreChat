@@ -32,6 +32,8 @@ const open = [
   'LANGFUSE_PUBLIC_KEY',
   'RUM_PUBLIC_TOKEN',
 ];
+/** Retired keys removed from .env.example that older .env files may still carry. */
+const retired = ['ZAPIER_NLA_API_KEY'];
 const credential =
   /(_KEY|_KEY_PREVIOUS|_IV|_SECRET|_TOKEN|_PASSWORD|_CREDENTIALS|_CONNECTION_STRING|_AUTH_HEADER|_AUTHORIZATION|_JWK_JSON|_BASE64|_DESTINATION_KEYS|MONGO_URI|REDIS_URI)$/;
 
@@ -44,7 +46,7 @@ for (const file of ['docker-compose.yml', 'deploy-compose.yml']) {
     const names = [...read('.env.example').matchAll(/^#? ?([A-Z][A-Z0-9_]+)=/gm)]
       .map(([, name]) => name)
       .filter((name) => credential.test(name) && ![...own, ...open].includes(name));
-    const missing = [...new Set(names)].filter((name) => environment[name] !== '');
+    const missing = [...new Set([...names, ...retired])].filter((name) => environment[name] !== '');
     assert.deepEqual(missing, [], 'add these to the environment of rag_api as `- NAME=`');
   });
 

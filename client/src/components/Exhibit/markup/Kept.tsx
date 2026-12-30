@@ -144,7 +144,7 @@ export interface KeptProps {
   /** Begins a drawing. */
   onMark?: () => void;
   /** Shows the version that a note is on. */
-  onVersion: (version: number) => void;
+  onVersion: (version: number, select: () => void) => void;
   onClose: () => void;
 }
 
@@ -213,10 +213,14 @@ export default function Kept({
       reveal(mark);
       return;
     }
-    isFound.current = null;
-    setChosen(note.noteId);
+    const select = () => {
+      isFound.current = null;
+      setChosen(note.noteId);
+    };
     if (note.version !== version) {
-      onVersion(note.version);
+      onVersion(note.version, select);
+    } else {
+      select();
     }
   };
 

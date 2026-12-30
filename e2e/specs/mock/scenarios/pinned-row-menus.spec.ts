@@ -9,7 +9,7 @@ import {
   seedPinnedConversations,
 } from './pinned.helpers';
 import { NEW_CHAT_PATH } from '../helpers';
-import { openSidebar } from './sidebar';
+import { clickRowMenu, openSidebar } from './sidebar';
 
 /**
  * Every pinned row the pointer crosses keeps its overflow trigger, while the menu's actions
@@ -60,10 +60,8 @@ test.describe('pinned row menus on a pointer device', () => {
       await page.mouse.move(900, 450);
 
       const mouseRow = pinnedRow(page, pins[1].title);
-      await mouseRow.hover();
       const mouseTrigger = mouseRow.getByRole('button', { name: MENU_LABEL });
-      await expect(mouseTrigger).toBeVisible();
-      await mouseTrigger.click();
+      await clickRowMenu(mouseRow);
       const menu = page.getByRole('menu');
       await expect(menu).toBeVisible();
       await expect(menu.getByRole('menuitem', { name: 'Unpin' })).toBeVisible();

@@ -21,6 +21,7 @@ export default function Leave({
   isSaving = false,
   triggerRef,
   description,
+  restoring = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -32,19 +33,28 @@ export default function Leave({
   triggerRef?: RefObject<HTMLElement | null>;
   /** What is lost by leaving, when it is not an agent's edits. */
   description?: string;
+  restoring?: boolean;
 }) {
   const localize = useLocalize();
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
-      <OGDialogContent className="w-11/12 max-w-md" showCloseButton={false}>
-        <OGDialogHeader>
-          <OGDialogTitle>{localize('com_agents_editor_leave_title')}</OGDialogTitle>
+      <OGDialogContent className="w-11/12 max-w-md sm:w-max sm:max-w-11/12" showCloseButton={false}>
+        {/* Keep the original reading width, but let longer actions widen the dialog. */}
+        <OGDialogHeader className="min-w-0 sm:w-100 sm:max-w-full">
+          <OGDialogTitle>
+            {localize(
+              restoring ? 'com_agents_editor_restore_title' : 'com_agents_editor_leave_title',
+            )}
+          </OGDialogTitle>
           <OGDialogDescription>
-            {description ?? localize('com_agents_editor_leave_desc')}
+            {description ??
+              localize(
+                restoring ? 'com_agents_editor_restore_desc' : 'com_agents_editor_leave_desc',
+              )}
           </OGDialogDescription>
         </OGDialogHeader>
         {canSave ? (
-          <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:items-center">
+          <OGDialogFooter className="flex-col-reverse pt-2 sm:flex-row sm:items-center">
             <Button
               type="button"
               variant="destructive-soft"
@@ -59,9 +69,11 @@ export default function Leave({
               </Button>
             </OGDialogClose>
             <Button type="button" variant="submit" onClick={onSave} disabled={isSaving}>
-              {localize('com_agents_editor_leave_save')}
+              {localize(
+                restoring ? 'com_agents_editor_restore_save' : 'com_agents_editor_leave_save',
+              )}
             </Button>
-          </div>
+          </OGDialogFooter>
         ) : (
           /* With nothing left to save there is nothing left to edit either: a plain confirmation. */
           <OGDialogFooter>

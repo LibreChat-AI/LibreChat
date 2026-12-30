@@ -27,9 +27,24 @@ export default function Tools({ f }: { f: ScheduleForm }) {
  * MCP switch, the workspace roots, the tool choice, and the confirmation a change of roots
  * needs before the form can save. `formId` keeps the control ids unique per form.
  */
-export function ToolFields({ f, formId = FORM_ID }: { f: ScheduleForm; formId?: string }) {
+export function ToolFields({
+  f,
+  formId = FORM_ID,
+  agentField = false,
+}: {
+  f: ScheduleForm;
+  formId?: string;
+  agentField?: boolean;
+}) {
   const localize = useLocalize();
   const [editingAgent, edit] = useState<string | null>(null);
+  const help = (
+    <InfoHoverCard
+      icon="info"
+      className={agentField ? 'float-end ms-1' : undefined}
+      text={localize('com_ui_schedule_mcp_strict_note')}
+    />
+  );
   const {
     control,
     schedule,
@@ -43,12 +58,16 @@ export function ToolFields({ f, formId = FORM_ID }: { f: ScheduleForm; formId?: 
         name="mcpStrict"
         control={control}
         render={({ field }) => (
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-1">
+          <div
+            data-agent-field={agentField ? 'availability' : undefined}
+            className="flex flex-col gap-1.5"
+          >
+            <div className={agentField ? 'w-fit' : 'flex items-center gap-1'}>
+              {agentField && help}
               <span id={`${formId}-mcp-strict-label`} className="text-sm font-medium">
                 {localize('com_ui_schedule_mcp_strict')}
               </span>
-              <InfoHoverCard icon="info" text={localize('com_ui_schedule_mcp_strict_note')} />
+              {!agentField && help}
             </div>
             <Radio
               fullWidth={true}

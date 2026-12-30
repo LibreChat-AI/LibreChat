@@ -1,5 +1,13 @@
-import type { Agents, ToolInputField } from 'librechat-data-provider';
-import { describePage, isDeclined, readField, readForm, startField, wasVisited } from '../inputs';
+import type { Agents, ToolInputField, ToolInputForm } from 'librechat-data-provider';
+import {
+  describePage,
+  isDeclined,
+  readAnswer,
+  readField,
+  readForm,
+  startField,
+  wasVisited,
+} from '../inputs';
 
 const base = { name: 'field', label: 'Field' };
 
@@ -65,6 +73,48 @@ describe('the fields of a tool question', () => {
     expect(readForm(question, { length: 'many' })).toEqual({
       issues: { title: 'required', length: 'number' },
     });
+  });
+
+  it('treat spaces in a number field as empty instead of zero', () => {
+    const optional: ToolInputField = { name: 'limit', label: 'Limit', kind: 'number' };
+    const required: ToolInputField = { ...optional, required: true };
+    const question = { key: 'q', kind: 'form' as const, message: '', fields: [optional] };
+    expect(readField(optional, '   ')).toBeUndefined();
+    expect(readForm(question, { limit: '   ' })).toEqual({
+      reply: { action: 'accept', content: {} },
+    });
+    expect(readForm({ ...question, fields: [required] }, { limit: ' \t ' })).toEqual({
+      issues: { limit: 'required' },
+    });
+  });
+
+  it('reject impossible clock times and offsets like the server does', () => {
+    const when: ToolInputField = { name: 'when', label: 'When', kind: 'text', format: 'date-time' };
+    const question = { key: 'q', kind: 'form' as const, message: '', fields: [when] };
+    for (const bad of ['2026-12-28T99:99:99+99:99', '2026-12-28T24:00:00Z', '2026-02-30T12:00']) {
+      expect(readForm(question, { when: bad })).toEqual({ issues: { when: 'date' } });
+    }
+  });
+
+  it('ignore inherited prototype properties on field names and question keys', () => {
+    const question = {
+      key: 'toString',
+      kind: 'form' as const,
+      message: 'Details',
+      fields: [
+        { name: 'toString', label: 'Label', kind: 'text' as const, default: 'ok' },
+        { name: 'constructor', label: 'Count', kind: 'number' as const, default: 5 },
+      ],
+    };
+    expect(readForm(question, {})).toEqual({
+      reply: { action: 'accept', content: { toString: 'ok', constructor: 5 } },
+    });
+
+    const form: ToolInputForm = {
+      server: 'demo',
+      questions: [{ key: 'q1', kind: 'form', message: 'One', fields: [] }, question],
+    };
+    expect(readAnswer(form, { q1: { action: 'accept', content: {} } })).toBeUndefined();
   });
 });
 

@@ -556,6 +556,38 @@ describe('a turn ask built, as a Chat takes it', () => {
     });
   });
 
+  it('keeps an adopted protected user row when a turn fails after created', () => {
+    const turn = submitted(buildTurn(input()));
+    const adopted: TMessage = {
+      ...turn.submission.userMessage,
+      messageId: 'server-user-1',
+      text: 'Contact [EMAIL_1_turn]',
+      privacyRevision: 'rev-1',
+    };
+    const streamedReply: TMessage = {
+      ...turn.messages[turn.messages.length - 1],
+      messageId: 'server-resp-1',
+      parentMessageId: 'server-user-1',
+      conversationId,
+      content: [{ type: ContentTypes.TEXT, [ContentTypes.TEXT]: 'Partial' }],
+    } as TMessage;
+
+    const failed = failedTurnMessages(
+      turn,
+      [...turn.submission.messages, adopted, streamedReply],
+      new Error('Provider error'),
+    );
+
+    const settledUser = failed?.[failed.length - 2];
+    const settledError = failed?.[failed.length - 1];
+    expect(settledUser).toMatchObject({
+      messageId: 'server-user-1',
+      text: 'Contact [EMAIL_1_turn]',
+      privacyRevision: 'rev-1',
+    });
+    expect(settledError?.parentMessageId).toBe('server-user-1');
+  });
+
   it('is a regeneration, or a continuation, of the reply the turn produces', () => {
     const regenerated = submitted(
       buildTurn(

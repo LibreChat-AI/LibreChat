@@ -14,14 +14,16 @@ export interface AskingToolBatchRequest extends ToolExecuteBatchRequest {
 }
 
 /**
- * Marks the batches of the run's own agents. A subagent has no card of its own to ask on, and one
- * in the background nobody to ask, so their calls are told that nobody can answer.
+ * Marks the batches that can wait for a person: those of the run's own agents, and of subagents
+ * the run waits for. A subagent in the background has a hook session of its own, and nobody to
+ * ask, so its calls are told that nobody can answer.
  */
 export function askingToolHandler(handler: EventHandler): EventHandler {
   return {
     handle: (event, data: ToolExecuteBatchRequest, metadata, graph) => {
+      const child = data.executionContext;
       const batch: AskingToolBatchRequest =
-        data.executionContext == null ? { ...data, mayAsk: true } : data;
+        child == null || child.hookSessionId === child.rootRunId ? { ...data, mayAsk: true } : data;
       return handler.handle(event, batch, metadata, graph);
     },
   };
@@ -76,7 +78,10 @@ export function readAnsweredInputs(
   if (action?.payload.type !== 'tool_input') return [];
   const { actionId } = action;
   return action.payload.requests.flatMap(({ tool_call_id: toolCallId, request: form }) => {
-    const answer = answers?.[toolCallId];
+    const answer =
+      answers != null && Object.prototype.hasOwnProperty.call(answers, toolCallId)
+        ? answers[toolCallId]
+        : undefined;
     return answer ? [{ toolCallId, input: { actionId, form, answer } }] : [];
   });
 }
@@ -120,29 +125,61 @@ export interface ToolInputJob {
   resolvedToolInputs?: readonly ResolvedToolInput[];
 }
 
+interface AskedPart {
+  type?: string;
+  tool_call?: {
+    id?: unknown;
+    name?: unknown;
+    inputs?: Agents.ToolInputRecord[];
+    subagent_content?: unknown;
+  };
+}
+
+/** Puts answered questions on the calls that asked them, also on those of subagents. Pure. */
+export function attachInputRecords<TPart extends AskedPart>(
+  content: TPart[],
+  inputs: ReadonlyMap<unknown, Agents.ToolInputRecord[]> = new Map(),
+): TPart[] {
+  if (inputs.size === 0) return content;
+  const attach = <T extends TPart>(parts: T[]): T[] => {
+    let changed = false;
+    const next = parts.map((part) => {
+      const call = part?.tool_call;
+      if (part?.type !== 'tool_call' || call?.name == null) return part;
+      const below = call.subagent_content;
+      const nested = Array.isArray(below) ? attach(below) : below;
+      const found = inputs.get(call.id);
+      if (!found && nested === below) return part;
+      changed = true;
+      const known = new Set(found?.map(({ actionId }) => actionId));
+      const earlier = (call.inputs ?? []).filter(({ actionId }) => !known.has(actionId));
+      return {
+        ...part,
+        tool_call: {
+          ...call,
+          ...(found && { inputs: [...earlier, ...found] }),
+          ...(nested !== below && { subagent_content: nested }),
+        },
+      };
+    });
+    return changed ? next : parts;
+  };
+  return attach(content);
+}
+
 /**
  * Puts the answered questions of a run on its content, which is built from events without them.
  * One that still waits is not among them: the pending action shows it while it can be answered. Pure.
  */
-export function attachToolInputs<
-  TPart extends {
-    type?: string;
-    tool_call?: { id?: unknown; name?: unknown; inputs?: Agents.ToolInputRecord[] };
-  },
->(content: TPart[], job: ToolInputJob | null | undefined): TPart[] {
-  const inputs = new Map<unknown, Agents.ToolInputRecord[]>();
+export function attachToolInputs<TPart extends AskedPart>(
+  content: TPart[],
+  job: ToolInputJob | null | undefined,
+): TPart[] {
+  const inputs = new Map<string, Agents.ToolInputRecord[]>();
   for (const { toolCallId, input } of job?.resolvedToolInputs ?? []) {
     inputs.set(toolCallId, [...(inputs.get(toolCallId) ?? []), input]);
   }
-  if (inputs.size === 0) return content;
-  return content.map((part) => {
-    const call = part?.tool_call;
-    const found = inputs.get(call?.id);
-    if (part?.type !== 'tool_call' || call?.name == null || !found) return part;
-    const known = new Set(found.map(({ actionId }) => actionId));
-    const earlier = (call.inputs ?? []).filter(({ actionId }) => !known.has(actionId));
-    return { ...part, tool_call: { ...call, inputs: [...earlier, ...found] } };
-  });
+  return attachInputRecords(content, inputs);
 }
 
 /** The same for content that is about to be saved and is held by others, so it is changed in place. */

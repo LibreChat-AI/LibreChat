@@ -156,6 +156,8 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         allowedProviders,
         statefulCodeSessions,
         maxSubagents,
+        recursionLimit,
+        maxRecursionLimit,
         fileSharing,
         linkedInstructions,
         promptCache,
@@ -217,6 +219,8 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         },
         allowedProviders,
         disableBuilder,
+        recursionLimit,
+        maxRecursionLimit,
         /** Advertised only where it works, so nobody is offered a switch without effect. */
         capabilities: capabilities?.filter(
           (name) =>

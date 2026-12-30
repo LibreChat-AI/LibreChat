@@ -427,6 +427,12 @@ describe('definitions.ts', () => {
         const calcDef = result.toolDefinitions.find((d) => d.name === 'calculator');
         expect(calcDef).toBeDefined();
         expect(calcDef?.parameters).toBeDefined();
+
+        const registryEntry = result.toolRegistry.get('calculator');
+        expect(registryEntry).toBeDefined();
+        expect(registryEntry?.description).toBeDefined();
+        expect(registryEntry?.parameters).toBeDefined();
+        expect(registryEntry?.allowed_callers).toContain('direct');
       });
 
       it('does not resolve `execute_code` as a builtin tool definition (registered by initializeAgent instead)', async () => {
@@ -521,29 +527,6 @@ describe('definitions.ts', () => {
         const unknownDef = result.toolDefinitions.find((d) => d.name === 'unknown_tool');
         expect(unknownDef).toBeUndefined();
         expect(result.toolRegistry.has('unknown_tool')).toBe(false);
-      });
-
-      it('should include description and parameters in registry for built-in tools', async () => {
-        mockIsBuiltInTool.mockImplementation((name) => name === 'calculator');
-
-        const params: LoadToolDefinitionsParams = {
-          userId: 'user-123',
-          agentId: 'agent-123',
-          tools: ['calculator'],
-        };
-
-        const deps: LoadToolDefinitionsDeps = {
-          getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
-          isBuiltInTool: mockIsBuiltInTool,
-        };
-
-        const result = await loadToolDefinitions(params, deps);
-
-        const registryEntry = result.toolRegistry.get('calculator');
-        expect(registryEntry).toBeDefined();
-        expect(registryEntry?.description).toBeDefined();
-        expect(registryEntry?.parameters).toBeDefined();
-        expect(registryEntry?.allowed_callers).toContain('direct');
       });
     });
 
@@ -2055,23 +2038,6 @@ describe('definitions.ts', () => {
         expect(editDef?.parameters).toBeDefined();
         expect(result.toolRegistry.has('image_gen_oai')).toBe(true);
         expect(result.toolRegistry.has('image_edit_oai')).toBe(true);
-      });
-
-      it('should not duplicate image_edit_oai when toolkit is the only tool', async () => {
-        mockIsBuiltInTool.mockImplementation((name) => name === 'image_gen_oai');
-
-        const params: LoadToolDefinitionsParams = {
-          userId: 'user-123',
-          agentId: 'agent-123',
-          tools: ['image_gen_oai'],
-        };
-
-        const deps: LoadToolDefinitionsDeps = {
-          getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
-          isBuiltInTool: mockIsBuiltInTool,
-        };
-
-        const result = await loadToolDefinitions(params, deps);
 
         const editDefs = result.toolDefinitions.filter((d) => d.name === 'image_edit_oai');
         expect(editDefs).toHaveLength(1);

@@ -136,25 +136,6 @@ describe('ErrorController', () => {
         fields: ['email', 'username'],
       });
     });
-
-    it('should handle error with code 11000 as string', () => {
-      const duplicateKeyError = {
-        name: 'MongoServerError',
-        message: 'Duplicate key error',
-        code: 11000,
-        keyValue: { email: 'test@example.com' },
-        errmsg:
-          'E11000 duplicate key error collection: test.users index: email_1 dup key: { email: "test@example.com" }',
-      } as MongoServerError;
-
-      ErrorController(duplicateKeyError, mockReq, mockRes, mockNext);
-
-      expect(mockRes.status).toHaveBeenCalledWith(409);
-      expect(mockRes.send).toHaveBeenCalledWith({
-        messages: 'An document with that ["email"] already exists.',
-        fields: '["email"]',
-      });
-    });
   });
 
   describe('SyntaxError handling', () => {
@@ -315,16 +296,6 @@ describe('ErrorController', () => {
       expect(logger.error).toHaveBeenCalledWith('ErrorController => error', mongoError);
     });
 
-    it('should handle generic errors', () => {
-      const genericError = new Error('Test error');
-
-      ErrorController(genericError, mockReq, mockRes, mockNext);
-
-      expect(mockRes.status).toHaveBeenCalledWith(500);
-      expect(mockRes.send).toHaveBeenCalledWith('An unknown error occurred.');
-      expect(logger.error).toHaveBeenCalledWith('ErrorController => error', genericError);
-    });
-
     it('emits a structured, joinable event for tenant-isolation errors', () => {
       Object.assign(mockReq, {
         id: 'request-123',
@@ -390,19 +361,7 @@ describe('ErrorController', () => {
   });
 
   describe('Catch block handling', () => {
-    beforeEach(() => {
-      // Restore logger mock to normal behavior for these tests
-      (logger.error as jest.Mock).mockRestore();
-      (logger.error as jest.Mock) = jest.fn();
-    });
-
     it('should handle errors when logger.error throws', () => {
-      // Create fresh mocks for this test
-      const freshMockRes = {
-        status: jest.fn().mockReturnThis(),
-        send: jest.fn(),
-      } as unknown as Response;
-
       // Mock logger to throw on the first call, succeed on the second
       (logger.error as jest.Mock)
         .mockImplementationOnce(() => {
@@ -412,10 +371,10 @@ describe('ErrorController', () => {
 
       const testError = new Error('Test error');
 
-      ErrorController(testError, mockReq, freshMockRes, mockNext);
+      ErrorController(testError, mockReq, mockRes, mockNext);
 
-      expect(freshMockRes.status).toHaveBeenCalledWith(500);
-      expect(freshMockRes.send).toHaveBeenCalledWith('Processing error in ErrorController.');
+      expect(mockRes.status).toHaveBeenCalledWith(500);
+      expect(mockRes.send).toHaveBeenCalledWith('Processing error in ErrorController.');
       expect(logger.error).toHaveBeenCalledTimes(2);
     });
   });

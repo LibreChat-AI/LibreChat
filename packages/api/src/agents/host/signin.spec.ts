@@ -17,6 +17,7 @@ import { createRunSignInClient, createRunSignInSwitch } from './signin';
 import { nameRunTurn, withRunTicket } from './context';
 import { limitExchanges } from '~/mcp/oauth/exchange';
 import { digestToken, mintRunTicket } from './ticket';
+import { createRunSettlementHandler } from './ledger';
 import { createRunQueueRouter } from './queue';
 import { RunQuestionError } from './question';
 
@@ -57,6 +58,7 @@ const exchangeHere = jest.fn<
   Parameters<RunSignInDependencies['exchange']>
 >();
 const deps = {
+  isBanned: jest.fn(async () => false),
   issue: jest.fn<
     ReturnType<RunSignInDependencies['issue']>,
     Parameters<RunSignInDependencies['issue']>
@@ -89,7 +91,7 @@ const deps = {
   env: { GRAPH_API_SCOPES: ' ' },
 };
 const read = jest.fn(async (id: string) => ended.get(id));
-const end = jest.fn(async (id: string) => void ended.set(id, Date.now()));
+const end = jest.fn(async (id: string, at = Date.now()) => void ended.set(id, at));
 const follow = jest.fn(async (id: string, turn: TurnGeneration) => void ended.set(id, turn));
 const claimRenewal = jest.fn(async () => true);
 const forwarding = {
@@ -201,6 +203,15 @@ describe('which run gets a token of its user', () => {
     deps.db.findUser.mockResolvedValueOnce(null);
     await expect(run(asked.token)).rejects.toMatchObject({ code: 'run_user_unavailable' });
     expect(deps.issue).not.toHaveBeenCalled();
+  });
+
+  it('checks the current account ban during a run', async () => {
+    await run(async () => {
+      await expect(asked.token()).resolves.toEqual(stored);
+      deps.isBanned.mockResolvedValueOnce(true);
+      await expect(asked.token()).rejects.toMatchObject({ code: 'run_user_unavailable' });
+      await expect(asked.token()).resolves.toEqual(stored);
+    });
   });
 
   it('is asked nothing from outside a run', async () => {
@@ -317,6 +328,7 @@ describe('a chat turn, which is answered before it has ended', () => {
   const turn: RunTicketClaims = { ...claims, turn: true, signIn: { kind: 'person', person } };
   const generation = { streamId: 'chat-1', createdAt: 5000 };
   const long = Date.now() - 60_000;
+  const owner = { userId: 'user-1', tenantId: 'tenant-1' };
   const job = deps.jobs.getGenerationSettlementState;
   const refused = { code: 'run_ended', retryable: false };
 
@@ -330,7 +342,7 @@ describe('a chat turn, which is answered before it has ended', () => {
   it.each(['running', 'requires_action'] as const)(
     'gets a token while it is %s',
     async (status) => {
-      job.mockResolvedValue({ status, createdAt: 5000 });
+      job.mockResolvedValue({ ...owner, status, createdAt: 5000 });
       await expect(ask()).resolves.toEqual(stored);
       expect(job).toHaveBeenCalledWith('chat-1');
       expect(deps.readPerson).toHaveBeenCalledWith(person, user, {
@@ -342,28 +354,102 @@ describe('a chat turn, which is answered before it has ended', () => {
   );
 
   it('gets one for a moment after it has ended', async () => {
-    job.mockResolvedValue({ status: 'complete', createdAt: 5000, completedAt: Date.now() });
+    job.mockResolvedValue({
+      ...owner,
+      status: 'complete',
+      createdAt: 5000,
+      completedAt: Date.now(),
+    });
     await expect(ask()).resolves.toEqual(stored);
-    job.mockResolvedValue({ status: 'aborted', createdAt: 5000, completedAt: long });
+  });
+
+  it('uses the time of an earlier stop', async () => {
+    job.mockResolvedValue({ ...owner, status: 'aborted', createdAt: 5000, completedAt: long });
     await expect(ask()).rejects.toMatchObject(refused);
   });
 
   it('gets none while the next turn of its chat runs', async () => {
-    job.mockResolvedValue({ status: 'running', createdAt: long });
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: long });
     await expect(ask()).rejects.toMatchObject(refused);
   });
 
-  it('gets one for a moment after its job was found gone', async () => {
+  it('keeps one grace period after cleanup', async () => {
+    const { ticket, ticketId } = mintRunTicket(turn, secret);
+    ended.set(ticketId, generation);
     job.mockResolvedValue(undefined);
+    const request = () => withRunTicket(ticket, () => client.token({}));
+    await expect(request()).resolves.toEqual(stored);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      await expect(request()).rejects.toMatchObject(refused);
+      await expect(ask()).rejects.toMatchObject(refused);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('counts grace from the start of the next message', async () => {
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: Date.now() });
     await expect(ask()).resolves.toEqual(stored);
-    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps earlier work on the same generation through an approval', async () => {
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: 5000, runTicketId: 'resumed' });
+    await expect(ask()).resolves.toEqual(stored);
+  });
+
+  it('uses the recorded end for earlier work after the resumed job is removed', async () => {
+    const host = {
+      ...settings,
+      url: settings.host.url,
+      webUrl: settings.web.url,
+      tokenFile: 'local',
+      startWithinMinutes: 0,
+    };
+    const record = createRunSettlementHandler({ endpoints: { agents: { host } } }, { end });
+    record?.(generation.streamId, generation.createdAt, long);
+    job.mockResolvedValue(undefined);
+    await expect(ask()).rejects.toMatchObject(refused);
+  });
+
+  it('recognizes the first reply of a job started before handover IDs were recorded', async () => {
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: 5000 });
+    await expect(
+      run(() => {
+        nameRunTurn(generation);
+        return client.token({});
+      }, turn),
+    ).resolves.toEqual(stored);
+  });
+
+  it.each([
+    { userId: 'other' },
+    { tenantId: 'other' },
+    { createdAt: 5001 },
+    { runTicketId: 'other' },
+  ])('checks the first named generation against the job with %o', async (change) => {
+    const { ticket, ticketId } = mintRunTicket(turn, secret);
+    job.mockResolvedValue({
+      ...owner,
+      status: 'running',
+      createdAt: 5000,
+      runTicketId: ticketId,
+      ...change,
+    });
+    await expect(
+      withRunTicket(ticket, () => {
+        nameRunTurn(generation);
+        return client.token({});
+      }),
+    ).rejects.toMatchObject(refused);
+    expect(ended.get(ticketId)).toBeUndefined();
   });
 
   it('names its generation itself when its answer did not reach the web process', async () => {
-    job.mockResolvedValue({ status: 'running', createdAt: 5000 });
     const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - 11 * 60_000);
     const { ticket, ticketId } = mintRunTicket(turn, secret);
     now.mockRestore();
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: 5000, runTicketId: ticketId });
     const asked = (named: typeof generation) =>
       withRunTicket(ticket, () => {
         nameRunTurn(named);
@@ -373,7 +459,7 @@ describe('a chat turn, which is answered before it has ended', () => {
     expect(follow).toHaveBeenCalledWith(ticketId, generation);
 
     /** The first one stays: a ticket does not move on to a later turn. */
-    job.mockResolvedValue({ status: 'running', createdAt: long });
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: long });
     await expect(asked({ ...generation, createdAt: long })).rejects.toMatchObject(refused);
     expect(follow).toHaveBeenCalledTimes(1);
   });

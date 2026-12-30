@@ -66,8 +66,8 @@ describe('popoverClassName', () => {
 });
 
 it.each([
-  { name: 'with an explicit input id', input: <input id="provider-search" placeholder=" " /> },
-  { name: 'with an auto-generated input id', input: <input placeholder=" " /> },
+  { name: 'with an explicit input id', input: <input id="provider-search" /> },
+  { name: 'with an auto-generated input id', input: <input /> },
 ])(
   'programmatically associates comboboxLabel with the searchable combobox input ($name)',
   async ({ input }) => {
@@ -89,6 +89,7 @@ it.each([
 
     await userEvent.type(search, 'gpt');
     expect(search).toHaveValue('gpt');
+    expect(screen.getByPlaceholderText('Search models...')).toBe(search);
     expect(screen.getByRole('combobox', { name: 'Search models...' })).toBe(search);
   },
 );

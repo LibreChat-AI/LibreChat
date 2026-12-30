@@ -1,23 +1,25 @@
-import { useState, useMemo, useCallback } from 'react';
-import { Search } from 'lucide-react';
+import { useState, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import { useFormContext } from 'react-hook-form';
+import { OGDialog, OGDialogContent, OGDialogDescription, useToastContext } from '@librechat/client';
 import {
+  isActionTool,
   MemoryAccess,
+  Constants,
+  Permissions,
+  PermissionTypes,
   AgentCapabilities,
   removeCodeExecutionCaller,
 } from 'librechat-data-provider';
-import {
-  Input,
-  OGDialog,
-  OGDialogTitle,
-  OGDialogContent,
-  OGDialogDescription,
-  useMediaQuery,
-  useToastContext,
-} from '@librechat/client';
 import type { AgentItem, AgentItemKind, ItemFilter } from './items/types';
 import type { CapabilityFileCounts } from './items/capabilities';
 import type { AgentForm } from '~/common';
+import {
+  useLocalize,
+  useHasAccess,
+  useToolFavorites,
+  useAgentCapabilities,
+  useMCPServerManager,
+} from '~/hooks';
 import {
   itemKey,
   mcpAllToken,
@@ -26,23 +28,29 @@ import {
   mcpServerIds,
 } from './items/selectors';
 import { useAgentFileEntries, useAgentItems, useUninstallToolCredentials } from './hooks';
-import MarketplaceSidebar, { MarketplaceFilterBar } from './MarketplaceSidebar';
+import useLoadFailure, { useStaleFailure, joinFailures } from '~/hooks/useLoadFailure';
+import MarketplaceSidebar, { CreateTool, LibraryHeader } from './MarketplaceSidebar';
 import { computeToggleAction, replaceOtherArtifacts } from './items/mutations';
-import { useLocalize, useToolFavorites, useAgentCapabilities } from '~/hooks';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import AddMcpServerDialog from './ItemDialog/AddMcpServerDialog';
+import { useGetToolFavoritesQuery } from '~/data-provider';
 import MarketplaceCatalog from './MarketplaceCatalog';
 import { useAgentPanelContext } from '~/Providers';
+import useLibrarySearch from './useLibrarySearch';
 import ItemDialog from './ItemDialog/ItemDialog';
 import { applyFilter } from './items/filtering';
 import { NEW_ACTION_ID } from './items/types';
 import { LoadError } from '~/components/ui';
+import { getMcpStatus } from './items/auth';
+import { builtinName } from './items/names';
 import { isEphemeralAgent } from '~/common';
 
 interface ToolsMarketplaceDialogProps {
   open: boolean;
+  triggerRef?: React.RefObject<HTMLButtonElement>;
   onOpenChange: (open: boolean) => void;
   agentId: string;
 }
@@ -52,17 +60,27 @@ type Kind = AgentItemKind | 'all';
 
 export default function ToolsMarketplaceDialog({
   open,
+  triggerRef,
   onOpenChange,
   agentId,
 }: ToolsMarketplaceDialogProps) {
+  const workspace = useWorkspace();
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { getValues, setValue } = useFormContext<AgentForm>();
-  const { agentsConfig, catalogFailure } = useAgentPanelContext();
+  const {
+    agentsConfig,
+    catalogFailure,
+    mcpToolsLoading,
+    regularTools,
+    actions,
+    availableMCPServersMap,
+    mcpServersMap,
+  } = useAgentPanelContext();
   const uninstallToolCredentials = useUninstallToolCredentials();
 
   /** Skills are excluded here — they have their own picker (`SkillsDialog`). */
-  const { catalog, selected: selectedItems } = useAgentItems({ agentId });
+  const { catalog, selected: selectedItems, tools } = useAgentItems({ agentId });
 
   const { favoriteKeys, toggle: toggleFavorite } = useToolFavorites();
   const { defaultDeferLoadingEnabled } = useAgentCapabilities(
@@ -73,15 +91,39 @@ export default function ToolsMarketplaceDialog({
 
   const [view, setView] = useState<View>('marketplace');
   const [kind, setKind] = useState<Kind>('all');
-  const [search, setSearch] = useState('');
+  const { search, setSearch, searchRef, onEscapeKeyDown } = useLibrarySearch();
+  const [createRef, setCreateRef] = useState<React.RefObject<HTMLButtonElement>>();
+  const scroll = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [search, kind, view]);
   const [detailItem, setDetailItem] = useState<AgentItem | null>(null);
   const [addMcpOpen, setAddMcpOpen] = useState(false);
 
-  /** The rail is md+; below it the same navigation renders as a chip row. */
-  const isDesktop = useMediaQuery('(min-width: 768px)');
+  const mcpAllowed = useHasAccess({
+    permissionType: PermissionTypes.MCP_SERVERS,
+    permission: Permissions.USE,
+  });
+  const { getServerStatusIconProps } = useMCPServerManager({
+    observeToolAuthorization: open && mcpAllowed,
+  });
+  const favorites = useGetToolFavoritesQuery({ enabled: false });
+  const favoritesError = useLoadFailure(favorites);
+  const staleFavorites = useStaleFailure(favorites);
+  const failure = joinFailures(
+    catalogFailure ?? null,
+    view === 'favorites' ? (favoritesError ?? staleFavorites) : null,
+  );
+  const loading =
+    !failure &&
+    (regularTools == null ||
+      actions == null ||
+      (mcpAllowed && (mcpToolsLoading || availableMCPServersMap == null)) ||
+      (view === 'favorites' && favorites.isLoading));
 
   const handleCreateNew = useCallback(
-    (createKind: 'mcp' | 'action') => {
+    (createKind: 'mcp' | 'action', trigger: React.RefObject<HTMLButtonElement>) => {
+      setCreateRef(trigger);
       if (createKind === 'mcp') {
         setAddMcpOpen(true);
         return;
@@ -105,6 +147,24 @@ export default function ToolsMarketplaceDialog({
     [agentId, localize, showToast],
   );
 
+  // A deleted plugin has no catalog entry. Only allow removing its stored
+  // selection. Server tokens and disabled native capabilities have their own rules.
+  const [original] = useState(() => Array.from(new Set(tools)));
+  const unavailable = useMemo(() => {
+    if (loading || failure || !agentsConfig?.capabilities?.includes(AgentCapabilities.tools))
+      return [];
+    const known = new Set(catalog.map((item) => item.id));
+    return original.filter(
+      (id) =>
+        !known.has(id) &&
+        !isActionTool(id) &&
+        !mcpServersMap.has(id) &&
+        !builtinName(id) &&
+        !id.includes(Constants.mcp_delimiter) &&
+        !id.startsWith('mcp_'),
+    );
+  }, [loading, failure, agentsConfig, catalog, original, mcpServersMap]);
+
   const selectedIds = useMemo(() => new Set(selectedItems.map(itemKey)), [selectedItems]);
   const { knowledgeFiles, codeFiles } = useAgentFileEntries();
   const fileCounts: CapabilityFileCounts = useMemo(
@@ -112,21 +172,41 @@ export default function ToolsMarketplaceDialog({
     [knowledgeFiles, codeFiles],
   );
 
+  const localizeSearch = workspace ? 'com_ui_no_results_found' : 'com_ui_tools_search_no_results';
   const counts = useMemo(
-    () => ({
-      builtin: catalog.filter((i) => i.kind === 'builtin').length,
-      tool: catalog.filter((i) => i.kind === 'tool').length,
-      mcp: catalog.filter((i) => i.kind === 'mcp').length,
-      skill: 0,
-      action: catalog.filter((i) => i.kind === 'action').length,
-    }),
-    [catalog],
+    () =>
+      workspace
+        ? undefined
+        : {
+            builtin: catalog.filter((i) => i.kind === 'builtin').length,
+            tool: catalog.filter((i) => i.kind === 'tool').length,
+            mcp: catalog.filter((i) => i.kind === 'mcp').length,
+            skill: 0,
+            action: catalog.filter((i) => i.kind === 'action').length,
+          },
+    [catalog, workspace],
   );
 
   const filtered = useMemo(
     () =>
-      applyFilter(catalog, { search, kind, category: 'all', view }, { favoritedIds: favoriteKeys }),
-    [catalog, search, kind, view, favoriteKeys],
+      applyFilter(
+        catalog,
+        { search, kind, category: 'all', view },
+        { favoritedIds: favoriteKeys, localize },
+      ),
+    [catalog, search, kind, view, favoriteKeys, localize],
+  );
+
+  const removeTool = useCallback(
+    (id: string) => {
+      setValue(
+        'tools',
+        (getValues('tools') ?? []).filter((tool) => tool !== id),
+        { shouldDirty: true },
+      );
+      uninstallToolCredentials(id);
+    },
+    [getValues, setValue, uninstallToolCredentials],
   );
 
   const handleToggle = useCallback(
@@ -192,16 +272,9 @@ export default function ToolsMarketplaceDialog({
           setValue('tools', Array.from(new Set([...current, patch.id])), { shouldDirty: true });
           break;
         }
-        case 'tool-remove': {
-          const current = (getValues('tools') ?? []) as string[];
-          setValue(
-            'tools',
-            current.filter((t) => t !== patch.id),
-            { shouldDirty: true },
-          );
-          uninstallToolCredentials(patch.id);
+        case 'tool-remove':
+          removeTool(patch.id);
           break;
-        }
         case 'mcp-add': {
           if (item.kind !== 'mcp') break;
           const toolIds =
@@ -239,7 +312,7 @@ export default function ToolsMarketplaceDialog({
       getValues,
       setValue,
       selectedIds,
-      uninstallToolCredentials,
+      removeTool,
       catalog,
       fileCounts,
       agentsConfig?.capabilities,
@@ -285,89 +358,97 @@ export default function ToolsMarketplaceDialog({
   }, []);
 
   return (
-    <OGDialog open={open} onOpenChange={onOpenChange}>
-      {/* The body carries the height from md, the way it did before this change, so
-          the shell wraps it and the two cannot disagree: an explicit height on the
-          shell would leave its difference from the body's 840px ceiling as dead
-          space below the catalog on a tall screen. Below md the shell is the
-          full-bleed sheet and the body is capped to the same 100dvh, because its
-          `h-full` resolves against a grid area sized to the whole catalog. */}
-      <OGDialogContent className="h-[100dvh] max-h-[100dvh] w-full max-w-full overflow-hidden md:h-auto md:max-h-[92vh] md:w-11/12 md:max-w-[75rem]">
-        <OGDialogTitle className="sr-only">{localize('com_ui_tools_marketplace')}</OGDialogTitle>
+    <OGDialog triggerRef={triggerRef} open={open} onOpenChange={onOpenChange}>
+      <OGDialogContent
+        onEscapeKeyDown={onEscapeKeyDown}
+        showCloseButton={!workspace}
+        fullScreenOnMobile={workspace}
+        className="h-dvh max-h-dvh w-full max-w-full overflow-hidden p-4 md:h-[min(92dvh,48rem)] md:w-11/12 md:max-w-[66rem] md:px-5"
+      >
         <OGDialogDescription className="sr-only">
           {localize('com_ui_tools_marketplace_description')}
         </OGDialogDescription>
-        {/* min-w-0: as a grid item of the dialog content, an `auto` minimum would
-            size this column to the chip row's min-content and overflow the viewport. */}
-        <div className="flex h-full max-h-[100dvh] min-w-0 flex-col md:h-[calc(88vh-3rem)] md:max-h-[52.5rem] md:flex-row">
-          {isDesktop && (
+        <div className="flex min-h-0 min-w-0 flex-col">
+          <LibraryHeader
+            title={localize('com_ui_tools_marketplace')}
+            searchLabel={localize('com_ui_tools_marketplace_search')}
+            searchRef={searchRef}
+            search={search}
+            onSearch={setSearch}
+            create={<CreateTool onCreate={handleCreateNew} />}
+          />
+          <div className="mt-2 shrink-0">
             <MarketplaceSidebar
               activeView={view}
+              mcpAllowed={mcpAllowed}
               activeKind={kind}
               onSelectView={setView}
               onSelectKind={setKind}
               counts={counts}
-              totalCount={catalog.length}
-              onCreateNew={handleCreateNew}
+              totalCount={workspace ? undefined : catalog.length}
             />
-          )}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="flex items-center gap-2 pe-8 pb-3 md:pb-4">
-              <div className="relative flex-1">
-                <Search
-                  className="text-text-tertiary pointer-events-none absolute top-1/2 left-3 z-[1] size-4 -translate-y-1/2"
-                  aria-hidden="true"
-                />
-                <Input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder={localize('com_ui_tools_marketplace_search')}
-                  aria-label={localize('com_ui_tools_marketplace_search')}
-                  className="pl-9"
-                />
-              </div>
-            </div>
-            {!isDesktop && (
-              <MarketplaceFilterBar
-                activeView={view}
-                activeKind={kind}
-                onSelectView={setView}
-                onSelectKind={setKind}
-                counts={counts}
-                totalCount={catalog.length}
-                onCreateNew={handleCreateNew}
+          </div>
+          <div ref={scroll} className="-mx-1 mt-2 min-h-0 flex-1 overflow-y-auto p-1">
+            {failure && (
+              <LoadError
+                beside={catalog.length > 0}
+                className="mb-3"
+                title={localize(
+                  catalogFailure ? 'com_ui_tools_load_error' : 'com_ui_favorites_load_error',
+                )}
+                failure={failure}
               />
             )}
-            <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
-              {catalogFailure != null && !catalogFailure.stale && filtered.length === 0 ? (
-                <LoadError title={localize('com_ui_tools_load_error')} failure={catalogFailure} />
-              ) : (
-                <>
-                  {catalogFailure != null && (
-                    <LoadError
-                      beside
-                      className="mb-3"
-                      title={localize('com_ui_tools_load_error')}
-                      failure={catalogFailure}
-                    />
-                  )}
-                  <MarketplaceCatalog
-                    items={filtered}
-                    selectedIds={selectedIds}
-                    onToggle={handleCardClick}
-                    onConfigure={handleConfigure}
-                    view={view}
-                    favoriteKeys={favoriteKeys}
-                    onToggleFavorite={toggleFavorite}
-                  />
-                </>
-              )}
-            </div>
+            <MarketplaceCatalog
+              key={JSON.stringify([search, view, kind])}
+              items={filtered}
+              statusFor={(item) =>
+                item.kind === 'mcp'
+                  ? getMcpStatus(
+                      item.server,
+                      getServerStatusIconProps(item.server.serverName),
+                      localize,
+                    )
+                  : undefined
+              }
+              unavailable={
+                view === 'marketplace' && (kind === 'all' || kind === 'tool') && !search.trim()
+                  ? unavailable
+                  : undefined
+              }
+              attached={tools}
+              onRemoveMissing={(id, next) => {
+                (next ?? searchRef.current)?.focus();
+                removeTool(id);
+              }}
+              selectedIds={selectedIds}
+              onToggle={handleCardClick}
+              onConfigure={handleConfigure}
+              view={view}
+              favoriteKeys={favoriteKeys}
+              onToggleFavorite={toggleFavorite}
+              failed={!!failure}
+              loading={loading}
+              emptyKey={search.trim() ? localizeSearch : undefined}
+              onClear={
+                search || kind !== 'all' || view !== 'marketplace'
+                  ? () => {
+                      setSearch('');
+                      setKind('all');
+                      setView('marketplace');
+                    }
+                  : undefined
+              }
+            />
           </div>
         </div>
-        <ItemDialog item={detailItem} agentId={agentId} onClose={() => setDetailItem(null)} />
-        <AddMcpServerDialog open={addMcpOpen} onOpenChange={setAddMcpOpen} />
+        <ItemDialog
+          item={detailItem}
+          triggerRef={detailItem?.id === NEW_ACTION_ID ? createRef : undefined}
+          agentId={agentId}
+          onClose={() => setDetailItem(null)}
+        />
+        <AddMcpServerDialog triggerRef={createRef} open={addMcpOpen} onOpenChange={setAddMcpOpen} />
       </OGDialogContent>
     </OGDialog>
   );

@@ -704,6 +704,7 @@ export async function runRemoteChat(
           }),
           collectedUsage,
           meter,
+          ...(request.store === true && { subagents: new Map() }),
           options: { ...projection.runOptions, a2aTurn },
           sdkFiles: sdkFiles?.session,
           settlement: helpers.createRemoteUsageSettlement(step, services, deps, collectedUsage),
@@ -717,7 +718,11 @@ export async function runRemoteChat(
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(usage, finish, run.readUsage(), messages);
+      const result = await completion.complete(usage, finish, {
+        messages,
+        record: run.readUsage(),
+        subagents: run.readSubagents(),
+      });
 
       // Finalize response
       const duration = Date.now() - receivedAt;

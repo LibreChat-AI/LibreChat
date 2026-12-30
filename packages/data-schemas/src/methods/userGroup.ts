@@ -549,21 +549,23 @@ export function createUserGroupMethods(
    * @param idsOnTheSource - Array of external IDs
    * @param source - The source ('entra' or 'local')
    * @param session - Optional MongoDB session for transactions
+   * @param ignoreCase - Match managed Entra object IDs without changing stored keys.
    * @returns Array of group documents
    */
   async function findGroupsByExternalIds(
     idsOnTheSource: string[],
     source: 'entra' | 'local' = 'entra',
     session?: ClientSession,
+    ignoreCase = false,
   ): Promise<IGroup[]> {
     if (idsOnTheSource.length === 0) {
       return [];
     }
     const Group = mongoose.models.Group as Model<IGroup>;
-    const query = Group.find(
-      { idOnTheSource: { $in: idsOnTheSource }, source },
-      { idOnTheSource: 1, _id: 0 },
-    );
+    const ids = ignoreCase
+      ? idsOnTheSource.map((id) => new RegExp(`^${escapeRegExp(id)}$`, 'i'))
+      : idsOnTheSource;
+    const query = Group.find({ idOnTheSource: { $in: ids }, source }, { idOnTheSource: 1, _id: 0 });
     if (session) {
       query.session(session);
     } else {

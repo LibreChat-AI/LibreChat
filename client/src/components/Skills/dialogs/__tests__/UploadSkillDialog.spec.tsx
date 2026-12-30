@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { FileConfigInput } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import mockEnglish from '~/locales/en/translation.json';
 import UploadSkillDialog from '../UploadSkillDialog';
 
 const mockMutate = jest.fn();
@@ -82,8 +83,6 @@ jest.mock('~/hooks', () => ({
         com_ui_skill_upload_title: 'Import skill',
         com_ui_skill_upload_drag: 'Drag and drop or click to upload',
         com_ui_skill_upload_requirements: 'File requirements',
-        com_ui_skill_upload_req_md:
-          '.md file must contain skill name and description formatted in YAML',
         com_ui_skill_upload_req_zip: '.zip or .skill file must include a SKILL.md file',
         com_ui_skill_upload_req_size: `File size must not exceed ${params?.[0]} MB`,
         com_ui_skill_upload_size_error: `Skill import must not exceed ${params?.[0]} MB`,
@@ -104,7 +103,8 @@ jest.mock('~/hooks', () => ({
         com_ui_skill_upload_rollback_failed_files:
           'Import failed for these files, and the incomplete skill was left behind:',
       };
-      return translations[key] ?? key;
+      const english: Record<string, string> = mockEnglish;
+      return translations[key] ?? english[key] ?? key;
     },
 }));
 
@@ -162,9 +162,12 @@ describe('UploadSkillDialog', () => {
     };
   });
 
-  it('renders the configured skill import size limit', () => {
+  it('shows the Markdown fallback and configured skill import size limit', () => {
     render(<UploadSkillDialog isOpen={true} setIsOpen={mockSetIsOpen} />);
 
+    expect(
+      screen.getByText(/file name.*recommended YAML name and description/i),
+    ).toBeInTheDocument();
     expect(screen.getByText('File size must not exceed 1 MB')).toBeInTheDocument();
   });
 

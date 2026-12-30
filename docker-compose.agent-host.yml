@@ -70,6 +70,7 @@ services:
       REDIS_URI: redis://redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
       REDIS_KEY_PREFIX: librechat
+      BAN_VIOLATIONS: ${BAN_VIOLATIONS:-false}
       MEILI_HOST: http://meilisearch:7700
       RAG_API_URL: http://rag_api:${RAG_PORT:-8000}
       EXTRACTION_URL: ${EXTRACTION_URL-http://extraction:8000}

@@ -170,23 +170,25 @@ export async function processCodeOutput(
 
   const { endpointFileConfig, fileSizeLimit } = getCodeOutputFileSettings(req);
 
+  const fallback = (): CodeOutputResult => ({
+    file: createDownloadFallback({
+      id,
+      name,
+      agentId,
+      messageId,
+      toolCallId,
+      session_id,
+      conversationId,
+      executionProfile,
+      executionRouteKey,
+      expiresAt: currentDate.getTime() + 86400000,
+    }),
+  });
+
   try {
     const formattedDate = currentDate.toISOString();
     if (downloadFallback === true) {
-      return {
-        file: createDownloadFallback({
-          id,
-          name,
-          agentId,
-          messageId,
-          toolCallId,
-          session_id,
-          conversationId,
-          executionProfile,
-          executionRouteKey,
-          expiresAt: currentDate.getTime() + 86400000,
-        }),
-      };
+      return fallback();
     }
     const retentionExpiryPromise = getExpiry();
     const buffer =
@@ -201,25 +203,11 @@ export async function processCodeOutput(
         bridgeWorkerId,
       }));
 
-    // Enforce file size limit
     if (buffer.length > fileSizeLimit) {
       logger.warn(
         `[processCodeOutput] File "${name}" (${(buffer.length / megabyte).toFixed(2)} MB) exceeds size limit of ${(fileSizeLimit / megabyte).toFixed(2)} MB, falling back to download URL`,
       );
-      return {
-        file: createDownloadFallback({
-          id,
-          name,
-          agentId,
-          messageId,
-          toolCallId,
-          session_id,
-          conversationId,
-          executionProfile,
-          executionRouteKey,
-          expiresAt: currentDate.getTime() + 86400000,
-        }),
-      };
+      return fallback();
     }
 
     /* Code-output files belong to the user who ran the execution.
@@ -349,20 +337,7 @@ export async function processCodeOutput(
         logger.warn(
           `[processCodeOutput] saveBuffer not available for strategy ${appConfig.fileStrategy}, falling back to download URL`,
         );
-        return {
-          file: createDownloadFallback({
-            id,
-            name,
-            agentId,
-            messageId,
-            toolCallId,
-            session_id,
-            conversationId,
-            executionProfile,
-            executionRouteKey,
-            expiresAt: currentDate.getTime() + 86400000,
-          }),
-        };
+        return fallback();
       }
 
       const detectedType = await determineFileType(buffer, true);
@@ -604,19 +579,6 @@ export async function processCodeOutput(
     );
 
     // Fallback for download errors - return download URL so user can still manually download
-    return {
-      file: createDownloadFallback({
-        id,
-        name,
-        agentId,
-        messageId,
-        toolCallId,
-        session_id,
-        conversationId,
-        executionProfile,
-        executionRouteKey,
-        expiresAt: currentDate.getTime() + 86400000,
-      }),
-    };
+    return fallback();
   }
 }

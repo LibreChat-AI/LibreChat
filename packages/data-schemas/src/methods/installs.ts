@@ -8,6 +8,22 @@ import { createResourceLockMethods } from './resourceLock';
 import { withStoredLease } from '~/utils/lease';
 import logger from '~/config/winston';
 
+/** An install row with plain string ids, so callers never see the storage engine's id type. */
+export type InstallRecord = Omit<
+  IInstall,
+  '_id' | 'userId' | 'listingId' | 'versionId' | 'targetId'
+> & {
+  _id: string;
+  userId: string;
+  listingId: string;
+  versionId: string;
+  targetId: string;
+};
+export type InstalledRef = Pick<
+  InstallRecord,
+  'listingId' | 'targetType' | 'targetId' | 'state' | 'updating'
+>;
+
 type Id = string | Types.ObjectId;
 
 type SkillLease = <T>(id: Id, work: (fence: () => Promise<void>) => Promise<T>) => Promise<T>;

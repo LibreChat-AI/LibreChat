@@ -5433,9 +5433,6 @@ export class RedisJobStore implements IJobStoreV2 {
     });
   }
 
-  /**
-   * Clear content state async.
-   */
   private async clearContentStateAsync(
     streamId: string,
     expectedCreatedAt?: number,

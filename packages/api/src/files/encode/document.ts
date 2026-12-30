@@ -9,6 +9,7 @@ import {
   isAnthropicDocumentType,
   isDocumentSupportedProvider,
   isAnthropicTextDocumentType,
+  isBedrockDocumentOrTextType,
 } from 'librechat-data-provider';
 import type { BedrockDocumentFormat } from 'librechat-data-provider';
 import type { PdfPageCountConfig } from 'librechat-data-provider';
@@ -22,11 +23,12 @@ import type {
   DocumentResult,
 } from '~/types';
 import type { MissingAttachmentHandler, SentAttachmentHandler } from './utils';
-import type { ValidationResult } from '~/files/validation';
+import type { PdfImageLimitFile, ValidationResult } from '~/files/validation';
 import type { ReachableAgent } from '~/agents/traversal';
 import type { TurnCaller } from '~/agents/scope';
 import {
   pdfPages,
+  pdfImageLimit,
   countPdfPages,
   validatePdf,
   validateBedrockDocument,
@@ -149,12 +151,105 @@ const BEDROCK_DOCUMENT_MIME_TYPES: Record<BedrockDocumentFormat, string> = {
 /** A content part of a formatted message, as far as document naming needs to read it. */
 export interface PayloadContentPart {
   type?: string;
+  [pdfImageLimit]?: PdfImageLimitFile;
   /** A native Converse document, as imported conversations can still carry. */
   document?: { name?: string };
   /** A standard file block, as `encodeAndFormatDocuments` builds for Bedrock. */
   metadata?: { name?: string };
   /** A replayed steer's own content, stamped for the formatter (`stampSteerPartMedia`). */
   media?: PayloadContentPart[];
+}
+
+export interface PdfImageLimitNote {
+  pdfImageLimit: PdfImageLimitFile[];
+}
+
+export interface BranchMetadataMessage {
+  messageId?: string;
+  isCreatedByUser?: boolean;
+  metadata?: { pdfImageLimit?: unknown } | null;
+}
+
+const pdfLimitKey = (entry: PdfImageLimitFile): string =>
+  entry.file_id ? `id:${entry.file_id}` : `name:${entry.filename}`;
+
+function notedPdfKeys(
+  branchMessages?: readonly BranchMetadataMessage[],
+  replacingMessageId?: string,
+): Set<string> {
+  const noted = new Set<string>();
+  for (const msg of branchMessages ?? []) {
+    if (
+      msg?.isCreatedByUser !== false ||
+      (replacingMessageId && msg.messageId === replacingMessageId)
+    )
+      continue;
+    const list = msg.metadata?.pdfImageLimit;
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item) noted.add(`name:${item}`);
+      else if (item && typeof item === 'object') {
+        const { file_id, filename } = item as { file_id?: unknown; filename?: unknown };
+        if (typeof file_id === 'string' && file_id) noted.add(`id:${file_id}`);
+        else if (typeof filename === 'string' && filename) noted.add(`name:${filename}`);
+      }
+    }
+  }
+  return noted;
+}
+
+function collectMarkedPdfs(
+  parts: readonly PayloadContentPart[],
+  noted: Set<string>,
+  entries: PdfImageLimitFile[],
+  budget: { nodes: number },
+  depth = 0,
+): void {
+  if (depth > CONTENT_TRAVERSAL_MAX_DEPTH || parts.length > budget.nodes) return;
+  budget.nodes -= parts.length;
+  for (const part of parts) {
+    const marked = part?.[pdfImageLimit];
+    if (marked?.filename) {
+      const key = pdfLimitKey(marked);
+      if (!noted.has(key)) {
+        noted.add(key);
+        entries.push(
+          marked.file_id
+            ? { file_id: marked.file_id, filename: marked.filename }
+            : { filename: marked.filename },
+        );
+      }
+    } else if (Array.isArray(part?.media)) {
+      collectMarkedPdfs(part.media, noted, entries, budget, depth + 1);
+    }
+  }
+}
+
+/** Collects >150-page direct OpenAI PDFs in `messages`, skipping files already noted in the branch. */
+export function collectPdfImageLimitNote(
+  messages: ReadonlyArray<{ content?: string | readonly PayloadContentPart[] | null }>,
+  branchMessages?: readonly BranchMetadataMessage[],
+  replacingMessageId?: string,
+): PdfImageLimitNote | undefined {
+  const noted = notedPdfKeys(branchMessages, replacingMessageId);
+  const entries: PdfImageLimitFile[] = [];
+  for (const message of messages) {
+    if (Array.isArray(message?.content))
+      collectMarkedPdfs(message.content, noted, entries, {
+        nodes: CONTENT_TRAVERSAL_MAX_NODES - 1,
+      });
+  }
+  return entries.length > 0 ? { pdfImageLimit: entries } : undefined;
+}
+
+/** Returns the PDF image-limit note only for a reply that finished normally, not paused or aborted. */
+export function resolvePdfImageLimitNote(
+  note: PdfImageLimitNote | undefined,
+  pendingApproval: unknown,
+  signal?: Pick<AbortSignal, 'aborted'> | null,
+): PdfImageLimitNote | undefined {
+  if (!note || pendingApproval || signal?.aborted) return undefined;
+  return note;
 }
 
 /** The name Bedrock sees for a part that becomes a Converse document. */
@@ -432,7 +527,9 @@ export function formatToolResultDocument(block: DocumentBlock, filename?: string
     return block;
   }
   const shared = formatSharedDocumentBlock(block.source.media_type, block.source.data, filename);
-  return pdfPages in block ? Object.assign(shared, { [pdfPages]: block[pdfPages] }) : shared;
+  if (pdfPages in block) Object.assign(shared, { [pdfPages]: block[pdfPages] });
+  if (pdfImageLimit in block) Object.assign(shared, { [pdfImageLimit]: block[pdfImageLimit] });
+  return shared;
 }
 
 /**
@@ -451,7 +548,7 @@ function filterSharedDocumentFiles(
     const readable: DocumentInputFile[] = [];
     const skipped: string[] = [];
     for (const file of current) {
-      if (isAnthropicTextDocumentType(file.type) || isBedrockDocumentType(file.type)) {
+      if (isBedrockDocumentOrTextType(file.type)) {
         readable.push(file);
       } else {
         skipped.push(`"${file.filename}" (${file.type})`);
@@ -546,8 +643,9 @@ async function validateForReaders(
   buffer?: Buffer,
   pdfPageCount?: PdfPageCountConfig,
   vertex?: boolean,
-): Promise<number | undefined> {
+): Promise<{ pageCount?: number; imagePageLimitExceeded: boolean }> {
   let pages: number | undefined;
+  let imagePageLimitExceeded = false;
   const isPdf = mimeType === 'application/pdf';
   for (const { provider, endpoint, model, fileSizeLimit } of checks) {
     let validation: ValidationResult | undefined;
@@ -563,6 +661,9 @@ async function validateForReaders(
         route,
       );
       pages ??= pdf.pageCount;
+      if (pdf.imagePageLimitExceeded) {
+        imagePageLimitExceeded = true;
+      }
       validation = pdf;
     } else if (provider === Providers.BEDROCK) {
       validation = await validateBedrockDocument(size, mimeType, buffer, fileSizeLimit, model);
@@ -577,7 +678,7 @@ async function validateForReaders(
       );
     }
   }
-  return pages;
+  return { pageCount: pages, imagePageLimitExceeded };
 }
 
 /**
@@ -676,7 +777,7 @@ function filterProviderDocumentFiles(
     const processable: DocumentInputFile[] = [];
     const skipped: string[] = [];
     for (const file of files) {
-      if (isBedrockDocumentType(file.type) || isAnthropicTextDocumentType(file.type)) {
+      if (isBedrockDocumentOrTextType(file.type)) {
         processable.push(file);
       } else {
         skipped.push(`"${file.filename}" (${file.type})`);
@@ -973,7 +1074,7 @@ export async function encodeAndFormatDocuments(
       if (!validation.isValid) {
         throw new DocumentValidationError(`Document validation failed: ${validation.error}`);
       }
-      const readerPages = await validateForReaders(
+      const readerValidation = await validateForReaders(
         readerChecks,
         mimeType,
         fileBuffer.length,
@@ -985,8 +1086,13 @@ export async function encodeAndFormatDocuments(
       const block = shared
         ? formatSharedDocumentBlock(mimeType, content, file.filename, isGeneratedFile(file))
         : formatBedrockDocument(mimeType, content, file.filename);
-      pages ??= readerPages;
+      pages ??= readerValidation.pageCount;
       if (pages) Object.assign(block, { [pdfPages]: pages });
+      if (mimeType === 'application/pdf' && readerValidation.imagePageLimitExceeded) {
+        Object.assign(block, {
+          [pdfImageLimit]: { file_id: file.file_id, filename: file.filename || 'document.pdf' },
+        });
+      }
       result.documents.push(block);
       onSentFile?.(metadata);
       result.files.push(metadata);
@@ -1006,7 +1112,7 @@ export async function encodeAndFormatDocuments(
       if (!validation.isValid) {
         throw new DocumentValidationError(`PDF validation failed: ${validation.error}`);
       }
-      const readerPages = await validateForReaders(
+      const readerValidation = await validateForReaders(
         readerChecks,
         mimeType,
         pdfBuffer.length,
@@ -1017,9 +1123,14 @@ export async function encodeAndFormatDocuments(
 
       const block = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
       if (block) {
-        pages ??= validation.pageCount ?? readerPages;
+        pages ??= validation.pageCount ?? readerValidation.pageCount;
         if (pages) {
           Object.assign(block, { [pdfPages]: pages });
+        }
+        if (validation.imagePageLimitExceeded || readerValidation.imagePageLimitExceeded) {
+          Object.assign(block, {
+            [pdfImageLimit]: { file_id: file.file_id, filename: file.filename || 'document.pdf' },
+          });
         }
         result.documents.push(block);
         onSentFile?.(metadata);

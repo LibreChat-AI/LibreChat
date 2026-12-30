@@ -1,6 +1,6 @@
-import { MemoryRouter } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -10,6 +10,8 @@ import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
+import Back from '~/components/Workspace/Page/Back';
+import Automations from '~/routes/Automations';
 import AutomationsPanel from '../Panel';
 
 let mockClustered = false;
@@ -78,7 +80,23 @@ jest.mock('~/Providers', () => ({
 
 const mockMissing = new Map<string, MissingServer>();
 
+jest.mock('../Activity', () => () => null);
+jest.mock('../Event', () => jest.requireMock('../Schedule'));
+jest.mock('../Schedule', () => ({ onLeave }: { onLeave: () => void }) => (
+  <Back
+    parent="Automations"
+    name="Draft"
+    backLabel="Back to automations"
+    unsaved
+    onLeave={onLeave}
+    onSaveAndLeave={(leave) => leave()}
+  />
+));
+jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
+
 jest.mock('~/hooks', () => ({
+  usePageTitle: jest.fn(),
   useLocalize: () => (key: string, values?: Record<string, string | number>) => {
     const map: Record<string, string> = {
       com_ui_automations: 'Automations',
@@ -161,6 +179,7 @@ jest.mock('~/hooks/Agents/useAgentsMap', () => ({
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({
+    isSuccess: true,
     data: {
       agentEventsEnabled: true,
       automationsUnavailable: mockClustered ? 'clustered' : undefined,
@@ -564,6 +583,57 @@ describe('AutomationsPanel', () => {
     expect(screen.queryByText(/ENOENT/)).not.toBeInTheDocument();
   });
 
+  it('restores the filtered list with both Back to automations and browser Back', async () => {
+    const router = createMemoryRouter(
+      [
+        { path: '/workspace/automations', element: <AutomationsPanel /> },
+        { path: '/workspace/automations/activity', element: <Automations /> },
+      ],
+      { initialEntries: ['/workspace/automations?agent=agent-1'] },
+    );
+    await mockNavigate.withImplementation(router.navigate, async () => {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <JotaiProvider>
+            <WorkspaceContext.Provider value={true}>
+              <RouterProvider router={router} />
+            </WorkspaceContext.Provider>
+          </JotaiProvider>
+        </QueryClientProvider>,
+      );
+      const filter = () => screen.getByRole('textbox', { name: 'Search automations' });
+      fireEvent.change(filter(), { target: { value: 'Morning' } });
+      for (const action of ['browser', 'discard', 'save']) {
+        if (action === 'browser') {
+          fireEvent.click(screen.getByRole('button', { name: /^Morning briefing/i }));
+        } else {
+          fireEvent.click(screen.getByTestId('automations-create-menu'));
+          const name = action === 'discard' ? 'Schedule' : 'GitHub';
+          fireEvent.click(await screen.findByRole('menuitem', { name }));
+        }
+        const back = await screen.findByRole('button', { name: 'Back to automations' });
+        if (action === 'browser') {
+          await act(async () => router.navigate(-1));
+        } else {
+          fireEvent.click(back);
+        }
+        const confirm =
+          action === 'save' ? 'com_agents_editor_leave_save' : 'com_agents_editor_leave_discard';
+        fireEvent.click(await screen.findByRole('button', { name: confirm }));
+        expect(await screen.findByText('Showing automations for Daily Digest')).toBeInTheDocument();
+        expect(filter()).toHaveValue('Morning');
+      }
+
+      const activity = '/workspace/automations/activity?scope=mine';
+      await act(async () => router.navigate(activity + '&subscription=sub-gh'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Back to automations' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'com_agents_editor_leave_discard' }),
+      );
+      expect(router.state.location.pathname + router.state.location.search).toBe(activity);
+    });
+  });
+
   it('renders TileGrid in workspace mode and supports agent filter chip', async () => {
     renderPanel({ workspace: true, agentFilter: 'agent-2' });
 
@@ -750,6 +820,7 @@ describe('AutomationsPanel', () => {
       open();
       expect(mockNavigate).toHaveBeenCalledWith(
         '/workspace/automations/activity?subscription=sub-gh',
+        expect.anything(),
       );
     });
 
@@ -807,7 +878,10 @@ describe('AutomationsPanel', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
 
     guard.mock.calls[0][0]();
-    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-ok');
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/workspace/automations/activity?schedule=sched-ok',
+      expect.anything(),
+    );
   });
 
   it('does not ask a refused list again by itself beside one that may answer later', () => {

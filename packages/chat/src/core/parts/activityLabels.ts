@@ -639,9 +639,6 @@ export function groupActivityPhases(
       const deferredTrailingIndices: number[] = [];
       for (let segmentIndex = segments.length - 1; segmentIndex >= 0; segmentIndex -= 1) {
         const segment = segments[segmentIndex];
-        if (segment.type !== 'content' && segment.type !== 'phase') {
-          continue;
-        }
         const retainedContent: Array<StoredContentPart | undefined> = [];
         const retainedIndices: number[] = [];
         for (

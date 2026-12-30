@@ -8,7 +8,8 @@ import {
 } from 'librechat-data-provider';
 import type { ListingSort, ListingKind, ListingCursorErrorCode } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { IListing, IUser, IListingVersion } from '~/types';
+import type { IAgent, IListing, IUser, IListingVersion } from '~/types';
+import type { InstalledRef } from './installs';
 import {
   buildSearchTokenFilter,
   buildSearchExactFilter,
@@ -335,6 +336,18 @@ export interface ListingBrowseMethods {
     principals: ReadonlyArray<ListingPrincipal>,
     serverIds: ReadonlyArray<string>,
   ) => Promise<Set<string>>;
+  /**
+   * Existing source agents and installed copies the caller can view. A manager (null
+   * principals) can view every agent in their tenant partition. Maps each listing's
+   * database ids to public ids. Detail can show non-public listings but skips disabled agents.
+   */
+  getListedAgentIds: (
+    listingIds: ReadonlyArray<string>,
+    copies: Promise<InstalledRef[]>,
+    principals: Principal[] | null,
+    tenantId?: string,
+    detail?: boolean,
+  ) => Promise<Map<string, Map<string, string>>>;
 }
 
 type VersionRow = NonNullable<ListingDetailRecord['version']>;
@@ -851,6 +864,77 @@ export function createListingBrowseMethods(
     return new Set(found.map((id) => id.toString()));
   }
 
+  const getListedAgentIds: ListingBrowseMethods['getListedAgentIds'] = async (
+    listingIds,
+    copies,
+    principals,
+    tenantId,
+    detail = false,
+  ) => {
+    const acl = principals && toAcl(principals);
+    if (acl?.length === 0) {
+      return new Map();
+    }
+    const [rows, refs] = await Promise.all([
+      Listing()
+        .find(
+          { _id: { $in: listingIds }, kind: 'agent', ...(!detail && { state: 'published' }) },
+          { source: 1 },
+        )
+        .read('primary')
+        .lean<Array<Pick<IListing, '_id' | 'source'>>>(),
+      copies,
+    ]);
+    const agents = new Map(
+      rows.map(({ _id, source }) => [
+        String(_id),
+        source?.type === ResourceType.AGENT ? [source.id] : [],
+      ]),
+    );
+    for (const ref of refs) {
+      if (ref.targetType === ResourceType.AGENT) {
+        agents.get(ref.listingId)?.push(new Types.ObjectId(ref.targetId));
+      }
+    }
+    const ids = [...agents.values()].flat();
+    if (ids.length === 0) {
+      return new Map();
+    }
+    const open = acl
+      ? await deps.findAccessibleResources(acl, ResourceType.AGENT, PermissionBits.VIEW, ids, true)
+      : ids;
+    if (open.length === 0) {
+      return new Map();
+    }
+    // A grant can outlive its agent. Managers use the same partition as getListAgentsByAccess.
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const existing = await Agent.find(
+      {
+        _id: { $in: open },
+        ...(acl === null && { tenantId: tenantId ?? null }),
+        ...(detail && { 'marketplace.disabled': { $ne: true } }),
+      },
+      { id: 1 },
+    )
+      .read('primary')
+      .lean();
+    const listed = new Map(existing.map(({ _id, id }) => [String(_id), id]));
+    const result = new Map<string, Map<string, string>>();
+    for (const [listing, candidates] of agents) {
+      const visible = new Map<string, string>();
+      for (const key of candidates.map(String)) {
+        const id = listed.get(key);
+        if (id) {
+          visible.set(key, id);
+        }
+      }
+      if (visible.size) {
+        result.set(listing, visible);
+      }
+    }
+    return result;
+  };
+
   return {
     browseListings,
     getPromotedListings,
@@ -858,5 +942,6 @@ export function createListingBrowseMethods(
     getListingAuthors,
     findMCPServerIdsByListingIds,
     filterAccessibleMCPServerIds,
+    getListedAgentIds,
   };
 }

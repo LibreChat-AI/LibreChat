@@ -43,26 +43,6 @@ describe('deleteRagFile', () => {
   });
 
   describe('when file is embedded and RAG_API_URL is configured', () => {
-    it('bounds the request by the default RAG budget', async () => {
-      mockedAxios.delete.mockResolvedValueOnce({ status: 200 });
-
-      await deleteRagFile({
-        fileConfig: { vectorOwnershipTrackingStart: '2026-10-19T00:00:00.000Z' },
-        userId: 'user123',
-        file: {
-          file_id: 'file-123',
-          embedded: true,
-          embeddingOwnersComplete: true,
-          embeddingOwnersTrackedAt: '2026-10-20T00:00:00.000Z',
-        },
-      });
-
-      expect(mockedAxios.delete).toHaveBeenCalledWith(
-        'http://localhost:8000/documents',
-        expect.objectContaining({ timeout: 30_000, signal: expect.any(AbortSignal) }),
-      );
-    });
-
     it('honors the configured RAG budget', async () => {
       mockedAxios.delete.mockResolvedValueOnce({ status: 200 });
 

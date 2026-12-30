@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
   callerMay,
@@ -1051,9 +1051,9 @@ export interface InitializeAgentParams {
   /** `false` when the first agent of the run does not use a project's instructions, which then
    *  reach none of the others. The project's files stay available. */
   useProjectInstructions?: boolean;
-  /** Accessible skill IDs for this user (pre-computed by the caller via ACL query) */
   /** Servers of the person's plugins, by name. Their tools are added to the agent's own. */
   pluginServers?: readonly string[];
+  /** Accessible skill IDs for this user (pre-computed by the caller via ACL query) */
   accessibleSkillIds?: import('mongoose').Types.ObjectId[];
   /** Whether skill file authoring should be exposed even before a user has viewable skills. */
   skillAuthoringAvailable?: boolean;
@@ -2121,7 +2121,7 @@ export async function initializeAgent(
       )) as IMongoFile[] | null) ?? [];
     const hydratedFilesById = new Map(
       hydratedFiles
-        .filter((file) => snapshotFileIds.includes(file.file_id))
+        .filter((file) => snapshotFileIds.includes(file.file_id) && !isFileDeleting(file))
         .map((file) => [file.file_id, file]),
     );
     requestUsageFiles = requestFileIds

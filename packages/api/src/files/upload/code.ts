@@ -6,7 +6,6 @@ import {
   isSpreadsheetMimeType,
   isCodeInterpreterUpload,
   resolveUploadDestination,
-  getCustomEndpointProvider,
   isSpeechProviderConfigured,
   resolveUploadLLMDeliveryPath,
 } from 'librechat-data-provider';
@@ -19,6 +18,7 @@ import type {
 import type { ToolRoleGrants } from '../../tools/rolePermissions';
 import type { CheckAccessParams } from '../../middleware/access';
 import type { ServerRequest } from '~/types';
+import { customFileRouting } from '../../endpoints/custom/providers';
 import { resolveToolRoleGrants } from '../../tools/rolePermissions';
 
 /** The subset of an agent record upload routing reads. */
@@ -165,7 +165,7 @@ export interface ResolveAgentUploadRoutingParams {
   endpoint?: string;
   endpointConfig?: EndpointFileConfig;
   fileConfig?: FileConfig;
-  customEndpoints?: Array<Partial<Pick<TEndpoint, 'name' | 'provider'>>>;
+  customEndpoints?: Array<Partial<Pick<TEndpoint, 'name' | 'provider' | 'baseURL'>>>;
   sttConfig?: Parameters<typeof isSpeechProviderConfigured>[0];
   isMessageAttachment: boolean;
   hasAgent: boolean;
@@ -239,7 +239,7 @@ export async function resolveAgentUploadRouting({
     endpointConfig,
     fileConfig,
     endpoint,
-    endpointProvider: getCustomEndpointProvider(customEndpoints, endpoint),
+    ...customFileRouting(customEndpoints, endpoint),
     useResponsesApi: isResponsesApiUpload(metadata.useResponsesApi ?? body?.useResponsesApi),
     sttConfigured: isSpeechProviderConfigured(sttConfig),
     codeInterpreterEnabled,

@@ -117,8 +117,8 @@ describe('the secrets of an agent', () => {
   it('are copied without their value', async () => {
     await methods.createAgentSecret({ ...input, note: 'From the shop' });
     await methods.saveOwnAgentSecret(mine);
-    await expect(methods.copyAgentSecrets('agent_1', 'agent_2')).resolves.toBe(1);
-    await expect(methods.copyAgentSecrets('agent_3', 'agent_4')).resolves.toBe(0);
+    await expect(methods.copyAgentSecrets('agent_1', 'agent_2', new Set())).resolves.toEqual([]);
+    await expect(methods.copyAgentSecrets('agent_3', 'agent_4', new Set())).resolves.toEqual([]);
     const [copy] = await methods.listAgentSecrets(['agent_2']);
     expect(copy).toMatchObject({ name: key.name, ...settings, note: 'From the shop' });
     expect(copy).not.toHaveProperty('setBy');
@@ -302,12 +302,15 @@ describe('secrets that fill the fields of tools', () => {
       await mongoose.models.AgentSecret.create({ ...input, name, hosts: [], uses });
     }
     await expect(find('mcp_files')).resolves.toEqual([expect.objectContaining({ name: 'OTHER' })]);
+    await methods.copyAgentSecrets('agent_1', 'agent_2', new Set(['mcp_files']));
+    await expect(methods.listAgentSecrets(['agent_2'])).resolves.toMatchObject([{ name: 'OTHER' }]);
   });
 
   it('keep naming the tool where the value is lost or was not copied', async () => {
     await methods.createAgentSecret({ ...input, ...using(files) });
-    await methods.copyAgentSecrets('agent_1', 'agent_2');
-    await expect(named('agent_2')).resolves.toEqual(['mcp_files']);
+    await expect(
+      methods.copyAgentSecrets('agent_1', 'agent_2', new Set(['mcp_files'])),
+    ).resolves.toEqual(['mcp_files']);
     await methods.loseAgentSecretsOfUser('editor-1');
     await expect(named()).resolves.toEqual(['mcp_files']);
     const [lost] = await find('mcp_files');

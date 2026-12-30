@@ -30,6 +30,7 @@ import { isRetryableNetworkError } from './resumable/start';
 import { markApproval, markToolInputs } from './pending';
 import { reportListenerError } from './listeners';
 import { SerialJobExecutor } from './executor';
+import { own } from './parts/inputs';
 
 /**
  * Where a chat keeps its messages, status and error. AI SDK: `ChatState`. The app backs it with
@@ -1811,7 +1812,7 @@ export class Chat {
       throw new Error('The question is no longer pending');
     }
     this.assertNotResuming(action);
-    if (action.payload.requests.some(({ tool_call_id }) => !inputs[tool_call_id])) {
+    if (action.payload.requests.some(({ tool_call_id }) => !own(inputs, tool_call_id))) {
       throw new Error('Every waiting tool call must be answered');
     }
     await this.resume(action, { inputs });

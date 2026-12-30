@@ -1,9 +1,16 @@
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
+import {
+  Constants,
+  isActionTool,
+  splitMCPToolKey,
+  normalizeServerName,
+} from 'librechat-data-provider';
 import type { PluginServerOptions } from './servers';
 import type { StoredPackage } from './packages';
 import { namePluginServer, readServers } from './servers';
+import { generateServerNameFromTitle } from '~/mcp/utils';
 import { processMCPEnv } from '~/utils/env';
 
 const schema = (name: string) => `https://agent-plugins.org/schemas/1.1.0/${name}.schema.json`;
@@ -99,11 +106,26 @@ describe('the name of such a server', () => {
   const docs = { name: 'docs', type: 'sse', url: 'https://docs.example.com' };
 
   it('says where it comes from and fits into the name of a tool', () => {
-    expect(namePluginServer(stored, docs)).toMatch(/^kit-docs-[0-9a-f]{8}$/);
-    expect(namePluginServer({ ...stored, name: 'docs' }, docs)).toMatch(/^docs-[0-9a-f]{8}$/);
+    expect(namePluginServer(stored, docs)).toMatch(/^kit-docs-_[0-9a-f]{16}$/);
+    expect(namePluginServer({ ...stored, name: 'docs' }, docs)).toMatch(/^docs-_[0-9a-f]{16}$/);
     const long = namePluginServer(stored, { ...docs, name: 'My server_mcp_with a long name' });
-    expect(long).toMatch(/^[a-zA-Z0-9-]{1,33}$/);
-    expect(namePluginServer(stored, { ...docs, name: '日本' })).toMatch(/^kit-[0-9a-f]{8}$/);
+    expect(long).toMatch(/^[a-zA-Z0-9-]{1,15}-_[0-9a-f]{16}$/);
+    expect(namePluginServer(stored, { ...docs, name: '日本' })).toMatch(/^kit-_[0-9a-f]{16}$/);
+  });
+
+  it.each(['mcp', 'action', 'sys', 'oauth'])('is found again in the name of a tool: %s', (word) => {
+    const name = namePluginServer({ ...stored, name: word }, { ...docs, name: word });
+    const key = `search${Constants.mcp_delimiter}${name}`;
+    expect(normalizeServerName(name)).toBe(name);
+    expect(splitMCPToolKey(key)).toEqual(['search', name]);
+    expect(key.split(Constants.mcp_delimiter)).toEqual(['search', name]);
+    expect(isActionTool(key)).toBe(false);
+  });
+
+  it('is none that a person can give to a server', () => {
+    const name = namePluginServer(stored, docs);
+    expect(generateServerNameFromTitle(name)).not.toBe(name);
+    expect(generateServerNameFromTitle(name)).not.toContain('_');
   });
 
   it('stands for one server of one plugin at one address', () => {

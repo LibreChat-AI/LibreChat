@@ -6,8 +6,6 @@ jest.mock('form-data', () => {
     getHeaders: jest
       .fn()
       .mockReturnValue({ 'content-type': 'multipart/form-data; boundary=---boundary' }),
-    getBuffer: jest.fn().mockReturnValue(Buffer.from('mock-form-data')),
-    getLength: jest.fn().mockReturnValue(100),
   }));
 });
 jest.mock('https-proxy-agent', () => ({
@@ -25,15 +23,7 @@ jest.mock('axios', () => {
   const mockAxiosInstance = {
     get: jest.fn().mockResolvedValue({ data: {} }),
     post: jest.fn().mockResolvedValue({ data: {} }),
-    put: jest.fn().mockResolvedValue({ data: {} }),
     delete: jest.fn().mockResolvedValue({ data: {} }),
-    interceptors: {
-      request: { use: jest.fn(), eject: jest.fn(), clear: jest.fn() },
-      response: { use: jest.fn(), eject: jest.fn(), clear: jest.fn() },
-    },
-    defaults: {
-      proxy: null,
-    },
   };
 
   return {
@@ -71,7 +61,6 @@ jest.mock('~/utils/key', () => ({
 import * as fs from 'fs';
 import axios from 'axios';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import type { Readable } from 'stream';
 import type {
   MistralFileUploadResponse,
   MistralSignedUrlResponse,
@@ -96,22 +85,8 @@ import {
   performOCR,
 } from './crud';
 
-interface MockReadStream extends Partial<Readable> {
-  on: jest.Mock;
-  pipe: jest.Mock;
-  pause: jest.Mock;
-  resume: jest.Mock;
-  emit: jest.Mock;
-  once: jest.Mock;
-  destroy: jest.Mock;
-  path?: string;
-  fd?: number;
-  flags?: string;
-  mode?: number;
-  autoClose?: boolean;
-  bytesRead?: number;
-  closed?: boolean;
-  pending?: boolean;
+function mockUploadStream() {
+  (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue({ destroy: jest.fn() });
 }
 
 const mockAxios = jest.mocked(axios);
@@ -160,40 +135,7 @@ describe('MistralOCR Service', () => {
   });
 
   describe('uploadDocumentToMistral', () => {
-    beforeEach(() => {
-      // Create a more complete mock for file streams that FormData can work with
-      const mockReadStream: MockReadStream = {
-        on: jest.fn().mockImplementation(function (
-          this: MockReadStream,
-          event: string,
-          handler: () => void,
-        ) {
-          // Simulate immediate 'end' event to make FormData complete processing
-          if (event === 'end') {
-            handler();
-          }
-          return this;
-        }),
-        pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-          return this;
-        }),
-        pause: jest.fn(),
-        resume: jest.fn(),
-        emit: jest.fn(),
-        once: jest.fn(),
-        destroy: jest.fn(),
-        path: '/path/to/test.pdf',
-        fd: 1,
-        flags: 'r',
-        mode: 0o666,
-        autoClose: true,
-        bytesRead: 0,
-        closed: false,
-        pending: false,
-      };
-
-      (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
-    });
+    beforeEach(mockUploadStream);
 
     it('destroys the upload stream when the request fails (async SSRF block)', async () => {
       const err = Object.assign(new Error('SSRF protection'), { code: 'ESSRF' });
@@ -220,36 +162,31 @@ describe('MistralOCR Service', () => {
       };
       mockAxios.post!.mockResolvedValueOnce(mockResponse);
 
-      try {
-        const result = await uploadDocumentToMistral({
-          filePath: '/path/to/test.pdf',
-          fileName: 'test.pdf',
-          apiKey: 'test-api-key',
-        });
+      const result = await uploadDocumentToMistral({
+        filePath: '/path/to/test.pdf',
+        fileName: 'test.pdf',
+        apiKey: 'test-api-key',
+      });
 
-        // Check that createReadStream was called with the correct file path
-        expect(jest.mocked(fs).createReadStream).toHaveBeenCalledWith('/path/to/test.pdf');
+      // Check that createReadStream was called with the correct file path
+      expect(jest.mocked(fs).createReadStream).toHaveBeenCalledWith('/path/to/test.pdf');
 
-        // Since we're mocking FormData, we'll just check that axios was called correctly
-        expect(mockAxios.post).toHaveBeenCalledWith(
-          'https://api.mistral.ai/v1/files',
-          expect.anything(),
-          expect.objectContaining({
-            headers: expect.objectContaining({
-              Authorization: 'Bearer test-api-key',
-            }),
-            maxBodyLength: Infinity,
-            maxContentLength: 128 * 1024,
-            maxRedirects: 0,
-            httpAgent: expect.anything(),
-            httpsAgent: expect.anything(),
+      // Since we're mocking FormData, we'll just check that axios was called correctly
+      expect(mockAxios.post).toHaveBeenCalledWith(
+        'https://api.mistral.ai/v1/files',
+        expect.anything(),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-api-key',
           }),
-        );
-        expect(result).toEqual(mockResponse.data);
-      } catch (error) {
-        console.error('Test error:', error);
-        throw error;
-      }
+          maxBodyLength: Infinity,
+          maxContentLength: 128 * 1024,
+          maxRedirects: 0,
+          httpAgent: expect.anything(),
+          httpsAgent: expect.anything(),
+        }),
+      );
+      expect(result).toEqual(mockResponse.data);
     });
 
     it('should handle errors during document upload', async () => {
@@ -567,39 +504,7 @@ describe('MistralOCR Service', () => {
   });
 
   describe('uploadMistralOCR', () => {
-    beforeEach(() => {
-      const mockReadStream: MockReadStream = {
-        on: jest.fn().mockImplementation(function (
-          this: MockReadStream,
-          event: string,
-          handler: () => void,
-        ) {
-          // Simulate immediate 'end' event to make FormData complete processing
-          if (event === 'end') {
-            handler();
-          }
-          return this;
-        }),
-        pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-          return this;
-        }),
-        pause: jest.fn(),
-        resume: jest.fn(),
-        emit: jest.fn(),
-        once: jest.fn(),
-        destroy: jest.fn(),
-        path: '/tmp/upload/file.pdf',
-        fd: 1,
-        flags: 'r',
-        mode: 0o666,
-        autoClose: true,
-        bytesRead: 0,
-        closed: false,
-        pending: false,
-      };
-
-      (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
-    });
+    beforeEach(mockUploadStream);
 
     it('should process OCR for a file with standard configuration', async () => {
       // Setup mocks
@@ -1163,10 +1068,6 @@ describe('MistralOCR Service', () => {
     it('should use literal values in configuration when provided directly', async () => {
       // We'll still mock this but it should not be used for literal values
       mockLoadAuthValues.mockResolvedValue({});
-
-      // Clear all previous mocks
-      mockAxios.post!.mockClear();
-      mockAxios.get!.mockClear();
 
       // 1. First mock: File upload response
       mockAxios.post!.mockImplementationOnce(() =>
@@ -1766,37 +1667,6 @@ describe('MistralOCR Service', () => {
       beforeEach(() => {
         // Clean up any PROXY env var from previous tests
         delete process.env.PROXY;
-        const mockReadStream: MockReadStream = {
-          on: jest.fn().mockImplementation(function (
-            this: MockReadStream,
-            event: string,
-            handler: () => void,
-          ) {
-            // Simulate immediate 'end' event to make FormData complete processing
-            if (event === 'end') {
-              handler();
-            }
-            return this;
-          }),
-          pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-            return this;
-          }),
-          pause: jest.fn(),
-          resume: jest.fn(),
-          emit: jest.fn(),
-          once: jest.fn(),
-          destroy: jest.fn(),
-          path: '/tmp/upload/file.pdf',
-          fd: 1,
-          flags: 'r',
-          mode: 0o666,
-          autoClose: true,
-          bytesRead: 0,
-          closed: false,
-          pending: false,
-        };
-
-        (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
       });
 
       it('should preserve hardcoded baseURL when only apiKey is an env var', async () => {
@@ -1966,41 +1836,6 @@ describe('MistralOCR Service', () => {
     });
 
     describe('File cleanup', () => {
-      beforeEach(() => {
-        const mockReadStream: MockReadStream = {
-          on: jest.fn().mockImplementation(function (
-            this: MockReadStream,
-            event: string,
-            handler: () => void,
-          ) {
-            if (event === 'end') {
-              handler();
-            }
-            return this;
-          }),
-          pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-            return this;
-          }),
-          pause: jest.fn(),
-          resume: jest.fn(),
-          emit: jest.fn(),
-          once: jest.fn(),
-          destroy: jest.fn(),
-          path: '/tmp/upload/file.pdf',
-          fd: 1,
-          flags: 'r',
-          mode: 0o666,
-          autoClose: true,
-          bytesRead: 0,
-          closed: false,
-          pending: false,
-        };
-
-        (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
-        // Clear all mocks before each test
-        mockAxios.delete!.mockClear();
-      });
-
       it('should delete the uploaded file after successful OCR processing', async () => {
         mockLoadAuthValues.mockResolvedValue({
           OCR_API_KEY: 'test-api-key',
@@ -2304,10 +2139,6 @@ describe('MistralOCR Service', () => {
       delete process.env.HTTP_PROXY;
       delete process.env.HTTPS_PROXY;
       delete process.env.NO_PROXY;
-      // Clear any previous axios mock calls
-      mockAxios.post!.mockClear();
-      mockAxios.get!.mockClear();
-      mockAxios.delete!.mockClear();
     });
 
     afterEach(() => {
@@ -2331,45 +2162,10 @@ describe('MistralOCR Service', () => {
       } else {
         delete process.env.NO_PROXY;
       }
-      // Clear mocks after each test to prevent leaking
-      mockAxios.post!.mockClear();
-      mockAxios.get!.mockClear();
-      mockAxios.delete!.mockClear();
     });
 
     describe('uploadDocumentToMistral with proxy', () => {
-      beforeEach(() => {
-        const mockReadStream: MockReadStream = {
-          on: jest.fn().mockImplementation(function (
-            this: MockReadStream,
-            event: string,
-            handler: () => void,
-          ) {
-            if (event === 'end') {
-              handler();
-            }
-            return this;
-          }),
-          pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-            return this;
-          }),
-          pause: jest.fn(),
-          resume: jest.fn(),
-          emit: jest.fn(),
-          once: jest.fn(),
-          destroy: jest.fn(),
-          path: '/path/to/test.pdf',
-          fd: 1,
-          flags: 'r',
-          mode: 0o666,
-          autoClose: true,
-          bytesRead: 0,
-          closed: false,
-          pending: false,
-        };
-
-        (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
-      });
+      beforeEach(mockUploadStream);
 
       it('should use proxy configuration when PROXY env var is set', async () => {
         process.env.PROXY = 'http://proxy.example.com:8080';

@@ -87,8 +87,6 @@ function makeMethods(...schedules: FireableSchedule[]) {
     releaseLeaseByHolder: jest.fn(async () => undefined),
     disableSchedule: jest.fn(async (_id: string, _reason: string, _token?: string) => undefined),
     releaseLease: jest.fn(async () => true),
-    holdsLease: jest.fn(async () => true),
-    scheduleExists: jest.fn(async () => true),
     deleteScheduleRun: jest.fn(async () => undefined),
     getRunsForReconciliation: jest.fn(async () => []),
     cancelFixedScheduleRun: jest.fn(async () => false),
@@ -650,8 +648,7 @@ describe('reconciliation is isolated per row', () => {
 
 describe('unarmed recovery sweep', () => {
   it('disables an unarmed schedule whose cadence is uncomputable', async () => {
-    const methods = makeMethods(makeClaimedSchedule());
-    methods.claimDueSchedule.mockResolvedValue(null);
+    const methods = makeMethods();
     const broken = makeClaimedSchedule({
       id: 'sched-broken',
       timezone: 'Not/AZone',
@@ -684,8 +681,7 @@ describe('unarmed recovery sweep', () => {
 
 describe('bookkeeping replay rotation', () => {
   it('stamps every replayed row so persistent failures rotate out of the window', async () => {
-    const methods = makeMethods(makeClaimedSchedule());
-    methods.claimDueSchedule.mockResolvedValue(null);
+    const methods = makeMethods();
     const poison = {
       _id: 'row-1',
       scheduleId: 'poison',
@@ -711,8 +707,7 @@ describe('bookkeeping replay rotation', () => {
    * reap it early, so if this pass does not clear it, nothing ever does.
    */
   it('releases the retained job once replayed bookkeeping is durable', async () => {
-    const methods = makeMethods(makeClaimedSchedule());
-    methods.claimDueSchedule.mockResolvedValue(null);
+    const methods = makeMethods();
     const unbookkept = {
       _id: 'row-2',
       scheduleId: 'sched-crashed',
@@ -742,8 +737,7 @@ describe('bookkeeping replay rotation', () => {
   /** The retained job is the only surviving evidence when bookkeeping fails, so it must
    *  outlive a failed replay rather than be cleared alongside it. */
   it('keeps the retained job when the bookkeeping replay itself fails', async () => {
-    const methods = makeMethods(makeClaimedSchedule());
-    methods.claimDueSchedule.mockResolvedValue(null);
+    const methods = makeMethods();
     (methods.getUnbookkeptRuns as jest.Mock).mockResolvedValue([
       {
         _id: 'row-3',
@@ -1010,6 +1004,42 @@ describe('reconciliation preserves the intended outcome', () => {
     expect(methods.recordRunOutcome).toHaveBeenCalledWith(
       expect.objectContaining({ mcp: [failure] }),
     );
+  });
+
+  it('waits for a confirmed stop when only the paused job carries a policy denial', async () => {
+    const methods = makeMethods();
+    (methods.getRunsForReconciliation as jest.Mock).mockResolvedValue([unsettledRun()]);
+    const failure = {
+      server: '',
+      agentId: 'child',
+      reason: 'tool_policy_denied',
+      status: 'mcp_permission_denied',
+      recovery: 'configure',
+      automaticReplay: false,
+    } as const;
+    let confirmed = false;
+    const clearReconciledJob = jest.fn(async () => undefined);
+    const deps = makeDeps(methods, {
+      getJobStatus: retainedComplete({
+        status: 'requires_action',
+        createdAt: 123,
+        scheduleMCPFailure: failure,
+      }),
+      abortScheduledJob: async (id, identity, options) =>
+        confirmed && id === 'c1' && identity.createdAt === 123 && options?.preserve === true,
+      clearReconciledJob,
+    });
+
+    await reconcileOnce(deps);
+    expect(methods.recordRunOutcome).not.toHaveBeenCalled();
+    expect(clearReconciledJob).not.toHaveBeenCalled();
+
+    confirmed = true;
+    await reconcileOnce(deps);
+    expect(methods.recordRunOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'error', mcp: [failure] }),
+    );
+    expect(clearReconciledJob).toHaveBeenCalled();
   });
 
   it('recovers a balance refusal as skipped_balance, not success', async () => {

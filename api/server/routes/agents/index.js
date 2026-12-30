@@ -497,7 +497,9 @@ const chatStatus = async (req, res) => {
     }
 
     const authorizedCreatedAt = job.createdAt;
-    resumeState = await GenerationJobManager.getResumeState(conversationId, authorizedCreatedAt);
+    resumeState = await GenerationJobManager.getResumeState(conversationId, authorizedCreatedAt, {
+      forStatus: true,
+    });
     const verifiedJob = await GenerationJobManager.getJob(conversationId);
     if (!verifiedJob) {
       return sendJoblessStatus(req, res, conversationId);
@@ -919,7 +921,7 @@ if (useMessageUserLimiter) {
   );
 }
 
-chatRouter.use(runIngress.handOver('chat'));
+chatRouter.use(runIngress.handOver('chat', require('~/server/services/Schedules/approval')));
 chatRouter.use('/', chat);
 router.use('/chat', chatRouter);
 

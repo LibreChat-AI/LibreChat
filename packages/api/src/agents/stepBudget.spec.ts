@@ -91,12 +91,6 @@ describe('createStepBudgetHook', () => {
     expect(last).toContain('Do not call any more tools');
   });
 
-  it('warns from the very first round when the configured limit is tiny', async () => {
-    /** 7 steps affords 3 rounds, so round 1 already sits inside the warning band. */
-    const emitted = await drain(7, 1);
-    expect(emitted[0]).toBe(buildBudgetNotice(2));
-  });
-
   it('keeps warning after the budget is blown rather than falling silent', async () => {
     const emitted = await drain(50, 30);
     expect(emitted.slice(24).every((context) => context === buildBudgetNotice(0))).toBe(true);

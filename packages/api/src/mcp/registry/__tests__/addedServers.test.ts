@@ -8,7 +8,7 @@ jest.mock('~/mcp/registry/db/ServerConfigsDB', () => ({
   ServerConfigsDB: jest.fn().mockImplementation(() => stored),
 }));
 
-const NAME = 'kit-docs-1a2b3c4d';
+const NAME = 'kit-docs-_1a2b3c4d5e6f7a8b';
 const docs = {
   type: 'streamable-http' as const,
   url: 'https://docs.example.com/mcp',

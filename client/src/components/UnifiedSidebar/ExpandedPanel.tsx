@@ -167,6 +167,7 @@ const NavIconButton = memo(function NavIconButton({
       variant="nav"
       aria-label={localize(link.title)}
       aria-pressed={isCurrent}
+      data-panel-active={isActive}
       disabled={link.disabled}
       data-testid={`nav-panel-${link.id}`}
       className={showLabels ? 'w-full shrink-0' : 'h-9 w-9 max-w-full shrink-0'}
@@ -256,10 +257,9 @@ function ExpandedPanel({
 
   const routePanel = workspacePanel(location.pathname);
   const selectedPanel = workspace ? routePanel : effectiveActive;
-  /** Artifacts has a page and no panel, so its entry is current there while the panel beside it
-   *  stays open. Without the entry, the open panel's keeps the mark. */
-  const isArtifactsRoute =
-    routePanel === 'artifacts' && visibleLinks.some((link) => link.id === routePanel);
+  /** Mark the page while keeping the open panel's click and shortcut behavior. If the
+   *  page has no visible entry, selection stays with the panel. */
+  const currentPage = visibleLinks.some((link) => link.id === routePanel) ? routePanel : undefined;
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
   const toggleClick = expanded ? onCollapse : onExpand;
   const toggleSidebarHint = useShortcutHint('toggleSidebar', localize(toggleLabel));
@@ -343,7 +343,7 @@ function ExpandedPanel({
                   key={link.id}
                   link={link}
                   isActive={isActive}
-                  isCurrent={isArtifactsRoute ? link.id === routePanel : isActive}
+                  isCurrent={currentPage != null ? link.id === currentPage : isActive}
                   expanded={expanded ?? true}
                   setActive={setActive}
                   onExpand={onExpand}

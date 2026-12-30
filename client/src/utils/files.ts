@@ -11,7 +11,7 @@ import {
   EModelEndpoint,
   retrievalMimeTypes,
   isEphemeralAgentId,
-  isBedrockDocumentType,
+  isBedrockDocumentOrTextType,
   isExplicitMimeConfig,
   codeInterpreterMimeTypes,
   isDocumentSupportedProvider,
@@ -531,7 +531,7 @@ const isProviderAttachType = (type: string, ctx: UploadOptionContext): boolean =
       );
     }
     if (currentProvider === Providers.BEDROCK || ctx.endpointType === EModelEndpoint.bedrock) {
-      return type.startsWith('image/') || isBedrockDocumentType(type);
+      return type.startsWith('image/') || isBedrockDocumentOrTextType(type);
     }
     return type.startsWith('image/') || type === 'application/pdf';
   }

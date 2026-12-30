@@ -114,9 +114,6 @@ export function createStreamServices(config: StreamServicesConfig = {}): StreamS
   return createInMemoryServices(inMemoryOptions);
 }
 
-/**
- * Create in-memory stream services
- */
 function createInMemoryServices(options?: StreamServicesConfig['inMemoryOptions']): StreamServices {
   const jobStore = new InMemoryJobStore({
     ttlAfterComplete: options?.ttlAfterComplete ?? 300000, // 5 minutes

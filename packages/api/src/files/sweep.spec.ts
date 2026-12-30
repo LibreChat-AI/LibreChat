@@ -7,6 +7,7 @@ import {
   getExpiredFileRetryDelay,
   getFileRetentionMaxAttempts,
   getFileRetentionSweepInterval,
+  createExpiredFileSweepRequest,
 } from './sweep';
 
 describe('expired file sweep helpers', () => {
@@ -78,6 +79,12 @@ describe('expired file sweep helpers', () => {
       files: [expect.objectContaining({ file_id: 'expired-provider-file' })],
     });
     expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0 });
+    expect(
+      createExpiredFileSweepRequest({
+        file: { file_id: 'expired-provider-file', source: FileSources.azure, tenantId: '' },
+        userId: 'user-123',
+      }).user.tenantId,
+    ).toBe('');
   });
 
   it('counts files without owners as failed without deleting them', async () => {
@@ -149,8 +156,42 @@ describe('expired file sweep helpers', () => {
       },
     );
 
-    expect(deferExpiredFile).toHaveBeenCalledWith('stuck-file', expect.any(Date));
+    expect(deferExpiredFile).toHaveBeenCalledWith('stuck-file', expect.any(Date), {
+      refusedAt: null,
+    });
     expect(result).toEqual({ scanned: 1, deleted: 0, failed: 1 });
+  });
+
+  it('continues the pass when grace eligibility throws on one malformed file', async () => {
+    const badFile = {
+      file_id: 'bad-file',
+      user: 'user-1',
+      embedded: true,
+      deletionAttempts: 1,
+      get metadata() {
+        throw new Error('corrupt metadata');
+      },
+    };
+    const goodFile = { file_id: 'good-file', user: 'user-1' };
+    const processDeleteRequest = jest
+      .fn()
+      .mockResolvedValue({ deletedFileIds: ['good-file'], failedFileIds: [] });
+
+    const result = await sweepExpiredFiles(
+      { appConfig: { fileConfig: { retainedFileCleanup: true } } as AppConfig, limit: 2 },
+      {
+        getExpiredFiles: jest.fn().mockResolvedValue([badFile, goodFile]),
+        processDeleteRequest,
+        incrementFileDeletionAttempts,
+        deferExpiredFile,
+        postponeExpiredFileForGrace: jest.fn().mockResolvedValue(true),
+        logger,
+      },
+    );
+
+    expect(result).toEqual({ scanned: 2, deleted: 1, failed: 1 });
+    expect(deferExpiredFile).toHaveBeenCalledWith('bad-file', expect.any(Date));
+    expect(processDeleteRequest).toHaveBeenCalledTimes(1);
   });
 
   it('releases the files a departed permanent holder kept before it selects the expired ones', async () => {

@@ -140,7 +140,7 @@ function useChat(
    * its chip, the ones still waiting are seeded from what the server holds, and one the run
    * never took becomes a queued message when it ends.
    */
-  const steers = useResumableSteers(useSteerState());
+  const steers = useResumableSteers(useSteerState(), { runIndex: SIDE_CHAT_PANE });
   const beside = useMemo(
     () => ({ onAttachment, onSettled, announce, usage, steers }),
     [onAttachment, onSettled, announce, usage, steers],

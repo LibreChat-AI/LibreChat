@@ -165,7 +165,6 @@ export function sanitizeMessageForTransmit<T extends Partial<TMessage>>(
     sanitized.metadata = metadata;
   }
 
-  // Remove message-level fields
   for (const field of MESSAGE_STRIP_FIELDS) {
     delete sanitized[field as keyof typeof sanitized];
   }

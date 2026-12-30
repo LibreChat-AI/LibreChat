@@ -1,10 +1,12 @@
 import { HITL_MESSAGE_FILTER_FIELDS } from 'librechat-data-provider';
 import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { JsonPointer } from './types';
-import { CONTENT_TRAVERSAL_MAX_NODES } from './adapters/nested';
+import { CONTENT_TRAVERSAL_MAX_DEPTH, CONTENT_TRAVERSAL_MAX_NODES } from './adapters/nested';
 
 export const MAX_USER_SUBMITTED_PATHS = 256;
 export const MAX_USER_SUBMITTED_PATH_LENGTH = 2048;
+/** Content parts of one message, with the transcripts of its subagents. */
+const MAX_SEARCHED_PARTS = 65_536;
 
 const BLOCKED_POINTER_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
 const HITL_MESSAGE_FILTER_FIELD_SET = new Set<string>(HITL_MESSAGE_FILTER_FIELDS);
@@ -499,6 +501,71 @@ export function getUserSubmittedMessageFieldPathState(
   }
 }
 
+interface AskedCall {
+  readonly inputs?: readonly ({ readonly answer?: unknown } | null | undefined)[];
+  readonly subagent_content?: unknown;
+}
+
+interface ToolInputAnswers {
+  readonly answers: readonly { readonly path: JsonPointer; readonly answer: unknown }[];
+  /** Some of the content could not be searched. */
+  readonly overflowed: boolean;
+}
+
+/**
+ * Finds what a person answered to the questions of tools, on a call and on those of the subagents
+ * it started, whose transcripts lie on it. Only calls are looked at, so that a long transcript can
+ * be searched to its end.
+ */
+class ToolInputSearch implements ToolInputAnswers {
+  readonly answers: { path: JsonPointer; answer: unknown }[] = [];
+  overflowed = false;
+  private parts = 0;
+
+  /** Runs one search. What cannot be read counts as not searched. */
+  run(search: () => boolean): this {
+    try {
+      this.overflowed = !search();
+    } catch {
+      this.overflowed = true;
+    }
+    return this;
+  }
+
+  content(content: unknown, path: JsonPointer, depth = 0): boolean {
+    if (!Array.isArray(content)) return true;
+    if (depth > CONTENT_TRAVERSAL_MAX_DEPTH) return false;
+    const length = captureProvenanceArrayLength(content);
+    for (let index = 0; index < length; index++) {
+      if (++this.parts > MAX_SEARCHED_PARTS) return false;
+      const call = content[index]?.tool_call;
+      if (call != null && !this.call(call, `${path}/${index}/tool_call`, depth)) return false;
+    }
+    return true;
+  }
+
+  call({ inputs, subagent_content }: AskedCall, path: JsonPointer, depth = 0): boolean {
+    if (inputs != null && !Array.isArray(inputs)) return false;
+    const asked = inputs == null ? 0 : captureProvenanceArrayLength(inputs);
+    for (let at = 0; at < asked; at++) {
+      const answer = inputs?.[at]?.answer;
+      if (answer == null) continue;
+      if (this.answers.length >= MAX_USER_SUBMITTED_PATHS) return false;
+      this.answers.push({ path: `${path}/inputs/${at}/answer`, answer });
+    }
+    return this.content(subagent_content, `${path}/subagent_content`, depth + 1);
+  }
+}
+
+/** The answers on a call and on those of its subagents, by their place in the message. */
+export function findToolInputAnswers(
+  call: AskedCall | null | undefined,
+  path: JsonPointer,
+): ToolInputAnswers {
+  const search = new ToolInputSearch();
+  return call == null ? search : search.run(() => search.call(call, path));
+}
+
 /**
  * Adds the answers a person gave to the questions of a tool. They are the person's own by their
  * place in the message, like steer parts, so no metadata has to name them.
@@ -507,33 +574,10 @@ export function withToolInputAnswers(
   state: UserSubmittedMessageFieldPathState,
   content: unknown,
 ): UserSubmittedMessageFieldPathState {
-  const entries = [...state.entries];
-  try {
-    if (!Array.isArray(content)) {
-      return state;
-    }
-    const length = captureProvenanceArrayLength(content);
-    const count = Math.min(length, CONTENT_TRAVERSAL_MAX_NODES);
-    for (let index = 0; index < count; index++) {
-      const inputs = content[index]?.tool_call?.inputs;
-      if (!Array.isArray(inputs)) {
-        continue;
-      }
-      const asked = captureProvenanceArrayLength(inputs);
-      for (let at = 0; at < asked; at++) {
-        if (entries.length >= MAX_USER_SUBMITTED_PATHS) {
-          return { entries, overflowed: true };
-        }
-        if (inputs[at]?.answer != null) {
-          entries.push({
-            path: `/content/${index}/tool_call/inputs/${at}/answer`,
-            field: 'answer',
-          });
-        }
-      }
-    }
-    return { entries, overflowed: state.overflowed || length > count };
-  } catch {
-    return { entries, overflowed: true };
-  }
+  const search = new ToolInputSearch();
+  const { answers, overflowed } = search.run(() => search.content(content, '/content'));
+  if (answers.length === 0 && !overflowed) return state;
+  const entries: UserSubmittedMessageFieldPath[] = [...state.entries];
+  for (const { path } of answers) entries.push({ path, field: 'answer' });
+  return { entries, overflowed: state.overflowed || overflowed };
 }

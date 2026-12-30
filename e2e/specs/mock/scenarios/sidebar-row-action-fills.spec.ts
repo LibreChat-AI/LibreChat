@@ -4,6 +4,7 @@ import type { Locator, Page } from '@playwright/test';
 import { getE2EUser } from '../../../setup/user';
 import { deleteConversations, seedConversations } from '../db';
 import { backgroundColor, borderRadius, chatsListRow, isTransparent } from './pinned.helpers';
+import { clickRowMenu, hoverSidebarRow } from './sidebar';
 
 /* Seeding a pinned list and reloading is the slow part of every test here, and it
  * runs in hooks, which do not read a `test.setTimeout` call made inside a test
@@ -59,8 +60,7 @@ test.afterEach(async ({ page }) => {
       .first();
     await expect(projectButton).toBeVisible();
     const projectRow = projectButton.locator('..');
-    await projectRow.hover();
-    await projectRow.getByRole('button', { name: 'More options', exact: true }).click();
+    await clickRowMenu(projectRow, 'More options');
     await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
     await page
       .getByRole('alertdialog')
@@ -90,7 +90,7 @@ test('project row actions hold their fill while their menu is open @scenario:pro
   });
   const optionsButton = projectRow.getByRole('button', { name: 'More options', exact: true });
 
-  await projectRow.hover();
+  await hoverSidebarRow(projectRow);
   await expect(newChatButton).toBeVisible();
   await expect(optionsButton).toBeVisible();
 
@@ -132,9 +132,7 @@ test('renaming a chat fills its save and cancel under the pointer @scenario:rena
 
   await page.goto('/c/new', { timeout: 10000 });
   const row = chatsListRow(page, originalTitle);
-  await expect(row).toBeVisible();
-  await row.hover();
-  await row.getByRole('button', { name: 'Conversation menu options', exact: true }).click();
+  await clickRowMenu(row);
   await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
 
   /** The row's own locator matches on its title text, which the rename replaces

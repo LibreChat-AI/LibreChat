@@ -63,7 +63,7 @@ const pressedOptions: Array<{
 function setup(overrides: Partial<React.ComponentProps<typeof MCPToolItem>> = {}) {
   const props = {
     tool,
-    isSelected: false,
+    isSelected: true,
     isDeferred: false,
     isProgrammatic: false,
     isBackground: false,
@@ -90,6 +90,14 @@ describe('MCPToolItem', () => {
     const props = setup();
     fireEvent.click(screen.getByRole('button', { name: 'execute' }));
     expect(props.onToggleSelect).toHaveBeenCalledTimes(1);
+  });
+
+  test('an unselected tool can reset an override', () => {
+    setup({ isSelected: false, isDeferred: true, deferredToolsEnabled: true });
+    const option = screen.getByRole('button', { name: 'com_ui_mcp_defer_loading' });
+    expect(option).toHaveAttribute('aria-pressed', 'true');
+    expect(option).toBeEnabled();
+    expect(option).not.toHaveAttribute('aria-disabled', 'true');
   });
 
   test('reflects selection via aria-pressed', () => {

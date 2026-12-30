@@ -1,3 +1,4 @@
+import type { MessageFilterConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
 import type { TextContentFragment } from './types';
 
 const LEGACY_STORED_MESSAGE_FIELDS = new Set([
@@ -8,6 +9,12 @@ const LEGACY_STORED_MESSAGE_FIELDS = new Set([
   'decision_reason',
   'content_part',
 ]);
+
+export function createLegacyPiiSelector<Request>(
+  getConfig: (req: Request) => { messageFilter?: MessageFilterConfig } | undefined,
+): (req: Request) => MessageFilterPiiConfig | undefined {
+  return (req) => getConfig(req)?.messageFilter?.pii;
+}
 
 export function isLegacyPiiFragment(fragment: TextContentFragment): boolean {
   if (fragment.source === 'assembled_context') {

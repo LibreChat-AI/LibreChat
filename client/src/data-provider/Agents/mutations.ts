@@ -67,16 +67,35 @@ const pruneAgentEdges = (agent: t.Agent, agentId: string): t.Agent => {
   return { ...agent, edges };
 };
 
+// Write responses omit visibility. The picture endpoint returns history instead of its count.
+export function agentAfterSave(
+  saved: t.Agent & { versions?: unknown[] },
+  previous?: t.Agent,
+): t.Agent {
+  const { versions, ...agent } = saved;
+  return {
+    ...agent,
+    isPublic: saved.isPublic ?? previous?.isPublic,
+    version: saved.version ?? versions?.length ?? previous?.version,
+  };
+}
+
+function savedAgent(queryClient: QueryClient, saved: t.Agent) {
+  const key = [QueryKeys.agent, saved.id];
+  return agentAfterSave(
+    saved,
+    queryClient.getQueryData<t.Agent>([...key, 'expanded']) ??
+      queryClient.getQueryData<t.Agent>(key),
+  );
+}
+
 /**
  * Mutation responses omit list-only `isEditable`. When merging into a cached list
  * row, keep the ACL flag the list endpoint set rather than inferring it from
  * write success (`MANAGE_AGENTS` can PATCH agents the ACL marks non-editable).
  */
 const mergeAgentListRow = (previous: t.Agent, next: t.Agent): t.Agent => {
-  if (previous.isEditable === undefined) {
-    return next;
-  }
-  return { ...next, isEditable: previous.isEditable };
+  return { ...agentAfterSave(next, previous), isEditable: previous.isEditable ?? next.isEditable };
 };
 
 /**
@@ -135,7 +154,9 @@ export const useUpdateAgentMutation = (
       onError: (error, variables, context) => {
         return options?.onError?.(error, variables, context);
       },
-      onSuccess: (updatedAgent, variables, context) => {
+      onSuccess: (saved, variables, context) => {
+        const updatedAgent = savedAgent(queryClient, saved);
+        queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
         ((keys: t.AgentListParams[]) => {
           keys.forEach((key) => {
             const listRes = getAgentListQueryData(queryClient, [QueryKeys.agents, key]);
@@ -320,7 +341,9 @@ export const useUploadAgentAvatarMutation = (
     mutationFn: (variables: t.AgentAvatarVariables) => dataService.uploadAgentAvatar(variables),
     onMutate: (variables) => options?.onMutate?.(variables),
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
-    onSuccess: (updatedAgent, variables, context) => {
+    onSuccess: (saved, variables, context) => {
+      const updatedAgent = savedAgent(queryClient, saved);
+      queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       ((keys: t.AgentListParams[]) => {
         keys.forEach((key) => {
           const listRes = getAgentListQueryData(queryClient, [QueryKeys.agents, key]);
@@ -371,7 +394,8 @@ export const useUpdateAgentAction = (
     onMutate: (variables) => options?.onMutate?.(variables),
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
     onSuccess: (updateAgentActionResponse, variables, context) => {
-      const updatedAgent = updateAgentActionResponse[0];
+      queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
+      const updatedAgent = savedAgent(queryClient, updateAgentActionResponse[0]);
       ((keys: t.AgentListParams[]) => {
         keys.forEach((key) => {
           const listRes = getAgentListQueryData(queryClient, [QueryKeys.agents, key]);
@@ -436,6 +460,7 @@ export const useDeleteAgentAction = (
     onMutate: (variables) => options?.onMutate?.(variables),
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
     onSuccess: (_data, variables, context) => {
+      queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       let domain: string | undefined = '';
       queryClient.setQueryData<t.Action[]>([QueryKeys.actions], (prev) => {
         return prev?.filter((action) => {
@@ -510,7 +535,8 @@ export const useRevertAgentVersionMutation = (
         return options?.onMutate?.(variables);
       },
       onError: (error, variables, context) => options?.onError?.(error, variables, context),
-      onSuccess: (revertedAgent, variables, context) => {
+      onSuccess: (saved, variables, context) => {
+        const revertedAgent = savedAgent(queryClient, saved);
         queryClient.setQueryData<t.Agent>([QueryKeys.agent, variables.agent_id], revertedAgent);
         queryClient.setQueryData<t.Agent>(
           [QueryKeys.agent, variables.agent_id, 'expanded'],

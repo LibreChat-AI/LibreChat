@@ -170,7 +170,6 @@ export const useEndpoints = ({
         result.searchAliases = ['agent marketplace', 'marketplace'];
       }
 
-      // Handle agents case
       if (ep === EModelEndpoint.agents && (agents?.length ?? 0) > 0) {
         result.models = agents?.map((agent) => ({
           name: agent.id,
@@ -184,10 +183,7 @@ export const useEndpoints = ({
           acc[agent.id] = agent?.avatar?.filepath;
           return acc;
         }, {});
-      }
-
-      // For other endpoints with models from the modelsQuery
-      else if (ep !== EModelEndpoint.agents && !isBlocked && modelsQuery.data[ep] !== undefined) {
+      } else if (ep !== EModelEndpoint.agents && !isBlocked && modelsQuery.data[ep] !== undefined) {
         result.models = modelsQuery.data?.[ep]?.map((model) => ({
           name: model,
           isGlobal: false,

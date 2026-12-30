@@ -43,12 +43,14 @@ import DeleteSchedule from '~/components/SidePanel/Schedules/DeleteSchedule';
 import { useScheduleRunHistory, useSchedulesQuery } from '~/data-provider';
 import useScheduleActions from '~/components/SidePanel/Schedules/actions';
 import Placeholders from '~/components/SidePanel/Schedules/Placeholders';
+import { CompactEmpty } from '~/components/SidePanel/Agents/Tools/List';
 import Destination from '~/components/SidePanel/Schedules/Destination';
 import { DEFAULT_CRON } from '~/components/SidePanel/Schedules/values';
 import useScheduleView from '~/components/SidePanel/Schedules/view';
 import useScheduleForm from '~/components/SidePanel/Schedules/form';
 import { ToolFields } from '~/components/SidePanel/Schedules/Tools';
 import DateField from '~/components/SidePanel/Schedules/DateField';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import Consent from '~/components/SidePanel/Schedules/Consent';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -59,7 +61,7 @@ import Status from '~/components/Workspace/Page/Status';
 import Leave from '~/components/Workspace/Page/Leave';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { cn, getMessageTimestamp } from '~/utils';
-import { PanelFooter } from '~/components/ui';
+import EditorFooter from './EditorFooter';
 import { passedReason } from './results';
 
 const PANEL_FORM_ID = 'automations-schedule-panel-form';
@@ -175,10 +177,13 @@ function SchedulePanelBody({
     },
     [isSmallScreen, setSidebarOpen, navigate],
   );
+  const page = useWorkspace();
+  const EmptyRuns = page ? CompactEmpty : EmptyState;
   const titleId = useId();
   const triggerHeadingId = useId();
   const runsHeadingId = useId();
   const formRef = useRef<HTMLFormElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -190,6 +195,7 @@ function SchedulePanelBody({
   const [pendingLeave, setPendingLeave] = useState<{
     go: (saved?: TSchedule) => void;
     cancel?: () => void;
+    reason?: 'restore';
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [consenting, setConsenting] = useState(false);
@@ -326,11 +332,11 @@ function SchedulePanelBody({
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
 
   const unsaved = pending && !readOnly;
-  useSaveShortcut(formRef, !readOnly, busy);
+  useSaveShortcut(formRef, page || !readOnly, readOnly || busy, page, sectionRef);
   useUnloadGuard(unsaved);
 
-  const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
-    setPendingLeave({ go: () => go(), cancel: onCancel });
+  const registerGuard = useCallback((go: () => void, onCancel?: () => void, reason?: 'restore') => {
+    setPendingLeave({ go: () => go(), cancel: onCancel, reason });
   }, []);
   const guardId = useRegisterLeaveGuard(unsaved, registerGuard, { panel: true });
   const askBeforeLeaving = useAskBeforeLeaving();
@@ -363,7 +369,11 @@ function SchedulePanelBody({
     const targetId = savedSchedule?.id ?? (current != null && !isNew ? current.id : 'new');
     askOtherLeaveGuards(() => {
       onBack();
-      navigateMain(activityHref(`schedule=${encodeURIComponent(targetId)}`));
+      const search = new URLSearchParams({ schedule: targetId });
+      if (page && targetId === 'new' && agentId) {
+        search.set('agent', agentId);
+      }
+      navigateMain(activityHref(search.toString()));
     });
   };
   const cronProblem = cadence.cronIsValid ? null : localize('com_ui_schedule_cron_invalid');
@@ -376,6 +386,7 @@ function SchedulePanelBody({
 
   return (
     <section
+      ref={sectionRef}
       aria-labelledby={titleId}
       data-testid="automations-schedule-panel-editor"
       className="flex h-full w-full flex-col overflow-hidden pt-2"
@@ -390,7 +401,7 @@ function SchedulePanelBody({
           id={titleId}
           className="text-text-primary min-w-0 flex-1 truncate text-sm font-semibold"
         >
-          {headerTitle}
+          {page && isNew ? heading : headerTitle}
         </h2>
         <TooltipAnchor
           description={localize('com_ui_automations_open_full_page')}
@@ -494,7 +505,7 @@ function SchedulePanelBody({
           )}
 
           <fieldset disabled={readOnly || f.isLoading} className="contents">
-            <div className="flex min-w-0 flex-col gap-1.5">
+            <div data-agent-field={page ? '' : undefined} className="flex min-w-0 flex-col gap-1.5">
               <FieldLabel
                 htmlFor="schedule-panel-name"
                 label={localize('com_ui_name')}
@@ -518,25 +529,27 @@ function SchedulePanelBody({
             </div>
 
             <section aria-labelledby={triggerHeadingId} className="flex flex-col gap-2.5">
-              <Label id={triggerHeadingId} variant="section">
-                {localize('com_ui_automations_trigger')}
-              </Label>
-              <Controller
-                name="frequency"
-                control={control}
-                render={({ field }) => (
-                  <Radio
-                    options={frequencyOptions}
-                    value={field.value}
-                    onChange={(value) => field.onChange(value as ScheduleFrequency)}
-                    fullWidth
-                    wrap
-                    aria-labelledby={triggerHeadingId}
-                  />
-                )}
-              />
+              <div data-agent-field={page ? 'trigger' : undefined} className="contents">
+                <Label id={triggerHeadingId} variant={page ? 'secondary' : 'section'}>
+                  {localize('com_ui_automations_trigger')}
+                </Label>
+                <Controller
+                  name="frequency"
+                  control={control}
+                  render={({ field }) => (
+                    <Radio
+                      options={frequencyOptions}
+                      value={field.value}
+                      onChange={(value) => field.onChange(value as ScheduleFrequency)}
+                      fullWidth
+                      wrap
+                      aria-labelledby={triggerHeadingId}
+                    />
+                  )}
+                />
+              </div>
               {isCron && (
-                <div className="flex flex-col gap-1">
+                <div data-agent-field={page ? '' : undefined} className="flex flex-col gap-1">
                   <Label htmlFor="schedule-panel-cron" variant="secondary">
                     {localize('com_ui_schedule_cron_expression')}
                   </Label>
@@ -554,7 +567,7 @@ function SchedulePanelBody({
                 </div>
               )}
               {frequency === 'weekly' && (
-                <div className="flex flex-col gap-1">
+                <div data-agent-field={page ? '' : undefined} className="flex flex-col gap-1">
                   <Label id="schedule-panel-days-label" variant="secondary">
                     {localize('com_ui_schedule_days')}
                   </Label>
@@ -576,7 +589,7 @@ function SchedulePanelBody({
                               render={
                                 <Button
                                   type="button"
-                                  variant={selected ? 'secondary' : 'outline'}
+                                  variant="outline-toggle"
                                   size="sm"
                                   aria-pressed={selected}
                                   aria-label={label}
@@ -602,7 +615,7 @@ function SchedulePanelBody({
                 </div>
               )}
               {frequency === 'once' && (
-                <div className="flex flex-col gap-1">
+                <div data-agent-field={page ? '' : undefined} className="flex flex-col gap-1">
                   <Label id="schedule-panel-date-label" variant="secondary">
                     {localize('com_ui_date')}
                   </Label>
@@ -615,7 +628,7 @@ function SchedulePanelBody({
                 </div>
               )}
               {!isCron && (
-                <div className="flex flex-col gap-1">
+                <div data-agent-field={page ? '' : undefined} className="flex flex-col gap-1">
                   <Label id="schedule-panel-time-label" variant="secondary">
                     {localize(
                       frequency === 'hourly'
@@ -655,7 +668,7 @@ function SchedulePanelBody({
                   )}
                 </div>
               )}
-              <div className="flex flex-col gap-1">
+              <div data-agent-field={page ? '' : undefined} className="flex flex-col gap-1">
                 <Label htmlFor="schedule-panel-timezone" variant="secondary">
                   {localize('com_ui_schedule_timezone')}
                 </Label>
@@ -683,7 +696,7 @@ function SchedulePanelBody({
                 />
               </div>
               {cadence.canEnd && (
-                <div className="flex flex-col gap-1">
+                <div data-agent-field={page ? '' : undefined} className="flex flex-col gap-1">
                   <Label id="schedule-panel-end-label" variant="secondary">
                     {localize('com_ui_schedule_ends')}
                   </Label>
@@ -728,7 +741,7 @@ function SchedulePanelBody({
               )}
             </section>
 
-            <div className="flex min-w-0 flex-col gap-1.5">
+            <div data-agent-field={page ? '' : undefined} className="flex min-w-0 flex-col gap-1.5">
               <FieldLabel
                 htmlFor="schedule-panel-agent"
                 label={localize('com_ui_agent')}
@@ -776,57 +789,67 @@ function SchedulePanelBody({
               name="prompt"
               control={control}
               rules={{ required: localize('com_ui_field_required') }}
-              render={({ field }) => (
-                <div className="flex min-w-0 flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <FieldLabel
-                        htmlFor="schedule-panel-prompt"
-                        label={localize('com_ui_prompt')}
-                        required={true}
-                        error={errors.prompt?.message}
-                        errorId="schedule-panel-prompt-message"
-                      />
-                    </div>
-                    {fillsFields && (
-                      <Placeholders
-                        placement="bottom-end"
-                        onInsert={(placeholder) => {
-                          const element = promptRef.current;
-                          const value = field.value ?? '';
-                          const start = element?.selectionStart ?? value.length;
-                          const end = element?.selectionEnd ?? value.length;
-                          field.onChange(value.slice(0, start) + placeholder + value.slice(end));
-                          requestAnimationFrame(() => {
-                            element?.focus();
-                            const at = start + placeholder.length;
-                            element?.setSelectionRange(at, at);
-                          });
-                        }}
-                      />
-                    )}
-                  </div>
-                  <Textarea
-                    id="schedule-panel-prompt"
-                    rows={4}
-                    value={field.value}
-                    onChange={field.onChange}
-                    onBlur={field.onBlur}
-                    ref={(el) => {
-                      field.ref(el);
-                      promptRef.current = el;
+              render={({ field }) => {
+                const insert = fillsFields && (
+                  <Placeholders
+                    placement="bottom-end"
+                    onInsert={(placeholder) => {
+                      const element = promptRef.current;
+                      const value = field.value ?? '';
+                      const start = element?.selectionStart ?? value.length;
+                      const end = element?.selectionEnd ?? value.length;
+                      field.onChange(value.slice(0, start) + placeholder + value.slice(end));
+                      requestAnimationFrame(() => {
+                        element?.focus();
+                        const at = start + placeholder.length;
+                        element?.setSelectionRange(at, at);
+                      });
                     }}
-                    placeholder={localize('com_ui_schedule_prompt_placeholder')}
-                    aria-required={true}
-                    aria-invalid={errors.prompt != null}
-                    aria-describedby={errors.prompt ? 'schedule-panel-prompt-message' : undefined}
                   />
-                </div>
-              )}
+                );
+                return (
+                  <div
+                    data-agent-field={page ? 'prompt' : undefined}
+                    className="flex min-w-0 flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <FieldLabel
+                          htmlFor="schedule-panel-prompt"
+                          label={localize('com_ui_prompt')}
+                          required={true}
+                          error={errors.prompt?.message}
+                          errorId="schedule-panel-prompt-message"
+                        />
+                      </div>
+                      {!page && insert}
+                    </div>
+                    <Textarea
+                      id="schedule-panel-prompt"
+                      rows={page ? 3 : 4}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                      ref={(el) => {
+                        field.ref(el);
+                        promptRef.current = el;
+                      }}
+                      placeholder={localize('com_ui_schedule_prompt_placeholder')}
+                      aria-required={true}
+                      aria-invalid={errors.prompt != null}
+                      aria-describedby={errors.prompt ? 'schedule-panel-prompt-message' : undefined}
+                    />
+                    {page && insert}
+                  </div>
+                );
+              }}
             />
 
             {projects.visible && (
-              <div className="flex min-w-0 flex-col gap-1.5">
+              <div
+                data-agent-field={page ? '' : undefined}
+                className="flex min-w-0 flex-col gap-1.5"
+              >
                 <FieldLabel
                   htmlFor="schedule-panel-project"
                   label={localize('com_ui_schedule_project')}
@@ -908,7 +931,7 @@ function SchedulePanelBody({
             {(canWrite || !isNew) && <Destination f={f} />}
 
             <div className="flex flex-col gap-3">
-              <ToolFields f={f} formId={PANEL_FORM_ID} />
+              <ToolFields f={f} formId={PANEL_FORM_ID} agentField={page} />
             </div>
           </fieldset>
 
@@ -1023,7 +1046,7 @@ function SchedulePanelBody({
                   </Alert>
                 )}
                 {!history.isError && !history.isLoading && recentRuns.length === 0 && (
-                  <EmptyState icon={History} title={localize('com_ui_automations_no_runs_yet')} />
+                  <EmptyRuns icon={History} title={localize('com_ui_automations_no_runs_yet')} />
                 )}
                 {recentRuns.length > 0 && (
                   <ul className="flex flex-col gap-1.5">
@@ -1101,7 +1124,7 @@ function SchedulePanelBody({
           )}
         </div>
 
-        <PanelFooter>
+        <EditorFooter>
           {readOnly ? (
             <span className="text-text-secondary flex items-center gap-2 text-xs">
               <LockKeyhole className="size-3.5" aria-hidden="true" />
@@ -1157,7 +1180,7 @@ function SchedulePanelBody({
               </Button>
             </div>
           )}
-        </PanelFooter>
+        </EditorFooter>
       </form>
 
       {!isNew && current != null && (
@@ -1185,7 +1208,9 @@ function SchedulePanelBody({
       <LeaveHistoryGuard guardId={guardId} />
 
       <Leave
+        isSaving={f.isLoading}
         open={pendingLeave != null}
+        restoring={pendingLeave?.reason === 'restore'}
         onOpenChange={(open) => {
           if (!open) {
             pendingLeave?.cancel?.();
@@ -1197,7 +1222,9 @@ function SchedulePanelBody({
         onDiscard={() => {
           const next = pendingLeave;
           setPendingLeave(null);
-          onDiscarded();
+          // An agent-page move unmounts this editor only once all other drafts agree.
+          // Keep the draft intact if a later leave question is cancelled.
+          if (!page) onDiscarded();
           next?.go();
         }}
         onSave={() => {

@@ -339,7 +339,7 @@ describe('ExpandedPanel', () => {
       expect(active).toHaveAttribute('aria-pressed', 'false');
     });
 
-    describe('on the artifacts page', () => {
+    describe('on a page beside a panel', () => {
       const createArtifactLinks = (onClick = jest.fn()): NavLink[] => [
         ...createLinks(),
         {
@@ -363,6 +363,25 @@ describe('ExpandedPanel', () => {
           );
         },
       );
+
+      it.each([
+        ['/workspace/projects', 'projects'],
+        ['/workspace/projects/6931f0c2', 'projects'],
+        ['/workspace/automations/activity', 'automations'],
+        ['/workspace/automations/activity?schedule=new', 'automations'],
+        ['/workspace/automations/activity?subscription=new', 'automations'],
+        ['/skills/new', 'skills'],
+        ['/prompts/new', 'prompts'],
+      ])('marks the page instead of the panel left open beside it on %s', (route, id) => {
+        const [chats, artifacts] = createArtifactLinks();
+        renderPanel({ route, links: [chats, { ...artifacts, id }] });
+
+        expect(screen.getByTestId(`nav-panel-${id}`)).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAttribute(
+          'aria-pressed',
+          'false',
+        );
+      });
 
       it('still folds the open panel away from its own entry', () => {
         const { onCollapse } = renderPanel({

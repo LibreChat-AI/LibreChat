@@ -290,6 +290,7 @@ import {
   createAgentQueuedTurnMethods,
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
   type AgentQueuedTurnMethods,
 } from './queuedTurn';
@@ -409,6 +410,7 @@ export type {
 export {
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
 };
 
@@ -844,13 +846,12 @@ export type {
   ListingJobView,
 } from './listingModeration';
 export type { ListingShareView } from './listing';
+export type { InstallRecord, InstalledRef } from './installs';
 export { COUNTED_INSTALL_STATES } from './installs';
 export type {
   InstallableListing,
   InstallableResult,
   InstallStatusRecord,
-  InstallRecord,
-  InstalledRef,
   ListingInstallMethods,
 } from './listingInstall';
 export type {

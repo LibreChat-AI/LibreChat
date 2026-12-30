@@ -10,6 +10,7 @@ import { LOST_JOB_ERROR } from '~/stream/interfaces/IJobStore';
 import { isPrivateScheduleStream } from '~/schedules/private';
 import { fixedGeneration } from '~/schedules/occurrence';
 import { createTicketLedger } from './host/ledger';
+import { withRunRecovery } from './host/context';
 import { stopGeneration } from './stop';
 
 export interface LostRunDependencies {
@@ -81,7 +82,9 @@ export function createLostRunHandler({
     const { userId, tenantId, endpoint, terminalPersistenceOwner } = job.metadata;
     return tenantStorage.run({ tenantId, userId }, () => {
       if (terminalPersistenceOwner === 'external')
-        return deps.failResponse({ userId, tenantId }, job.streamId);
+        return withRunRecovery(job.metadata.runTicketId, () =>
+          deps.failResponse({ userId, tenantId }, job.streamId),
+        );
       return API_PROTOCOLS.has(endpoint) ? fail(job) : endChat(job);
     });
   };

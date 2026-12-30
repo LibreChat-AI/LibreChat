@@ -3,6 +3,7 @@ import type { Agents, TMessage, ToolInputAnswer, StoredContentPart } from 'libre
 import type { AskUserQuestionPart } from './ask';
 import { ASK_USER_QUESTION, isAskUserQuestionPart } from './ask';
 import { isOAuthToolCallContent } from './steps/content';
+import { own } from './parts/inputs';
 
 const getToolCallId = (part: StoredContentPart | undefined): string =>
   part?.type === ContentTypes.TOOL_CALL
@@ -21,23 +22,35 @@ export const getCallPause = (
 ): { actionId: string } | undefined =>
   getPendingToolApproval(toolCall) ?? getPendingToolInput(toolCall);
 
-/** Changes tool calls of a message. Returns the input when `change` left every call as it was. */
+/** Changes tool calls, also those of subagents. Returns the input when `change` left every call. */
+function mapToolCallsIn(
+  parts: StoredContentPart[],
+  change: (toolCall: ToolCallWithApproval) => ToolCallWithApproval,
+): StoredContentPart[] {
+  let changed = false;
+  const next = parts.map((part) => {
+    if (part?.type !== ContentTypes.TOOL_CALL) return part;
+    const toolCall = part[ContentTypes.TOOL_CALL] as ToolCallWithApproval | undefined;
+    if (!toolCall) return part;
+    let call = change(toolCall);
+    if (Array.isArray(call.subagent_content)) {
+      const nested = mapToolCallsIn(call.subagent_content, change);
+      if (nested !== call.subagent_content) call = { ...call, subagent_content: nested };
+    }
+    if (call === toolCall) return part;
+    changed = true;
+    return { ...part, [ContentTypes.TOOL_CALL]: call } as StoredContentPart;
+  });
+  return changed ? next : parts;
+}
+
 function mapToolCalls(
   message: TMessage,
-  change: (toolCall: Agents.ToolCall) => Agents.ToolCall,
+  change: (toolCall: ToolCallWithApproval) => ToolCallWithApproval,
 ): TMessage {
-  let changed = false;
-  const content = message.content?.map((part) => {
-    const toolCall =
-      part?.type === ContentTypes.TOOL_CALL
-        ? (part[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined)
-        : undefined;
-    const next = toolCall && change(toolCall);
-    if (next === toolCall) return part;
-    changed = true;
-    return { ...part, [ContentTypes.TOOL_CALL]: next } as StoredContentPart;
-  });
-  return changed ? { ...message, content } : message;
+  if (!Array.isArray(message.content)) return message;
+  const content = mapToolCallsIn(message.content, change);
+  return content === message.content ? message : { ...message, content };
 }
 
 /** Puts the open question of each waiting call on it, after the ones it had answered before. */
@@ -65,7 +78,7 @@ export const markToolInputs = (
 ): TMessage[] =>
   messages.map((message) =>
     mapToolCalls(message, (toolCall) => {
-      const answer = answers[toolCall.id ?? ''];
+      const answer = own(answers, toolCall.id ?? '');
       if (!answer || !toolCall.inputs?.some((input) => input.actionId === actionId)) {
         return toolCall;
       }

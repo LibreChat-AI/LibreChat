@@ -281,14 +281,9 @@ function createdSubmission(
   const impliedAnchor =
     loaded == null ? data.message.isCreatedByUser === false : isAnchor(loaded, data.message);
   const anchored = turn != null ? turn.compact === true : impliedAnchor;
-  const userMessage =
+  const matched =
     loaded ??
     ({ ...data.message, isCreatedByUser: data.message.isCreatedByUser !== false } as TMessage);
-  const base = {
-    conversation: { conversationId: userMessage.conversationId },
-    endpointOption: {},
-    userMessage,
-  };
   const replyById = (id: string | undefined): TMessage | undefined =>
     id == null
       ? undefined
@@ -314,11 +309,13 @@ function createdSubmission(
         : withEditedPart(source.content ?? [], turn.editedContent);
     const restarted: TMessage = {
       ...source,
-      parentMessageId: userMessage.messageId,
+      parentMessageId: matched.messageId,
       ...(prefix == null ? { text: '', content: [] } : { content: prefix }),
     };
     return {
-      ...base,
+      conversation: { conversationId: matched.conversationId },
+      endpointOption: {},
+      userMessage: matched,
       isRegenerate: false,
       isEdited: true,
       ...(turn.isContinued === true && { isContinued: true }),
@@ -330,37 +327,68 @@ function createdSubmission(
       initialResponse: restarted,
     } as EventSubmission;
   }
-  const optimisticId = `${userMessage.messageId}_`;
+  const optimisticId = `${matched.messageId}_`;
   let placeholder: TMessage | undefined;
   let answered = false;
   for (const message of messages) {
-    if (message.isCreatedByUser || message.parentMessageId !== userMessage.messageId) {
+    if (message.isCreatedByUser || message.parentMessageId !== matched.messageId) {
       continue;
     }
     if (
       message === named ||
       message.messageId === drawn?.replyId ||
       message.messageId === optimisticId ||
-      message.messageId === userMessage.responseMessageId
+      message.messageId === matched.responseMessageId
     ) {
       placeholder = message;
     } else {
       answered = true;
     }
   }
-  const initialResponse = withAuthor(
-    placeholder ??
-      buildCreatedInitialResponse({
-        initialResponse: { text: '', isCreatedByUser: false } as TMessage,
-        userMessage,
-      }),
-    author,
-  );
   /** The server's word on the turn's shape, where it gives one; else what the list implies. */
   const regenerated = turn != null ? turn.isRegenerate === true || anchored : anchored || answered;
-  const listed = loaded != null || anchored ? messages : [...messages, userMessage];
+  /** A newly drawn user row adopts the server's filtered text and privacy revision on `created`. */
+  const adoptProtected =
+    !anchored &&
+    !regenerated &&
+    loaded != null &&
+    loaded.isCreatedByUser === true &&
+    loaded.privacyRevision == null &&
+    typeof data.message.privacyRevision === 'string' &&
+    data.message.privacyRevision.length > 0;
+  const userMessage: TMessage = adoptProtected
+    ? ({
+        ...loaded,
+        ...data.message,
+        conversationId: data.message.conversationId ?? loaded.conversationId,
+        isCreatedByUser: true,
+      } as TMessage)
+    : matched;
+  let responseSeed: TMessage;
+  if (placeholder != null) {
+    responseSeed =
+      adoptProtected && placeholder.parentMessageId !== userMessage.messageId
+        ? { ...placeholder, parentMessageId: userMessage.messageId }
+        : placeholder;
+  } else {
+    responseSeed = buildCreatedInitialResponse({
+      initialResponse: { text: '', isCreatedByUser: false } as TMessage,
+      userMessage,
+    });
+  }
+  const initialResponse = withAuthor(responseSeed, author);
+  let listed = messages;
+  if (loaded != null) {
+    if (adoptProtected) {
+      listed = messages.map((message) => (message === loaded ? userMessage : message));
+    }
+  } else if (!anchored) {
+    listed = [...messages, userMessage];
+  }
   return {
-    ...base,
+    conversation: { conversationId: userMessage.conversationId },
+    endpointOption: {},
+    userMessage,
     isRegenerate: regenerated,
     ...(anchored && { compact: true }),
     /**
@@ -638,7 +666,10 @@ export function createEventApplier(init: EventApplierInit = {}): EventApplier {
     const prompt = drawnMessage(turn, data, ctx.messages);
     const replyId = turn?.isRegenerate === true ? turn.initialResponse?.messageId : undefined;
     const next = createdSubmission(data, ctx.messages, { prompt, replyId }, init.author);
-    asked = prompt?.messageId;
+    asked =
+      prompt != null && next.userMessage.messageId === prompt.messageId
+        ? prompt.messageId
+        : undefined;
     /** The list with the turn's message in it, which a regeneration's steps build on. */
     if (next.messages !== ctx.messages) {
       ctx.write(next.messages);

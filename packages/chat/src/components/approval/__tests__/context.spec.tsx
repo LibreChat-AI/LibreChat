@@ -12,7 +12,9 @@ import ApprovalProvider, {
   useAskSubmitStatus,
   useResumeSubmit,
 } from '../context';
+import { askQuestionsFormFamily } from '../../../react/parts/questionsForm';
 import { ApprovalResumeHostProvider } from '../../../react/approval';
+import { approvalTextAtom } from '../../../react/parts/unsent';
 
 const mockApprovalMutate = jest.fn();
 const mockAskMutate = jest.fn();
@@ -193,8 +195,12 @@ describe('useResumeSubmit', () => {
         .mockImplementationOnce(() => first.promise)
         .mockImplementationOnce(() => retry.promise);
       const transport: ResumeSubmitTransport = { submitToolApproval: send, submitAskAnswer: send };
+      const store = createStore();
+      const form = askQuestionsFormFamily('action');
+      store.set(form, (state) => ({ ...state, text: { first: 'answer' } }));
+      store.set(approvalTextAtom, { action: { reason: 'note' }, other: { reason: 'keep' } });
       const hostWrapper = ({ children }: { children: React.ReactNode }) => (
-        <JotaiProvider>
+        <JotaiProvider store={store}>
           <ApprovalProvider>
             <ResumeSubmitContext.Provider value={transport}>
               {children}
@@ -215,7 +221,7 @@ describe('useResumeSubmit', () => {
       const submit = (surface: 'first' | 'second') =>
         kind === 'tool'
           ? result.current[surface].submitToolApproval('action')
-          : result.current[surface].submitAskAnswer('action', 'answer', { onSuccess });
+          : result.current[surface].submitAskAnswer('action', { first: 'answer' }, { onSuccess });
       const status = () =>
         kind === 'tool'
           ? result.current.approval.getStatus('action')
@@ -235,6 +241,8 @@ describe('useResumeSubmit', () => {
         first.reject(new Error('temporary'));
       });
       expect(status()).toBe('error');
+      expect(store.get(form).text).toEqual({ first: 'answer' });
+      expect(store.get(approvalTextAtom).action).toEqual({ reason: 'note' });
       expect(onSuccess).not.toHaveBeenCalled();
       act(() => {
         submit('second');
@@ -246,6 +254,8 @@ describe('useResumeSubmit', () => {
         retry.resolve();
       });
       expect(status()).toBe('submitted');
+      expect(store.get(form).text).toEqual({});
+      expect(store.get(approvalTextAtom)).toEqual({ other: { reason: 'keep' } });
       act(() => {
         submit('first');
         submit('second');

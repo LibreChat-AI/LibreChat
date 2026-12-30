@@ -14,7 +14,7 @@ type BooleanToolOptionKey = 'defer_loading' | 'run_in_background' | 'describe_in
 
 interface BooleanOptionHandlers {
   isSet: (toolId: string) => boolean;
-  toggle: (toolId: string) => void;
+  toggle: (toolId: string, reset?: boolean) => void;
   areAllSet: (tools: AgentToolType[]) => boolean;
   toggleAll: (tools: AgentToolType[]) => void;
 }
@@ -33,7 +33,7 @@ interface UseMCPToolOptionsReturn {
   isToolBackground: (toolId: string) => boolean;
   isToolIntent: (toolId: string) => boolean;
   isToolProgrammaticOnly: (toolId: string) => boolean;
-  toggleToolDefer: (toolId: string) => void;
+  toggleToolDefer: (toolId: string, reset?: boolean) => void;
   toggleToolProgrammatic: (toolId: string) => void;
   toggleToolBackground: (toolId: string) => void;
   toggleToolIntent: (toolId: string) => void;
@@ -165,10 +165,13 @@ function useBooleanToolOption(
   );
 
   const toggle = useCallback(
-    (toolId: string) => {
+    (toolId: string, reset = false) => {
       const currentOptions = getValues('tool_options') || {};
       const set = currentOptions[toolId]?.[key] !== true;
-      setValue('tool_options', write(currentOptions, toolId, set), { shouldDirty: true });
+      const next = reset
+        ? withBooleanOption(currentOptions, toolId, key, false)
+        : write(currentOptions, toolId, set);
+      setValue('tool_options', next, { shouldDirty: true });
     },
     [getValues, setValue, key, write],
   );

@@ -1,7 +1,6 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo } from 'react';
 import { Search } from 'lucide-react';
 import {
-  EmptyState,
   Button,
   DiscordIcon,
   FilterInput,
@@ -13,7 +12,11 @@ import {
 } from '@librechat/client';
 import type { ComponentType, ReactElement } from 'react';
 import type { TranslationKeys } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import useLibrarySearch from './Tools/useLibrarySearch';
+import { CompactEmpty } from './Tools/List';
 import { useLocalize } from '~/hooks';
+import Close from './Page/Close';
 
 export type ChannelKind = 'slack' | 'discord';
 
@@ -56,7 +59,9 @@ const CHANNELS: ChannelOption[] = [
 
 interface ChannelsDialogProps {
   discord?: boolean;
+  slack?: boolean;
   open: boolean;
+  triggerRef?: React.RefObject<HTMLButtonElement>;
   onOpenChange: (open: boolean) => void;
   onSelect: (kind: ChannelKind) => void;
 }
@@ -64,39 +69,48 @@ interface ChannelsDialogProps {
 /** The channel library: the same shell as the tool library, listing where an agent can be reached. */
 export default function ChannelsDialog({
   open,
+  triggerRef,
   onOpenChange,
   onSelect,
   discord = false,
+  slack = true,
 }: ChannelsDialogProps) {
+  const workspace = useWorkspace();
   const localize = useLocalize();
   const id = useId();
-  const [search, setSearch] = useState('');
+  const { search, setSearch, searchRef, onEscapeKeyDown } = useLibrarySearch();
   const query = search.trim().toLowerCase();
   const options = useMemo(
     () =>
       CHANNELS.filter(
         (channel) =>
-          (channel.kind !== 'discord' || discord) &&
+          (channel.kind === 'discord' ? discord : slack) &&
           (query === '' ||
             localize(channel.name).toLowerCase().includes(query) ||
             localize(channel.description).toLowerCase().includes(query)),
       ),
-    [query, localize, discord],
+    [query, localize, discord, slack],
   );
 
   return (
-    <OGDialog open={open} onOpenChange={onOpenChange}>
-      <OGDialogContent className="w-11/12 max-w-[40rem] overflow-hidden md:max-h-[92vh]">
+    <OGDialog triggerRef={triggerRef} open={open} onOpenChange={onOpenChange}>
+      <OGDialogContent
+        showCloseButton={!workspace}
+        onEscapeKeyDown={onEscapeKeyDown}
+        className="w-11/12 max-w-[40rem] overflow-hidden md:max-h-[92vh]"
+      >
         <OGDialogDescription className="sr-only">
           {localize('com_ui_channels_catalog_description')}
         </OGDialogDescription>
         <div className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-col gap-4">
             {/* Only the title shares a row with the dialog's close button, so only it keeps clear of it. */}
-            <div className="pe-10">
+            <div className={workspace ? 'flex items-center justify-between gap-2' : 'pe-10'}>
               <OGDialogTitle>{localize('com_ui_channels_title')}</OGDialogTitle>
+              {workspace && <Close />}
             </div>
             <FilterInput
+              ref={searchRef}
               type="text"
               surface="dialog"
               inputId={`${id}-search`}
@@ -108,7 +122,12 @@ export default function ChannelsDialog({
           <div className="min-h-0 overflow-y-auto">
             {options.length === 0 ? (
               <div role="status">
-                <EmptyState icon={Search} title={localize('com_ui_channels_catalog_empty')} />
+                <CompactEmpty
+                  icon={Search}
+                  title={localize(
+                    workspace ? 'com_ui_no_results_found' : 'com_ui_channels_catalog_empty',
+                  )}
+                />
               </div>
             ) : (
               <ul
@@ -119,7 +138,7 @@ export default function ChannelsDialog({
                   const Icon = channel.icon;
                   return (
                     <li key={channel.kind}>
-                      <div className="border-border-light hover:border-border-medium hover:bg-surface-tertiary h-full rounded-2xl border">
+                      <div className="border-border-control hover:bg-surface-tertiary h-full rounded-2xl border">
                         <Button
                           type="button"
                           variant="card"

@@ -1,5 +1,18 @@
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 
+function idleLoop(
+  scan: () => Promise<boolean>,
+  options: { initialDelayMs?: number; jitterMs?: number } = {},
+) {
+  return createIdleRecoveryLoop({
+    intervalMs: 30_000,
+    maxIdleIntervalMs: 120_000,
+    scan,
+    onError: jest.fn(),
+    ...options,
+  });
+}
+
 describe('durable agent idle recovery', () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -10,12 +23,7 @@ describe('durable agent idle recovery', () => {
 
   it('backs off only after empty passes and wakes without waiting for the idle ceiling', async () => {
     const scan = jest.fn(async () => true);
-    const loop = createIdleRecoveryLoop({
-      intervalMs: 30_000,
-      maxIdleIntervalMs: 120_000,
-      scan,
-      onError: jest.fn(),
-    });
+    const loop = idleLoop(scan);
     await loop.start();
     expect(scan).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(59_999);
@@ -91,12 +99,7 @@ describe('durable agent idle recovery', () => {
 
   it('scans at known eligibility times rather than sleeping past deferred work', async () => {
     const scan = jest.fn(async () => true);
-    const loop = createIdleRecoveryLoop({
-      intervalMs: 30_000,
-      maxIdleIntervalMs: 120_000,
-      scan,
-      onError: jest.fn(),
-    });
+    const loop = idleLoop(scan);
     await loop.start();
     const now = Date.now();
     loop.noteEligibleAt(new Date(now + 14_000));
@@ -108,15 +111,31 @@ describe('durable agent idle recovery', () => {
     await loop.stop();
   });
 
-  it('discovers work written by another replica without a process-local wake', async () => {
-    let hasWork = false;
-    const scan = jest.fn(async () => !hasWork);
+  it('wakes for the last distinct retry of a full reconciliation batch', async () => {
+    const start = Date.now();
+    let lastScan = start;
     const loop = createIdleRecoveryLoop({
       intervalMs: 30_000,
       maxIdleIntervalMs: 120_000,
-      scan,
+      scan: async () => {
+        lastScan = Date.now();
+        return true;
+      },
       onError: jest.fn(),
     });
+    await loop.start();
+    for (let i = 1; i <= 100; i++) {
+      loop.noteEligibleAt(new Date(start + i * 100));
+    }
+    await jest.advanceTimersByTimeAsync(10_000);
+    await loop.stop();
+    expect(lastScan).toBe(start + 10_000);
+  });
+
+  it('discovers work written by another replica without a process-local wake', async () => {
+    let hasWork = false;
+    const scan = jest.fn(async () => !hasWork);
+    const loop = idleLoop(scan);
     await loop.start();
     await jest.advanceTimersByTimeAsync(60_000);
     expect(scan).toHaveBeenCalledTimes(2);
@@ -132,12 +151,7 @@ describe('durable agent idle recovery', () => {
 
   it('never postpones the bounded fallback scan when a later deadline is learned', async () => {
     const scan = jest.fn(async () => true);
-    const loop = createIdleRecoveryLoop({
-      intervalMs: 30_000,
-      maxIdleIntervalMs: 120_000,
-      scan,
-      onError: jest.fn(),
-    });
+    const loop = idleLoop(scan);
     await loop.start();
     await jest.advanceTimersByTimeAsync(59_000);
     loop.noteEligibleAt(new Date(Date.now() + 120_000));
@@ -186,12 +200,7 @@ describe('durable agent idle recovery', () => {
 
   it('does not rescan or reset its idle timer when start is called twice', async () => {
     const scan = jest.fn(async () => true);
-    const loop = createIdleRecoveryLoop({
-      intervalMs: 30_000,
-      maxIdleIntervalMs: 120_000,
-      scan,
-      onError: jest.fn(),
-    });
+    const loop = idleLoop(scan);
     await loop.start();
     await jest.advanceTimersByTimeAsync(59_000);
     await loop.start();
@@ -233,13 +242,7 @@ describe('durable agent idle recovery', () => {
 
   it('delays its first scan by the initial delay, and a wake still runs it at once', async () => {
     const scan = jest.fn(async () => true);
-    const delayed = createIdleRecoveryLoop({
-      intervalMs: 30_000,
-      maxIdleIntervalMs: 120_000,
-      initialDelayMs: 300_000,
-      scan,
-      onError: jest.fn(),
-    });
+    const delayed = idleLoop(scan, { initialDelayMs: 300_000 });
     await delayed.start();
     expect(scan).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(299_999);
@@ -251,13 +254,7 @@ describe('durable agent idle recovery', () => {
     expect(scan).toHaveBeenCalledTimes(2);
     await delayed.stop();
 
-    const woken = createIdleRecoveryLoop({
-      intervalMs: 30_000,
-      maxIdleIntervalMs: 120_000,
-      initialDelayMs: 300_000,
-      scan,
-      onError: jest.fn(),
-    });
+    const woken = idleLoop(scan, { initialDelayMs: 300_000 });
     await woken.start();
     woken.wake();
     await jest.advanceTimersByTimeAsync(0);
@@ -269,14 +266,7 @@ describe('durable agent idle recovery', () => {
   it('spreads every wait, the first one included, by less than the jitter', async () => {
     const random = jest.spyOn(Math, 'random').mockReturnValue(0.5);
     const scan = jest.fn(async () => true);
-    const loop = createIdleRecoveryLoop({
-      intervalMs: 30_000,
-      maxIdleIntervalMs: 120_000,
-      jitterMs: 10_000,
-      initialDelayMs: 10_000,
-      scan,
-      onError: jest.fn(),
-    });
+    const loop = idleLoop(scan, { jitterMs: 10_000, initialDelayMs: 10_000 });
     await loop.start();
     await jest.advanceTimersByTimeAsync(14_999);
     expect(scan).not.toHaveBeenCalled();
@@ -309,12 +299,7 @@ describe('durable agent idle recovery', () => {
 
   describe('hint', () => {
     const start = async (scan = jest.fn(async () => true)) => {
-      const loop = createIdleRecoveryLoop({
-        intervalMs: 30_000,
-        maxIdleIntervalMs: 120_000,
-        scan,
-        onError: jest.fn(),
-      });
+      const loop = idleLoop(scan);
       await loop.start();
       return { loop, scan };
     };

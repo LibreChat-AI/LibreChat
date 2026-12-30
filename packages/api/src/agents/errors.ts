@@ -14,6 +14,7 @@ import {
 } from './sdk';
 import { getProviderSentence, isProviderRateLimit } from './failures/sentence';
 import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
+import { isAttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
@@ -544,6 +545,9 @@ export function getAgentErrorMetadata(
   // Fixed host refusal code; names no submitted content so a content policy keeps it.
   if (error instanceof CodeInterpreterSpreadsheetUnavailableError) {
     return { status: error.status, code: error.code };
+  }
+  if (isAttachmentObjectNotFoundError(error)) {
+    return { status: 400, code: error.code };
   }
   if (error instanceof SdkAgentRuntimeError) {
     return { status: RUNTIME_STATUS[error.code] ?? 503, code: error.code };

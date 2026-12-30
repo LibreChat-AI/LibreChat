@@ -3,6 +3,7 @@ import type { SubmissionAdmission, SubmissionCheck } from '../hooks/submission';
 import type { SessionStart } from '../hooks/source';
 import { findNotedIndex, readTypedText } from './prompt';
 import { admitSubmission } from '../hooks/submission';
+import { getPluginHookSource } from '../hooks/source';
 import { startSession } from '../hooks/start';
 
 const ANSWERS: ReadonlySet<string> = new Set(['assistant', 'tool']);
@@ -16,19 +17,30 @@ const ANSWERS: ReadonlySet<string> = new Set(['assistant', 'tool']);
 export async function admitRemoteMessage(
   {
     messages,
+    channelMessage,
     start,
     ...ids
   }: Pick<SubmissionCheck, 'userId' | 'sessionId'> & {
+    channelMessage?: () => Promise<string | undefined>;
     start: Omit<SessionStart, 'sessionId'>;
     messages: readonly { role: string; content?: unknown }[];
   },
   config: Parameters<typeof admitSubmission>[1],
 ): Promise<SubmissionAdmission> {
   const message = messages[findNotedIndex(messages)];
+  const text =
+    channelMessage && getPluginHookSource()?.submissionPlugins?.()
+      ? await channelMessage()
+      : undefined;
   const admission: SubmissionAdmission =
     message !== undefined && !ANSWERS.has(message.role)
       ? await admitSubmission(
-          { ...ids, text: readTypedText(message.content), quotes: undefined, canAsk: false },
+          {
+            ...ids,
+            text: text ?? readTypedText(message.content),
+            quotes: undefined,
+            canAsk: false,
+          },
           config,
         )
       : { ok: true };

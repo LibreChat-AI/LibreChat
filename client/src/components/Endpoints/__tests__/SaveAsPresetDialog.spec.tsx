@@ -3,8 +3,8 @@ import axios from 'axios';
 import '@testing-library/jest-dom';
 import { ToastContext } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
-import { EModelEndpoint } from 'librechat-data-provider';
 import { render, screen, waitFor } from '@testing-library/react';
+import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TPreset } from 'librechat-data-provider';
 import { changeLanguageSafely, initializeI18n } from '~/locales/i18n';
@@ -62,7 +62,7 @@ function renderDialog(
     </QueryClientProvider>,
   );
 
-  return { onOpenChange, showToast, user: userEvent.setup() };
+  return { client, onOpenChange, showToast, user: userEvent.setup() };
 }
 
 describe('SaveAsPresetDialog', () => {
@@ -118,6 +118,26 @@ describe('SaveAsPresetDialog', () => {
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(showToast).toHaveBeenCalledWith({ message: '`Research Preset` Saved!' });
+  });
+
+  it('saves the configured Anthropic options for a custom endpoint', async () => {
+    const options = { thinking: true, thinkingBudget: 2048, topK: 20, maxOutputTokens: 8192 };
+    const preset = {
+      ...basePreset,
+      endpoint: 'Gateway',
+      endpointType: EModelEndpoint.custom,
+      model: 'claude-sonnet-4',
+      ...options,
+    };
+    const post = jest.spyOn(axios, 'post').mockResolvedValue({ data: preset });
+    const { client, user, onOpenChange } = renderDialog(preset);
+    client.setQueryData([QueryKeys.endpoints], {
+      Gateway: { customParams: { defaultParamsEndpoint: EModelEndpoint.anthropic } },
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(JSON.parse(post.mock.calls[0][1] as string)).toMatchObject(options);
   });
 
   it('shows an error toast and keeps the dialog open when saving fails', async () => {

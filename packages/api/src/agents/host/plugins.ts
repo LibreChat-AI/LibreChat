@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import type { IncomingHttpHeaders, OutgoingHttpHeaders } from 'node:http';
+import type { IncomingHttpHeaders } from 'node:http';
 import { getPluginHookSource } from '../hooks/source';
 
 /** Names the plugins and hooks of the process that hands a run over. Older releases send none. */
@@ -12,7 +12,7 @@ const reported = new Map<string, number>();
 const MAX_REPORTED = 100;
 const REPORT_AGAIN_MS = 10 * 60_000;
 
-export function describePlugins(): OutgoingHttpHeaders {
+export function describePlugins(): Record<string, string> {
   const source = getPluginHookSource();
   const fingerprint = source?.fingerprint?.();
   if (fingerprint === undefined) {

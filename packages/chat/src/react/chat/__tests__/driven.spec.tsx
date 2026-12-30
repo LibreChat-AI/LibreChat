@@ -12,7 +12,7 @@ import {
   ContentTypes,
   EModelEndpoint,
 } from 'librechat-data-provider';
-import type { TMessage, ChatEvent, TConversation } from 'librechat-data-provider';
+import type { TMessage, ChatEvent, TSubmission, TConversation } from 'librechat-data-provider';
 import type {
   ChatStream,
   ChatTransport,
@@ -27,6 +27,7 @@ import { createUsageHandlers, createUsageCounters } from '../../stream/usage/han
 import { activeUsageResponseIdFamily, pendingUsageFamily } from '../../usage';
 import { MAX_RETRIES, createGenerationTransport } from '../../../core';
 import { createTurnServices } from '../__fixtures__/services';
+import { queuedMessagesByConvoId } from '../../steer/queue';
 import { showStopButtonByIndex } from '../../generation';
 import { toResumableUsage } from '../../stream/usage';
 import { isSubmittingFamily } from '../../submission';
@@ -1552,6 +1553,75 @@ describe('useDrivenContract', () => {
         }
       },
     );
+
+    it('restores a queued side-chat row on 5xx with needsExplicitSend and drops it once confirmed on reconnect', async () => {
+      const queuedOrigin = {
+        item: { id: 'q-side-502', text: 'Queued in side chat', createdAt: 1 },
+        beforeIds: [],
+        afterIds: [],
+      };
+      const start = jest.fn().mockRejectedValueOnce(refusal(502, { error: 'Bad gateway' }));
+      const base = createTransport(2);
+      const generated = createGenerationTransport({
+        wire: () => ({
+          send: () => undefined,
+          reconnectToStream: () => ({ closed: false }),
+        }),
+        getStatus: async (id) => (await base.transport.getStatus?.(id)) ?? { active: false },
+        start,
+      });
+      const harness = {
+        ...base,
+        transport: { ...base.transport, sendMessages: generated.sendMessages },
+      };
+      const { steers, named } = record();
+      const { onRunEnd, runs } = watch();
+      const view = setup({ beside: { steers }, runs, harness });
+      await view.ready();
+
+      act(() => {
+        view.result.current.contract.ask(
+          { text: 'Queued in side chat' },
+          { overrideQueuedMessageOrigin: queuedOrigin },
+        );
+      });
+      await waitFor(() => expect(onRunEnd).toHaveBeenCalledTimes(1), { timeout: 5000 });
+      expect(named('restore')[0].slice(1)).toEqual([
+        expect.objectContaining({ queuedMessageOrigin: queuedOrigin }),
+        undefined,
+        undefined,
+        { needsExplicitSend: true },
+      ]);
+
+      // Reopen when server history confirms the sent turn actually landed: row is pruned.
+      const sentSubmission = named('restore')[0][1] as TSubmission;
+      const sentUserId = sentSubmission.userMessage.messageId;
+      const reopenedStore = createStore();
+      reopenedStore.set(queuedMessagesByConvoId(conversationId), [
+        {
+          ...queuedOrigin.item,
+          needsExplicitSend: true,
+          deliveryUncertain: true,
+          sentMessageIds: [sentUserId],
+        },
+      ]);
+      view.unmount();
+      const reopen = setup({
+        beside: { steers },
+        store: reopenedStore,
+        stored: [
+          {
+            messageId: sentUserId,
+            conversationId,
+            parentMessageId: Constants.NO_PARENT as string,
+            text: 'Queued in side chat',
+            isCreatedByUser: true,
+          } as TMessage,
+        ],
+      });
+      await reopen.ready();
+      expect(reopenedStore.get(queuedMessagesByConvoId(conversationId))).toEqual([]);
+    });
 
     describe('for a turn that replays a steer the server had parked', () => {
       /** A turn from the reader's queue that is the recovery of the parked steer `steer-parked`. */

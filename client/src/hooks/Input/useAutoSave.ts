@@ -72,7 +72,6 @@ export const useAutoSave = ({
   files: Map<string, ExtendedFile>;
   setFiles: SetterOrUpdater<Map<string, ExtendedFile>>;
 }) => {
-  // setting for auto-save
   const { setValue } = useChatFormContext();
   const { saveDrafts, isTemporary } = useChatSettings();
   /** The setting describes main chat alone; a side chat may be saved while main chat is not. */

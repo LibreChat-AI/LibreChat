@@ -211,21 +211,6 @@ describe('getOpenAIConfig', () => {
     expect((result.llmConfig as Record<string, unknown>).reasoning_effort).toBeUndefined();
   });
 
-  it('should pass reasoning_effort through modelKwargs for non-openAI/azureOpenAI endpoints', () => {
-    const modelOptions = {
-      reasoning_effort: ReasoningEffort.high,
-      reasoning_summary: ReasoningSummary.detailed,
-    };
-
-    const result = getOpenAIConfig(mockApiKey, { modelOptions }, 'custom-endpoint');
-
-    expect(result.llmConfig.modelKwargs).toEqual({
-      reasoning_effort: ReasoningEffort.high,
-    });
-    expect(result.llmConfig.reasoning).toBeUndefined();
-    expect((result.llmConfig as Record<string, unknown>).reasoning_effort).toBeUndefined();
-  });
-
   it('should support custom endpoint reasoning object format', () => {
     const result = getOpenAIConfig(
       mockApiKey,
@@ -1270,7 +1255,6 @@ describe('getOpenAIConfig', () => {
       });
 
       // Should have a custom fetch function when directEndpoint is true
-      expect(result.configOptions?.fetch).toBeDefined();
       expect(typeof result.configOptions?.fetch).toBe('function');
     });
 

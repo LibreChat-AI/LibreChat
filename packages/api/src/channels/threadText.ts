@@ -2,7 +2,17 @@ import {
   CHANNEL_SUMMARIZE_EVENT_PREFIX,
   CHANNEL_SUMMARIZE_OWN_EVENT_PREFIX,
 } from 'librechat-data-provider';
+import type { ChannelRunAdmission } from 'librechat-data-provider';
 import type { AgentChannelRecord } from '@librechat/data-schemas';
+
+/* The gateway writes the summary request. Ask includes the message the person quoted. */
+export function channelMessageText({
+  eventId,
+  input,
+}: Pick<ChannelRunAdmission, 'eventId' | 'input'>): string {
+  if (eventId.startsWith(CHANNEL_SUMMARIZE_EVENT_PREFIX) || !input.trim()) return '';
+  return input;
+}
 
 type Connection = Pick<AgentChannelRecord, 'threadContext'>;
 

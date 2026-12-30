@@ -1,4 +1,5 @@
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { DeniedProgrammaticCall } from '@librechat/agents';
 import type { PtcToolCallEvent } from 'librechat-data-provider';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
 import { observeToolExecution } from '~/telemetry/tools';
@@ -82,14 +83,11 @@ function safeStringify(value: unknown): string {
   }
 }
 
-export interface InstrumentPtcToolMapParams {
-  /** The tool map the PTC runner resolves inner calls against. */
-  toolMap: Map<string, StructuredToolInterface>;
+/** What every event of one program's trace is made with. */
+export interface PtcTraceParams {
   /** The PTC run step's tool call id — the card the trace renders under. */
   toolCallId: string;
   runId?: string;
-  telemetry?: ToolExecutionIdentity;
-  signal?: AbortSignal;
   /**
    * Whether argument and failure previews may ride the stream. False when the
    * deployment filters tool arguments for PII: inner calls never pass through
@@ -108,6 +106,50 @@ export interface InstrumentPtcToolMapParams {
    */
   traceExclusions?: ReadonlySet<string>;
   emit: (event: PtcToolCallEvent) => void;
+}
+
+export interface InstrumentPtcToolMapParams extends PtcTraceParams {
+  /** The tool map the PTC runner resolves inner calls against. */
+  toolMap: Map<string, StructuredToolInterface>;
+  telemetry?: ToolExecutionIdentity;
+  signal?: AbortSignal;
+}
+
+/**
+ * Puts the inner calls that the rules refuse on the trace. Their tool is never invoked, so
+ * {@link instrumentPtcToolMap} does not see them. A row is opened by a `running` event only, and so
+ * a refusal sends both events at once.
+ */
+export function traceRefusedPtcCalls({
+  toolCallId,
+  runId,
+  includePreviews = true,
+  traceExclusions,
+  emit,
+}: PtcTraceParams): (call: DeniedProgrammaticCall) => void {
+  let sequence = 0;
+  return ({ name, input, reason }) => {
+    if (traceExclusions?.has(name)) {
+      return;
+    }
+    const row = {
+      tool_call_id: toolCallId,
+      call_id: `${toolCallId}:refused:${sequence++}`,
+      name,
+      ...(runId != null ? { runId } : {}),
+    };
+    emit({
+      ...row,
+      status: 'running',
+      ...(includePreviews ? { args: summarizePtcArgs(input) } : {}),
+    });
+    emit({
+      ...row,
+      status: 'error',
+      refused: true,
+      ...(includePreviews ? { error: clip(reason, ERROR_PREVIEW_MAX_CHARS) } : {}),
+    });
+  };
 }
 
 /**

@@ -781,6 +781,56 @@ describe('standard content compatibility', () => {
   });
 });
 
+describe('what tools of a subagent asked', () => {
+  const form = { server: 'Calendar', questions: [] };
+  const answered = { actionId: 'one', form, answer: { replies: {} } };
+  const open = { actionId: 'two', form };
+  const show = (inputs: object[], approvalVisibility: 'visible' | 'hidden') => {
+    const asks = { type: ContentTypes.TOOL_CALL, tool_call: { id: 'deep', name: 'book', inputs } };
+    const content = [
+      asks,
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id: 'inner', name: 'subagent', subagent_content: [asks] },
+      },
+    ] as unknown as TMessageContentParts[];
+    const activity = adaptLivePersistedActivity({
+      title: 'Child',
+      progress: null,
+      persistedContent: content,
+      initialProgress: 0,
+      isSubmitting: true,
+      approvalVisibility,
+    });
+    const [own, below] = (activity.content ?? []).map(
+      (part) => (part as { tool_call: FullToolCall }).tool_call,
+    );
+    const [nested] = (below.subagent_content ?? []) as { tool_call: FullToolCall }[];
+    return {
+      content,
+      activity,
+      inputs: [
+        own.inputs,
+        nested.tool_call.inputs,
+        (activity.items[0] as { inputs?: object[] }).inputs,
+      ],
+    };
+  };
+
+  it('is kept once it was answered, and never shows the question that is still open', () => {
+    const { inputs, activity } = show([answered, open], 'visible');
+    expect(inputs).toEqual([[answered], [answered], [answered]]);
+    expect(activity.items[0]).toMatchObject({ status: 'running' });
+    expect(show([open], 'visible').inputs).toEqual([undefined, undefined, undefined]);
+    const complete = show([answered], 'visible');
+    expect(complete.activity.content).toBe(complete.content);
+  });
+
+  it('stays out of shared chats', () => {
+    expect(show([answered], 'hidden').inputs).toEqual([undefined, undefined, undefined]);
+  });
+});
+
 it.each(['reject', 'respond'] as const)(
   'keeps only the decision of a hidden approval that ended in %s',
   (decision) => {

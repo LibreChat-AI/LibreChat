@@ -339,6 +339,7 @@ async function reinitMCPServer({
             user,
             signal,
             serverName,
+            serverConfig,
             flowManager,
             tokenMethods,
             onOAuthCredentialsChanging,

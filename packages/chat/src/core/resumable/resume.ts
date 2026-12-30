@@ -212,6 +212,9 @@ export function buildSubmissionFromResumeState(
           isCreatedByUser: true,
           role: 'user',
           ...(userMessageData.trigger != null && { trigger: userMessageData.trigger }),
+          ...(userMessageData.privacyRevision != null && {
+            privacyRevision: userMessageData.privacyRevision,
+          }),
         }) as TMessage)
       : (messages[messages.length - 2] ??
         ({

@@ -203,6 +203,22 @@ export async function executeFileSearchQuery({
   }
 
   const names = resolveNames(files);
+  let notice = '';
+  if (validResults.length < files.length) {
+    // An attachment can also be on the agent. One successful query covers both listings.
+    const searched = new Set(validResults.map(({ file_id }) => file_id));
+    const missing = new Map<string, string>();
+    for (const { file_id, filename } of files) {
+      if (!searched.has(file_id)) {
+        const suffix = filename && !names.has(file_id) ? ` (${file_id})` : '';
+        missing.set(file_id, `"${filename || file_id}"${suffix}`);
+      }
+    }
+    if (missing.size > 0) {
+      notice = `\n---\nNote: These files could not be searched: ${[...missing.values()].join(', ')}. The result covers the other files only.`;
+    }
+  }
+
   /* RAG returns a passage once for every stored copy of its file the query may read: the
    * requesting user's own copy beside the agent's, a second copy an earlier version embedded
    * under the same namespace, or one file searched twice. The copies hold the same text, so
@@ -236,7 +252,8 @@ export async function executeFileSearchQuery({
 
   if (formattedResults.length === 0) {
     return [
-      'No content found in the files. The files may not have been processed correctly or you may need to refine your query.',
+      'No content found in the files. The files may not have been processed correctly or you may need to refine your query.' +
+        notice,
       undefined,
     ];
   }
@@ -262,5 +279,5 @@ export async function executeFileSearchQuery({
     })
     .join('\n---\n');
 
-  return [formattedString, { [Tools.file_search]: { sources, fileCitations } }];
+  return [formattedString + notice, { [Tools.file_search]: { sources, fileCitations } }];
 }

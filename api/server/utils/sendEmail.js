@@ -104,7 +104,6 @@ const sendEmail = async ({ email, subject, payload, template, throwError = true 
     const fromName = process.env.EMAIL_FROM_NAME || process.env.APP_TITLE;
     const fromEmail = process.env.EMAIL_FROM;
 
-    // Check if Mailgun is configured
     if (process.env.MAILGUN_API_KEY && process.env.MAILGUN_DOMAIN) {
       logger.debug('[sendEmail] Using Mailgun provider');
       return await sendEmailViaMailgun({

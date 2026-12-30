@@ -54,7 +54,6 @@ export const SmartLoader: React.FC<SmartLoaderProps> = ({
     };
   }, [isLoading, hasData, delay]);
 
-  // Show loading state only if we've determined it should be shown
   if (shouldShowLoading) {
     return <div className={className}>{loadingComponent}</div>;
   }

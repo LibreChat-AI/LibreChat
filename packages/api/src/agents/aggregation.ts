@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
-import { Constants, ContentTypes } from 'librechat-data-provider';
 import { GraphEvents, createContentAggregator } from '@librechat/agents';
+import { Constants, ContentTypes, isFailedToolOutput } from 'librechat-data-provider';
 import type {
   Agents,
   TSkillLearningStamp,
@@ -29,6 +29,8 @@ export type SubagentBuffers = Map<string, SubagentAggregator & SubagentBuffer>;
 type SubagentCall = {
   id?: string;
   name?: string;
+  args?: string | object;
+  output?: unknown;
   subagentIdentity?: SubagentIdentity;
   subagent_content?: TMessageContentParts[];
 };
@@ -158,6 +160,41 @@ export function copySubagentBuffers(
   return copies;
 }
 
+/** A finished `subagent` call of an answer, with who ran and what they did. */
+export type FinishedSubagent = Pick<SubagentCall, 'subagentIdentity' | 'subagent_content'> & {
+  id: string;
+  name: string;
+  args: string;
+  output: string;
+  /** Without it, a chat shows a call that is no longer streamed as cancelled. */
+  runStepStatus: 'completed' | 'failed';
+};
+
+/** The finished `subagent` calls of an answer, each with its activity. Changes neither input. */
+export function collectSubagents(
+  content: readonly (AnswerPart | undefined)[],
+  buffers: ReadonlyMap<string, SubagentBuffer>,
+): FinishedSubagent[] {
+  const calls: FinishedSubagent[] = [];
+  for (const part of content) {
+    const call = part && callOf(part);
+    if (call?.name !== Constants.SUBAGENT || !call.id || typeof call.output !== 'string') continue;
+    const { id, args = '', output } = call;
+    calls.push({
+      id,
+      name: `${Constants.SUBAGENT}`,
+      args: typeof args === 'string' ? args : JSON.stringify(args),
+      output,
+      runStepStatus: isFailedToolOutput(output) ? 'failed' : 'completed',
+    });
+  }
+  attachSubagentContent(
+    calls.map((call) => ({ type: ContentTypes.TOOL_CALL, [ContentTypes.TOOL_CALL]: call })),
+    copySubagentBuffers(buffers),
+  );
+  return calls;
+}
+
 /** Adds what the children did after a pause to what they had done before it. */
 export function joinSubagentBuffers(
   before: ReadonlyMap<string, SubagentBuffer>,
@@ -175,6 +212,60 @@ export function joinSubagentBuffers(
     });
   }
   return joined;
+}
+
+/** The calls from the first of `parts` down to `id`, whose activity is saved on each of them. */
+function traceCall(
+  parts: readonly (AnswerPart | undefined)[] | undefined,
+  id: string,
+): string[] | undefined {
+  for (const part of parts ?? []) {
+    const call = part && callOf(part);
+    if (!call?.id) continue;
+    if (call.id === id) return [id];
+    const below = traceCall(call.subagent_content, id);
+    if (below) return [call.id, ...below];
+  }
+}
+
+/**
+ * The calls from the reply down to `id`, through however many subagents. A call that is found
+ * nowhere is one of the reply itself.
+ */
+function findCallPath(
+  id: string,
+  content: readonly (AnswerPart | undefined)[] = [],
+  buffers: ReadonlyMap<string, SubagentBuffer> = new Map(),
+): string[] {
+  const open = new Map(buffers);
+  let path = [id];
+  for (;;) {
+    const [first, ...rest] = path;
+    const own = traceCall(content, first);
+    if (own) return [...own, ...rest];
+    open.delete(first);
+    let above: string[] | undefined;
+    for (const [key, buffer] of open) {
+      const held = traceCall(bufferedParts(buffer), first);
+      if (!held) continue;
+      above = [key, ...held];
+      break;
+    }
+    if (!above) return path;
+    path = [...above, ...rest];
+  }
+}
+
+/** Adds the calls that led to a subagent's question, from the reply on. Leaves other pauses alone. */
+export function locateToolInputs(
+  payload: Agents.HumanInterruptPayload,
+  content: TMessageContentParts[],
+  buffers?: ReadonlyMap<string, SubagentBuffer>,
+): Agents.HumanInterruptPayload {
+  const id = payload.type === 'tool_input' && payload.subagent?.parent_tool_call_id;
+  if (!id) return payload;
+  const path = findCallPath(id, content, buffers);
+  return { ...payload, subagent: { ...payload.subagent, path } };
 }
 
 type PausedContent = { aggregatedContent?: (TMessageContentParts | undefined)[] };

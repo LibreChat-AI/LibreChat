@@ -25,9 +25,6 @@ interface SortDropdownProps {
   onChange: (value: t.AgentSortOption) => void;
 }
 
-/**
- * Sort control for the agent marketplace.
- */
 const SortDropdown: React.FC<SortDropdownProps> = ({ value, onChange }) => {
   const localize = useLocalize();
   const options = SORT_OPTIONS.map((option) => ({

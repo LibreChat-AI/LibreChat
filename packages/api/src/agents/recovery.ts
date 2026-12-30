@@ -75,7 +75,6 @@ export function createIdleRecoveryLoop({
   let timer: NodeJS.Timeout | undefined;
   let active: Promise<void> | undefined;
   const deadlines: number[] = [];
-  const MAX_DEADLINES = 64;
 
   const schedule = (): void => {
     if (!started || stopped || active != null) {
@@ -199,9 +198,6 @@ export function createIdleRecoveryLoop({
         return;
       }
       deadlines.splice(index < 0 ? deadlines.length : index, 0, time);
-      if (deadlines.length > MAX_DEADLINES) {
-        deadlines.pop();
-      }
       schedule();
     },
     /** The work this is for is already pending, so any scan that starts after the call sees it. A deadline

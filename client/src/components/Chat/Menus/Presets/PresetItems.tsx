@@ -225,6 +225,10 @@ const PresetItems: FC<{
               endpointsConfig,
             });
             const modelLabels = getEndpointField(endpointsConfig, preset.endpoint, 'modelLabels');
+            const pinLabel =
+              defaultPreset?.presetId === presetId
+                ? localize('com_ui_unpin')
+                : localize('com_ui_pin');
             const presetTitle = getPresetTitle(
               preset,
               undefined,
@@ -264,16 +268,8 @@ const PresetItems: FC<{
                           )}
                         >
                           <TooltipAnchor
-                            description={
-                              defaultPreset?.presetId === presetId
-                                ? localize('com_ui_unpin')
-                                : localize('com_ui_pin')
-                            }
-                            aria-label={
-                              defaultPreset?.presetId === presetId
-                                ? localize('com_ui_unpin')
-                                : localize('com_ui_pin')
-                            }
+                            description={pinLabel}
+                            aria-label={pinLabel}
                             render={
                               <Button
                                 variant="ghost"

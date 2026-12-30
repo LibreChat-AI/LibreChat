@@ -46,6 +46,45 @@ export type CodeWorkspaceState =
   | 'unavailable'
   | 'unsupported';
 
+export type CodeWorkspaceBlockReason =
+  | 'loading'
+  | 'reconciling'
+  | 'reconcile_failed'
+  | 'choose'
+  | 'missing'
+  | 'unsupported'
+  | 'unavailable';
+
+const blockKeys: Record<CodeWorkspaceBlockReason, string> = {
+  loading: 'com_ui_code_workspace_loading',
+  reconciling: 'com_ui_code_workspace_reconciling',
+  reconcile_failed: 'com_ui_code_workspace_reconcile_failed',
+  choose: 'com_error_code_workspace_required',
+  missing: 'com_error_code_workspace_missing',
+  unsupported: 'com_error_code_workspace_unsupported',
+  unavailable: 'com_error_code_workspace_unavailable',
+};
+
+export function codeWorkspaceBlockReason(
+  state: CodeWorkspaceState,
+  inputs: Pick<CodeWorkspaceInputs, 'recoveryPending' | 'recoveryFailed' | 'replacingDecision'>,
+): CodeWorkspaceBlockReason {
+  if (inputs.recoveryPending) return inputs.recoveryFailed ? 'reconcile_failed' : 'reconciling';
+  if (inputs.replacingDecision) return 'reconciling';
+  if (state === 'loading' || state === 'missing' || state === 'unsupported') return state;
+  if (state === 'choose' || state === 'relocatable') return 'choose';
+  return 'unavailable';
+}
+
+export function codeWorkspaceBlockKey(
+  reason: CodeWorkspaceBlockReason,
+  options?: { inSession?: boolean },
+): string {
+  return reason === 'choose' && options?.inSession === true
+    ? 'com_ui_session_workspace_required'
+    : blockKeys[reason];
+}
+
 export interface CodeWorkspaceEnvironmentResult {
   environment: TPublicCodeEnvironment;
   /** Coding agents whose execution requires this machine, including reachable subagents. */
@@ -222,6 +261,7 @@ export interface CodeWorkspaceInputs extends CodeWorkspaceAgents {
   /** Whether the agent catalog can still name an agent the snapshot misses. */
   catalogPending?: boolean;
   recoveryPending: boolean;
+  recoveryFailed?: boolean;
   replacingDecision: boolean;
   /** Status query results keyed by environment id. */
   statuses: Record<string, CodeEnvironmentStatusSnapshot | undefined>;

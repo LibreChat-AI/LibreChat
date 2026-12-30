@@ -146,7 +146,7 @@ const createMulterInstance = async (options = {}) => {
   return multer({
     storage: uniqueTempPath ? createStorage({ uniqueTempPath: true }) : storage,
     fileFilter,
-    limits: { fileSize: fileConfig.serverFileSizeLimit },
+    limits: { fieldSize: options.fieldSize, fileSize: fileConfig.serverFileSizeLimit },
   });
 };
 

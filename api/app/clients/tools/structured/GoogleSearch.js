@@ -47,7 +47,6 @@ class GoogleSearchResults extends Tool {
     }
 
     this.kwargs = fields?.kwargs ?? {};
-    this.name = 'google';
     this.description =
       'A search engine optimized for comprehensive, accurate, and trusted results. Useful for when you need to answer questions about current events.';
 

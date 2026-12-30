@@ -23,7 +23,6 @@ const dependencies = (req) => {
       cancel: cancelAgentQueuedTurn,
     },
     getFiles: db.getFiles,
-    updateFilesUsage: db.updateFilesUsage,
     checkAgentAccess: createAgentAccessCheck(req),
     isPrincipalActive: db.isAgentTriggerPrincipalActive,
     getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),

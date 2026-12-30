@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { History, Plug, Workflow, X } from 'lucide-react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Alert, Button, EmptyState, FilterInput, Skeleton } from '@librechat/client';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import type { AutomationsPanelTarget } from './state';
@@ -18,10 +18,10 @@ import {
 } from '~/data-provider/Events';
 import useLoadFailure, { joinFailures, leadingError, useKeptFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
+import { automationsAgentFilterAtom, automationsTargetAtom, lastListSearchAtom } from './state';
 import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
 import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
-import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
@@ -158,7 +158,14 @@ function AvailableAutomations({
     }
   }, [setAtomAgentFilter, workspace, params, setParams]);
 
-  const [search, setSearch] = useState('');
+  const location = useLocation();
+  const [last, remember] = useAtom(lastListSearchAtom);
+  const [search, setSearch] = useState<string>(() => {
+    if (!workspace) return '';
+    if (last?.key === location.key) return last.search;
+    const saved = location.state?.automationSearch;
+    return typeof saved === 'string' ? saved : '';
+  });
   const [rowError, setRowError] = useState<string | null>(null);
   const [editor, setEditor] = useState<AutomationsPanelTarget | null>(null);
 
@@ -237,12 +244,6 @@ function AvailableAutomations({
 
   const trimmedQuery = search.trim();
   useEffect(() => {
-    if (items.length === 0 && search !== '') {
-      setSearch('');
-    }
-  }, [items.length, search]);
-
-  useEffect(() => {
     if (trimmedQuery === '') {
       lastAnnouncedQueryRef.current = '';
       return;
@@ -296,6 +297,12 @@ function AvailableAutomations({
     ...(canEvents ? [subscriptions, connections] : []),
   ].filter((query) => query.isError && query.data == null);
   const isError = unanswered.length > 0;
+  useEffect(() => {
+    if (items.length === 0 && search !== '' && !loading && !isError) {
+      setSearch('');
+    }
+  }, [items.length, search, loading, isError]);
+
   const retrying = schedules.isFetching || subscriptions.isFetching || connections.isFetching;
   const loadError = leadingError(...unanswered.map((query) => query.error));
   const refetch = () => unanswered.forEach((query) => void query.refetch());
@@ -313,52 +320,46 @@ function AvailableAutomations({
     eventsOn &&
     (canEvents || access.isError || access.data?.read === true || access.data?.manage === true);
 
+  const openForm = useCallback(
+    (query: string) => {
+      askBeforeLeaving(() => {
+        remember({ key: location.key, search });
+        navigate(activityHref(query), {
+          state: { automationList: location.search, automationSearch: search },
+        });
+      });
+    },
+    [askBeforeLeaving, remember, location.key, location.search, search, navigate],
+  );
+
   const handleOpenItem = useCallback(
     (item: AutomationItem) => {
       setRowError(null);
-      if (item.kind === 'schedule') {
-        if (workspace) {
-          askBeforeLeaving(() => navigate(activityHref(`schedule=${encodeURIComponent(item.id)}`)));
-          return;
-        }
-        pendingFocusRef.current = { kind: 'schedule', id: item.id };
-        setEditor({ kind: 'schedule', id: item.id });
-        return;
-      }
       if (workspace) {
-        askBeforeLeaving(() =>
-          navigate(activityHref(`subscription=${encodeURIComponent(item.id)}`)),
-        );
+        const param = item.kind === 'schedule' ? 'schedule' : 'subscription';
+        openForm(`${param}=${encodeURIComponent(item.id)}`);
         return;
       }
-      pendingFocusRef.current = { kind: 'event', id: item.id };
-      setEditor({ kind: 'event', id: item.id });
+      pendingFocusRef.current = { kind: item.kind, id: item.id };
+      setEditor({ kind: item.kind, id: item.id });
     },
-    [workspace, askBeforeLeaving, navigate],
+    [workspace, openForm],
   );
 
   const handlePickCreate = useCallback(
     (trigger: CreateTrigger) => {
       setRowError(null);
-      if (trigger === 'schedule') {
-        if (workspace) {
-          const query = new URLSearchParams({ schedule: 'new' });
-          if (agentFilter) {
-            query.set('agent', agentFilter);
-          }
-          askBeforeLeaving(() => navigate(activityHref(query.toString())));
-          return;
-        }
-        pendingFocusRef.current = { kind: 'schedule', id: 'new' };
-        setEditor({ kind: 'schedule', id: 'new', agentId: agentFilter ?? undefined });
+      if (workspace) {
+        const query = new URLSearchParams(
+          trigger === 'schedule' ? { schedule: 'new' } : { subscription: 'new', provider: trigger },
+        );
+        if (agentFilter) query.set('agent', agentFilter);
+        openForm(query.toString());
         return;
       }
-      if (workspace) {
-        const query = new URLSearchParams({ subscription: 'new', provider: trigger });
-        if (agentFilter) {
-          query.set('agent', agentFilter);
-        }
-        askBeforeLeaving(() => navigate(activityHref(query.toString())));
+      if (trigger === 'schedule') {
+        pendingFocusRef.current = { kind: 'schedule', id: 'new' };
+        setEditor({ kind: 'schedule', id: 'new', agentId: agentFilter ?? undefined });
         return;
       }
       pendingFocusRef.current = { kind: 'event', id: 'new' };
@@ -369,7 +370,7 @@ function AvailableAutomations({
         agentId: agentFilter ?? undefined,
       });
     },
-    [workspace, askBeforeLeaving, navigate, agentFilter],
+    [workspace, openForm, agentFilter],
   );
 
   const handleConnect = useCallback(
@@ -656,11 +657,7 @@ function AvailableAutomations({
           />
           <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
             <LoadError
-              title={localize(
-                editor.id === 'new'
-                  ? 'com_ui_automations_load_error'
-                  : 'com_ui_automations_item_load_error',
-              )}
+              title={localize('com_ui_automations_item_load_error')}
               failure={editorFailure}
             />
           </PanelContent>

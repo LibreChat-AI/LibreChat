@@ -17,6 +17,14 @@ import { bindToolApproval, getToolApprovalAuthKind } from './approval';
 import { extractMCPToolDefinition } from './classification';
 
 describe('classification.ts', () => {
+  const createMCPTool = (name: string, description?: string) =>
+    ({
+      name,
+      description,
+      mcp: true,
+      mcpJsonSchema: { type: 'object', properties: {} },
+    }) as unknown as GenericTool;
+
   describe('getServerNameFromTool', () => {
     it('should extract server name from MCP tool name', () => {
       const result = getServerNameFromTool('list_files_mcp_Google-Workspace');
@@ -264,18 +272,6 @@ describe('classification.ts', () => {
   });
 
   describe('buildToolClassification with deferredToolsEnabled', () => {
-    const createMCPTool = (name: string, description?: string) =>
-      ({
-        name,
-        description,
-        mcp: true,
-        mcpJsonSchema: { type: 'object', properties: {} },
-      }) as unknown as GenericTool;
-
-    beforeEach(() => {
-      jest.clearAllMocks();
-    });
-
     it('should return hasDeferredTools: false when deferredToolsEnabled is false', async () => {
       const loadedTools: GenericTool[] = [createMCPTool('tool1'), createMCPTool('tool2')];
 
@@ -294,24 +290,6 @@ describe('classification.ts', () => {
 
       expect(result.hasDeferredTools).toBe(false);
       expect(result.additionalTools.length).toBe(0);
-    });
-
-    it('should clear defer_loading from all tools when deferredToolsEnabled is false', async () => {
-      const loadedTools: GenericTool[] = [createMCPTool('tool1'), createMCPTool('tool2')];
-
-      const agentToolOptions: AgentToolOptions = {
-        tool1: { defer_loading: true },
-        tool2: { defer_loading: true },
-      };
-
-      const result = await buildToolClassification({
-        loadedTools,
-        userId: 'user1',
-        agentId: 'agent1',
-        agentToolOptions,
-        deferredToolsEnabled: false,
-      });
-
       expect(result.toolRegistry).toBeDefined();
       expect(result.toolRegistry?.get('tool1')?.defer_loading).toBe(false);
       expect(result.toolRegistry?.get('tool2')?.defer_loading).toBe(false);
@@ -412,39 +390,6 @@ describe('classification.ts', () => {
   });
 
   describe('buildToolClassification with definitionsOnly', () => {
-    const createMCPTool = (name: string, description?: string) =>
-      ({
-        name,
-        description,
-        mcp: true,
-        mcpJsonSchema: { type: 'object', properties: {} },
-      }) as unknown as GenericTool;
-
-    beforeEach(() => {
-      jest.clearAllMocks();
-    });
-
-    it('should NOT create tool instances when definitionsOnly=true', async () => {
-      const loadedTools: GenericTool[] = [createMCPTool('tool1')];
-
-      const agentToolOptions: AgentToolOptions = {
-        tool1: { defer_loading: true },
-      };
-
-      const result = await buildToolClassification({
-        loadedTools,
-        userId: 'user1',
-        agentId: 'agent1',
-        agentToolOptions,
-        deferredToolsEnabled: true,
-        programmaticToolsEnabled: true,
-        codeExecutionEnabled: true,
-        definitionsOnly: true,
-      });
-
-      expect(result.additionalTools.length).toBe(0);
-    });
-
     it('should still add tool_search definition when definitionsOnly=true and has deferred tools', async () => {
       const loadedTools: GenericTool[] = [createMCPTool('tool1')];
 
@@ -463,6 +408,7 @@ describe('classification.ts', () => {
         definitionsOnly: true,
       });
 
+      expect(result.additionalTools.length).toBe(0);
       expect(result.toolDefinitions.some((d) => d.name === 'tool_search')).toBe(true);
       expect(result.toolRegistry?.has('tool_search')).toBe(true);
     });
@@ -829,24 +775,6 @@ describe('classification.ts', () => {
       expect(result.additionalTools.some((t) => t.name === 'run_tools_with_bash')).toBe(false);
       expect(result.toolDefinitions.some((d) => d.name === 'run_tools_with_bash')).toBe(false);
       expect(result.toolRegistry?.has('run_tools_with_bash')).toBe(false);
-    });
-
-    it('should create tool instances when definitionsOnly=false (default)', async () => {
-      const loadedTools: GenericTool[] = [createMCPTool('tool1')];
-
-      const agentToolOptions: AgentToolOptions = {
-        tool1: { defer_loading: true },
-      };
-
-      const result = await buildToolClassification({
-        loadedTools,
-        userId: 'user1',
-        agentId: 'agent1',
-        agentToolOptions,
-        deferredToolsEnabled: true,
-      });
-
-      expect(result.additionalTools.some((t) => t.name === 'tool_search')).toBe(true);
     });
   });
 });

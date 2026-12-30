@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
+import { z } from 'zod';
 import { useAtomValue, useStore } from 'jotai';
 import { findPauseActionId } from '@librechat/chat';
 import { APPROVAL_EXPIRED_ERROR, Constants, ContentTypes } from 'librechat-data-provider';
 import {
   useAskAnswerHost,
   takePauseCardText,
+  bindPauseCardText,
   askAnswerTextAtom,
   expandedAskActionsAtom,
   pendingApprovalActionFamily,
@@ -17,11 +19,38 @@ import {
   keepDraft,
   forceResize,
   getPauseDraftId,
+  getCardDraftId,
   getAskAnswerDraftId,
 } from '~/utils';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { useOptionalChatFormContext } from '~/Providers';
 import { useCachedMessages } from '~/data-provider';
+
+const cards = z.object({
+  questions: z.record(z.string(), z.string()),
+  notes: z.record(z.string(), z.string()),
+});
+
+function readCards(saved: string | null) {
+  if (!canWriteAccountStorage()) return;
+  try {
+    return saved ? cards.parse(JSON.parse(saved)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function cardText(typed: string, saved: string | null): string {
+  const values = readCards(saved);
+  if (!values) return typed;
+  const shared = [...Object.values(values.questions), ...Object.values(values.notes)]
+    .filter((value) => value.trim())
+    .join('\n\n');
+  if (typed.includes(shared)) return typed;
+  if (shared.includes(typed)) return shared;
+  return [typed, shared].join('\n\n');
+}
 
 /** A pause by the request it made and the reply it was made on. */
 type Pause = { actionId: string; reply: string };
@@ -107,6 +136,27 @@ export default function useKeptPauseText(
     if (waiting && !expired?.includes(waiting.reply)) {
       seen.current = { scope, ...waiting };
       setDraft({ id: pauseId, value: `${waiting.actionId}\n${waiting.reply}` });
+      if (saveDrafts && !temporary) {
+        const id = getCardDraftId(scope, waiting.actionId);
+        return bindPauseCardText(
+          store,
+          waiting.actionId,
+          readCards(getDraft(id)),
+          (text, before) => {
+            const saved = readCards(getDraft(id)) ?? { questions: {}, notes: {} };
+            for (const group of ['questions', 'notes'] as const) {
+              for (const [key, value] of Object.entries(text[group])) {
+                if (value !== before[group][key]) saved[group][key] = value;
+              }
+            }
+            const filled = [...Object.values(saved.questions), ...Object.values(saved.notes)].some(
+              Boolean,
+            );
+            if (filled) keepDraft({ id, value: JSON.stringify(saved) });
+            else setDraft({ id, value: '' });
+          },
+        );
+      }
       return;
     }
     /** The notice can be drawn a render before the pause is cleared. Acting then would write into
@@ -145,9 +195,11 @@ export default function useKeptPauseText(
       store.set(askAnswerTextAtom, others);
     }
 
-    const kept = [answer, takePauseCardText(store, actionId)]
-      .filter((text) => text.trim().length > 0)
-      .join('\n\n');
+    const cardId = getCardDraftId(scope, actionId);
+    const stored = saveDrafts && !temporary ? getDraft(cardId) : null;
+    const recovered = cardText(takePauseCardText(store, actionId), stored);
+    if (stored && getDraft(cardId) === stored) setDraft({ id: cardId, value: '' });
+    const kept = [answer, recovered].filter((text) => text.trim().length > 0).join('\n\n');
     const current = formContext?.getValues('text') ?? '';
     if (!kept || holds(current, kept)) {
       return;

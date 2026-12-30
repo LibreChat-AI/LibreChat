@@ -209,6 +209,60 @@ describe('assertModelBoundContent', () => {
     ).toThrow('Submitted content contains a private value');
   });
 
+  describe('the answers a person gave to the questions of a tool', () => {
+    type Part = { type: string; tool_call: object };
+    const asked = (
+      answer: object = { replies: { form: { content: { name: 'PRIVATE-NAME' } } } },
+    ) => ({
+      type: 'tool_call',
+      tool_call: { id: 'deep', name: 'book', inputs: [{ actionId: 'one', form: {}, answer }] },
+    });
+    const below = (...content: Part[]): Part => ({
+      type: 'tool_call',
+      tool_call: { id: 'sub', name: 'subagent', subagent_content: content },
+    });
+    const text: Part = { type: 'text', tool_call: undefined as unknown as object };
+    /** More text than is read of one message, in as many parts as a long run has. */
+    const step = { id: 'x', name: 'look', args: { a: 'x', b: 'x', c: 'x' }, output: 'x' };
+    const transcript = Array<Part>(1_000).fill({ type: 'tool_call', tool_call: step });
+    const places: [string, Part][] = [
+      ['the main agent', asked()],
+      ['a subagent', below(text, asked())],
+      ['a subagent of a subagent', below(text, below(asked()))],
+      ['a subagent with a long transcript', below(...transcript, asked())],
+    ];
+    const pii = {
+      starterPatterns: [],
+      customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
+    };
+    const policies: [string, Parameters<typeof assertModelBoundContent>[0]][] = [
+      ['answers', { filters: { messages: { pii: { ...pii, fields: ['answer'] } } } }],
+      [
+        'tool arguments',
+        { filters: { toolArguments: { pii: { ...pii, fields: ['arguments'] } } } },
+      ],
+      ['the older message filter', { legacyPii: pii }],
+    ];
+    const check = (policy: Parameters<typeof assertModelBoundContent>[0], part: Part) => () =>
+      assertModelBoundContent({
+        ...policy,
+        storedMessages: [{ isCreatedByUser: false, role: 'assistant', content: [part] }],
+      });
+
+    describe.each(policies)('under a rule for %s', (_rule, policy) => {
+      it.each(places)('are checked when %s asked', (_place, part) => {
+        expect(check(policy, part)).toThrow('Submitted content contains a private value');
+      });
+
+      it('may hold anything the rule does not name', () => {
+        const fine = asked({ replies: { form: { content: { name: 'Planning' } } } });
+        for (const part of [fine, below(text, fine), below(...transcript, fine)]) {
+          expect(check(policy, part)).not.toThrow();
+        }
+      });
+    });
+  });
+
   it('inspects only marked user-authored fields in a mixed assistant response', () => {
     const mixedFilters: FiltersConfig = {
       messages: {

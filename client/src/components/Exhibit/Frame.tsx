@@ -15,6 +15,7 @@ import { connectSlots } from './embed/slots';
 import { connectFrame } from './bridge';
 import { whenSeen } from './live/desk';
 import LinkDialog from './LinkDialog';
+import useSteady from './useSteady';
 import useFollow from './follow';
 import Loading from './Loading';
 import Notice from './Notice';
@@ -105,6 +106,7 @@ export default function Frame({
     [localize],
   );
   const frame = useRef<HTMLIFrameElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLSpanElement>(null);
   const link = useRef<FrameLink | null>(null);
   const places = useRef<Places | null>(null);
@@ -265,6 +267,7 @@ export default function Frame({
   }, [url, attempt, round, isAway, onCall, slots]);
 
   useFollow(follow, url, places);
+  useSteady(box, fit !== null);
 
   useEffect(() => {
     let last = JSON.stringify(readContext());
@@ -302,7 +305,7 @@ export default function Frame({
           <Away />
         ) : (
           /* Around the frame: `useAway` takes a frame that is `inert` itself for one that loads. */
-          <div inert={fit?.isInert ? '' : undefined} className="min-h-0 w-full flex-1">
+          <div ref={box} inert={fit?.isInert ? '' : undefined} className="min-h-0 w-full flex-1">
             <iframe
               key={`${attempt}:${round}:${url}`}
               ref={frame}

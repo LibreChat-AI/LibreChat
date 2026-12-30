@@ -2,9 +2,6 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { FilterInput } from '@librechat/client';
 import { useDebounce, useLocalize } from '~/hooks';
 
-/**
- * Props for the SearchBar component
- */
 interface SearchBarProps {
   /** Current search query value */
   value: string;
@@ -51,7 +48,6 @@ const SearchBar: React.FC<SearchBarProps> = ({
   // Debounced search value (300ms delay)
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
 
-  // Trigger search when debounced value changes
   useEffect(() => {
     // Only trigger search if the debounced value matches current searchTerm
     // This prevents stale debounced values from triggering after clear
@@ -60,11 +56,6 @@ const SearchBar: React.FC<SearchBarProps> = ({
     }
   }, [debouncedSearchTerm, onSearch, value, searchTerm]);
 
-  /**
-   * Handle search input changes
-   *
-   * @param e - Input change event
-   */
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchTerm(e.target.value);
   };

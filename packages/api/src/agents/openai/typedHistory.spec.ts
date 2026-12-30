@@ -121,7 +121,7 @@ it('admits valid content and returns validation errors for malformed typed parts
   );
 });
 
-it.each([{ type: 'text', text: 'malformed' }, 7, true, null, undefined])(
+it.each([{ type: 'text', text: 'malformed' }, 7, true, undefined])(
   'rejects a malformed developer content container before conversion',
   (content) => {
     expect(

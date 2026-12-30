@@ -441,9 +441,16 @@ export function resolveParameterFamily(
 ): Family {
   const nativeFamily =
     knownFamily(provider) ?? (provider.toLowerCase().startsWith('mistral') ? 'mistral' : undefined);
+  const override = customParams?.defaultParamsEndpoint?.toLowerCase() ?? '';
+  if (nativeFamily === 'mistral') {
+    if (override === 'openrouter') {
+      return 'openai';
+    }
+    const overrideFamily = knownFamily(override);
+    return overrideFamily != null && overrideFamily !== 'openai' ? overrideFamily : 'mistral';
+  }
   return (
-    ((nativeFamily == null || nativeFamily === 'openai') &&
-      knownFamily(customParams?.defaultParamsEndpoint ?? '')) ||
+    ((nativeFamily == null || nativeFamily === 'openai') && knownFamily(override)) ||
     nativeFamily ||
     'openai'
   );
