@@ -7,6 +7,7 @@ import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { configureDiscordClock, readServerTime } from './clock';
 import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordEffectStorage } from './effects';
+import { hideClashingFields } from '../test-helpers';
 import { createDiscordInboxStorage } from './inbox';
 import { createDiscordBuckets } from './buckets';
 import logger from '~/config/winston';
@@ -190,44 +191,51 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     });
   }
 
-  it('converges on one occurrence after concurrent delivery and a lost acknowledgement', async () => {
-    const now = new Date();
-    const item = make(now);
-    const store = createDiscordInboxStorage(db, routingKey);
-    const results = await scope(() =>
-      Promise.all([store.submit(item, now), store.submit(item, now)]),
-    );
-    expect(results).toContainEqual({ ok: true, duplicate: false });
-    expect(results).toContainEqual({ ok: true, duplicate: true });
-    const restarted = createDiscordInboxStorage(db, routingKey);
-    await expect(
-      scope(() =>
-        restarted.submit({ ...item, encryptedPayload: 'v3:' + 'ee'.repeat(16) + ':dead' }, now),
-      ),
-    ).resolves.toEqual({ ok: true, duplicate: true });
-    await expect(
-      scope(() => restarted.submit({ ...item, bodyHash: '00'.repeat(32) }, now)),
-    ).resolves.toEqual({ ok: false, code: 'event_conflict' });
-    await expect(scope(() => restarted.submit(item, now), 'other')).resolves.toEqual({
-      ok: false,
-      code: 'event_conflict',
-    });
-    // After a key rotation the redelivery still matches under the retired routing key.
-    const rotated = createDiscordInboxStorage(db, [randomBytes(32), routingKey]);
-    await expect(scope(() => rotated.submit(item, now))).resolves.toEqual({
-      ok: true,
-      duplicate: true,
-    });
-    const forgotten = createDiscordInboxStorage(db, [randomBytes(32)]);
-    await expect(scope(() => forgotten.submit(item, now))).resolves.toEqual({
-      ok: false,
-      code: 'event_conflict',
-    });
-    const rows = await createDiscordInboxModel(db).collection.find().toArray();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ state: 'queued', encryptedPayload: item.encryptedPayload });
-    expect(JSON.stringify(rows)).not.toContain(item.actorId);
-  });
+  it.each([
+    ['', false],
+    [' where the server names only the index', true],
+  ])(
+    'converges on one occurrence after concurrent delivery and a lost acknowledgement%s',
+    async (_engine, hidden) => {
+      const now = new Date();
+      const item = make(now);
+      const store = createDiscordInboxStorage(db, routingKey);
+      const show = hidden ? hideClashingFields(db) : undefined;
+      const results = await scope(() =>
+        Promise.all([store.submit(item, now), store.submit(item, now)]),
+      ).finally(show);
+      expect(results).toContainEqual({ ok: true, duplicate: false });
+      expect(results).toContainEqual({ ok: true, duplicate: true });
+      const restarted = createDiscordInboxStorage(db, routingKey);
+      await expect(
+        scope(() =>
+          restarted.submit({ ...item, encryptedPayload: 'v3:' + 'ee'.repeat(16) + ':dead' }, now),
+        ),
+      ).resolves.toEqual({ ok: true, duplicate: true });
+      await expect(
+        scope(() => restarted.submit({ ...item, bodyHash: '00'.repeat(32) }, now)),
+      ).resolves.toEqual({ ok: false, code: 'event_conflict' });
+      await expect(scope(() => restarted.submit(item, now), 'other')).resolves.toEqual({
+        ok: false,
+        code: 'event_conflict',
+      });
+      // After a key rotation the redelivery still matches under the retired routing key.
+      const rotated = createDiscordInboxStorage(db, [randomBytes(32), routingKey]);
+      await expect(scope(() => rotated.submit(item, now))).resolves.toEqual({
+        ok: true,
+        duplicate: true,
+      });
+      const forgotten = createDiscordInboxStorage(db, [randomBytes(32)]);
+      await expect(scope(() => forgotten.submit(item, now))).resolves.toEqual({
+        ok: false,
+        code: 'event_conflict',
+      });
+      const rows = await createDiscordInboxModel(db).collection.find().toArray();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ state: 'queued', encryptedPayload: item.encryptedPayload });
+      expect(JSON.stringify(rows)).not.toContain(item.actorId);
+    },
+  );
 
   it('keeps processing ordered and enforces the actor cap across overlapping routing keys', () =>
     scope(async () => {

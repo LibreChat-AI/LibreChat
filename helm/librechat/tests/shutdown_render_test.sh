@@ -12,9 +12,15 @@ command -v helm >/dev/null || { echo 'FAIL: helm not on PATH' >&2; exit 1; }
 mkdir -p "${TEST_DIR}/chart/templates"
 awk '/^dependencies:/{ exit } { print }' "${CHART_DIR}/Chart.yaml" > "${TEST_DIR}/chart/Chart.yaml"
 cp "${CHART_DIR}/values.yaml" "${TEST_DIR}/chart/values.yaml"
-for template in _helpers.tpl configmap-env.yaml deployment.yaml NOTES.txt; do
+for template in _helpers.tpl configmap-env.yaml deployment.yaml; do
   cp "${CHART_DIR}/templates/${template}" "${TEST_DIR}/chart/templates/${template}"
 done
+# Helm prints the notes only for an install, which wants a cluster. As a template they need none.
+{
+  printf 'notes: |\n{{- define "notes" }}\n'
+  cat "${CHART_DIR}/templates/NOTES.txt"
+  printf '{{ end }}{{ include "notes" . | nindent 2 }}\n'
+} > "${TEST_DIR}/chart/templates/notes.yaml"
 
 render() {
   helm template librechat "${TEST_DIR}/chart" \
@@ -25,11 +31,7 @@ render() {
 }
 
 notes() {
-  helm install librechat "${TEST_DIR}/chart" --dry-run=client \
-    --set mongodb.enabled=false \
-    --set meilisearch.enabled=false \
-    --set redis.enabled=false \
-    --set librechat-rag-api.enabled=false "$@"
+  render --show-only templates/notes.yaml "$@"
 }
 
 render > "${TEST_DIR}/default.yaml"

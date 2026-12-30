@@ -84,6 +84,7 @@ describe('redisClients Integration Tests', () => {
         ioredisClient = clients.ioredisClient;
 
         expect(ioredisClient).toBeNull();
+        expect(clients.keyvRedisClient).toBeNull();
       });
     });
 
@@ -132,16 +133,6 @@ describe('redisClients Integration Tests', () => {
   });
 
   describe('keyvRedisClient Tests', () => {
-    describe('when USE_REDIS is false', () => {
-      test('should have null client', async () => {
-        process.env.USE_REDIS = 'false';
-
-        const clients = await import('../redisClients');
-        keyvRedisClient = clients.keyvRedisClient;
-        expect(keyvRedisClient).toBeNull();
-      });
-    });
-
     describe('when connecting to a Redis instance', () => {
       test('should connect and perform set/get/delete operations', async () => {
         const clients = await import('../redisClients');

@@ -1579,11 +1579,7 @@ async function handleMemoryArtifact({
     return attachment;
   }
   if (streamId) {
-    GenerationJobManager.emitChunk(
-      streamId,
-      { event: 'attachment', data: attachment },
-      { expectedCreatedAt: jobCreatedAt },
-    );
+    GenerationJobManager.emitAttachment(streamId, attachment, jobCreatedAt);
   } else {
     writeGuarded(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
   }

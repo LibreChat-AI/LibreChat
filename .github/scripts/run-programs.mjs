@@ -28,8 +28,9 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const scripts = join(root, '.github/scripts');
 const probe = `${join(scripts, 'program-probe.mjs')}:/test/probe.mjs:ro`;
 
-/** The last release without the service. */
-const BEFORE = 'v0.9.0';
+/** v0.9.0, the last release without the service. Named by its commit, because a copy of the
+ * repository may not have the tag. */
+const BEFORE = '1587bdc6226d5f812e98844c5f25fcec46e3d11a';
 
 /** A server that ends at once and names a folder of LibreChat's container, and one that does not. */
 const settings = `version: 1.3.21
@@ -116,7 +117,7 @@ async function update(before, compose, project) {
   if (running.join() !== 'api,mongodb') throw new Error(`Running: ${running.join()}`);
 }
 
-run('git', 'fetch', '--quiet', '--depth=1', 'origin', `refs/tags/${BEFORE}:refs/tags/${BEFORE}`);
+run('git', 'fetch', '--quiet', '--depth=1', 'origin', BEFORE);
 for (const file of ['docker-compose.yml', 'deploy-compose.yml']) {
   console.log(`== ${file}`);
   const project = createProject(file);

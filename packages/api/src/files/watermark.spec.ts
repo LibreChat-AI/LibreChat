@@ -91,7 +91,6 @@ describe('sanitizeWatermarkText and escapeSvgText', () => {
     const longWithEmojiAtBoundary = `${'a'.repeat(63)}\uD83D\uDE00`;
     const clamped = sanitizeWatermarkText(longWithEmojiAtBoundary);
     expect(clamped).toBe('a'.repeat(63));
-    expect(clamped.length).toBeLessThanOrEqual(64);
   });
 
   it('escapes XML special characters for SVG text safety', () => {

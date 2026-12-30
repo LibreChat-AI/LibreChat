@@ -58,6 +58,7 @@ import { useAgentsMapContext } from './AgentsMapContext';
 import { getSessionPrincipal } from '~/utils/session';
 import useClockFormat from '~/hooks/useClockFormat';
 import { useShareContext } from './ShareContext';
+import useAnswer from '~/hooks/Chat/answer';
 import { enqueue } from '~/utils/queue';
 import store from '~/store';
 
@@ -224,6 +225,7 @@ export const appMessagesHost: MessagesHost = {
   useFollowResponse: () => useAtomValue(followResponseAtom),
   useSeenSource: useConversationSeenSource,
   useIsAnswering,
+  useAnswer,
   useEndpointsConfig,
   useMaximizeChatSpace: () => useRecoilValue(store.maximizeChatSpace),
   useFlatThread: () => FLAT_THREAD,

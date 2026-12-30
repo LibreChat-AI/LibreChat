@@ -991,10 +991,6 @@ const debugTraverse: winston.Logform.Format = winston.format.printf(
         return appendLogContext(msgParts[0], metadata);
       }
 
-      if (!metadata) {
-        return msgParts[0];
-      }
-
       // Type-safe access to SPLAT_SYMBOL using bracket notation
       const metadataRecord = metadata as Record<string | symbol, unknown>;
       const splatArray = metadataRecord[SPLAT_SYMBOL];

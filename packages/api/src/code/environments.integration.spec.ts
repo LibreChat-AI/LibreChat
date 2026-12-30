@@ -64,7 +64,6 @@ describe('code environment registry', () => {
       monitorCommands: true,
     });
     createModels(mongoose);
-    await createMethods(mongoose).seedDefaultRoles();
   });
 
   afterAll(async () => {

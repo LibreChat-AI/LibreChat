@@ -446,6 +446,8 @@ function isUnsetEquivalent(value: unknown): boolean {
 
 /** Options a caller passes after authorizing a restore against the agent it read. */
 export interface RevertAgentVersionOptions {
+  /** The version's picture was removed from storage before history retained files. */
+  keepAvatar?: boolean;
   /** Authorized tools; replace the snapshot's, which were never checked for this user. */
   tools?: string[];
   /** Authorized action refs; HTTP callers pass live, authorized actions from `authorizeAgentRestore`. */
@@ -1486,6 +1488,11 @@ export interface UpdateAgent {
   ): Promise<IAgent | null>;
 }
 
+type AgentPictures = Pick<IAgent, 'id' | 'tenantId' | 'avatar'> & {
+  versions?: Pick<IAgent, 'avatar'>[];
+};
+type CleanPictures = (agents: AgentPictures[]) => Promise<void>;
+
 export function createAgentMethods(
   mongoose: typeof import('mongoose'),
   deps: AgentDeps,
@@ -1533,7 +1540,7 @@ export function createAgentMethods(
     previousAvatar?: { filepath: string; source: string } | null;
   }) => Promise<boolean>;
   deleteAgent: (searchParameter: QueryFilter<IAgent>) => Promise<IAgent | null>;
-  deleteUserAgents: (userId: string) => Promise<void>;
+  deleteUserAgents: (userId: string, cleanPictures?: CleanPictures) => Promise<void>;
   revertAgentVersion: (
     searchParameter: QueryFilter<IAgent>,
     versionIndex: number,
@@ -2575,7 +2582,7 @@ export function createAgentMethods(
   async function deleteAgent(searchParameter: QueryFilter<IAgent>): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const User = mongoose.models.User as Model<unknown>;
-    const agent = await Agent.findOne(searchParameter);
+    let agent = await Agent.findOne(searchParameter);
     if (agent) {
       await removeActionCredentials([agent.id], agent.tenantId ?? null);
       await removeAgentSecrets([agent.id], agent.tenantId ?? null);
@@ -2601,7 +2608,8 @@ export function createAgentMethods(
       } catch {
         throw new Error('Failed to remove marketplace references');
       }
-      await Agent.deleteOne({ _id: agent._id });
+      agent = await Agent.findOneAndDelete({ _id: agent._id });
+      if (!agent) return null;
       /** One can be saved up to here. A later save finds no agent and takes it back. */
       await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       const { id, tenantId } = agent;
@@ -2653,7 +2661,7 @@ export function createAgentMethods(
    * Also handles legacy (pre-ACL) agents that only have the author field set,
    * ensuring they are not orphaned if no permission migration has been run.
    */
-  async function deleteUserAgents(userId: string): Promise<void> {
+  async function deleteUserAgents(userId: string, cleanPictures?: CleanPictures): Promise<void> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const User = mongoose.models.User as Model<unknown>;
@@ -2738,7 +2746,14 @@ export function createAgentMethods(
       }
       await createListingMethods(mongoose).detachListingSources(ResourceType.AGENT, aclResourceIds);
       await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
-      await Agent.deleteMany({ _id: { $in: agentObjectIds } });
+      const targets = { _id: { $in: agentObjectIds } };
+      const pictures = cleanPictures
+        ? await Agent.find(targets)
+            .select('id tenantId avatar versions.avatar')
+            .lean<AgentPictures[]>()
+        : [];
+      await Agent.deleteMany(targets);
+      await cleanPictures?.(pictures);
       for (const [tenantId, agentIds] of idsByTenant) {
         await removeAgentSecrets(agentIds, tenantId);
         await endWaitingRuns(mongoose, { agentIds, tenantId }, 'START_DENIED');
@@ -3852,7 +3867,9 @@ export function createAgentMethods(
       revertToVersion.mcpServerGrants = grants;
     }
 
-    if (sameS3AvatarObject(revertToVersion.avatar, agent.avatar)) {
+    if (options.keepAvatar) {
+      delete revertToVersion.avatar;
+    } else if (sameS3AvatarObject(revertToVersion.avatar, agent.avatar)) {
       revertToVersion.avatar = agent.avatar;
     }
 

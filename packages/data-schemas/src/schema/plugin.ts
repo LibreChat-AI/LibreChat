@@ -41,6 +41,7 @@ export const pluginVersionSchema: Schema<PluginVersionRecord> = new Schema<Plugi
     summary: { type: Schema.Types.Mixed, required: true },
     contents: { type: Schema.Types.Mixed, required: true },
     grants: { type: Schema.Types.Mixed, required: true },
+    servers: { type: Schema.Types.Mixed, required: true },
     fileCount: { type: Number, required: true },
     size: { type: Number, required: true },
     storage: {

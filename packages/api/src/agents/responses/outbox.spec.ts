@@ -237,7 +237,6 @@ it('preserves immutable delivery identity under concurrent inline/recovery-style
     first.outbox.recoverPending(5, { found: false }),
     second.recoverPending(5, { found: false }),
   ]);
-  expect(first.published.size).toBe(1);
   expect([...first.published.keys()]).toEqual([backgroundResponseDeliveryKey(record)]);
   const count = first.enqueue.mock.calls.length;
   await first.outbox.recoverPending(5, { found: false });

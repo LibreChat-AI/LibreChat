@@ -64,18 +64,20 @@ beforeEach(async () => {
 });
 
 /** Which of the two cleanup keys an admin has set. */
-type Setup = boolean | 'cleanup';
+type Setup = boolean | 'cleanup' | 'default';
 const start = '2020-01-01T00:00:00Z';
 
 function config(switchedOn: Setup): AppConfig {
   return {
     paths: { uploads: directory, publicPath: directory },
-    fileConfig: switchedOn
-      ? {
-          retainedFileCleanup: true,
-          ...(switchedOn === true && { vectorOwnershipTrackingStart: start }),
-        }
-      : {},
+    ...(switchedOn !== 'default' && {
+      fileConfig: switchedOn
+        ? {
+            retainedFileCleanup: true,
+            ...(switchedOn === true && { vectorOwnershipTrackingStart: start }),
+          }
+        : { retainedFileCleanup: false },
+    }),
   } as unknown as AppConfig;
 }
 
@@ -2465,7 +2467,7 @@ describe('per-file cleanup grace period (real MongoDB)', () => {
       {
         getExpiredFiles: methods.getExpiredFiles,
         processDeleteRequest: async ({ req, files }) =>
-          deleter(req.config?.fileConfig?.retainedFileCleanup ? 'cleanup' : false)({
+          deleter(req.config?.fileConfig?.retainedFileCleanup === false ? false : 'cleanup')({
             req,
             files,
           } as never),
@@ -2647,6 +2649,143 @@ describe('per-file cleanup grace period (real MongoDB)', () => {
       const graced = await File.findOne({ file_id: id }).lean();
       expect(graced).not.toBeNull();
       expect((graced?.deletionRetryAt?.getTime() ?? 0) - now).toBeGreaterThan(29 * day);
+    }
+  });
+
+  it('with retainedFileCleanup omitted, postpones older-version-refused files once and refuses a File Search file without vectorOwnershipTrackingStart', async () => {
+    const now = Date.now();
+    const past = new Date(now - 2 * day);
+    for (const name of [
+      'default-exp-v89.py',
+      'default-trash-v90.py',
+      'default-exp-fs.txt',
+      'default-trash-fs.txt',
+    ]) {
+      await writeFile(path.join(directory, userId, name), name);
+    }
+    codeCopies = 2;
+    await addFile({
+      file_id: 'default-exp-v89',
+      filename: 'default-exp-v89.py',
+      filepath: `/uploads/${userId}/default-exp-v89.py`,
+      embedded: false,
+      expiredAt: past,
+      deletionAttempts: 1,
+      deletionRetryAt: past,
+      ...codeCopy,
+    });
+    await addFile({
+      file_id: 'default-trash-v90',
+      filename: 'default-trash-v90.py',
+      filepath: `/uploads/${userId}/default-trash-v90.py`,
+      embedded: false,
+      trashedAt: new Date(now - 35 * day),
+      purgeAfter: past,
+      purgeStartedAt: new Date(now - 3 * day),
+      purgeRetryable: true,
+      ...codeCopy,
+    });
+    await addFile({
+      file_id: 'default-exp-fs',
+      filename: 'default-exp-fs.txt',
+      filepath: `/uploads/${userId}/default-exp-fs.txt`,
+      embedded: true,
+      embeddingOwnersComplete: true,
+      embeddingOwnersTrackedAt: new Date(now - 10 * day),
+      expiredAt: past,
+      deletionAttempts: 1,
+      deletionRetryAt: past,
+    });
+    await addFile({
+      file_id: 'default-trash-fs',
+      filename: 'default-trash-fs.txt',
+      filepath: `/uploads/${userId}/default-trash-fs.txt`,
+      embedded: true,
+      embeddingOwnersComplete: true,
+      embeddingOwnersTrackedAt: new Date(now - 10 * day),
+      trashedAt: new Date(now - 35 * day),
+      purgeAfter: past,
+      purgeStartedAt: new Date(now - 3 * day),
+      purgeRetryable: true,
+    });
+
+    const sweepLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    try {
+      await sweepExpiredFiles(
+        { appConfig: config('default'), limit: 10 },
+        {
+          getExpiredFiles: methods.getExpiredFiles,
+          processDeleteRequest: (params) => deleter('default')(params as never),
+          incrementFileDeletionAttempts: methods.incrementFileDeletionAttempts,
+          deferExpiredFile: methods.deferExpiredFile,
+          postponeExpiredFileForGrace: methods.postponeExpiredFileForGrace,
+          ragEnabled: true,
+          logger: sweepLogger,
+        },
+      );
+      const trashHandle = startTrashPurge(
+        { appConfig: config('default') },
+        {
+          claimTrashedFile: methods.claimTrashedFile,
+          retryTrashedFile: methods.retryTrashedFile,
+          postponeTrashedFileForGrace: methods.postponeTrashedFileForGrace,
+          processDeleteRequest: deleter('default'),
+          hasStoredFile: createStoredFileChecker(),
+          ragEnabled: true,
+          runAsSystem,
+        },
+      );
+      await flushPass(trashHandle);
+
+      const expCode = await File.findOne({ file_id: 'default-exp-v89' })
+        .select('+cleanupRefusedAt +cleanupGraceUntil')
+        .lean();
+      expect(expCode?.cleanupRefusedAt).toBeNull();
+      expect(expCode?.deletionAttempts).toBeUndefined();
+      expect(expCode?.cleanupGraceUntil).toBeInstanceOf(Date);
+      expect((expCode?.deletionRetryAt?.getTime() ?? 0) - now).toBeGreaterThan(29 * day);
+
+      const trashCode = await File.findOne({ file_id: 'default-trash-v90' })
+        .select('+cleanupRefusedAt +cleanupGraceUntil')
+        .lean();
+      expect(trashCode?.purgeStartedAt).toBeInstanceOf(Date);
+      expect(trashCode?.purgeRetryable).toBe(true);
+      expect(trashCode?.cleanupRefusedAt).toBeNull();
+      expect(trashCode?.cleanupGraceUntil).toBeInstanceOf(Date);
+      expect((trashCode?.purgeAfter?.getTime() ?? 0) - now).toBeGreaterThan(29 * day);
+
+      const expFs = await File.findOne({ file_id: 'default-exp-fs' })
+        .select('+cleanupRefusedAt +cleanupGraceUntil')
+        .lean();
+      expect(expFs?.cleanupRefusedAt).toBeInstanceOf(Date);
+      expect(expFs?.cleanupGraceUntil).toBeUndefined();
+      expect(expFs?.deletionAttempts).toBe(2);
+
+      const trashFs = await File.findOne({ file_id: 'default-trash-fs' })
+        .select('+cleanupRefusedAt +cleanupGraceUntil')
+        .lean();
+      expect(trashFs?.cleanupRefusedAt).toBeInstanceOf(Date);
+      expect(trashFs?.cleanupGraceUntil).toBeUndefined();
+      expect(trashFs?.purgeAfter?.getTime() ?? Infinity).toBeLessThan(now);
+
+      expect(codeCopies).toBe(2);
+      expect(sweepLogger.warn).toHaveBeenCalledTimes(1);
+      expect(sweepLogger.warn.mock.calls[0][0]).toMatch(/Postponed 1 overdue file\(s\)/);
+      const trashGraceLogs = warnSpy.mock.calls
+        .map(([msg]) => String(msg))
+        .filter((msg) => msg.includes('[files/cleanup]'));
+      expect(trashGraceLogs).toHaveLength(1);
+      expect(trashGraceLogs[0]).toMatch(/Postponed 1 overdue file\(s\)/);
+      const refusalLogs = JSON.stringify(
+        warnSpy.mock.calls.filter(([msg]) => String(msg).includes('[files/delete]')),
+      );
+      expect(refusalLogs).toContain('default-exp-fs');
+      expect(refusalLogs).toContain('default-trash-fs');
+      expect(refusalLogs).toContain('fileConfig.vectorOwnershipTrackingStart');
+      expect(refusalLogs).not.toContain('fileConfig.retainedFileCleanup');
+    } finally {
+      warnSpy.mockRestore();
     }
   });
 });

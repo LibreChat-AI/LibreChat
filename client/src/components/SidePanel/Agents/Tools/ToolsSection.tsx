@@ -403,7 +403,7 @@ export default function ToolsSection({ agentId }: Props) {
           <div
             data-agent-libraries={showSkills ? '' : undefined}
             className={cn(
-              'grid grid-cols-1 items-start gap-4',
+              'grid grid-cols-1 items-start gap-2',
               showSkills && '@[34rem]:grid-cols-2 @[34rem]:gap-x-8',
             )}
           >
@@ -536,7 +536,7 @@ function SelectedSection({
   );
   if (workspace) {
     return (
-      <section aria-labelledby={headingId} className="flex min-w-0 flex-col">
+      <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-2">
         <RowHead id={headingId} label={title} info={emptyHint}>
           <AddButton showLabel label={localize('com_ui_add_tool')} onClick={onAdd} />
         </RowHead>

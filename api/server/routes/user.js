@@ -61,7 +61,13 @@ router.post(
   rejectReservedPluginAuth,
   updateUserPluginsController,
 );
-router.delete('/delete', requireJwtAuth, canDeleteAccount, configMiddleware, deleteUserController);
+router.delete(
+  '/delete',
+  requireJwtAuth,
+  canDeleteAccount,
+  strictConfigMiddleware,
+  deleteUserController,
+);
 router.post(
   '/email/change',
   requireJwtAuth,

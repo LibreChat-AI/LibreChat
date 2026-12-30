@@ -16,6 +16,7 @@ import { createSlackWorkspaceStorage } from './slackWorkspace';
 import { createAgentChannelModel } from '~/models/channel';
 import { closeResponseScopes } from './responseScope';
 import { eraseLateConnections } from './channelLate';
+import { hideClashingFields } from './test-helpers';
 
 jest.mock('~/config/winston', () => ({
   debug: jest.fn(),
@@ -644,11 +645,17 @@ describe('organization-owned Slack workspaces', () => {
         'refreshed-ciphertext',
       );
       // Before migration, a second workspace for the same tenant fails closed without disturbing the first.
+      const refused = { ok: false, code: 'workspace_in_use' };
       await start('second-before-migration');
-      expect(await finish('second-before-migration', 'TSECOND', 'second-ciphertext')).toEqual({
-        ok: false,
-        code: 'workspace_in_use',
-      });
+      expect(await finish('second-before-migration', 'TSECOND', 'second-ciphertext')).toEqual(
+        refused,
+      );
+      // The same where the server names only the index.
+      await start('second-by-name');
+      const show = hideClashingFields(db);
+      expect(await finish('second-by-name', 'TSECOND', 'second-ciphertext').finally(show)).toEqual(
+        refused,
+      );
       expect((await store.list()).workspaces).toHaveLength(1);
     });
     await migrateSlackWorkspaceAppIndex(db.connection);
@@ -760,19 +767,28 @@ describe('organization-owned Slack workspaces', () => {
     });
   });
 
-  it('concurrent initial attempts and callbacks preserve the newer credential', async () => {
-    await scoped('org-a', async () => {
-      const attempts = await Promise.all([start('concurrent-a'), start('concurrent-b')]);
-      const [older, newer] = attempts.sort((a, b) => a.installOrder - b.installOrder);
-      const outcomes = await Promise.all([
-        finish(older.stateHash, 'T123', 'older-ciphertext'),
-        finish(newer.stateHash, 'T123', 'newer-ciphertext'),
-      ]);
-      expect(outcomes[1].ok).toBe(true);
-      const [workspace] = (await store.list()).workspaces;
-      expect((await store.read(workspace.workspaceId))?.encryptedBotToken).toBe('newer-ciphertext');
-    });
-  });
+  it.each([
+    ['', false],
+    [' where the server names only the index', true],
+  ])(
+    'concurrent initial attempts and callbacks preserve the newer credential%s',
+    async (_engine, hidden) => {
+      await scoped('org-a', async () => {
+        const attempts = await Promise.all([start('concurrent-a'), start('concurrent-b')]);
+        const [older, newer] = attempts.sort((a, b) => a.installOrder - b.installOrder);
+        const show = hidden ? hideClashingFields(db) : undefined;
+        const outcomes = await Promise.all([
+          finish(older.stateHash, 'T123', 'older-ciphertext'),
+          finish(newer.stateHash, 'T123', 'newer-ciphertext'),
+        ]).finally(show);
+        expect(outcomes[1].ok).toBe(true);
+        const [workspace] = (await store.list()).workspaces;
+        expect((await store.read(workspace.workspaceId))?.encryptedBotToken).toBe(
+          'newer-ciphertext',
+        );
+      });
+    },
+  );
 
   it('disconnect racing a callback leaves no active installation or stored credential', async () => {
     await scoped('org-a', async () => {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An answer stays in the chat when a queued message starts right after it. It could turn blank, or leave the chat with everything above it, when the queued message was answered.
 - A reply that a person stopped before its first word reads "Stopped" in a quiet line, also after a reload. It showed the red notice of a reply that broke off.
 - Hosts can use `bindPauseCardText` to keep typed answers and approval notes between visits without restoring decisions.
 - `ChatPanel` shows a question of the `ask_user_question` tool once. It drew the question a second time above the card that takes the answer.

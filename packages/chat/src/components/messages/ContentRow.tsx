@@ -58,6 +58,8 @@ export type ContentRowProps = {
   isLast: boolean;
   isLatestMessage: boolean;
   isSubmitting: boolean;
+  /** When the answer was begun, for one that this page did not ask for. */
+  startedAt?: number;
   edit: boolean;
   enterEdit: (cancel?: boolean) => void;
   siblingIdx?: number;
@@ -158,6 +160,7 @@ export default function ContentRow({
   isLast,
   isLatestMessage,
   isSubmitting,
+  startedAt,
   edit,
   enterEdit,
   siblingIdx,
@@ -247,6 +250,7 @@ export default function ContentRow({
         index={index}
         isSubmitting={isSubmitting}
         isLatestMessage={isLatestMessage}
+        startedAt={startedAt}
         isCreatedByUser={message.isCreatedByUser}
         isUserSide={isUserSide}
         siblingsLast={wakeup == null ? undefined : isUserSide}
