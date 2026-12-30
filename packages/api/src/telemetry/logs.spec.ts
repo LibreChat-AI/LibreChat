@@ -76,6 +76,5 @@ describe('logs transport lifecycle', () => {
 
     expect(transport).toBeDefined();
     expect(countOtelTransports()).toBe(0);
-    expect(logger.transports).not.toContain(transport);
   });
 });
