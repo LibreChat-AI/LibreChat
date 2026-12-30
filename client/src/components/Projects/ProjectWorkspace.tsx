@@ -44,6 +44,7 @@ import ProjectResources from './ProjectResources';
 import { clearMessagesCache, cn } from '~/utils';
 import ProjectChatList from './ProjectChatList';
 import { useRefresh } from '~/components/ui';
+import { pageFailures } from './pagination';
 import { FilesSkeleton } from './Skeletons';
 import SharedChats from './SharedChats';
 import { PROJECTS_PATH } from './links';
@@ -280,18 +281,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     chatsPageInFlightRef.current = true;
     void fetchNextPage({ cancelRefetch: false })
       .then((result) => {
-        setFailedChatPageKeys((previous) => {
-          if (result.isError === previous.has(requestKey)) {
-            return previous;
-          }
-          const next = new Set(previous);
-          if (result.isError) {
-            next.add(requestKey);
-          } else {
-            next.delete(requestKey);
-          }
-          return next;
-        });
+        setFailedChatPageKeys((prev) => pageFailures(prev, requestKey, result.isError));
       })
       .finally(() => {
         chatsPageInFlightRef.current = false;

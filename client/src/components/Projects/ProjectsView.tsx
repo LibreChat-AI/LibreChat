@@ -39,6 +39,7 @@ import useRevealChat from '~/hooks/Nav/useRevealChat';
 import LoadError from '~/components/ui/LoadError';
 import ProjectWorkspace from './ProjectWorkspace';
 import ProjectsSortMenu from './ProjectsSortMenu';
+import { pageFailures } from './pagination';
 import { useRelativeClock } from './clock';
 import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
@@ -214,18 +215,7 @@ export default function ProjectsView() {
      *  instead of each boundary hit restarting the page in flight. */
     void fetchNextPage({ cancelRefetch: false })
       .then((result) => {
-        setFailedPageKeys((previous) => {
-          if (result.isError === previous.has(requestKey)) {
-            return previous;
-          }
-          const next = new Set(previous);
-          if (result.isError) {
-            next.add(requestKey);
-          } else {
-            next.delete(requestKey);
-          }
-          return next;
-        });
+        setFailedPageKeys((prev) => pageFailures(prev, requestKey, result.isError));
       })
       .finally(() => {
         if (requestInFlightRef.current === requestKey) {

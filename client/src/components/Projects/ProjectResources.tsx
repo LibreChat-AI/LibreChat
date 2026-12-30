@@ -72,6 +72,7 @@ import FileGrid from '~/components/Chat/Input/Composer/Files';
 import { getResponseErrorCode } from '~/utils/errors';
 import ProjectFileDialog from './ProjectFileDialog';
 import { formatProjectCount } from './format';
+import { pageFailures } from './pagination';
 import { FilesSkeleton } from './Skeletons';
 import { formatFileSize } from '~/utils';
 
@@ -300,18 +301,7 @@ export default function ProjectResources({
   const loadNextPage = () => {
     const requestKey = pageQueryKey;
     void fetchNextPage().then((result) =>
-      setFailedPageKeys((previous) => {
-        if (result.isError === previous.has(requestKey)) {
-          return previous;
-        }
-        const next = new Set(previous);
-        if (result.isError) {
-          next.add(requestKey);
-        } else {
-          next.delete(requestKey);
-        }
-        return next;
-      }),
+      setFailedPageKeys((prev) => pageFailures(prev, requestKey, result.isError)),
     );
   };
   const uploadFile = useUploadFileMutation();
