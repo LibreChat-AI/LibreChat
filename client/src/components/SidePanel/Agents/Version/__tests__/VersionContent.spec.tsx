@@ -25,8 +25,6 @@ jest.mock('~/hooks', () => ({
       com_ui_agent_version_no_agent: 'No agent selected',
       com_ui_agent_version_error: 'Error loading versions',
       com_ui_agent_version_empty: 'No versions available',
-      com_ui_agent_version_restore_confirm: 'Are you sure you want to restore this version?',
-      com_ui_agent_version_restore: 'Restore',
     };
     return translations[key] || key;
   }),
@@ -64,7 +62,6 @@ describe('VersionContent', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    window.confirm = jest.fn(() => true);
   });
 
   test('renders different UI states correctly', () => {
