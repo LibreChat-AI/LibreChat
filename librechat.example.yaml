@@ -1538,6 +1538,11 @@ endpoints:
   #     recoveryDelayMs: 1000
   #     memoryMaxStreams: 1000 # Non-Redis replay cache.
   #     memoryMaxBytes: 16777216
+  #   # (optional) The answer of an API run appears in its chat while it is written. It is kept in
+  #   # memory until somebody opens that chat. Past a limit the chat shows it once it is complete.
+  #   liveAnswer:
+  #     maxRunChars: 1048576 # one run; 0 turns this off
+  #     maxTotalChars: 67108864 # all runs of one server process
   #   fileSharing:
   #     enabled: false
   #     allowSiblingSharing: false # permit explicitly named sibling/descendant recipients

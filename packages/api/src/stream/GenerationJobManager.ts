@@ -167,6 +167,8 @@ type ToolCallWithExecutionStatus = Agents.AgentToolCall & {
 
 function resumeUserMessage(job: SerializableJobData): SerializableJobData['userMessage'] {
   const message = job.userMessage;
+  if (!message && job.questionId)
+    return { messageId: job.questionId, conversationId: job.conversationId };
   if (!job.compact || !message) return message;
   return { messageId: message.messageId, conversationId: message.conversationId, text: '' };
 }
@@ -929,6 +931,8 @@ interface RuntimeJobState {
   };
   /** Removes this generation's cross-replica preempt listener without touching a replacement. */
   preemptUnsubscribe?: () => void;
+  /** Told when a page follows a run that writes its answer only then. */
+  watched?: () => void;
   readyPromise: Promise<void>;
   resolveReady: () => void;
   startupTelemetry?: AgentStartupTelemetry;
@@ -3759,6 +3763,7 @@ class GenerationJobManagerClass {
         a2aAnswers: jobData.a2aAnswers,
         runTicketId: jobData.runTicketId,
         writesChat: jobData.writesChat,
+        questionId: jobData.questionId,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -8233,6 +8238,8 @@ class GenerationJobManagerClass {
     event: t.ServerSentEvent,
     options?: {
       durable?: boolean;
+      /** A copy for whoever follows the run. Failing to write it never stops the run. */
+      optional?: boolean;
       expectedCreatedAt?: number;
       /** Atomically settles a claimed steer with its durable applied event. */
       deliveredSteer?: SteerQueueItem;
@@ -8314,7 +8321,7 @@ class GenerationJobManagerClass {
         }
       }
     } catch (error) {
-      if (options?.deliveredSteer == null) {
+      if (options?.deliveredSteer == null && options?.optional !== true) {
         this.interruptRedisStream(streamId, runtime, error);
       }
       throw error;
@@ -8332,7 +8339,7 @@ class GenerationJobManagerClass {
     runtime: RuntimeJobState,
     sequence: number,
     markSnapshotReady: () => void,
-    options?: { durable?: boolean; deliveredSteer?: SteerQueueItem },
+    options?: { durable?: boolean; optional?: boolean; deliveredSteer?: SteerQueueItem },
   ): Promise<void> {
     if (!this.isCurrentRuntime(streamId, runtime)) {
       if (options?.durable === true) {
@@ -8447,6 +8454,7 @@ class GenerationJobManagerClass {
           } catch (error) {
             if (
               options?.deliveredSteer == null &&
+              options?.optional !== true &&
               !this.interruptRedisStream(streamId, runtime, error)
             ) {
               this.retireRuntimeAfterDurableFence(streamId, runtime);
@@ -8454,7 +8462,7 @@ class GenerationJobManagerClass {
             throw error;
           }
           if (appended === false) {
-            if (options?.deliveredSteer == null) {
+            if (options?.deliveredSteer == null && options?.optional !== true) {
               this.retireRuntimeAfterDurableFence(streamId, runtime);
             }
             throw new Error(`Durable chunk append was fenced out for ${streamId}`);
@@ -8465,7 +8473,11 @@ class GenerationJobManagerClass {
         } else {
           void appendPromise
             .then((appended) => {
-              if (appended === false && options?.deliveredSteer == null) {
+              if (
+                appended === false &&
+                options?.deliveredSteer == null &&
+                options?.optional !== true
+              ) {
                 this.retireRuntimeAfterDurableFence(streamId, runtime);
               }
             })
@@ -8473,6 +8485,7 @@ class GenerationJobManagerClass {
               logger.error(`[GenerationJobManager] Failed to append chunk:`, err);
               if (
                 options?.deliveredSteer == null &&
+                options?.optional !== true &&
                 !this.interruptRedisStream(streamId, runtime, err)
               ) {
                 this.retireRuntimeAfterDurableFence(streamId, runtime);
@@ -8548,14 +8561,16 @@ class GenerationJobManagerClass {
       void publication.then(
         (published) => {
           runtime.outstandingCoalescedReceipts = (runtime.outstandingCoalescedReceipts ?? 1) - 1;
-          if (published === false) {
+          if (published === false && options?.optional !== true) {
             this.retireRuntimeAfterDurableFence(streamId, runtime);
           }
         },
         (err) => {
           runtime.outstandingCoalescedReceipts = (runtime.outstandingCoalescedReceipts ?? 1) - 1;
           logger.error(`[GenerationJobManager] Failed to publish coalesced chunk:`, err);
-          this.interruptRedisStream(streamId, runtime, err);
+          if (options?.optional !== true) {
+            this.interruptRedisStream(streamId, runtime, err);
+          }
         },
       );
       /**
@@ -8581,7 +8596,7 @@ class GenerationJobManagerClass {
           event,
           runtime.createdAt,
         );
-        if (published === false) {
+        if (published === false && options?.optional !== true) {
           this.retireRuntimeAfterDurableFence(streamId, runtime);
           if (options?.durable === true && options.deliveredSteer == null) {
             throw new Error(`Durable chunk publication was fenced out for ${streamId}`);
@@ -8635,6 +8650,9 @@ class GenerationJobManagerClass {
       return undefined;
     });
     if (published === false) {
+      if (options?.optional === true) {
+        return;
+      }
       this.retireRuntimeAfterDurableFence(streamId, runtime);
       if (options?.durable === true && options.deliveredSteer == null) {
         throw new Error(`Durable chunk publication was fenced out for ${streamId}`);
@@ -8646,6 +8664,53 @@ class GenerationJobManagerClass {
     if (runtime.startupTelemetry) {
       this.recordStartupEvent(runtime, event);
     }
+  }
+
+  /**
+   * For a run that writes its answer into its stream only while a page follows it. Its events come
+   * late, so a page gets them from the snapshot and not from this process's early buffer. Returns
+   * what removes the listener.
+   */
+  async onWatched(streamId: string, createdAt: number, callback: () => void): Promise<() => void> {
+    const runtime = this.runtimeState.get(streamId);
+    if (runtime?.createdAt !== createdAt) return () => undefined;
+    runtime.earlyEventBufferClosed = true;
+    runtime.watched = callback;
+    const unsubscribe = await this.eventTransport.onWatch?.(streamId, (generationId) => {
+      if (generationId === createdAt) runtime.watched?.();
+    });
+    return () => {
+      if (runtime.watched === callback) runtime.watched = undefined;
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }
+
+  /** Tells such a run, on whatever server it is, that a page follows it. Does not throw. */
+  follow(streamId: string, createdAt: number): void {
+    const runtime = this.runtimeState.get(streamId);
+    if (runtime?.createdAt === createdAt && runtime.watched) {
+      runtime.watched();
+      return;
+    }
+    void Promise.resolve(this.eventTransport.emitWatch?.(streamId, createdAt)).catch((error) => {
+      logger.warn(
+        '[GenerationJobManager] Failed to tell a run that a page follows it',
+        getSafeErrorMetadata(error),
+      );
+    });
+  }
+
+  /** Tells the pages that follow such a run to read the chat again: its answer is stored. */
+  async endWatch(streamId: string, createdAt: number, conversationId: string): Promise<void> {
+    const event: t.FinalEvent = {
+      final: true,
+      reconcile: true,
+      reconcileReason: 'terminal_payload_missing',
+      terminalStatus: 'complete',
+      generationCreatedAt: createdAt,
+      conversation: { conversationId },
+    };
+    await this.eventTransport.emitDone(streamId, event, createdAt);
   }
 
   private interruptRedisStream(

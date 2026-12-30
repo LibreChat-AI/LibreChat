@@ -122,6 +122,7 @@ it.each([
       tracked.push(write);
       return write;
     },
+    openAnswer: jest.fn(),
     announceChat: jest.fn(async () => {}),
   };
   const held = { target: 'chat', token: 'ticket', fresh: true, messageRefs: ['row'] };

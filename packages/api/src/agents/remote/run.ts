@@ -47,6 +47,7 @@ import type { RatedCall } from '../rating/evidence';
 import type { RunLoop, RunOutcome } from '../loop';
 import type { UsageCharger } from '../charger';
 import type { AnswerPreview } from './preview';
+import type { LiveAnswer } from './live';
 import type { RunTasks } from './tasks';
 import {
   recordCollectedUsage,
@@ -92,7 +93,7 @@ export interface RemoteRunStep
   > {
   runId: string;
   principal: AgentRunPrincipal;
-  execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'isOver'>;
+  execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'isOver' | 'live'>;
   setup: RemoteRunSetup;
   /** The files the agents share, for an agent that shares them. */
   runFiles?: RemoteRunFiles;
@@ -391,6 +392,7 @@ const ANSWER_EVENTS = [
 function collectAnswer(
   handlers: RunParams['customHandlers'],
   ending: RunEnding,
+  live: LiveAnswer,
   preview?: AnswerPreview,
   children?: {
     subagents: SubagentBuffers;
@@ -402,14 +404,15 @@ function collectAnswer(
   const collecting: RunParams['customHandlers'] = { ...handlers };
   for (const event of ANSWER_EVENTS) {
     collecting[event] = {
-      handle: (name, data: AnswerEvent | undefined, ...rest) => {
+      handle: (name, data: AnswerEvent | undefined, metadata, ...rest) => {
         if (data) {
           aggregateContent({ event, data });
+          live.write(event, data, metadata);
           const activity = preview && activityOf(event, data);
           if (activity) preview?.report(activity);
           preview?.update(contentParts);
         }
-        return handlers?.[event]?.handle(name, data, ...rest);
+        return handlers?.[event]?.handle(name, data, metadata, ...rest);
       },
     };
   }
@@ -465,6 +468,7 @@ function collectAnswer(
   const closedHandler = handlers?.[GraphEvents.ON_RUN_STEP_CLOSED];
   collecting[GraphEvents.ON_RUN_STEP_CLOSED] = {
     handle: (name, data, ...rest) => {
+      live.write(GraphEvents.ON_RUN_STEP_CLOSED, data);
       const closed = data as { id?: string; status?: string; cause?: ToolCause } | undefined;
       if (closed?.id && closed.status) {
         const step = stepMap.get(closed.id);
@@ -540,15 +544,14 @@ function collectAnswer(
     };
   }
   /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
-  if (preview) {
-    const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
-    collecting[GraphEvents.ON_REASONING_DELTA] = {
-      handle: (...args) => {
-        preview.report('thinking');
-        return reasoning?.handle(...args);
-      },
-    };
-  }
+  const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
+  collecting[GraphEvents.ON_REASONING_DELTA] = {
+    handle: (name, data, metadata, ...rest) => {
+      live.write(GraphEvents.ON_REASONING_DELTA, data, metadata);
+      preview?.report('thinking');
+      return reasoning?.handle(name, data, metadata, ...rest);
+    },
+  };
   return {
     contentParts,
     handlers: collecting,
@@ -655,9 +658,11 @@ export async function createRemoteRun(
       })
     : { messages: prompt, indexTokenCountMap: counts };
   const ending = createRunEnding();
+  execution.live.limit(agentsConfig?.liveAnswer);
   const answer = collectAnswer(
     handlers,
     ending,
+    execution.live,
     preview,
     subagents && { subagents, resolveServer: createMcpServerNameResolver(agentToolContexts) },
     meter,
