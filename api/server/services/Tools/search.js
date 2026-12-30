@@ -12,11 +12,7 @@ const { GenerationJobManager, writeStreaming, canSendAttachment } = require('@li
  */
 function writeAttachment(res, streamId, attachment, jobCreatedAt) {
   if (streamId) {
-    GenerationJobManager.emitChunk(
-      streamId,
-      { event: 'attachment', data: attachment },
-      { expectedCreatedAt: jobCreatedAt },
-    );
+    GenerationJobManager.emitAttachment(streamId, attachment, jobCreatedAt);
   } else {
     writeStreaming(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
   }

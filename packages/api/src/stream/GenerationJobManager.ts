@@ -8234,6 +8234,24 @@ class GenerationJobManagerClass {
     return published !== false;
   }
 
+  /** A failed live preview must not discard the tool's saved artifact. */
+  emitAttachment(
+    streamId: string,
+    attachment: Record<string, unknown>,
+    expectedCreatedAt?: number,
+  ): void {
+    void this.emitChunk(
+      streamId,
+      { event: 'attachment', data: attachment },
+      { expectedCreatedAt },
+    ).catch((error) => {
+      logger.error(
+        '[GenerationJobManager] Failed to stream attachment',
+        getSafeErrorMetadata(error),
+      );
+    });
+  }
+
   async emitChunk(
     streamId: string,
     event: t.ServerSentEvent,
