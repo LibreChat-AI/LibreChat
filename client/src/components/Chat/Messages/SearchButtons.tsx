@@ -19,9 +19,6 @@ export default function SearchButtons({ message }: { message: TMessage }) {
 
   const clickHandler = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
-    if (!conversationId) {
-      return;
-    }
 
     let title = message.title ?? '';
     let cachedConvo = queryClient.getQueryData<TConversation>([

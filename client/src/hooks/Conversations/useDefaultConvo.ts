@@ -19,6 +19,18 @@ type TDefaultConvo = {
 
 const exceptions = new Set(['spec', 'iconURL']);
 
+function clearOptions(conversation: Partial<TConversation>) {
+  for (const key in conversation) {
+    if (excludedKeys.has(key) && !exceptions.has(key)) {
+      continue;
+    }
+    if (conversation[key] == null) {
+      continue;
+    }
+    conversation[key] = undefined;
+  }
+}
+
 const useDefaultConvo = () => {
   const { data: endpointsConfig = {} as TEndpointsConfig } = useGetEndpointsQuery();
   const queryClient = useQueryClient();
@@ -35,15 +47,7 @@ const useDefaultConvo = () => {
       ];
       const conversation = { ..._convo };
       if (cleanInput === true) {
-        for (const key in conversation) {
-          if (excludedKeys.has(key) && !exceptions.has(key)) {
-            continue;
-          }
-          if (conversation[key] == null) {
-            continue;
-          }
-          conversation[key] = undefined;
-        }
+        clearOptions(conversation);
       }
 
       const defaultParamsEndpoint = getDefaultParamsEndpoint(endpointsConfig, endpoint);
@@ -60,15 +64,7 @@ const useDefaultConvo = () => {
         return defaultConvo;
       }
 
-      for (const key in defaultConvo) {
-        if (excludedKeys.has(key) && !exceptions.has(key)) {
-          continue;
-        }
-        if (defaultConvo[key] == null) {
-          continue;
-        }
-        defaultConvo[key] = undefined;
-      }
+      clearOptions(defaultConvo);
 
       return defaultConvo;
     },

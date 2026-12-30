@@ -1,2 +1,1 @@
-/* Memories */
 export * from './queries';

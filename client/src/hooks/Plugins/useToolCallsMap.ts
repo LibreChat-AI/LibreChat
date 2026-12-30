@@ -1,5 +1,4 @@
 import { ToolCallResult } from 'librechat-data-provider';
-import { useMemo } from 'react';
 import { useGetToolCalls } from '~/data-provider';
 import { mapToolCalls, logger } from '~/utils';
 
@@ -19,9 +18,7 @@ export default function useToolCallsMap({
     },
   );
 
-  const result = useMemo<ToolCallsMap | undefined>(() => {
-    return toolCallsMap !== null ? toolCallsMap : undefined;
-  }, [toolCallsMap]);
+  const result = toolCallsMap ?? undefined;
 
   logger.log('tools', 'tool calls map:', result);
   return result;

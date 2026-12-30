@@ -480,10 +480,7 @@ const Conversations: FC<ConversationsProps> = ({
           if (item.type === 'convo') {
             return `convo-${item.convo.conversationId}`;
           }
-          if (item.type === 'loading') {
-            return 'loading';
-          }
-          return `unknown-${index}`;
+          return 'loading';
         },
       }),
     [convoHeight, remScale],
@@ -637,12 +634,7 @@ const Conversations: FC<ConversationsProps> = ({
   /** A list that came back empty is a dead end the user has to be able to leave: say why
    *  it is empty and offer the way back. A drained page can still contain only pinned rows,
    *  which render in PinnedSection and do not make the account empty. */
-  const hasUnfilteredRows =
-    !search.query &&
-    filterTags.length === 0 &&
-    facetFilterCount === 0 &&
-    !isArchivedView &&
-    filteredConversations.length > 0;
+  const hasUnfilteredRows = isUnnarrowed && filteredConversations.length > 0;
   const isEmpty =
     isChatsExpanded &&
     !isLoading &&

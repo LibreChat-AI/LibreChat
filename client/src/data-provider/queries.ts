@@ -449,7 +449,6 @@ export const usePromptGroupsInfiniteQuery = (
         limit: (pageSize || 10).toString(),
       };
 
-      // Only add cursor if it's a valid string
       if (pageParam && typeof pageParam === 'string') {
         queryParams.cursor = pageParam;
       }
@@ -458,7 +457,6 @@ export const usePromptGroupsInfiniteQuery = (
     },
     {
       getNextPageParam: (lastPage) => {
-        // Use cursor-based pagination - ensure we return a valid cursor or undefined
         return lastPage.has_more && lastPage.after ? lastPage.after : undefined;
       },
       refetchOnWindowFocus: false,

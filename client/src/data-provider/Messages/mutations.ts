@@ -38,7 +38,6 @@ export const useEditArtifact = (
      * 3. Next edit sends updated content as "original" → doesn't match DB → error
      */
     onMutate: async (vars) => {
-      // Call user's onMutate if provided
       if (userOnMutate) {
         await userOnMutate(vars);
       }
@@ -135,7 +134,6 @@ export const useBranchMessageMutation = (
   > = {
     mutationFn: (variables: t.TBranchMessageRequest) => dataService.branchMessage(variables),
     onMutate: async (vars) => {
-      // Call user's onMutate if provided
       if (userOnMutate) {
         await userOnMutate(vars);
       }

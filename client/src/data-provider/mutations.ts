@@ -1206,7 +1206,6 @@ export const useConversationTagMutation = ({
         return queryData;
       }
       if (tag === undefined || !tag.length) {
-        // Check if the tag already exists
         const existingTagIndex = queryData.findIndex((item) => item.tag === _data.tag);
         if (existingTagIndex !== -1) {
           logger.log(
@@ -1215,12 +1214,10 @@ export const useConversationTagMutation = ({
             queryData,
             _data,
           );
-          // If the tag exists, update it
           const updatedData = [...queryData];
           updatedData[existingTagIndex] = { ...updatedData[existingTagIndex], ..._data };
           return updatedData.sort((a, b) => a.position - b.position);
         } else {
-          // If the tag doesn't exist, add it
           logger.log(
             'tag_mutation',
             `"Created" tag is new, adding from ${context}`,
@@ -1505,6 +1502,40 @@ export const useDeleteConversationMutation = (
   );
 };
 
+function refreshCopyCaches(queryClient: QueryClient, conversation: t.TConversation) {
+  /* A copy inherits the source's archive state, so it can belong to either list. */
+  queryClient.invalidateQueries({
+    queryKey: [QueryKeys.allConversations],
+    refetchPage: () => true,
+    refetchType: 'active',
+  });
+  queryClient.invalidateQueries({
+    queryKey: [QueryKeys.archivedConversations],
+    refetchPage: () => true,
+    refetchType: 'active',
+  });
+  /** A duplicated, forked or imported chat can arrive already pinned. */
+  queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
+  queryClient.invalidateQueries([QueryKeys.projectConversations]);
+  queryClient.invalidateQueries([QueryKeys.projects]);
+  if (conversation.chatProjectId) {
+    queryClient.invalidateQueries([QueryKeys.project, conversation.chatProjectId]);
+  }
+
+  /* The server counts no tags for a copy that retention keeps hidden, so neither does the cache. */
+  if (conversation.tags && conversation.tags.length > 0 && !isTemporaryConversation(conversation)) {
+    queryClient.setQueryData<t.TConversationTag[]>([QueryKeys.conversationTags], (oldTags) => {
+      if (!oldTags) return oldTags;
+      return oldTags.map((tag) => {
+        if (conversation.tags?.includes(tag.tag)) {
+          return { ...tag, count: tag.count + 1 };
+        }
+        return tag;
+      });
+    });
+  }
+}
+
 export const useDuplicateConversationMutation = (
   options?: t.DuplicateConvoOptions,
 ): UseMutationResult<t.TDuplicateConvoResponse, unknown, t.TDuplicateConvoRequest, unknown> => {
@@ -1525,42 +1556,7 @@ export const useDuplicateConversationMutation = (
         [QueryKeys.messages, duplicatedConversation.conversationId],
         data.messages,
       );
-      /* The copy inherits the source's archive state, so a duplicate made from an archived
-         row belongs to the archived list, not the active one. */
-      queryClient.invalidateQueries({
-        queryKey: [QueryKeys.allConversations],
-        refetchPage: () => true,
-        refetchType: 'active',
-      });
-      queryClient.invalidateQueries({
-        queryKey: [QueryKeys.archivedConversations],
-        refetchPage: () => true,
-        refetchType: 'active',
-      });
-      /** A duplicated, forked or imported chat can arrive already pinned. */
-      queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
-      queryClient.invalidateQueries([QueryKeys.projectConversations]);
-      queryClient.invalidateQueries([QueryKeys.projects]);
-      if (duplicatedConversation.chatProjectId) {
-        queryClient.invalidateQueries([QueryKeys.project, duplicatedConversation.chatProjectId]);
-      }
-
-      /* The server counts no tags for a copy that retention keeps hidden, so neither does the cache. */
-      if (
-        duplicatedConversation.tags &&
-        duplicatedConversation.tags.length > 0 &&
-        !isTemporaryConversation(duplicatedConversation)
-      ) {
-        queryClient.setQueryData<t.TConversationTag[]>([QueryKeys.conversationTags], (oldTags) => {
-          if (!oldTags) return oldTags;
-          return oldTags.map((tag) => {
-            if (duplicatedConversation.tags?.includes(tag.tag)) {
-              return { ...tag, count: tag.count + 1 };
-            }
-            return tag;
-          });
-        });
-      }
+      refreshCopyCaches(queryClient, duplicatedConversation);
 
       onSuccess?.(data, vars, context);
     },
@@ -1599,41 +1595,7 @@ export const useForkConvoMutation = (
       queryClient.setQueryData([QueryKeys.conversation, forkedConversationId], forkedConversation);
       addConvoToAllQueries(queryClient, forkedConversation);
       queryClient.setQueryData([QueryKeys.messages, forkedConversationId], data.messages);
-      /* A fork inherits the source's archive state, so it can belong to either list. */
-      queryClient.invalidateQueries({
-        queryKey: [QueryKeys.allConversations],
-        refetchPage: () => true,
-        refetchType: 'active',
-      });
-      queryClient.invalidateQueries({
-        queryKey: [QueryKeys.archivedConversations],
-        refetchPage: () => true,
-        refetchType: 'active',
-      });
-      /** A duplicated, forked or imported chat can arrive already pinned. */
-      queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
-      queryClient.invalidateQueries([QueryKeys.projectConversations]);
-      queryClient.invalidateQueries([QueryKeys.projects]);
-      if (forkedConversation.chatProjectId) {
-        queryClient.invalidateQueries([QueryKeys.project, forkedConversation.chatProjectId]);
-      }
-
-      /* The server counts no tags for a copy that retention keeps hidden, so neither does the cache. */
-      if (
-        forkedConversation.tags &&
-        forkedConversation.tags.length > 0 &&
-        !isTemporaryConversation(forkedConversation)
-      ) {
-        queryClient.setQueryData<t.TConversationTag[]>([QueryKeys.conversationTags], (oldTags) => {
-          if (!oldTags) return oldTags;
-          return oldTags.map((tag) => {
-            if (forkedConversation.tags?.includes(tag.tag)) {
-              return { ...tag, count: tag.count + 1 };
-            }
-            return tag;
-          });
-        });
-      }
+      refreshCopyCaches(queryClient, forkedConversation);
 
       onSuccess?.(data, vars, context);
     },

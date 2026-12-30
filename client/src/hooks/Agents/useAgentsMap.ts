@@ -1,4 +1,3 @@
-import { useMemo } from 'react';
 import { PermissionBits } from 'librechat-data-provider';
 import type { TAgentsMap, AgentListResponse } from 'librechat-data-provider';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
@@ -23,9 +22,5 @@ export default function useAgentsMap({
     },
   );
 
-  const agentsMap = useMemo<TAgentsMap | undefined>(() => {
-    return mappedAgents !== null ? mappedAgents : undefined;
-  }, [mappedAgents]);
-
-  return agentsMap;
+  return mappedAgents ?? undefined;
 }
