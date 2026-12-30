@@ -1,3 +1,4 @@
+import { SystemRoles } from 'librechat-data-provider';
 import type * as t from '~/types/session';
 import { signPayload, hashToken } from '~/crypto';
 import logger from '~/config/winston';
@@ -26,7 +27,8 @@ export const REFRESH_TOKEN_REUSE_GRACE_MS = 1000 * 60;
 // Factory function that takes mongoose instance and returns the methods
 export function createSessionMethods(mongoose: typeof import('mongoose')) {
   /**
-   * Creates a new session for a user
+   * Creates a new session for a user. Non-admin users are limited to one active session;
+   * admins can be logged in on any number of devices.
    */
   async function createSession(
     userId: string,
@@ -40,17 +42,21 @@ export function createSessionMethods(mongoose: typeof import('mongoose')) {
 
     try {
       const Session = mongoose.models.Session;
-      // const User = mongoose.models.User;
       const existingSession = await Session.findOne({
         user: userId,
         expiration: { $gt: new Date() },
       }).lean();
 
       if (existingSession) {
-        throw new SessionError(
-          'You are already logged in on one device. Logout to access in this device.',
-          ACTIVE_SESSION_EXISTS_CODE,
-        );
+        const user = await mongoose.models.User.findById(userId).select('role').lean<{
+          role?: string;
+        }>();
+        if (user?.role !== SystemRoles.ADMIN) {
+          throw new SessionError(
+            'You are already logged in on one device. Logout to access in this device.',
+            ACTIVE_SESSION_EXISTS_CODE,
+          );
+        }
       }
       const currentSession = new Session({
         user: userId,

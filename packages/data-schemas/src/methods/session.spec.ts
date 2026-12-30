@@ -1,8 +1,9 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { SystemRoles } from 'librechat-data-provider';
 import type * as t from '~/types';
 import { hashToken } from '~/crypto';
-import { createSessionMethods } from './session';
+import { ACTIVE_SESSION_EXISTS_CODE, createSessionMethods } from './session';
 import sessionSchema from '~/schema/session';
 import userSchema from '~/schema/user';
 
@@ -101,5 +102,34 @@ describe('Invalid and revoked sessions', () => {
     const session = await createActiveSession(new Date(Date.now() - 1000));
 
     expect(await methods.rotateRefreshToken(session, initialToken)).toBeNull();
+  });
+});
+
+describe('Single active session limit', () => {
+  async function createUser(role: SystemRoles) {
+    await mongoose.models.User.create({ _id: userId, email: 'user@example.com', role });
+  }
+
+  it('blocks a second login for a regular user', async () => {
+    await createUser(SystemRoles.USER);
+    await methods.createSession(userId.toString());
+
+    await expect(methods.createSession(userId.toString())).rejects.toMatchObject({
+      code: ACTIVE_SESSION_EXISTS_CODE,
+    });
+    expect(await methods.countActiveSessions(userId.toString())).toBe(1);
+  });
+
+  it('lets an admin log in on several devices and log out of one independently', async () => {
+    await createUser(SystemRoles.ADMIN);
+    const first = await methods.createSession(userId.toString());
+    const second = await methods.createSession(userId.toString());
+    expect(await methods.countActiveSessions(userId.toString())).toBe(2);
+
+    await methods.deleteSession({ sessionId: String(first.session._id) });
+
+    expect(
+      await methods.findSession({ userId: userId.toString(), refreshToken: second.refreshToken }),
+    ).not.toBeNull();
   });
 });
