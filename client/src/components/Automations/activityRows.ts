@@ -281,10 +281,7 @@ export function filterActivityRows(
       return false;
     }
     if (automation !== 'all' && automation !== '') {
-      if (row.automationKey === automation || row.rawId === automation) {
-        return true;
-      }
-      return false;
+      return row.automationKey === automation || row.rawId === automation;
     }
     return true;
   });

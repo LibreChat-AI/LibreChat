@@ -177,20 +177,11 @@ function EventPanelBody({
   onDeleted,
   onDiscarded,
   onSaved,
-}: {
+}: Omit<EventPanelEditorProps, 'subscription' | 'removed'> & {
   base?: Subscription;
   live?: Subscription;
-  initialProvider?: ConnectionProvider;
-  agentId?: string;
-  connections: readonly ConnectionChoice[];
-  decided?: readonly SubscriptionActors[];
-  placeholders: boolean;
-  ruleLimit?: number;
-  manualRuns?: boolean;
   removed: boolean;
   shouldAutoFocus: boolean;
-  onBack: () => void;
-  onDeleted: (id: string) => void;
   onDiscarded: () => void;
   onSaved: (subscription: Subscription, focus: boolean) => void;
 }) {

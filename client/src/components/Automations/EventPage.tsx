@@ -127,19 +127,11 @@ function EventPageBody({
   removed,
   onLeave,
   onSaved,
-}: {
+}: Omit<EventPageProps, 'subscription' | 'removed'> & {
   base?: Subscription;
   live?: Subscription;
   round: number;
-  initialProvider?: ConnectionProvider;
-  agentId?: string;
-  connections: readonly ConnectionChoice[];
-  decided?: readonly SubscriptionActors[];
-  placeholders: boolean;
-  ruleLimit?: number;
-  manualRuns?: boolean;
   removed: boolean;
-  onLeave: () => void;
   onSaved: (subscription: Subscription) => void;
 }) {
   const localize = useLocalize();

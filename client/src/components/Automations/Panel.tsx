@@ -629,7 +629,7 @@ function AvailableAutomations({
         </section>
       );
     }
-    if (editorFailure) {
+    if (editorFailure || (editor.id !== 'new' && editingSubscription == null)) {
       return (
         <section
           aria-labelledby={titleId}
@@ -646,7 +646,9 @@ function AvailableAutomations({
                 size="sm"
                 onClick={() => {
                   pendingFocusRef.current = null;
-                  lastSubscriptionRef.current = undefined;
+                  if (editorFailure) {
+                    lastSubscriptionRef.current = undefined;
+                  }
                   setEditor(null);
                   restoreFocusAfterEditor(null);
                 }}
@@ -656,45 +658,18 @@ function AvailableAutomations({
             }
           />
           <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
-            <LoadError
-              title={localize('com_ui_automations_item_load_error')}
-              failure={editorFailure}
-            />
-          </PanelContent>
-        </section>
-      );
-    }
-    if (editor.id !== 'new' && editingSubscription == null) {
-      return (
-        <section
-          aria-labelledby={titleId}
-          data-testid="automations-panel"
-          className="flex h-full w-full flex-col overflow-hidden pt-2"
-        >
-          <PanelHeader
-            title={localize('com_ui_automations')}
-            titleId={titleId}
-            action={
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  pendingFocusRef.current = null;
-                  setEditor(null);
-                  restoreFocusAfterEditor(null);
-                }}
-              >
-                {localize('com_ui_back')}
-              </Button>
-            }
-          />
-          <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
-            <EmptyState
-              icon={Workflow}
-              title={localize('com_ui_automations_event_not_found')}
-              description={localize('com_ui_automations_event_not_found_description')}
-            />
+            {editorFailure ? (
+              <LoadError
+                title={localize('com_ui_automations_item_load_error')}
+                failure={editorFailure}
+              />
+            ) : (
+              <EmptyState
+                icon={Workflow}
+                title={localize('com_ui_automations_event_not_found')}
+                description={localize('com_ui_automations_event_not_found_description')}
+              />
+            )}
           </PanelContent>
         </section>
       );

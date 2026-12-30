@@ -577,6 +577,18 @@ function ActivityRuns() {
       </div>
     ) : null;
 
+    const renderMore = () => (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={isFetchingNextPage}
+        onClick={() => void fetchNextPage()}
+      >
+        {localize('com_ui_events_activity_more')}
+      </Button>
+    );
+
     if (!loading && rows.length === 0 && hasFilters) {
       return (
         <>
@@ -587,17 +599,7 @@ function ActivityRuns() {
               title={localize('com_ui_no_results_found')}
               description={localize('com_ui_automations_activity_none_match')}
             />
-            {hasNextPage && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isFetchingNextPage}
-                onClick={() => void fetchNextPage()}
-              >
-                {localize('com_ui_events_activity_more')}
-              </Button>
-            )}
+            {hasNextPage && renderMore()}
           </div>
         </>
       );
@@ -623,17 +625,7 @@ function ActivityRuns() {
             }}
           />
           {hasNextPage && !loading && (
-            <div className="my-3 flex justify-center">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isFetchingNextPage}
-                onClick={() => void fetchNextPage()}
-              >
-                {localize('com_ui_events_activity_more')}
-              </Button>
-            </div>
+            <div className="my-3 flex justify-center">{renderMore()}</div>
           )}
         </div>
       </>
