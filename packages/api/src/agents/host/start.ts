@@ -17,7 +17,7 @@ import {
 import { assertNoWebSecrets, readWorkerTokenNames } from './secrets';
 import { createReadinessHandler } from '~/app/readiness';
 import { configureServerTimeouts } from '~/app/server';
-import { createAzureReplacer } from '~/cdn/response';
+import { createImageReplacer } from '~/cdn/response';
 import { abstainFromLeadership } from '~/cluster';
 import { RUN_HANDOVER_PATHS } from './handover';
 import { requireServiceToken } from './intake';
@@ -69,7 +69,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   assertNoWebSecrets(deps.env, readWorkerTokenNames(config));
   const app = express();
   app.disable('x-powered-by');
-  app.set('json replacer', createAzureReplacer(deps.env));
+  app.set('json replacer', createImageReplacer(deps.env));
   await deps.prepare(app, config);
   const settings = deps.readSettings(config);
   if (!settings) throw new Error('endpoints.agents.host is not configured');

@@ -32,6 +32,32 @@ describe('getDownloadFileMetadata', () => {
     expect(getDownloadFileMetadata(record)).toStrictEqual(expected);
     expect(getDownloadFileMetadata({ toObject: () => record })).toStrictEqual(expected);
   });
+
+  it('rewrites S3 image filepaths to the image route while keeping non-image S3 links', () => {
+    process.env = {
+      ...env,
+      AWS_BUCKET_NAME: 'test-bucket',
+      AWS_REGION: 'us-east-1',
+    };
+    const owner = '65cfb246f7ecadb8b1e8036b';
+    const image = {
+      file_id: 'file-img',
+      source: FileSources.s3,
+      filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/images/${owner}/photo.webp?X-Amz-Signature=old`,
+    };
+    const doc = {
+      file_id: 'file-doc',
+      source: FileSources.s3,
+      filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/uploads/${owner}/report.pdf?X-Amz-Signature=old`,
+    };
+
+    expect(getDownloadFileMetadata(image)).toStrictEqual({
+      file_id: 'file-img',
+      source: FileSources.s3,
+      filepath: `/images/${owner}/photo.webp`,
+    });
+    expect(getDownloadFileMetadata(doc)).toStrictEqual(doc);
+  });
 });
 
 describe('createFileDownload', () => {

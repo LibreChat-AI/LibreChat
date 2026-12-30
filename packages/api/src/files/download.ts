@@ -2,7 +2,7 @@ import { resolveSandboxFilename } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { FileResponderDeps, ResponderFile } from './serve';
-import { sanitizeAzureFile } from '~/cdn/response';
+import { sanitizeClientFile } from '~/cdn/response';
 
 type Metadata = Record<string, unknown> & Partial<Pick<TFile, 'source' | 'filepath'>>;
 type StoredFile = object & { toObject?: () => object };
@@ -51,7 +51,7 @@ export function getDownloadFileMetadata(file: StoredFile): Metadata {
       ([key, value]) => METADATA_FIELDS.has(key) && value !== undefined,
     ),
   );
-  return sanitizeAzureFile(metadata);
+  return sanitizeClientFile(metadata);
 }
 
 export interface FileDownload {

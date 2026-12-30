@@ -2910,6 +2910,79 @@ describe('File Methods', () => {
     });
   });
 
+  describe('getS3Files', () => {
+    const base = 'https://test-bucket.s3.us-east-1.amazonaws.com';
+    const user = new mongoose.Types.ObjectId().toString();
+    const key = `t/tenant-a/images/${user}/photo.webp`;
+    const legacyKey = `images/${user}/legacy.png`;
+    const url = `${base}/${key}`;
+    const legacyUrl = `${base}/${legacyKey}`;
+    const create = (file_id: string, fields: Record<string, unknown> = {}) =>
+      File.create({
+        user,
+        file_id,
+        filename: 'photo.webp',
+        filepath: `${url}?X-Amz-Signature=old`,
+        source: FileSources.s3,
+        type: 'image/webp',
+        bytes: 1,
+        ...fields,
+      });
+
+    it('matches live S3 records by storageKey and legacy records without storageKey by URL', async () => {
+      await create('modern', { tenantId: 'tenant-a', storageKey: key });
+      await create('legacy', { filepath: `${legacyUrl}?X-Amz-Signature=expired` });
+      await create('mismatched-key', {
+        filepath: `${legacyUrl}?X-Amz-Signature=expired`,
+        storageKey: `images/${user}/other.png`,
+      });
+      await create('trashed', { storageKey: key, trashedAt: new Date() });
+      await create('cloudfront', { source: FileSources.cloudfront, storageKey: key });
+      await create('other-user', { user: new mongoose.Types.ObjectId(), storageKey: key });
+
+      const files = await fileMethods.getS3Files(user, [key], [legacyUrl]);
+
+      expect(files.map(({ file_id }) => file_id).sort()).toEqual(['legacy', 'modern']);
+      expect(files).toContainEqual({
+        file_id: 'modern',
+        user,
+        tenantId: 'tenant-a',
+        filepath: `${url}?X-Amz-Signature=old`,
+        storageKey: key,
+      });
+    });
+
+    it('creates indexes without conflict and uses the S3 storageKey index', async () => {
+      await File.createIndexes();
+      await File.insertMany(
+        Array.from({ length: 200 }, (_, index) => ({
+          user,
+          file_id: `s3-file-${index}`,
+          filename: `photo-${index}.webp`,
+          filepath: `${base}/images/${user}/photo-${index}.webp?X-Amz-Signature=sig`,
+          storageKey: `images/${user}/photo-${index}.webp`,
+          source: FileSources.s3,
+          type: 'image/webp',
+          bytes: 1,
+        })),
+      );
+      const find = jest.spyOn(File, 'find');
+      await fileMethods.getS3Files(
+        user,
+        [`images/${user}/photo-7.webp`],
+        [`${base}/images/${user}/photo-7.webp`],
+      );
+      const filter = find.mock.calls[0][0];
+      find.mockRestore();
+
+      const plan = await File.collection
+        .find({ ...filter, user: new mongoose.Types.ObjectId(user) })
+        .explain('executionStats');
+      expect(plan.executionStats.nReturned).toBe(1);
+      expect(plan.executionStats.totalKeysExamined).toBeLessThan(10);
+    });
+  });
+
   describe('getExpiredFiles', () => {
     it('returns only files whose expiredAt date has passed', async () => {
       const userId = new mongoose.Types.ObjectId();

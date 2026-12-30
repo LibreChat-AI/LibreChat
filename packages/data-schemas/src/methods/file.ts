@@ -580,6 +580,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     options?: { includeTrashed?: boolean },
   ) => Promise<IMongoFile[] | null>;
   getAzureFiles: (userId: string, urls: string[]) => Promise<StoredBlobFile[]>;
+  getS3Files: (userId: string, keys: string[], urls: string[]) => Promise<StoredBlobFile[]>;
   getProjectFiles: (options: ProjectFilesOptions) => Promise<ProjectFileRecord[]>;
   getAvailableProjectFiles: (
     options: AvailableProjectFilesOptions,
@@ -900,6 +901,35 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       user: user.toString(),
       tenantId,
       filepath,
+    }));
+  }
+
+  /** A user's live S3 files matching these storage keys, or legacy records without one by URL. */
+  async function getS3Files(
+    userId: string,
+    keys: string[],
+    urls: string[],
+  ): Promise<StoredBlobFile[]> {
+    const clauses: QueryFilter<IMongoFile>[] = [
+      ...(keys.length > 0 ? [{ storageKey: { $in: keys } }] : []),
+      ...(urls.length > 0
+        ? [{ storageKey: null, filepath: { $in: urls.map(matchStoredURL) } }]
+        : []),
+    ];
+    if (clauses.length === 0) return [];
+    const files = await getFiles({ user: userId, source: FileSources.s3, $or: clauses }, null, {
+      file_id: 1,
+      user: 1,
+      tenantId: 1,
+      filepath: 1,
+      storageKey: 1,
+    });
+    return (files ?? []).map(({ file_id, user, tenantId, filepath, storageKey }) => ({
+      file_id,
+      user: user.toString(),
+      tenantId,
+      filepath,
+      ...(storageKey != null ? { storageKey } : {}),
     }));
   }
 
@@ -2752,6 +2782,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     findFileById,
     getFiles,
     getAzureFiles,
+    getS3Files,
     listCatalogFiles,
     listFilesPage,
     getProjectFiles,

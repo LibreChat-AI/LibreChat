@@ -1,5 +1,6 @@
 import { FileSources } from 'librechat-data-provider';
 import type { TFile, TMessage } from 'librechat-data-provider';
+import { getS3ImageBases, toS3ImagePath, toS3ImagePathFromBases } from './s3-images';
 import { stripAzureAvatarURL, stripAzureBlobURL } from './azure-url';
 import { isAzureImage, isPrivateAzureRead } from './azure-images';
 
@@ -64,9 +65,13 @@ const isAzureURL = (value: string, endpoint: string): boolean => {
 /** The response fields that hold an image a browser loads. */
 const LINK_KEYS = new Set(['avatar', 'avatarUrl', 'filepath', 'iconURL', 'preview']);
 
-const toLink = (value: string, endpoint: string | undefined): string => {
+const toLink = (
+  value: string,
+  endpoint: string | undefined,
+  s3Bases: readonly URL[] = [],
+): string => {
   try {
-    return toImagePath(value, true, endpoint) ?? value;
+    return toImagePath(value, true, endpoint) ?? toS3ImagePathFromBases(value, s3Bases) ?? value;
   } catch {
     return value;
   }
@@ -74,19 +79,26 @@ const toLink = (value: string, endpoint: string | undefined): string => {
 
 /** The link a browser can load for an image; any other value comes back unchanged. */
 export function toClientImageURL(value: string, env: NodeJS.ProcessEnv): string {
-  return toLink(value, getPrivateEndpoint(env));
+  return toLink(value, getPrivateEndpoint(env), getS3ImageBases(env));
 }
 
 /**
- * Builds the app's `json replacer` setting. It gives a private container's images their `/images`
- * route wherever a response names them (messages, attachments, avatars), and leaves the serialized
- * records alone, since the server still reads blobs by their stored URL.
+ * Builds the app's `json replacer` setting. It gives private Azure and S3 images their `/images`
+ * route wherever a response names them (messages, attachments, files, avatars), while leaving
+ * stored records untouched so the server still reads objects by their stored key or URL.
  */
+export function createImageReplacer(env: NodeJS.ProcessEnv): Replacer | undefined {
+  const endpoint = getPrivateEndpoint(env);
+  const s3Bases = getS3ImageBases(env);
+  if (!endpoint && s3Bases.length === 0) return undefined;
+  return (key, value) =>
+    typeof value === 'string' && LINK_KEYS.has(key) ? toLink(value, endpoint, s3Bases) : value;
+}
+
+/** Builds a `json replacer` for private Azure containers alone. */
 export function createAzureReplacer(env: NodeJS.ProcessEnv): Replacer | undefined {
   const endpoint = getPrivateEndpoint(env);
-  if (!endpoint) {
-    return undefined;
-  }
+  if (!endpoint) return undefined;
   return (key, value) =>
     typeof value === 'string' && LINK_KEYS.has(key) ? toLink(value, endpoint) : value;
 }
@@ -112,6 +124,19 @@ export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T
   }
   const filepath = strip(file.filepath, false, endpoint);
   return filepath === file.filepath ? file : { ...file, filepath };
+}
+
+/** Rewrites private Azure and S3 image filepaths for non-`res.json` serializers. */
+export function sanitizeClientFile<T extends File>(
+  file: T,
+  env: NodeJS.ProcessEnv = process.env,
+): T {
+  const sanitized = sanitizeAzureFile(file);
+  if (sanitized.source !== FileSources.s3 || typeof sanitized.filepath !== 'string') {
+    return sanitized;
+  }
+  const filepath = toS3ImagePath(sanitized.filepath, env) ?? sanitized.filepath;
+  return filepath === sanitized.filepath ? sanitized : { ...sanitized, filepath };
 }
 
 export function sanitizeAzureFiles<T extends File>(
