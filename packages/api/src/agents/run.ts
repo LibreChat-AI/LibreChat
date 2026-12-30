@@ -83,6 +83,7 @@ import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from '~/agents
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
+import type { PluginTools, ResolvedAlwaysApplySkill } from '~/agents/skills';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
 import type { OverflowSignalCallback, ContextPressure } from './overflow';
 import type { LearningAgent, SkillLearningRun } from '~/skills/learning';
@@ -93,7 +94,6 @@ import type { LiveCodeApprovalModeSource } from '~/agents/hitl/byom';
 import type { PluginHookSourceOptions } from '~/agents/hooks/source';
 import type { ScheduledPauseGap } from '~/agents/hitl/admission';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
-import type { ResolvedAlwaysApplySkill } from '~/agents/skills';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { SubagentCodeHostArgSpecs } from '~/code/targets';
 import type { SdkFileSession } from './remoteSdk/attachments';
@@ -260,6 +260,7 @@ import {
   reportSubagentResolutionFailure,
 } from '~/agents/failures/subagent';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
+import { bindRunPluginToolReview, createPluginToolReview, hasPluginTools } from './hitl/packaged';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
 import { isSessionReadTool, SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
@@ -268,6 +269,7 @@ import { getProviderConfig, resolveToolNameMaxLength } from '~/endpoints/config/
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
+import { buildEffectiveToolApprovalPolicy, createToolRules } from '~/agents/hitl/allow';
 import { getAgentCheckpointer, readCheckpointMessages } from '~/agents/checkpointer';
 import { ARTIFACT_WRITE_TOOL_NAMES, INSPECT_ARTIFACT } from '~/exhibit/tools/names';
 import { formatRunDateContext, hasConversationDateContext } from './contextUpdates';
@@ -280,7 +282,6 @@ import { getWithheldCredential, sendsOperatorCredential } from './withheld';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
-import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { createToolNames, withPresentName } from '~/agents/hitl/names';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { isObjectOption, isTransportOption } from '~/app/rebinding';
@@ -743,6 +744,8 @@ type RunAgent = Omit<Agent, 'tools'> & {
   }>;
   /** Member-scoped always-apply skills resolved during agent initialization. */
   alwaysApplySkillPrimes?: ResolvedAlwaysApplySkill[];
+  /** The tools it has only because skills of plugins bring them, which the run asks about first. */
+  pluginTools?: PluginTools;
   /** Source subagent spawning configuration (enabled / allowSelf / agent_ids). */
   subagents?: AgentSubagentsConfig;
 };
@@ -5435,6 +5438,7 @@ export async function createRun({
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
     skillLearning: skillLearning?.layer,
+    pluginTools: hasPluginTools(codeFileAgents.values()),
     asks: sessionSendApprovalAsks(runApproval.asks, ...sessionTools.map(({ entry }) => entry)),
     sessionReads: sessionReadHook != null,
   });
@@ -5458,6 +5462,14 @@ export async function createRun({
   /** A run whose caller cannot be asked has no storage, wherever it executes. */
   const approvalStorage =
     toolApprovalStorage && (getRunSecrets()?.approvals ?? toolApprovalStorage);
+  const approvalScope =
+    user?.id && (conversationId ?? requestBody?.conversationId)
+      ? {
+          userId: user.id,
+          tenantId: tenantId ?? user.tenantId,
+          conversationId: (conversationId ?? requestBody?.conversationId)!,
+        }
+      : undefined;
   const agentApprovalSession = createAgentToolApprovalSession({
     agents: [...codeFileAgents.values()],
     storage: toolApprovalPolicy?.agentModes === true ? approvalStorage : undefined,
@@ -5465,14 +5477,7 @@ export async function createRun({
     reviewed: reviewedToolApprovals,
     policy: effectiveToolApprovalPolicy,
     lookupTimeoutMs: toolApprovalPolicy?.grantLookupTimeoutMs,
-    scope:
-      user?.id && (conversationId ?? requestBody?.conversationId)
-        ? {
-            userId: user.id,
-            tenantId: tenantId ?? user.tenantId,
-            conversationId: (conversationId ?? requestBody?.conversationId)!,
-          }
-        : undefined,
+    scope: approvalScope,
   });
   const signInTools = createMCPSignInToolTracker<RunAgent>((agent, added) => {
     agentApprovalSession.addAgent(agent);
@@ -5485,6 +5490,15 @@ export async function createRun({
     tenantId: tenantId ?? user?.tenantId,
     appConfig,
   };
+  const pluginToolReview = createPluginToolReview({
+    agents: [...codeFileAgents.values()],
+    scope: approvalScope,
+    storage: approvalStorage,
+    canAsk: hitlCapable,
+    canRemember: agentsEndpointConfig?.toolApproval?.allowAlways !== false,
+    rules: () => createToolRules(effectiveToolApprovalPolicy(), mcpToolAliases),
+    reviewed: reviewedToolApprovals,
+  });
   const approvalWiring = buildHITLRunWiring(
     // The ask tool is exempt from the approval prompt (unless explicitly
     // listed by the admin) — approving the right to ask a question is a
@@ -5498,6 +5512,7 @@ export async function createRun({
     mcpToolAliases,
     [
       { hook: agentApprovalSession.hook },
+      ...(pluginToolReview ? [{ hook: pluginToolReview.hook }] : []),
       ...(resolvedToolApprovalHooks ?? buildToolApprovalHooks(approvalContext)).map((entry) => ({
         ...entry,
         hook: withPresentName(entry.hook, names),
@@ -6017,6 +6032,7 @@ export async function createRun({
     run.Graph.overrideModel = assistantModel;
   }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
+  if (pluginToolReview) bindRunPluginToolReview(run, pluginToolReview);
   runMCPToolAliases.set(run, mcpToolAliases);
   registerA2APausedTasks(run, a2aChildPauses);
 

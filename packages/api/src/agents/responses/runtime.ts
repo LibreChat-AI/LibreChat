@@ -98,6 +98,7 @@ import { resolveResponseContinuation } from './persistence';
 import { SubmissionRefusedError } from '../hooks/refusal';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
+import { toReviewedToolApprovals } from '../hitl/modes';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { isNothingToSendError } from '../remote/empty';
@@ -1068,10 +1069,7 @@ export function createResponseExecutionRuntime(
         },
         checkpointNamespace: admission.resume.checkpointNamespace,
         ...(Array.isArray(discovered) ? { discoveredToolNames: discovered } : {}),
-        reviewedToolApprovals: {
-          bindings: action.toolApprovalBindings,
-          decisions: decision.decisions ?? [],
-        },
+        reviewedToolApprovals: toReviewedToolApprovals(action, decision.decisions),
       };
     },
     async completeTurn(input, complete) {

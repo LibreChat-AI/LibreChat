@@ -13,6 +13,8 @@ import type { RunAnswers, RunAsker } from './question';
 import type { RunHandoverRequest } from './handover';
 import type { RunApprovals } from './context';
 import { FIXED_APPROVAL_HEADER, readResumeJob } from '~/schedules/resume';
+import { collectRememberedPluginTools } from '../hitl/packaged';
+import { toReviewedToolApprovals } from '../hitl/modes';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RunRefusal, runQuestion } from './question';
 
@@ -106,15 +108,17 @@ export function addRunApprovalCalls(
 /** The approvals that may be stored, as `createAgentToolApprovalSession` tells them apart. */
 function digestApproved(
   conversationId: string,
-  { bindings = {}, decisions }: ReviewedToolApprovals,
+  reviewed: ReviewedToolApprovals,
 ): string[] | undefined {
-  const grants = new Map(Object.entries(bindings));
-  const approved = decisions.flatMap(({ decision, tool_call_id: id }) => {
+  const grants = new Map(Object.entries(reviewed.bindings ?? {}));
+  const ofPlugins = collectRememberedPluginTools(reviewed);
+  const approved = reviewed.decisions.flatMap(({ decision, tool_call_id: id }) => {
     const grant = grants.get(id);
     return decision === 'approve' && grant?.canRemember === true
       ? [digestApproval(conversationId, grant)]
       : [];
   });
+  approved.push(...ofPlugins.map((grant) => digestApproval(conversationId, grant)));
   return approved.length ? approved : undefined;
 }
 
@@ -146,8 +150,8 @@ export function createApprovalReader(
         ? await readFixed?.(req)
         : await readResumeJob(req, conversationId, jobs);
     if (!job || job.metadata.userId !== req.user?.id) return undefined;
-    const bindings = job.metadata.pendingAction?.toolApprovalBindings;
-    return digestApproved(conversationId, { bindings, decisions });
+    const action = job.metadata.pendingAction;
+    return action && digestApproved(conversationId, toReviewedToolApprovals(action, decisions));
   }
 
   async function ofResponse({ claims, responses }: QueuedResponse): Promise<string[] | undefined> {
@@ -163,10 +167,7 @@ export function createApprovalReader(
     const { decisions } = responseReviewDecisionSchema.parse(
       JSON.parse(record.resume?.decisionJSON ?? 'null'),
     );
-    return digestApproved(record.conversationId, {
-      bindings: action.toolApprovalBindings,
-      decisions: decisions ?? [],
-    });
+    return digestApproved(record.conversationId, toReviewedToolApprovals(action, decisions));
   }
 
   return async (req, queued) => {

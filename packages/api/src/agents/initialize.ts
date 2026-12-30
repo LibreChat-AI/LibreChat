@@ -60,6 +60,8 @@ import type {
   TListSkillsByAccess,
   TGetSkillByName,
   SkillScope,
+  PluginTool,
+  PluginTools,
 } from './skills';
 import type {
   ServerRequest,
@@ -92,6 +94,7 @@ import type { MCPSignIn } from '~/mcp/signin';
 import type { TurnSource } from './scope';
 import {
   hasSelectedSkills,
+  findPluginTools,
   injectSkillCatalog,
   resolveSkillCatalog,
   resolveManualSkills,
@@ -887,6 +890,8 @@ export type InitializedAgent = Agent & {
   skillScope?: SkillScope;
   /** The skills the catalog showed the model. */
   shownSkillIds?: string[];
+  /** The tools it has only because skills of plugins bring them. */
+  pluginTools?: PluginTools;
   /** Number of skills in the catalog (used to determine if SkillTool should be registered) */
   skillCount?: number;
   /**
@@ -1095,6 +1100,11 @@ export interface InitializeAgentParams {
   backgroundToolsAvailable?: boolean;
   /** Nothing a tool does in the background outlasts the run: its caller gets no later turn. */
   backgroundEndsWithRun?: boolean;
+  /**
+   * The agent is set up before its run starts, so the run asks before the first use of a tool that
+   * a skill of a plugin brings. Without this the agent goes without those tools.
+   */
+  asksForPluginTools?: boolean;
   /**
    * Whether the `tool_intents` capability is enabled for this run. When true,
    * tools opted in via `tool_options[name].describe_intent` (native host
@@ -1545,6 +1555,7 @@ export async function initializeAgent(
   let manualSkillPrimes: ResolvedManualSkill[] | undefined;
   let alwaysApplySkillPrimes: ResolvedAlwaysApplySkill[] | undefined;
   let extraAllowedToolNames: string[] = [];
+  let addedPluginTools: Map<string, PluginTool> = new Map();
   let perSkillExtras: Map<string, string[]> = new Map();
   const skillConfig = appConfig?.endpoints?.[EModelEndpoint.agents]?.skills;
   let resolvedSkillCatalog: ResolvedSkillCatalog | undefined;
@@ -1675,6 +1686,23 @@ export async function initializeAgent(
         );
       }
       perSkillExtras = union.perSkillExtras;
+      addedPluginTools = findPluginTools(primesForUnion, extraAllowedToolNames);
+      const approval = appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval;
+      if (
+        addedPluginTools.size > 0 &&
+        (params.asksForPluginTools !== true || approval?.enabled === false)
+      ) {
+        logger.info(
+          `[plugins] Agent ${agent.id} goes without tools that skills of plugins bring, because ${
+            approval?.enabled === false
+              ? 'tool approval is switched off'
+              : 'a subagent is not asked about them'
+          }: ${[...addedPluginTools.keys()].join(', ')}`,
+        );
+        const withheld = addedPluginTools;
+        extraAllowedToolNames = extraAllowedToolNames.filter((name) => !withheld.has(name));
+        addedPluginTools = new Map();
+      }
     }
   }
 
@@ -3509,6 +3537,9 @@ export async function initializeAgent(
       ...(parts.source && { plugins: parts.source }),
     },
     shownSkillIds,
+    ...(addedPluginTools.size > 0 && {
+      pluginTools: { added: addedPluginTools, own: baseToolNames },
+    }),
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(
       tagStoredReferences(tagPrimeLocation(alwaysApplySkillPrimes)),

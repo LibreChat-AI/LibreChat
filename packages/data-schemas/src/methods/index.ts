@@ -28,6 +28,7 @@ import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { ClearFileCodeEnvRefsParams } from '~/types/file';
 import type { FileStorageMethods } from './fileStorage';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
+import type { ToolApprovalGrantCleanup } from './toolApprovalGrant';
 import {
   createIntegrationAccountMethods,
   type IntegrationAccountMethods,
@@ -419,6 +420,7 @@ export type AllMethods = {
 } & PermissionPrincipalStorage &
   SubagentContentMethods &
   ToolApprovalGrantStorage &
+  ToolApprovalGrantCleanup &
   IntegrationAccountMethods &
   UserMethods &
   SessionMethods &

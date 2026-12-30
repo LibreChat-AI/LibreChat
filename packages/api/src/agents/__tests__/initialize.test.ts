@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import { HumanMessage } from '@langchain/core/messages';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
+import { pluginSkillId } from '~/plugins/library/ids';
 import { createTurnUsage } from '~/insights/record';
 import { injectSkillPrimes } from '../skills';
 /**
@@ -4170,6 +4171,60 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
     expect(definedNames).toEqual(
       expect.arrayContaining(['web_search', 'execute_code', 'read_file']),
     );
+  });
+
+  describe('from the skill of a plugin', () => {
+    const setUp = async (
+      more: Partial<Parameters<typeof initializeAgent>[0]>,
+      toolApproval?: object,
+    ) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      agent.tools = ['calculator'];
+      req.config = { ...req.config, endpoints: { agents: { toolApproval } } } as typeof req.config;
+      const { Types } = await import('mongoose');
+      const skillId = new Types.ObjectId(pluginSkillId({ pluginId: 'kit', since: 1 }, 'hint'));
+      const getSkillByName = buildGetSkillByName(
+        'hint',
+        ['calculator', 'web_search'],
+        skillId,
+        req.user!.id,
+      );
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          accessibleSkillIds: [skillId],
+          manualSkills: ['hint'],
+          ...more,
+        },
+        { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+      );
+      return { tools: loadTools.mock.calls[0][0].tools, skillId: String(skillId), result };
+    };
+
+    it('are marked for a run that asks about them, without the own ones', async () => {
+      const { tools, skillId, result } = await setUp({ asksForPluginTools: true });
+      expect(tools).toEqual(['calculator', 'web_search']);
+      expect([...(result.pluginTools?.added ?? [])]).toEqual([
+        ['web_search', { group: 'web_search', plugin: '', skills: [{ id: skillId }] }],
+      ]);
+      expect(result.pluginTools?.own).toEqual(['calculator']);
+    });
+
+    it.each([
+      ['a subagent', {}, undefined],
+      ['approval that is switched off', { asksForPluginTools: true }, { enabled: false }],
+    ])('are left out for %s, and the log says so', async (_name, more, toolApproval) => {
+      const info = jest.spyOn(logger, 'info');
+      const { tools, result } = await setUp(more, toolApproval);
+      expect(tools).toEqual(['calculator']);
+      expect(result.pluginTools).toBeUndefined();
+      expect(info).toHaveBeenCalledWith(expect.stringMatching(/goes without .*: web_search$/));
+    });
   });
 
   it('does not call loadTools twice when the skill declares no allowed-tools', async () => {

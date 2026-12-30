@@ -3,6 +3,7 @@ import type { Agents } from 'librechat-data-provider';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { PendingActionContext } from './policy';
 import { captureRunToolApprovalBindings, describeRememberedToolApprovals } from './modes';
+import { captureRunPluginTools, describeRunPluginTools } from './packaged';
 import { captureCodeExecutionApprovalBinding } from '../execution';
 import { isStatefulCodeEnvironmentToolName } from './byom';
 import { collectAllowAlwaysAliases } from './allow';
@@ -51,7 +52,10 @@ export function captureRunPendingAction({
       : undefined;
   const toolApprovalBindings = captureRunToolApprovalBindings(run, payload);
   const action = buildPendingAction(
-    describeRememberedToolApprovals(payload, toolApprovalBindings, run),
+    describeRunPluginTools(
+      run,
+      describeRememberedToolApprovals(payload, toolApprovalBindings, run),
+    ),
     {
       ...context,
       ...(participants != null ? { resumeAgentIds: participants } : {}),
@@ -64,5 +68,5 @@ export function captureRunPendingAction({
     },
   );
   action.toolApprovalBindings = toolApprovalBindings;
-  return action;
+  return Object.assign(action, captureRunPluginTools(run, payload));
 }

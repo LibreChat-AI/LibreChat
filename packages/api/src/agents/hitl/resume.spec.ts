@@ -447,6 +447,23 @@ describe('findDisallowedDecisions', () => {
     ).toEqual(['b']);
   });
 
+  test('accepts an answer for good only about a tool of a plugin that offers it', () => {
+    const plugin = (always: boolean) => ({
+      ...payload,
+      review_configs: [
+        { ...payload.review_configs[0], plugin_tool: { plugin: 'Kit', group: 'a', always } },
+      ],
+    });
+    const always = { tool_call_id: 'a', decision: 'approve', scope: 'always' } as const;
+    expect(findDisallowedDecisions(plugin(true), [always])).toEqual([]);
+    expect(findDisallowedDecisions(plugin(false), [always])).toEqual(['a']);
+    expect(findDisallowedDecisions(payload, [always])).toEqual(['a']);
+    expect(findDisallowedDecisions(plugin(true), [{ ...always, decision: 'reject' }])).toEqual([
+      'a',
+    ]);
+    expect(findDisallowedDecisions(plugin(true), [{ ...always, scope: 'session' }])).toEqual(['a']);
+  });
+
   test('fails closed for a tool_call_id with no matching review config', () => {
     expect(findDisallowedDecisions(payload, [{ tool_call_id: 'z', decision: 'approve' }])).toEqual([
       'z',

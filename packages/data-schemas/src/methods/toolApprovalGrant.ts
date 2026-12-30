@@ -36,9 +36,14 @@ function epochGenerations(revocation?: string): readonly [number, number] | unde
   }
 }
 
+export interface ToolApprovalGrantCleanup {
+  /** Deletes what was chosen about a plugin, by this person or by everybody. */
+  deletePluginToolGrants: (owner: string, userId?: string) => Promise<void>;
+}
+
 export function createToolApprovalGrantMethods(
   mongoose: typeof import('mongoose'),
-): ToolApprovalGrantStorage {
+): ToolApprovalGrantStorage & ToolApprovalGrantCleanup {
   async function readGrants(
     scope: ToolApprovalGrantScope,
     bindings: readonly ToolApprovalGrantBinding[],
@@ -178,7 +183,14 @@ export function createToolApprovalGrantMethods(
       };
     });
   }
-  const methods: ToolApprovalGrantStorage = {
+  const methods: ToolApprovalGrantStorage & ToolApprovalGrantCleanup = {
+    async deletePluginToolGrants(owner, userId) {
+      await mongoose.models.ToolApprovalGrant.deleteMany({
+        /** The range lets the partial index answer. */
+        agentId: { $eq: owner, $gte: 'plugin:', $lt: 'plugin;' },
+        ...(userId !== undefined && { user: userId }),
+      });
+    },
     async getToolApprovalGrants(scope, bindings) {
       return (await readGrants(scope, bindings)).map(({ status }) => status);
     },
