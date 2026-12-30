@@ -323,13 +323,9 @@ export async function findReusedFiles<T extends Candidate>(
                   row._id.getTimestamp() > file.trashedAt)
               ) {
                 certain.add(file);
-              } else if (
-                // Keep turn-grace discovery for pre-upgrade dev rows that recorded trashUsage before
-                // trashUsageAt existed (never as a usage baseline, and never when trashUsageAt mismatches).
-                (getTrashUsageBaseline(file) !== undefined ||
-                  (file.trashUsage != null && file.trashUsageAt == null)) &&
-                row.conversationId
-              ) {
+              } else if (file.trashUsage != null && row.conversationId) {
+                // Keep turn-grace discovery whenever a Trash-aware server has ever stamped the row;
+                // usage-based auto-restore still requires `trashUsageAt === trashedAt`.
                 const chat = chats.get(row.conversationId) ?? new Set<T>();
                 chat.add(file);
                 chats.set(row.conversationId, chat);

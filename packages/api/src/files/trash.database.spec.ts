@@ -723,6 +723,47 @@ it('ignores a stale trashUsage left by a v0.9.0 restore and re-trash, and handle
   expect(legacyRow?.purgeAfter?.toISOString()).toBe(
     new Date(legacyTurnAt.getTime() + 30 * day).toISOString(),
   );
+
+  // A mismatched trashUsageAt (restored and re-trashed by v0.9.0) still preserves turn-grace
+  // deferral for a newer unmarked turn while never auto-restoring from the stale counter.
+  await File.deleteMany({});
+  await mongoose.models.Message.deleteMany({});
+  const staleAt = new Date(legacyTrashAt.getTime() - 5 * day);
+  await addFile({
+    embedded: false,
+    usage: 2,
+    trashUsage: 1,
+    trashUsageAt: staleAt,
+    trashedAt: legacyTrashAt,
+    purgeAfter: new Date(Date.now() - day),
+  });
+  await mongoose.models.Message.collection.insertMany([
+    {
+      _id: mongoose.Types.ObjectId.createFromTime(Math.floor(legacyBefore.getTime() / 1000)),
+      messageId: 'm-stale-orig',
+      conversationId: 'c-stale-dev',
+      user: userId,
+      files: [{ file_id: 'notes', user: userId }],
+      createdAt: legacyBefore,
+    },
+    {
+      messageId: 'm-stale-turn',
+      conversationId: 'c-stale-dev',
+      user: userId,
+      createdAt: legacyTurnAt,
+    },
+  ]);
+  const staleTurnSweep = startTrashPurge(
+    { appConfig: config(true) },
+    { ...methods, processDeleteRequest: deleter(true), runAsSystem },
+  );
+  await staleTurnSweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const staleTurnRow = await File.findOne({ file_id: 'notes' }).lean();
+  expect(staleTurnRow?.trashedAt).toBeTruthy();
+  expect(staleTurnRow?.purgeAfter?.toISOString()).toBe(
+    new Date(legacyTurnAt.getTime() + 30 * day).toISOString(),
+  );
 });
 
 it('ignores stale purgeIntact after an older server overwrites purgeStartedAt and removes bytes', async () => {
@@ -995,10 +1036,20 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
     else process.env.proxy = prevProxy;
   }
 
-  // Code API 403 and misrouted/non-array RAG /ids must throw (unknown), not return false (missing).
+  // Code API 403 destroys the error response stream and throws (unknown), not returns false (missing).
+  let errStreamDestroyed = false;
   const code403Checker = createStoredFileChecker({
     httpClient: async () => {
-      throw Object.assign(new Error('forbidden'), { response: { status: 403 } });
+      throw Object.assign(new Error('forbidden'), {
+        response: {
+          status: 403,
+          data: {
+            destroy: () => {
+              errStreamDestroyed = true;
+            },
+          },
+        },
+      });
     },
     getAuthHeaders: async () => ({ 'X-API-Key': 'test' }),
   });
@@ -1012,6 +1063,7 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
       },
     ),
   ).rejects.toThrow('forbidden');
+  expect(errStreamDestroyed).toBe(true);
 
   const rag404Checker = createStoredFileChecker({
     ragBaseUrl: 'http://rag.invalid',

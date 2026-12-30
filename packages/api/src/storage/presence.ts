@@ -261,6 +261,9 @@ export function createStoredFileChecker(
           (res?.data as { destroy?: () => void } | undefined)?.destroy?.();
           return res.status >= 200 && res.status < 300;
         } catch (error) {
+          (
+            error as { response?: { data?: { destroy?: () => void } } } | null
+          )?.response?.data?.destroy?.();
           if (httpStatus(error) === 404) return false;
           throw error;
         }
