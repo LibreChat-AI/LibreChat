@@ -29,6 +29,7 @@ import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { createResizeMeasure, resizeTarget } from './resize';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
+import useSidebarSlide from '~/hooks/Nav/useSidebarSlide';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { UpdateLine } from '~/components/Update';
 import { useLocalize } from '~/hooks';
@@ -146,6 +147,7 @@ function UnifiedSidebar({
   const renderedResizeNowRef = useRef(Math.round(resizeNow));
   renderedResizeNowRef.current = Math.round(resizeNow);
   const instantToggle = !isSmallScreen && desktopToggleInstant;
+  useSidebarSlide(asideRef, renderedWidth);
   const prevPanelExpandedRef = useRef(panelExpanded);
 
   /** When desktop panel collapses while focus sits inside the panel or on the
