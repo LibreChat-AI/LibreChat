@@ -20,6 +20,8 @@ export interface PluginRecord {
   lastNumber: number;
   /** Set while the plugin is not there for anybody: being added, or removed. Then it is cleared away. */
   expiresAt?: Date;
+  /** When to look for versions that nobody gets any more. Set while there may be some. */
+  pruneAt?: Date;
   tenantId?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -43,7 +45,7 @@ export interface PluginServerRecord {
   url: string;
 }
 
-/** Never changed after writing. */
+/** Written once, and emptied when nobody gets it any more. */
 export interface PluginVersionRecord {
   pluginId: string;
   number: number;
@@ -63,9 +65,17 @@ export interface PluginVersionRecord {
   size: number;
   storage: ArtifactStorage;
   createdBy: string;
+  /** Set once its package is gone. What it was agreed to for stays, since later versions refer to it. */
+  clearedAt?: Date;
   tenantId?: string;
   createdAt: Date;
 }
+
+/** What decides whether a version is still needed, and what goes with it. */
+export type StoredPluginVersion = Pick<
+  PluginVersionRecord,
+  'number' | 'since' | 'before' | 'servers' | 'storage' | 'clearedAt' | 'tenantId' | 'createdAt'
+>;
 
 /** A version without what only its own page and the cleaner need. */
 export type PluginVersionEntry = Omit<PluginVersionRecord, 'contents' | 'grants' | 'servers'>;
@@ -89,7 +99,10 @@ export interface CreatePluginInput {
   source: PluginSource;
 }
 
-export type SavePluginVersionInput = Omit<PluginVersionRecord, 'createdAt' | 'tenantId'>;
+export type SavePluginVersionInput = Omit<
+  PluginVersionRecord,
+  'createdAt' | 'clearedAt' | 'tenantId'
+>;
 
 export interface PublishPluginInput {
   pluginId: string;
@@ -98,4 +111,6 @@ export interface PublishPluginInput {
   base: number;
   info: Pick<PluginInfo, 'name' | 'displayName' | 'description'>;
   source: PluginSource;
+  /** When the version it replaces may go, if nobody needs it. An earlier time that is set stays. */
+  pruneAt?: Date;
 }

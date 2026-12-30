@@ -19,6 +19,7 @@ export const pluginSchema: Schema<PluginRecord> = new Schema<PluginRecord>(
     currentVersion: { type: Number, required: true, default: 0 },
     lastNumber: { type: Number, required: true, default: 0 },
     expiresAt: { type: Date },
+    pruneAt: { type: Date },
     tenantId: { type: String },
   },
   { timestamps: true },
@@ -29,6 +30,8 @@ pluginSchema.index({ pluginId: 1, tenantId: 1 }, { unique: true });
 pluginSchema.index({ owner: 1 });
 /** Clearing away. Not a TTL index: the stored packages have to go first. */
 pluginSchema.index({ expiresAt: 1 }, { sparse: true });
+/** Clearing old versions away. */
+pluginSchema.index({ pruneAt: 1 }, { sparse: true });
 
 export const pluginVersionSchema: Schema<PluginVersionRecord> = new Schema<PluginVersionRecord>(
   {
@@ -58,6 +61,7 @@ export const pluginVersionSchema: Schema<PluginVersionRecord> = new Schema<Plugi
       required: true,
     },
     createdBy: { type: String, required: true },
+    clearedAt: { type: Date },
     tenantId: { type: String },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
