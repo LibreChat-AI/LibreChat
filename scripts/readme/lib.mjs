@@ -4,6 +4,11 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
 
+/**
+ * `informal` matches a word that addresses the reader in the wrong form. `terms` follows the
+ * LibreChat interface (`client/src/locales`) where it has a word, except that the Chinese README
+ * keeps Agent in English.
+ */
 export const LANGUAGES = {
   zh: {
     name: 'Simplified Chinese',
@@ -11,8 +16,57 @@ export const LANGUAGES = {
     file: 'README.zh.md',
     script: /\p{Script=Han}/u,
     fullwidth: true,
+    informal: /你/,
+    terms: {
+      Agents: 'Agent',
+      Subagents: '子 Agent',
+      Marketplace: '市场',
+      Projects: '项目',
+      Prompts: '提示词',
+      Presets: '预设',
+      Models: '模型',
+      Conversations: '对话',
+      Endpoints: '端点',
+      Secrets: '密钥',
+      Automations: '自动化',
+      'MCP servers': 'MCP 服务器',
+      Share: '共享',
+      Approve: '批准',
+      Fork: '分叉',
+    },
+    rules: [
+      'Address the reader as 您, never as 你.',
+      'Write Agent for both "agent" and "agents", with a capital A and without an s, never 智能体 or 代理.',
+      'Use full-width Chinese punctuation around Chinese text, also for brackets and after bold labels, and 、 between the items of an enumeration.',
+      'Put a space between Chinese characters and Latin words or numbers, and none between Chinese characters.',
+    ],
   },
-  ru: { name: 'Russian', label: 'Русский', file: 'README.ru.md', script: /\p{Script=Cyrillic}/u },
+  ru: {
+    name: 'Russian',
+    label: 'Русский',
+    file: 'README.ru.md',
+    script: /\p{Script=Cyrillic}/u,
+    informal: /^(?:ты|тебя|тебе|тобой|тво(?:й|я|ё|е|и|его|ему|ей|ю|их|им|ими|ём|ем))$/i,
+    terms: {
+      Agents: 'агенты',
+      Subagents: 'субагенты',
+      Artifacts: 'артефакты',
+      Skills: 'навыки',
+      Marketplace: 'библиотека',
+      Projects: 'проекты',
+      Prompts: 'промпты',
+      Presets: 'пресеты',
+      Models: 'модели',
+      Conversations: 'диалоги',
+      Endpoints: 'эндпоинты',
+      'MCP servers': 'MCP-серверы',
+      AI: 'ИИ',
+    },
+    rules: [
+      'Address the reader with the formal вы, never with ты.',
+      'Decline and capitalize the Russian terms as the sentence needs, and do not leave their English form in a Russian sentence.',
+    ],
+  },
 };
 
 export const GLOSSARY = [
@@ -41,6 +95,9 @@ export const GLOSSARY = [
   'GitHub',
   'Discord',
   'YouTube',
+  'LibreChat Agents',
+  'Agents API',
+  'Code Artifacts',
 ];
 
 export const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -347,6 +404,10 @@ export function validate(source, translated, code, context = '') {
       'output is not in the target language (add intentional English terms to GLOSSARY)',
     );
   }
+  const informal = LANGUAGES[code]?.informal;
+  if (informal && proseWords(translated, context).some((word) => informal.test(word))) {
+    problems.push('output addresses the reader informally');
+  }
   if (script && words.length >= MIN_WORDS_FOR_CONTENT_CHECK) {
     if (translated.length < source.length * MIN_LENGTH_RATIO) problems.push('output is truncated');
     const plain = commonWords(words);
@@ -423,13 +484,24 @@ export const reusable = (cached, source, code, context = '') =>
     ? cached
     : undefined;
 
-const FULLWIDTH = { ',': '，', ':': '：', ';': '；', '!': '！', '?': '？' };
+const FULLWIDTH = {
+  ',': '，',
+  ':': '：',
+  ';': '；',
+  '!': '！',
+  '?': '？',
+  '(': '（',
+  ')': '）',
+};
 /**
  * ASCII punctuation touching Chinese text. A space before the mark goes too (`**标题** :`), but a
  * space after it stays: `**标签：** 正文` needs that space to render bold.
  */
 const HALFWIDTH =
   /(?<=[\p{Script=Han}）」』》])[ \t]*([,:;!?])|([,:;!?])(?=[\p{Script=Han}（「『《])/gu;
+/** A bracket of an ASCII pair with Chinese text inside, and any space before the opening one. */
+const BRACKETS =
+  /[ \t]*(\()(?=[^()\n]*\p{Script=Han}[^()\n]*\))|(?<=\([^()\n]*\p{Script=Han}[^()\n]*)(\))/gu;
 /** Source between two text nodes that a reader does not see: emphasis markers and link targets. */
 const INVISIBLE = /^[*_~[\]]*$/;
 /**
@@ -439,15 +511,11 @@ const INVISIBLE = /^[*_~[\]]*$/;
 const RAW_PIECE = /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);|\\[!-/:-@[-`{-~]|[\s\S]/gi;
 
 /**
- * Turns ASCII punctuation beside Chinese text into its full-width form, as Chinese prose writes it.
- * Each chunk is translated separately, so without this one section uses `，：` and the next `,:`.
- * Only Markdown text changes: URLs, code, raw HTML and attribute values are left as they are, and
- * so is text copied verbatim from `source`, such as the list of language names.
+ * The text a reader sees, with `offsets` mapping each character back to `markdown`, or -1 where it
+ * must stay as it is. Text nodes separated only by markup are joined, so `**[标签](url)**:` sees the
+ * colon follow `签`.
  */
-export function punctuate(markdown, code, source = '') {
-  if (!LANGUAGES[code]?.fullwidth) return markdown;
-  // The text a reader sees, with `offsets` mapping each character back to `markdown`. Text nodes
-  // separated only by markup are joined, so `**[标签](url)**:` sees the colon follow `签`.
+function visibleText(markdown, source) {
   let visible = '';
   const offsets = [];
   let last = null;
@@ -478,8 +546,14 @@ export function punctuate(markdown, code, source = '') {
     }
     last = end.offset;
   });
+  return { visible, offsets };
+}
+
+/** Replaces each mark that `pattern` captures, with any space it matched before the mark. */
+function widen(markdown, source, pattern) {
+  const { visible, offsets } = visibleText(markdown, source);
   const edits = [];
-  for (const match of visible.matchAll(HALFWIDTH)) {
+  for (const match of visible.matchAll(pattern)) {
     const mark = match[1] ?? match[2];
     const from = offsets[match.index];
     const to = offsets[match.index + match[0].length - 1] + 1;
@@ -489,6 +563,36 @@ export function punctuate(markdown, code, source = '') {
     (text, { from, to, mark }) => text.slice(0, from) + mark + text.slice(to),
     markdown,
   );
+}
+
+/** Widens the colon that ends a bold label, inside or right after the bold text. */
+function widenLabels(markdown) {
+  const at = [];
+  walk(parse(markdown), (node) => {
+    if (node.type !== 'strong') return;
+    const end = node.position.end.offset;
+    const inside = node.children.at(-1)?.position.end.offset - 1;
+    if (markdown[inside] === ':' && markdown[inside - 1] !== '\\') at.push(inside);
+    else if (markdown[end] === ':') at.push(end);
+  });
+  return at.reduceRight(
+    (text, index) => text.slice(0, index) + FULLWIDTH[':'] + text.slice(index + 1),
+    markdown,
+  );
+}
+
+/**
+ * Turns ASCII punctuation beside Chinese text into its full-width form, as Chinese prose writes it.
+ * Each chunk is translated separately, so without this one section uses `，：` and the next `,:`.
+ * A bold label counts as beside Chinese text even if it is a Latin name (`**Skills:** 安装`).
+ * Only Markdown text changes: URLs, code, raw HTML and attribute values are left as they are, and
+ * so is text copied verbatim from `source`, such as the list of language names.
+ */
+export function punctuate(markdown, code, source = '') {
+  const { fullwidth, script } = LANGUAGES[code] ?? {};
+  if (!fullwidth || !script.test(markdown)) return markdown;
+  const bracketed = widen(markdown, source, BRACKETS);
+  return widenLabels(widen(bracketed, source, HALFWIDTH));
 }
 
 /**
@@ -559,13 +663,20 @@ export function cleanOutput(text) {
   return (wrapped ? wrapped[1] : text).replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 }
 
-function buildMessages(language, chunk) {
+function buildMessages(code, chunk) {
+  const { name, terms, rules } = LANGUAGES[code];
+  const kept = GLOSSARY.filter((term) => !(term in terms));
+  const pairs = Object.entries(terms).map(([term, word]) => `${term} = ${word}`);
   const system = [
-    `You translate fragments of the LibreChat README from English into ${language}.`,
+    `You translate fragments of the LibreChat README from English into ${name}.`,
     'Reply with the translated fragment only: no commentary, and no code fence around it.',
     'Keep Markdown and HTML structure, tags, attribute names, URLs, file paths, inline code, badges and emoji exactly as given.',
-    'Translate human-readable prose, headings, link text, and alt, title and aria-label values.',
-    `Keep these terms in English: ${GLOSSARY.join(', ')}, plus product and brand names.`,
+    'Translate human-readable prose, headings, labels, link text, and alt, title and aria-label values, feature names included.',
+    'Write natural sentences, as a native technical writer would put the same meaning, instead of following the English word for word. Leave nothing out and add nothing.',
+    `Keep these terms in English: ${kept.join(', ')}, plus product, brand and model names.`,
+    `Use these words for LibreChat terms, in singular and plural: ${pairs.join('; ')}.`,
+    ...rules,
+    'Copy a list of language names exactly as given.',
     'Keep the same number of lines and list items as the input, and keep links in the same order.',
     'Write a reference link such as [Label] or [Label][] as [translated label][Label] so it still resolves.',
     'Leave a space between bold or italic markers and neighbouring words so the Markdown still renders.',
@@ -584,8 +695,8 @@ const MAX_TOKENS = 16_000;
 const usesMessages = (model) => model.startsWith('claude-');
 
 /** The URL, headers and body that ask `model` for the translation of one chunk. */
-export function buildRequest({ baseUrl, apiKey, model }, language, chunk) {
-  const messages = buildMessages(language, chunk);
+export function buildRequest({ baseUrl, apiKey, model }, code, chunk) {
+  const messages = buildMessages(code, chunk);
   const headers = { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` };
   if (!usesMessages(model)) {
     return { url: `${baseUrl}/chat/completions`, headers, body: { model, messages } };
