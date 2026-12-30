@@ -27,6 +27,9 @@ jest.mock('@librechat/api', () => ({
   passSignInBanCheck: (...args) => jest.requireActual('@librechat/api').passSignInBanCheck(...args),
 }));
 
+const mockSealer = {};
+jest.mock('~/cache/sealer', () => ({ getSealer: () => mockSealer }));
+
 jest.mock('~/server/services/PermissionService', () => ({
   syncUserEntraGroupMemberships: (...args) => mockSyncUserEntraGroupMemberships(...args),
 }));
@@ -123,6 +126,7 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      mockSealer,
     );
     expect(res.redirect).toHaveBeenCalledWith(
       'http://admin.example.com/auth/openid/callback?code=exchange-code',
@@ -199,6 +203,7 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      mockSealer,
     );
     expect(res.redirect).toHaveBeenCalledWith(
       'http://admin.example.com/auth/openid/callback?code=exchange-code',
@@ -250,6 +255,7 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      mockSealer,
     );
   });
 
@@ -271,6 +277,7 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      mockSealer,
     );
   });
 
@@ -293,6 +300,7 @@ describe('createOAuthHandler', () => {
       'http://admin.example.com',
       'pkce-challenge',
       expect.any(Number),
+      mockSealer,
     );
   });
 });
