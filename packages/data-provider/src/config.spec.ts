@@ -4811,11 +4811,15 @@ describe('two-factor credential lifetimes', () => {
       acknowledgementTtlSeconds: 300,
       finalizationTtlSeconds: 300,
       loginChallengeTtlSeconds: 300,
+      externalSignIn: true,
     };
     expect(configSchema.parse({ version: '1' }).twoFactor).toEqual(defaults);
     expect(
       configSchema.parse({ version: '1', twoFactor: { setupTtlSeconds: 25 } }).twoFactor,
     ).toEqual({ ...defaults, setupTtlSeconds: 25 });
+    expect(
+      configSchema.parse({ version: '1', twoFactor: { externalSignIn: false } }).twoFactor,
+    ).toEqual({ ...defaults, externalSignIn: false });
   });
 
   it.each([
