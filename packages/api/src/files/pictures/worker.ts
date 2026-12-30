@@ -18,37 +18,34 @@ export type PictureResult =
   /** `changed`: the picture is in `output`. Otherwise it is the one that came in. */
   { ok: true; facts: PictureFacts; changed: boolean } | { ok: false; code: 'INVALID_PICTURE' };
 
-const refused: PictureResult = { ok: false, code: 'INVALID_PICTURE' };
-
-async function run(job: PictureJob, input: Buffer): Promise<PictureResult> {
-  let picture: Picture | null;
+async function run(job: PictureJob, input: Buffer): Promise<Picture | null> {
   switch (job.operation) {
     case 'inspect':
-      return { ok: true, facts: await inspectPicture(input, job), changed: false };
+      return { buffer: input, facts: await inspectPicture(input, job) };
     case 'verify':
-      picture = await verifyPicture(input, job);
-      break;
+      return verifyPicture(input, job);
     case 'change':
-      picture = await changePicture(
+      return changePicture(
         input,
         job.passes,
         job.hasOverlay ? await readFile('overlay') : undefined,
       );
-      break;
   }
-  if (!picture) {
-    return refused;
-  }
-  const changed = picture.buffer !== input;
-  if (changed) {
-    await writeFile('output', picture.buffer);
-  }
-  return { ok: true, facts: picture.facts, changed };
 }
 
 async function main(): Promise<void> {
+  /* libvips would put the pixels of a large picture into a temporary file, which a host may forbid. */
+  process.env.VIPS_DISC_THRESHOLD = '1024g';
   const job: PictureJob = JSON.parse(await readFile('job.json', 'utf8'));
-  const result = await run(job, await readFile('input')).catch(() => refused);
+  const input = await readFile('input');
+  const picture = await run(job, input).catch(() => null);
+  const changed = picture !== null && picture.buffer !== input;
+  if (changed) {
+    await writeFile('output', picture.buffer);
+  }
+  const result: PictureResult = picture
+    ? { ok: true, facts: picture.facts, changed }
+    : { ok: false, code: 'INVALID_PICTURE' };
   await writeFile('result.json', JSON.stringify(result));
 }
 

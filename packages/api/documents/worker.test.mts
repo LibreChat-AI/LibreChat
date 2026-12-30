@@ -256,6 +256,8 @@ async function runPicture(
   if (overlay) await writeFile(path.join(cwd, 'overlay'), overlay);
   const child = spawn(process.execPath, [path.join(import.meta.dirname, 'dist/pictures.cjs')], {
     cwd,
+    /* No place for temporary files, as in the service. */
+    env: { TMPDIR: path.join(cwd, 'none') },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -316,6 +318,16 @@ test('pictures: reads the header, checks, and puts an overlay on top', async () 
   );
   const [red] = await sharp(labelled.output).raw().toBuffer();
   assert.equal(red, 255);
+});
+
+test('pictures: checks a large picture without a temporary file', async () => {
+  const input = await sharp({
+    create: { width: 6500, height: 6500, channels: 3, background: '#48a' },
+  })
+    .png()
+    .toBuffer();
+  const { result } = await runPicture(input, { operation: 'verify' });
+  assert.ok(result.ok && !result.changed);
 });
 
 test('pictures: refuses what is no picture', async () => {
