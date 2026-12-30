@@ -7,10 +7,10 @@ import type { ChatTurnsParams, TurnServices } from './host';
 import {
   buildTurn,
   resolveSender,
-  resolveTurnCode,
   createRegenerate,
   shownTurnMessages,
   isSubmittableMessage,
+  resolveTurnCodeResult,
   isInlineablePastedText,
   markComposerFilesTaken,
   hasPendingAssistantParent,
@@ -161,11 +161,18 @@ export function useTurns(
     ) {
       return false;
     }
-    const codeDecision = resolveTurnCode(services.readCodeInputs(), conversation);
-    if (codeDecision == null) {
-      logger.warn('[useTurns] Refusing to send without an available code workspace');
+    const codeResult = resolveTurnCodeResult(services.readCodeInputs(), conversation);
+    if (!codeResult.ok) {
+      logger.warn(
+        '[useTurns] Refusing to send without an available code workspace',
+        codeResult.reason,
+      );
+      if (overrideQueuedMessageOrigin == null) {
+        services.notifyCodeWorkspaceUnavailable?.(codeResult.reason);
+      }
       return false;
     }
+    const codeDecision = codeResult.decision;
 
     const endpoint = conversation?.endpoint;
     if (endpoint === null) {

@@ -26,6 +26,7 @@ jest.mock('@librechat/api', () => ({
   createOpenIDTokenRefresh: () => mockPass,
   createQueuedSessionMiddleware: () => mockPass,
 }));
+jest.mock('~/server/services/Files/strategies', () => ({ getStrategyFunctions: jest.fn() }));
 jest.mock('~/server/services/Agents/host', () => ({ runSignIn: { client: jest.fn() } }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),

@@ -42,7 +42,7 @@ export interface AutomationItem {
   /** No run is left. Only a new time turns it on again, so nothing offers to do that alone. */
   finished?: boolean;
   attention?: AttentionState;
-  /** What a narrow row says under the name instead of a badge, which would squeeze the name out. */
+  /** What the list says under the name instead of a badge, which would squeeze the name out. */
   note?: string;
   /** The server a schedule's run missed or waits for; see `useMissingServers`. */
   missing?: MissingServer;
@@ -252,6 +252,11 @@ export function eventItem(
     codeWorkspaces: connection?.shape?.codeWorkspaces === true,
     subscription,
   };
+}
+
+/** Whether the line under the name asks for something, and is not only telling how it stands. */
+export function noteWarns({ note, attention, missing }: AutomationItem): boolean {
+  return note != null && attention != null && missing?.back !== true;
 }
 
 export function groupItems(items: readonly AutomationItem[]): GroupedAutomations {

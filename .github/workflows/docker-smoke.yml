@@ -10,6 +10,9 @@ on:
       - 'Dockerfile.multi'
       - 'docker-compose.yml'
       - 'docker-compose.agent-host.yml'
+      - 'deploy-compose.yml'
+      - '.github/scripts/*-programs.*'
+      - '.github/scripts/program-probe.mjs'
       - 'agent-host.env.example'
       - '.github/scripts/agent-host-*'
       - 'package.json'
@@ -173,6 +176,11 @@ jobs:
             echo "::error::Production image failed to reach a ready /readyz within timeout"
             exit 1
           fi
+
+      # LibreChat's own code in its container has the program service start real programs, and they
+      # say what they can reach from there.
+      - name: Run MCP programs in the program service
+        run: node .github/scripts/run-programs.mjs librechat-api-smoke:ci
 
       # Both processes of docker-compose.agent-host.yml, from the image built above, on a database
       # that was used without logins: the logins are made first, the health check passes, each

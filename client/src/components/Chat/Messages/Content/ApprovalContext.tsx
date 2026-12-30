@@ -4,7 +4,7 @@ import { Constants } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import { useResumeSubmit as resumeWithHost } from '@librechat/chat/components';
 import { activeGenerationCreatedAtByConvoId, liveApprovalModeFamily } from '@librechat/chat/react';
-import type { ApprovalResumeHost } from '@librechat/chat/react';
+import type { ApprovalResumeCallbacks, ApprovalResumeHost } from '@librechat/chat/react';
 import {
   useSubmitAskAnswerMutation,
   useSubmitToolInputsMutation,
@@ -12,6 +12,7 @@ import {
 } from '~/data-provider';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { readPendingApproval } from '~/utils/draftApproval';
+import { getCardDraftId, setDraft } from '~/utils/drafts';
 import { ChatContext } from '~/Providers/ChatContext';
 
 export {
@@ -21,6 +22,20 @@ export {
   useAskSubmitStatus,
 } from '@librechat/chat/components';
 export type { ResumeSubmitTransport, ToolApprovalDecisionDraft } from '@librechat/chat/components';
+
+/** A decision may wait for minutes. Its outcome counts although the chat was left meanwhile, which
+ *  the callbacks of `mutate` do not hear. */
+const settle = (
+  sent: Promise<unknown>,
+  { onSuccess, onError }: ApprovalResumeCallbacks,
+  pause?: { conversationId: string; actionId: string },
+): void => {
+  const id = pause && getCardDraftId(pause.conversationId, pause.actionId);
+  void sent.then(() => {
+    if (id) setDraft({ id, value: '' });
+    onSuccess();
+  }, onError);
+};
 
 /**
  * The app's resume adapter: conversation fields, ephemeral agent settings, and the
@@ -95,13 +110,13 @@ export function useChatApprovalHost(): ApprovalResumeHost {
         };
       },
       submitToolApproval: (body, callbacks) => {
-        latest.current.approvalMutation.mutate(body, callbacks);
+        settle(latest.current.approvalMutation.mutateAsync(body), callbacks, body);
       },
       submitAskAnswer: (body, callbacks) => {
-        latest.current.askMutation.mutate(body, callbacks);
+        settle(latest.current.askMutation.mutateAsync(body), callbacks, body);
       },
       submitToolInputs: (body, callbacks) => {
-        latest.current.inputMutation.mutate(body, callbacks);
+        settle(latest.current.inputMutation.mutateAsync(body), callbacks);
       },
       readMessages: () => {
         const chat = latest.current.chatContext;

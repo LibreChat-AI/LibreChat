@@ -89,12 +89,13 @@ describe('createSkillLister', () => {
     ReturnType<Parameters<typeof createSkillLister<string>>[0]['listSkillsByAccess']>
   >['skills'][number];
   /** Answers page by page, newest first, as the store does. */
-  const lister = (skills: Skill[], shipped: string[] = []) =>
+  const lister = (skills: Skill[], shipped: string[] = [], plugged: string[] = []) =>
     createSkillLister<string>({
       getRoleByName: async () =>
         ({ permissions: { [PermissionTypes.SKILLS]: { [Permissions.USE]: true } } }) as never,
       findAccessibleResources: async () =>
-        skills.map(({ _id }) => _id).filter((id) => !shipped.includes(id)),
+        skills.map(({ _id }) => _id).filter((id) => ![...shipped, ...plugged].includes(id)),
+      findPluginSkillIds: async () => plugged,
       withDeploymentSkillIds: (ids) => [...ids, ...shipped],
       listSkillsByAccess: async ({ accessibleIds, limit, cursor }) => {
         const from = Number(cursor ?? 0);

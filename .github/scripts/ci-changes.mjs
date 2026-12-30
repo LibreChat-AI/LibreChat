@@ -26,6 +26,12 @@ const OUTPUT_KEYS = Object.freeze([
 ]);
 
 const GUARD_SPECS_PATH = '.github/guard-specs.json';
+/** Changing one of these affects the suite that runs it and nothing that depends on its workspace. */
+const UNIT_TEST = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
+/** The recorded agent runs: read by the golden job, and type checked in the checks job. */
+const GOLDEN = 'e2e/golden/';
+/** Run by channel-gateway.yml; no suite here reads it. */
+const DISCORD = 'e2e/discord/';
 const INVALID_GUARD_PATH = /\s|[*?[\]{}$`\\]|(^|\/)\.\.(\/|$)|^\//;
 
 /**
@@ -217,8 +223,9 @@ function matchesGuardPath(filePath, watchedPath) {
 /**
  * Classifies a list of changed repo-relative file paths into per-suite flags.
  * Incorporates workspace package dependencies, `.github/guard-specs.json` watched
- * paths, and explicit cross-workspace test import rules. Any root, config, workflow,
- * tooling, e2e, or unrecognized path fails open.
+ * paths, and explicit cross-workspace test import rules. A unit test selects its own suite
+ * without the dependents of its workspace, and `e2e/golden` selects the golden runs. Any root,
+ * config, workflow, tooling, other e2e, or unrecognized path fails open.
  */
 export function classifyFiles(files, graph, guardSpecs = []) {
   if (!Array.isArray(files) || files.length === 0) {
@@ -236,13 +243,24 @@ export function classifyFiles(files, graph, guardSpecs = []) {
 
   const changedWorkspaces = new Set();
   const extraTargets = new Set();
+  const tested = new Set();
+  let recorded = false;
 
   for (const file of codeFiles) {
+    if (file.startsWith(GOLDEN)) {
+      recorded = true;
+      continue;
+    }
+    if (file.startsWith(DISCORD)) {
+      continue;
+    }
     const ws = matchWorkspace(file, graph.workspaces);
     if (!ws) {
       return allTrue(`fail-open:${file}`);
     }
-    changedWorkspaces.add(ws);
+    const unit = UNIT_TEST.test(file);
+    const readers = unit ? tested : extraTargets;
+    (unit ? tested : changedWorkspaces).add(ws);
 
     for (const entry of guardSpecs) {
       if (!entry.paths.some((watched) => matchesGuardPath(file, watched))) {
@@ -252,13 +270,13 @@ export function classifyFiles(files, graph, guardSpecs = []) {
       if (!owner) {
         return allTrue(`fail-open:guard-owner:${entry.spec}`);
       }
-      extraTargets.add(owner);
+      readers.add(owner);
     }
 
     for (const rule of CROSS_WORKSPACE_TEST_RULES) {
       if (rule.match.test(file)) {
         for (const target of rule.targets) {
-          extraTargets.add(target);
+          readers.add(target);
         }
       }
     }
@@ -281,22 +299,18 @@ export function classifyFiles(files, graph, guardSpecs = []) {
     }
   }
 
-  const api = affected.has('api');
-  const data_schemas = affected.has('packages/data-schemas');
-  const packages_api = affected.has('packages/api');
-  const golden = api || packages_api || data_schemas;
-  const chat = affected.has('packages/chat');
-  const client = affected.has('client');
+  const backend = ['api', 'packages/api', 'packages/data-schemas'];
+  const selected = (ws) => affected.has(ws) || tested.has(ws);
 
   return {
-    api,
-    data_schemas,
-    packages_api,
-    golden,
-    chat,
-    client,
+    api: selected('api'),
+    data_schemas: selected('packages/data-schemas'),
+    packages_api: selected('packages/api'),
+    golden: recorded || backend.some((ws) => affected.has(ws)),
+    chat: selected('packages/chat'),
+    client: selected('client'),
     full: false,
-    reason: `workspaces:${[...changedWorkspaces].sort().join(',')}`,
+    reason: `workspaces:${[...new Set([...changedWorkspaces, ...tested])].sort().join(',')}`,
   };
 }
 
@@ -313,13 +327,36 @@ function runGit(args, cwd) {
 }
 
 /**
+ * The base branch commit that a pull_request merge commit was made on: its first parent. Empty
+ * when `HEAD` is no merge commit. The parents are read from the commit itself, since a shallow
+ * checkout hides the ones it did not fetch. Throws when that parent cannot be read.
+ */
+function mergeBase(cwd) {
+  const commit = runGit(['cat-file', 'commit', 'HEAD'], cwd);
+  if (commit.status !== 0) {
+    throw new Error('cannot read the checked out commit');
+  }
+  const [header] = commit.stdout.split('\n\n', 1);
+  const parents = [...header.matchAll(/^parent ([0-9a-f]+)$/gm)].map(([, sha]) => sha);
+  if (parents.length < 2) {
+    return '';
+  }
+  if (runGit(['cat-file', '-e', `${parents[0]}^{commit}`], cwd).status !== 0) {
+    throw new Error(`cannot read the first parent of the merge commit (${parents[0]})`);
+  }
+  return parents[0];
+}
+
+/**
  * Resolves the changed file list for a GitHub Actions pull_request checkout.
- * Uses `baseSha` when reachable locally, otherwise `HEAD^1` (first parent of the
- * pull_request merge commit). Throws on any git ambiguity so callers fail open.
+ * A merge commit is compared with its first parent: `baseSha` is the base branch when the event
+ * was sent, and what landed there before the merge commit was made is not the pull request's.
+ * Any other commit is compared with `baseSha` when reachable locally, otherwise with `HEAD^1`.
+ * Throws on any git ambiguity so callers fail open.
  */
 export function resolveChangedFiles({ cwd, baseSha = '' }) {
-  let diffBase = '';
-  if (baseSha) {
+  let diffBase = mergeBase(cwd);
+  if (!diffBase && baseSha) {
     const check = runGit(['cat-file', '-e', `${baseSha}^{commit}`], cwd);
     if (check.status === 0) {
       diffBase = baseSha;

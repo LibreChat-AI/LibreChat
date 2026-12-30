@@ -3,6 +3,7 @@ import type { ArtifactService, ArtifactCaller, ArtifactCall } from '../service';
 import type { MCPAgentTools } from '~/mcp/apps/scope';
 import type { LiveService } from '../live/service';
 import type { LiveSession } from '../live/servers';
+import type { ToolOrigin } from '../live/approve';
 import type { ArtifactChannel } from './display';
 import type { DraftChecker } from '../checker';
 import { getContentFilterError } from '~/middleware/contentFilter';
@@ -25,6 +26,7 @@ export interface LiveAuthor {
   session: LiveSession;
   agent: MCPAgentTools;
   registry?: LCToolRegistry;
+  origin?: ToolOrigin;
   review: LiveService['review'];
 }
 

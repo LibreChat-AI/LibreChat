@@ -2327,6 +2327,36 @@ describe('useResumeOnLoad', () => {
       expect(historyReads(invalidate)).toBe(0);
     });
 
+    it('refreshes an already loaded reply when the status read found an expired approval', async () => {
+      mockUseStreamStatus.mockReturnValue(
+        inactive({
+          createdAt: 7000,
+          status: 'aborted',
+          approvalExpired: true,
+          userMessageId: 'event-turn-1',
+          responseMessageId: EVENT_REPLY_ID,
+        }),
+      );
+      const invalidate = jest.fn().mockResolvedValue(undefined);
+      renderUseResumeOnLoad({
+        messages: [
+          {
+            ...buildUserMessage(CONVERSATION_ID),
+            messageId: EVENT_REPLY_ID,
+            isCreatedByUser: false,
+            unfinished: true,
+          },
+        ],
+        seedQueryClient: (client) => {
+          client.invalidateQueries = invalidate;
+        },
+      });
+      await settle();
+      expect(invalidate).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: [QueryKeys.messages, CONVERSATION_ID] }),
+      );
+    });
+
     it('does not read a run that failed or was stopped as a missed reply', async () => {
       mockUseStreamStatus.mockReturnValue(
         inactive({
@@ -3853,6 +3883,96 @@ describe('useResumeOnLoad', () => {
         expect.objectContaining({ id: 'steer-dup', text: 'delivered once' }),
         expect.objectContaining({ id: 'steer-extra', text: 'second words' }),
       ]);
+    });
+
+    it('keeps a delivery-uncertain row on error/aborted terminalOutcome when unsaved, and prunes on complete or saved history', async () => {
+      const uncertain: QueuedMessage = {
+        id: 'q-uncertain-term',
+        text: 'unsaved turn text',
+        createdAt: 1,
+        needsExplicitSend: true,
+        deliveryUncertain: true,
+        clientRequestId: 'req-term-1',
+        sentMessageIds: ['u-term-1'],
+      };
+
+      for (const status of ['error', 'aborted'] as const) {
+        mockUseStreamStatus.mockReturnValue({
+          isSuccess: true,
+          isFetching: false,
+          data: {
+            active: false,
+            generationProtocolVersion: 2,
+            terminalOutcome: {
+              createdAt: 100,
+              status,
+              userMessageId: 'u-term-1',
+              responseMessageId: 'r-term-1',
+              clientRequestId: 'req-term-1',
+            },
+          },
+        });
+        const { jotaiStore, unmount } = renderUseResumeOnLoad({
+          messages: [buildUserMessage(CONVERSATION_ID)],
+          seedJotai: (s) => s.set(queuedMessagesByConvoId(CONVERSATION_ID), [uncertain]),
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(jotaiStore.get(queuedMessagesByConvoId(CONVERSATION_ID))).toEqual([uncertain]);
+        unmount();
+      }
+
+      // When history confirms the user message was saved, even an aborted outcome prunes it.
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: false,
+          generationProtocolVersion: 2,
+          terminalOutcome: {
+            createdAt: 100,
+            status: 'aborted',
+            userMessageId: 'u-term-1',
+            responseMessageId: 'r-term-1',
+            clientRequestId: 'req-term-1',
+          },
+        },
+      });
+      const savedRun = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID, 'u-term-1')],
+        seedJotai: (s) => s.set(queuedMessagesByConvoId(CONVERSATION_ID), [uncertain]),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(savedRun.jotaiStore.get(queuedMessagesByConvoId(CONVERSATION_ID))).toEqual([]);
+      savedRun.unmount();
+
+      // A completed terminalOutcome prunes it even before messages include the turn.
+      mockUseStreamStatus.mockReturnValue({
+        isSuccess: true,
+        isFetching: false,
+        data: {
+          active: false,
+          generationProtocolVersion: 2,
+          terminalOutcome: {
+            createdAt: 100,
+            status: 'complete',
+            userMessageId: 'u-term-1',
+            responseMessageId: 'r-term-1',
+            clientRequestId: 'req-term-1',
+          },
+        },
+      });
+      const completedRun = renderUseResumeOnLoad({
+        messages: [buildUserMessage(CONVERSATION_ID)],
+        seedJotai: (s) => s.set(queuedMessagesByConvoId(CONVERSATION_ID), [uncertain]),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(completedRun.jotaiStore.get(queuedMessagesByConvoId(CONVERSATION_ID))).toEqual([]);
     });
   });
 });

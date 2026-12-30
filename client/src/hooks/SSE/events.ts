@@ -1,30 +1,53 @@
 import { useMemo, useState, useCallback } from 'react';
-import { useSetAtom } from 'jotai';
+import { useSetAtom, useStore } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
-import { ErrorTypes, QueryKeys, dataService } from 'librechat-data-provider';
+import { Constants, ErrorTypes, QueryKeys, dataService } from 'librechat-data-provider';
 import {
+  filesFamily,
   useUsageHandler,
   toResumableUsage,
   useEventHandlers,
+  detachedRunByConvoId,
   showStopButtonByIndex,
 } from '@librechat/chat/react';
 import {
   isStartRefusal,
+  isDraftSubmission,
   classifyErrorText,
   readPluginRefusal,
   isInitialNewConversation,
   getStreamStartFailureText,
 } from '@librechat/chat';
+import type { EventSubmission, TMessage, TSubmission } from 'librechat-data-provider';
 import type { ResumableRun, ResumableEvents, ResumableUsage } from '@librechat/chat';
-import type { EventSubmission, TSubmission } from 'librechat-data-provider';
 import type { EventHandlerParams } from '@librechat/chat/react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { TResData, TFinalResData } from '~/common';
+import {
+  getDraft,
+  getFilesDraft,
+  getActiveComposerDraftId,
+  getConversationDraftId,
+  getComposerContextDraft,
+  mayClearComposerDrafts,
+} from '~/utils/drafts';
+import { hasStagedComposerContext } from '~/hooks/Input/useComposerRestore';
 import { markStreamStartFailedMetadata } from '~/utils';
 import { staleEventRuns } from '~/data-provider/Events';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import { isNotFoundError } from '~/utils/errors';
 import useLocalize from '~/hooks/useLocalize';
+
+function occupied(id: string): boolean {
+  const files = getFilesDraft(id);
+  return (
+    !mayClearComposerDrafts(id) ||
+    !!getDraft(id) ||
+    files.fileIds.length > 0 ||
+    Object.keys(files.pendingPastes).length > 0 ||
+    getComposerContextDraft(id) != null
+  );
+}
 
 /** The codes a send fails with when its agent is refused or no longer exists. */
 const agentRefusals = new Set<string>([ErrorTypes.AGENT_ACCESS, ErrorTypes.AGENT_NOT_FOUND]);
@@ -113,6 +136,7 @@ export default function useResumableEvents({
 }): { events: ResumableEvents; usage: ResumableUsage } {
   const localize = useLocalize();
   const queryClient = useQueryClient();
+  const store = useStore();
   const [_completed, setCompleted] = useState(new Set());
   const setShowStopButton = useSetAtom(showStopButtonByIndex(runIndex));
   const { setMessages, getMessages, setConversation, setIsSubmitting, newConversation } =
@@ -175,40 +199,98 @@ export default function useResumableEvents({
     () => ({
       stepHandler,
       showStartFailure: (failedSubmission, errorData, reason, startError, startOptions) => {
+        const interrupted = startOptions?.interrupted === true;
+        const isCompact = failedSubmission.compact === true;
+        const isQueued = !isAddedRequest && failedSubmission.queuedMessageOrigin != null;
+        const composer = !isAddedRequest && isDraftSubmission(failedSubmission);
+        const canHold =
+          !isAddedRequest &&
+          !isCompact &&
+          failedSubmission.isContinued !== true &&
+          failedSubmission.queuedMessageOrigin == null;
         const submission = failedSubmission as EventSubmission;
-        const refusal = readPluginRefusal(errorData);
-        if (refusal != null) {
-          refusedHandler({ refusal, submission });
-          return;
+        const newChat = isInitialNewConversation(failedSubmission);
+        const conversationId = submission.conversation.conversationId;
+        const refused = isStartRefusal(startError, errorData, {
+          isNewConversation: newChat,
+          hadNetworkRetry: startOptions?.hadNetworkRetry,
+        });
+        if (
+          (interrupted ? composer || isQueued : canHold || isQueued) &&
+          !refused &&
+          reason !== 'recovery_held'
+        ) {
+          // A lost acknowledgement can hide a saved turn. Refresh its owner, but never
+          // interpret a missing row (the write could still be pending) as a refusal.
+          void queryClient.invalidateQueries({
+            queryKey: newChat ? [QueryKeys.allConversations] : [QueryKeys.messages, conversationId],
+            // Leave a visible failure card in place until the chat is reopened.
+            refetchType: interrupted || newChat ? 'all' : 'none',
+          });
         }
+        const refusal = readPluginRefusal(errorData);
+        const pluginRefusal =
+          refusal != null && !startOptions?.hadNetworkRetry && !isCompact ? refusal : null;
         let text: string | undefined;
         let projectRefused = false;
-        if (reason === 'recovery_held') {
-          text = localize('com_ui_steer_recovery_held');
-        } else if (reopenTermsOnRefusal(queryClient, errorData)) {
-          text = localize('com_error_terms_not_accepted');
-        } else if (refetchRefusedProject(queryClient, failedSubmission, errorData)) {
-          text = localize('com_ui_project_not_found');
-          projectRefused = true;
+        let failureText: string | undefined;
+        if (pluginRefusal == null) {
+          if (reason === 'recovery_held') {
+            text = localize('com_ui_steer_recovery_held');
+          } else if (reopenTermsOnRefusal(queryClient, errorData)) {
+            text = localize('com_error_terms_not_accepted');
+          } else if (refetchRefusedProject(queryClient, failedSubmission, errorData)) {
+            text = localize('com_ui_project_not_found');
+            projectRefused = true;
+          }
+          failureText = getStreamStartFailureText(errorData);
+          refetchRefusedAgents(queryClient, failedSubmission, failureText);
         }
-        const failureText = getStreamStartFailureText(errorData);
-        refetchRefusedAgents(queryClient, failedSubmission, failureText);
-        const isComposerSend =
-          !isAddedRequest &&
-          failedSubmission.isRegenerate !== true &&
-          failedSubmission.isContinued !== true &&
-          failedSubmission.editOf == null &&
-          failedSubmission.userMessage.imageEdit == null &&
-          failedSubmission.queuedMessageOrigin == null;
-        if (
-          reason !== 'recovery_held' &&
-          isComposerSend &&
-          isStartRefusal(startError, errorData, {
-            isNewConversation: isInitialNewConversation(failedSubmission),
-            hadNetworkRetry: startOptions?.hadNetworkRetry,
-          })
-        ) {
-          refusedHandler({ error: text ?? failureText, plain: text != null, submission });
+        if (interrupted) {
+          if (isQueued) {
+            if (refused && reason !== 'recovery_held') {
+              const target = conversationId || Constants.NEW_CONVO;
+              queryClient.setQueryData<TMessage[]>([QueryKeys.messages, target], (current) =>
+                current?.filter(
+                  (m) =>
+                    m.messageId !== submission.userMessage.messageId &&
+                    m.messageId !== submission.initialResponse.messageId,
+                ),
+              );
+              if (target !== Constants.NEW_CONVO) {
+                const detached = detachedRunByConvoId(target);
+                if (store.get(detached)?.userMessageId === submission.userMessage.messageId) {
+                  store.set(detached, null);
+                }
+              }
+            }
+            return;
+          }
+          if (!refused || !composer || reason === 'recovery_held') return;
+          const target = conversationId || Constants.NEW_CONVO;
+          const id = getConversationDraftId(runIndex, conversationId);
+          const active = getActiveComposerDraftId(runIndex, target);
+          const skipDraft =
+            occupied(id) ||
+            (active != null && active !== id && occupied(active)) ||
+            hasStagedComposerContext(store, target, runIndex) ||
+            (active != null && store.get(filesFamily(runIndex)).size > 0);
+          refusedHandler({
+            submission,
+            interrupted: true,
+            skipDraft,
+            ...(pluginRefusal != null
+              ? { refusal: pluginRefusal }
+              : { error: text ?? failureText!, plain: text != null }),
+          });
+          return;
+        }
+        if (pluginRefusal != null) {
+          refusedHandler({ refusal: pluginRefusal, submission });
+          return;
+        }
+        if (reason !== 'recovery_held' && canHold && refused) {
+          refusedHandler({ error: text ?? failureText!, plain: text != null, submission });
           return;
         }
         errorHandler({
@@ -239,6 +321,8 @@ export default function useResumableEvents({
       },
     }),
     [
+      store,
+      runIndex,
       localize,
       queryClient,
       isAddedRequest,

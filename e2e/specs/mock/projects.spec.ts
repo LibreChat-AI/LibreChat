@@ -10,6 +10,7 @@ import {
   sendMessage,
 } from './helpers';
 import { closeContext, expect, test } from './fixtures';
+import { clickRowMenu } from './scenarios/sidebar';
 import { getSecondaryE2EUser } from '../../setup/users.mock';
 import cleanupUser from '../../setup/cleanupUser';
 import { deleteProjects } from './db';
@@ -336,8 +337,7 @@ test.describe('chat projects', () => {
     const row = page.getByRole('button', { name, exact: true }).first();
     await expect(row).toBeVisible();
     const item = row.locator('..');
-    await item.hover();
-    await item.getByRole('button', { name: 'More options' }).click();
+    await clickRowMenu(item, 'More options');
     await page.getByRole('menuitem', { name: 'Delete' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
 
@@ -777,8 +777,7 @@ test.describe('a refused message and the project in the address', () => {
 
   async function deleteFromSidebar(page: Page, name: string) {
     const item = page.getByRole('button', { name, exact: true }).first().locator('..');
-    await item.hover();
-    await item.getByRole('button', { name: 'More options' }).click();
+    await clickRowMenu(item, 'More options');
     await page.getByRole('menuitem', { name: 'Delete' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
   }

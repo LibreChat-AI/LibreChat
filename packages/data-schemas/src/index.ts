@@ -14,6 +14,7 @@ export * from './roles/changes';
 export { createModels } from './models';
 export { isArtifactCursor } from './methods/exhibit/read';
 export { deriveUsageKey } from './methods/usage';
+export { isFileDeleting } from './methods/fileHolds';
 export { getSettledSearchUploads } from './methods/fileStorage';
 export { hasLiveEmbed, isSafeArtifactPath, NO_ARTIFACT_CALLS } from './methods/exhibit/manifest';
 export { ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_BUNDLE_ENTRY } from './schema/exhibit';
@@ -267,6 +268,7 @@ export {
   AgentTriggerDeliveryConflictError,
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
   recordAgentEventActorReceiptMetric,
   setAgentEventActorReceiptMetricObserver,

@@ -33,7 +33,13 @@ export function serve(routes: Readonly<Record<string, Answer | undefined>>): {
     return {
       ok: status < 400,
       status,
-      headers: new Headers({ 'content-type': 'application/json' }),
+      headers: new Headers({
+        'content-type':
+          typeof answer?.body === 'string' && answer.body.startsWith('event:')
+            ? 'text/event-stream'
+            : 'application/json',
+      }),
+      text: async () => answer?.body,
       json: async () => answer?.body ?? {},
     };
   }, Stream);

@@ -7,8 +7,8 @@ import { ToolInputError, formatToolError } from '~/tools/format';
 import { imageAreaTools, resolveToolArea } from './capability';
 import { IMAGE_EDIT_OAI_TOOL } from '~/tools/toolkits/mapping';
 import { drawArea, drawMask, readAreaImage } from './render';
+import { areaStorageError, readImageStream } from './stream';
 import { attachEditSource } from './artifact';
-import { readImageStream } from './stream';
 
 /** Sent with a marked copy, after the prompt the model wrote. */
 export const MARKED_AREA_NOTE =
@@ -176,11 +176,14 @@ export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise
       : await sharp(buffer)
           .toColourspace('srgb')
           .ensureAlpha()
-          .png({ palette: false })
+          // Preserve PNG filtering efficiency when adding an opaque channel.
+          .png({ palette: false, adaptiveFiltering: format === 'png' })
           .toBuffer()
           .catch(unreadable);
   if (png.length > MAX_AREA_SOURCE_BYTES) {
-    throw new ToolInputError('The image is too large to edit by area.');
+    throw new ToolInputError(
+      `The image is too large to edit by area (${ImageEditErrorCode.imageTooLarge}).`,
+    );
   }
   return {
     images: [{ buffer: png, type: 'image/png', filename: 'image.png' }],
@@ -214,19 +217,20 @@ function attachArea({ edit }: AreaCall, image: Buffer): AttachArea {
  */
 export async function appendAreaParts(
   form: AreaForm,
-  stream: AsyncIterable<Buffer | string>,
+  open: () => Promise<AsyncIterable<Buffer | string>>,
   call: AreaCall,
+  storage: string,
 ): Promise<{ note: string; attach: AttachArea }> {
   let source: Buffer;
   try {
-    source = await readImageStream(stream, MAX_AREA_SOURCE_BYTES);
+    source = await readImageStream(await open(), MAX_AREA_SOURCE_BYTES);
   } catch (error) {
-    if ((error as { code?: string } | null)?.code === 'ENOENT') {
-      throw new ToolInputError(
-        `The image cannot be edited by area (${ImageEditErrorCode.sourceNotFound}).`,
-      );
+    if (error instanceof ToolInputError) {
+      throw error;
     }
-    throw error;
+    throw new ToolInputError(
+      `The image cannot be edited by area (${areaStorageError(error, storage)}).`,
+    );
   }
   const { images, mask, note } = await prepareAreaInputs(source, call);
   for (const { buffer, filename, type } of images) {

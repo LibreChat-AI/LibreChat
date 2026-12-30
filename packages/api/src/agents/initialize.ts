@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
   callerMay,
@@ -115,6 +115,13 @@ import {
   removeDeniedProviderTools,
 } from './search';
 import {
+  MCP_ALL_PLACEHOLDER_PREFIX,
+  normalizeServerName,
+  requiresEphemeralUserConnection,
+  splitMCPToolKey,
+  normalizeAgentToolKeys,
+} from '~/mcp/utils';
+import {
   resolveAttachedWorkspaceCommandTimeoutMax,
   resolveAttachedWorkspaceCommandTimeoutDefault,
   workspaceTargetParameter,
@@ -137,12 +144,6 @@ import {
   getModelMaxTokens,
   getThreadData,
 } from '~/utils';
-import {
-  normalizeServerName,
-  requiresEphemeralUserConnection,
-  splitMCPToolKey,
-  normalizeAgentToolKeys,
-} from '~/mcp/utils';
 import {
   grantedSkillIds,
   withholdSkills,
@@ -167,6 +168,7 @@ import {
   isFatalAgentInitializationError,
 } from './errors';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
+import { registerMCPSignInTools, selectMCPServerTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, getTemporalAgentInstructions } from './contextUpdates';
 import { registerMemoryTools, memoryToolUsageGuard, agentHasInlineMemoryTools } from './memory';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
@@ -176,7 +178,6 @@ import { getGoogleInputTokenLimit, getGoogleOutputReserve } from '~/endpoints/go
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
-import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -1048,6 +1049,8 @@ export interface InitializeAgentParams {
   /** `false` when the first agent of the run does not use a project's instructions, which then
    *  reach none of the others. The project's files stay available. */
   useProjectInstructions?: boolean;
+  /** Servers of the person's plugins, by name. Their tools are added to the agent's own. */
+  pluginServers?: readonly string[];
   /** Accessible skill IDs for this user (pre-computed by the caller via ACL query) */
   accessibleSkillIds?: import('mongoose').Types.ObjectId[];
   /** Whether skill file authoring should be exposed even before a user has viewable skills. */
@@ -1088,6 +1091,8 @@ export interface InitializeAgentParams {
    * tool is registered.
    */
   backgroundToolsAvailable?: boolean;
+  /** Nothing a tool does in the background outlasts the run: its caller gets no later turn. */
+  backgroundEndsWithRun?: boolean;
   /**
    * Whether the `tool_intents` capability is enabled for this run. When true,
    * tools opted in via `tool_options[name].describe_intent` (native host
@@ -1661,6 +1666,22 @@ export async function initializeAgent(
     }
   }
 
+  /** Every tool of a plugin's server, found by search, unless the agent has some of them itself. */
+  const pluginToolNames =
+    agent.sdk_runtime != null || !params.pluginServers?.length
+      ? []
+      : narrowGrantedTools(
+          params.req,
+          agent.id,
+          params.pluginServers
+            .filter((server) => selectMCPServerTools(baseToolNames, server).length === 0)
+            .map((server) => `${MCP_ALL_PLACEHOLDER_PREFIX}${server}`),
+        );
+  if (pluginToolNames.length > 0) {
+    extraAllowedToolNames = [...extraAllowedToolNames, ...pluginToolNames];
+    agent.tool_options = pluginToolNames.reduce(deferByDefault, agent.tool_options);
+  }
+
   const effectiveToolNames =
     extraAllowedToolNames.length > 0 ? [...baseToolNames, ...extraAllowedToolNames] : baseToolNames;
   // The primary preflight cannot see children or the tools contributed by selected skills.
@@ -2088,7 +2109,7 @@ export async function initializeAgent(
       )) as IMongoFile[] | null) ?? [];
     const hydratedFilesById = new Map(
       hydratedFiles
-        .filter((file) => snapshotFileIds.includes(file.file_id))
+        .filter((file) => snapshotFileIds.includes(file.file_id) && !isFileDeleting(file))
         .map((file) => [file.file_id, file]),
     );
     requestUsageFiles = requestFileIds
@@ -2500,7 +2521,7 @@ export async function initializeAgent(
     }
     if (extraAllowedToolNames.length > 0) {
       logger.warn(
-        `[allowedTools] loadTools threw with ${extraAllowedToolNames.length} skill-added extra(s); retrying without them`,
+        `[allowedTools] loadTools threw with ${extraAllowedToolNames.length} added tool(s); retrying without them`,
         { errorName: err instanceof Error ? err.name : 'UnknownError' },
       );
       if (!baseToolNames.includes(Tools.file_search)) {
@@ -2516,7 +2537,7 @@ export async function initializeAgent(
        the same as a throw when extras were requested — the agent's own
        tools must still load. */
     logger.warn(
-      `[allowedTools] loadTools returned no result with ${extraAllowedToolNames.length} skill-added extra(s); retrying without them.`,
+      `[allowedTools] loadTools returned no result with ${extraAllowedToolNames.length} added tool(s); retrying without them.`,
     );
     if (!baseToolNames.includes(Tools.file_search)) {
       dropFileSearchResources();
@@ -2894,6 +2915,7 @@ export async function initializeAgent(
       toolRegistry,
       toolOptions: agent.tool_options,
       capabilityToolNames,
+      endsWithRun: params.backgroundEndsWithRun,
       /** Tools of ephemeral request-scoped MCP servers (runtime body
        *  placeholders) never get the param: their connection dies at request
        *  end, so the executor would only downgrade the call to foreground.

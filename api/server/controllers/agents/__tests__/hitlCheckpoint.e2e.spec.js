@@ -27,6 +27,7 @@ jest.mock(
     ...jest.requireActual('../../../../../packages/chat/src/core/transport/sse'),
     ...jest.requireActual('../../../../../packages/chat/src/core/transport/frames'),
     ...jest.requireActual('../../../../../packages/chat/src/core/protocol'),
+    ...jest.requireActual('../../../../../packages/chat/src/core/resumable/start'),
   }),
   { virtual: true },
 );
@@ -596,8 +597,10 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(JSON.stringify(done.mock.calls[0][0])).toContain(TOOL_RESULT);
 
     // Terminal state: the checkpoint was pruned by the REAL finalize path.
-    await waitFor(async () => (await checkpointCounts(conversationId)).checkpoints === 0);
-    expect(await checkpointCounts(conversationId)).toEqual({ checkpoints: 0, writes: 0 });
+    await waitFor(async () => {
+      const { checkpoints, writes } = await checkpointCounts(conversationId);
+      return checkpoints + writes === 0;
+    });
   });
 
   test.each([

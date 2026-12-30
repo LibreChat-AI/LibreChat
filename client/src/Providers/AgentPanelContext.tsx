@@ -17,6 +17,9 @@ import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
+import useKnownTools from '~/hooks/MCP/useKnownTools';
+import { getMCPOwner } from '~/hooks/MCP/connection';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { isTransientError } from '~/utils/errors';
 import { Panel } from '~/common';
 import store from '~/store';
@@ -119,14 +122,17 @@ export function AgentPanelProvider({
    * yet (e.g., right after a hard refresh). Lets the MCP dialog show a skeleton. */
   const mcpToolsLoading = mcpToolsFetching && mcpData == null;
 
+  const missingTools = useLoadFailure(mcpToolsQuery);
+  const staleTools = useStaleFailure(mcpToolsQuery);
+  const mcpToolsFailure = missingTools ?? staleTools;
+
   const catalogFailure = joinCatalog([
     useLoadFailure(toolsQuery),
     useLoadFailure(actionsQuery),
-    useLoadFailure(mcpToolsQuery),
+    mcpToolsFailure,
     serversFailure,
     useStaleFailure(toolsQuery),
     useStaleFailure(actionsQuery),
-    useStaleFailure(mcpToolsQuery),
     serversStale,
   ]);
 
@@ -230,9 +236,21 @@ export function AgentPanelProvider({
     return serversMap;
   }, [mcpData, mcpServerNames, connectionStatus, connectionViews, availableMCPServersMap]);
 
+  const { user } = useAuthContext();
+  const knownTools = useKnownTools(
+    mcpServersMap,
+    availableMCPServersMap,
+    connectionStatus,
+    getMCPOwner(user),
+    mcpData,
+    mcpToolsQuery.dataUpdatedAt,
+    mcpData != null && !mcpToolsQuery.isFetchedAfterMount,
+  );
+
   /** Opening or closing the sidebar renders this provider, and the form has nothing to draw for it. */
   const value = useMemo<AgentPanelContextType>(
     () => ({
+      knownTools,
       revealChat,
       mcp,
       mcps,
@@ -248,6 +266,9 @@ export function AgentPanelProvider({
       startupConfig,
       mcpServersMap,
       mcpToolsLoading,
+      mcpToolsFailure,
+      refreshMCPTools: mcpToolsQuery.refetch,
+      mcpToolsPending: mcpToolsFetching,
       catalogFailure,
       setActivePanel,
       endpointsConfig,
@@ -256,6 +277,7 @@ export function AgentPanelProvider({
       availableMCPServersMap,
     }),
     [
+      knownTools,
       revealChat,
       mcp,
       mcps,
@@ -268,6 +290,9 @@ export function AgentPanelProvider({
       startupConfig,
       mcpServersMap,
       mcpToolsLoading,
+      mcpToolsFailure,
+      mcpToolsQuery.refetch,
+      mcpToolsFetching,
       catalogFailure,
       endpointsConfig,
       availableMCPServers,

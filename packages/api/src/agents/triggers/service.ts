@@ -103,10 +103,17 @@ const LINE_PASS_INTERVAL_MS = 10_000;
 const LINE_PASS_MAX_IDLE_INTERVAL_MS = 60_000;
 const LINE_PASS_OWNERS = 50;
 
+/** An event's run gave its place back. */
+export interface AgentTriggerPlaceFreed {
+  placeOf: string;
+  /** It was a place of the deployment's as well, so anyone's run may have it. */
+  open?: boolean;
+}
+
 /** The process that creates and delivers work, for one that only executes runs. */
 export interface AgentTriggerProducer {
   enqueue: AgentTriggerService['enqueue'];
-  wake: (input: AgentTriggerCompletionExpedite) => Promise<void>;
+  wake: (input: AgentTriggerCompletionExpedite | AgentTriggerPlaceFreed) => Promise<void>;
 }
 
 export interface AgentTriggerServiceOptions {
@@ -181,6 +188,8 @@ export interface AgentTriggerServiceDeps {
   settleGivenUp?: (envelope: unknown, failure: AgentTriggerDeliveryFailure) => Promise<void>;
   /** Told whose run gave its place back, once the place is free. */
   subscribePlaceFreed?: (listener: PlaceFreedListener) => () => void;
+  /** Whether a person has a place of their own left, for a place another process saw freed. */
+  mayStart?: (userId: string) => Promise<boolean>;
   /** `endpoints.agents.events.runs`: how long an event's run waits to start, and how many may. */
   getEventRuns?: ReadWaitSettings;
   /** `endpoints.agents.host.startWithinMinutes`: how long a run waits for a run process. */
@@ -393,6 +402,8 @@ export interface AgentTriggerService {
   getCompletionSettleMs: () => number;
   /** Best effort: moves waiting completion deliveries forward after what they wait on changed. */
   expediteCompletionWakeups: (input: AgentTriggerCompletionExpedite) => void;
+  /** Best effort: starts a waiting run in a place that another process saw freed. */
+  fillPlace: (freed: AgentTriggerPlaceFreed) => void;
   releaseBackgroundToolResultClaims: AgentTriggerDeliveryMethods['releaseAgentBackgroundToolResultClaims'];
   drainUser: (userId: string) => Promise<void>;
   prepareUserPurge: (userId: string, fenceStartedAt: Date, tenantId?: string) => Promise<void>;
@@ -894,6 +905,14 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     void purgeRecoveryLoop?.start();
   };
 
+  const tellProducer = (input: AgentTriggerCompletionExpedite | AgentTriggerPlaceFreed): void => {
+    void producer
+      ?.wake(input)
+      .catch((error) =>
+        logger.warn('[agent-triggers] failed to wake waiting work:', getSafeErrorMetadata(error)),
+      );
+  };
+
   /** Moves waiting completion deliveries forward when what they wait on has
    * changed, and marks held ones so their next deferral re-checks at once. The
    * claim pass always runs: a matching delivery may already be due here without
@@ -901,17 +920,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
    * re-checks at its backoff instead of immediately. */
   const expediteCompletions = withDetachedTelemetry(
     (input: AgentTriggerCompletionExpedite): void => {
-      if (producer != null) {
-        void producer
-          .wake(input)
-          .catch((error) =>
-            logger.warn(
-              '[agent-triggers] failed to wake waiting completion deliveries:',
-              getSafeErrorMetadata(error),
-            ),
-          );
-        return;
-      }
+      if (producer != null) return tellProducer(input);
       const expedite = deps.methods?.expediteAgentTriggerDeliveries;
       if (expedite == null || !deliveryReady || stopping) {
         return;
@@ -1039,6 +1048,20 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     );
   };
 
+  const fillFreedPlace = (
+    userId: string,
+    mayStart?: (userId: string) => Promise<boolean>,
+  ): void => {
+    void wakeWaiting(userId, mayStart).catch((error) =>
+      logger.warn('[agent-triggers] failed to wake a waiting run:', error),
+    );
+  };
+  const watchFreedPlaces = (listener: PlaceFreedListener): void => {
+    unsubscribePlaceFreed ??= deps.subscribePlaceFreed?.(
+      withDetachedTelemetry<Parameters<PlaceFreedListener>, void>(listener, 'trigger'),
+    );
+  };
+
   const stop = async (): Promise<void> => {
     stopping = true;
     deliveryReady = false;
@@ -1073,6 +1096,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       if (options.producer != null) {
         producer = options.producer;
         watchSettledGenerations();
+        watchFreedPlaces((placeOf, mayStart) => tellProducer({ placeOf, open: mayStart != null }));
         return Promise.resolve();
       }
       if (deps.methods == null || deliveryReady) {
@@ -1150,13 +1174,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
          * Queued turns move with them: wake-ups defer to a pending queued turn,
          * which must not wait out its own readiness backoff behind them. */
         watchSettledGenerations();
-        unsubscribePlaceFreed ??= deps.subscribePlaceFreed?.(
-          withDetachedTelemetry<Parameters<PlaceFreedListener>, void>((userId, mayStart) => {
-            void wakeWaiting(userId, mayStart).catch((error) =>
-              logger.warn('[agent-triggers] failed to wake a waiting run:', error),
-            );
-          }, 'trigger'),
-        );
+        watchFreedPlaces(fillFreedPlace);
         lineLoop = createIdleRecoveryLoop({
           intervalMs: LINE_PASS_INTERVAL_MS,
           maxIdleIntervalMs: resolveIdleCeilingMs({
@@ -1331,6 +1349,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     getCompletionSettleMs: () => completionSettleMs,
     getCompletionWaitMaxIntervalMs: () => completionWaitMaxIntervalMs,
     expediteCompletionWakeups: (input) => expediteCompletions(input),
+    fillPlace: ({ placeOf, open }) => fillFreedPlace(placeOf, open ? deps.mayStart : undefined),
     releaseBackgroundToolResultClaims: (input) =>
       runAsSystem(async () => {
         const release = requireCleanupMethods().releaseAgentBackgroundToolResultClaims;

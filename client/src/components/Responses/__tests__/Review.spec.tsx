@@ -57,6 +57,46 @@ function tools(): ResponseReviewView {
     },
   };
 }
+function toolInput(): ResponseReviewView {
+  return {
+    ...question(),
+    pendingAction: {
+      actionId,
+      expiresAt: Date.now() + 60_000,
+      payload: {
+        type: 'tool_input',
+        id: 'batch',
+        requests: ['Which day?', 'Which room?'].map((message, index) => ({
+          tool_call_id: `call-${index}`,
+          name: 'book',
+          arguments: {},
+          round: 1,
+          request: {
+            server: 'calendar',
+            questions: [
+              {
+                key: 'form',
+                kind: 'form' as const,
+                message,
+                fields: [
+                  {
+                    kind: 'text' as const,
+                    name: 'value',
+                    label: message.slice(6, -1),
+                    required: true,
+                  },
+                ],
+              },
+            ],
+          },
+        })),
+      },
+    },
+  };
+}
+const accepted = (value: string) => ({
+  replies: { form: { action: 'accept', content: { value } } },
+});
 function mount(
   review = question(),
   refresh = jest.fn().mockResolvedValue({ data: review, isError: false }),
@@ -86,6 +126,7 @@ beforeEach(() => {
   chatRequest = jest
     .spyOn(request, 'authenticatedFetch')
     .mockRejectedValue(new Error('Unexpected chat request'));
+  jest.spyOn(request, 'get').mockResolvedValue({ calendar: { title: 'Team calendar' } });
   post = jest.spyOn(request, 'post').mockResolvedValue({
     responseId: 'resp_review',
     actionId,
@@ -123,6 +164,103 @@ it('submits a single question through Responses and blocks a duplicate click', a
   expect(
     await screen.findByText(translation.com_ui_response_review_decision_queued),
   ).toBeInTheDocument();
+});
+
+it('sends the answers to what several tools ask in one decision', async () => {
+  mount(toolInput());
+  expect(await screen.findAllByText(/Team calendar is asking/)).toHaveLength(2);
+  const [day, room] = screen.getAllByTestId('tool-input');
+  await userEvent.type(within(day).getByRole('textbox'), 'Monday');
+  await userEvent.click(
+    within(day).getByRole('button', { name: translation.com_ui_tool_input_send }),
+  );
+  expect(post).not.toHaveBeenCalled();
+  await userEvent.click(
+    within(room).getByRole('button', { name: translation.com_ui_tool_input_decline }),
+  );
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledWith('/api/agents/responses/resp_review/review', {
+    actionId,
+    inputs: {
+      'call-0': accepted('Monday'),
+      'call-1': { replies: { form: { action: 'decline' } } },
+    },
+  });
+  expect(
+    await screen.findByText(translation.com_ui_response_review_decision_queued),
+  ).toBeInTheDocument();
+});
+
+it('names the subagent whose tool asks', async () => {
+  jest
+    .spyOn(request, 'get')
+    .mockImplementation(async (url) =>
+      String(url).includes('agent_finder')
+        ? { id: 'agent_finder', name: 'Room finder' }
+        : { calendar: { title: 'Team calendar' } },
+    );
+  const review = toolInput();
+  const { payload } = review.pendingAction!;
+  if (payload.type !== 'tool_input') throw new Error('Expected a question');
+  payload.subagent = { agent_id: 'agent_finder', parent_tool_call_id: 'one' };
+  mount(review);
+  expect(await screen.findAllByText('Room finder: Team calendar is asking')).toHaveLength(2);
+});
+
+it('keeps the form open and says why when a filter refuses an answer', async () => {
+  post.mockRejectedValueOnce({
+    isAxiosError: true,
+    response: {
+      status: 400,
+      data: { error: 'content_filter_block', message: 'Blocked by Projects', category: 'pii' },
+    },
+  });
+  mount(toolInput());
+  const [day, room] = screen.getAllByTestId('tool-input');
+  await userEvent.type(within(day).getByRole('textbox'), 'Secret');
+  await userEvent.click(
+    within(day).getByRole('button', { name: translation.com_ui_tool_input_send }),
+  );
+  await userEvent.click(
+    within(room).getByRole('button', { name: translation.com_ui_tool_input_decline }),
+  );
+  expect(await screen.findAllByText(/Blocked by Projects/)).toHaveLength(2);
+  expect(screen.getAllByTestId('tool-input')).toHaveLength(2);
+  expect(screen.getByDisplayValue('Secret')).toBeInTheDocument();
+});
+
+it('shows saved answers to a tool as answers, not as data', () => {
+  const review = toolInput();
+  mount({
+    ...review,
+    canSubmitDecision: false,
+    pendingDecision: {
+      intentId: 'intent',
+      decision: {
+        actionId,
+        inputs: { 'call-0': accepted('Monday'), 'call-1': accepted('Atlas') },
+      },
+    } as ResponseReviewView['pendingDecision'],
+  });
+  expect(screen.getByText('Monday')).toBeInTheDocument();
+  expect(screen.getByText('Atlas')).toBeInTheDocument();
+  expect(screen.queryByText(/replies/)).not.toBeInTheDocument();
+});
+
+it('ignores inherited prototype keys on saved tool input call ids', () => {
+  const review = toolInput();
+  const { payload } = review.pendingAction!;
+  if (payload.type !== 'tool_input') throw new Error('Expected a question');
+  payload.requests[0].tool_call_id = 'toString';
+  mount({
+    ...review,
+    canSubmitDecision: false,
+    pendingDecision: {
+      intentId: 'intent',
+      decision: { actionId, inputs: { 'call-1': accepted('Atlas') } },
+    } as ResponseReviewView['pendingDecision'],
+  });
+  expect(screen.getByText('Atlas')).toBeInTheDocument();
 });
 
 it('uses the existing batch stepper and submits all answers together', async () => {

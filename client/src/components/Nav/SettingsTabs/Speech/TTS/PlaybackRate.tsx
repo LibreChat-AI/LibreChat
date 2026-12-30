@@ -39,9 +39,9 @@ export default function PlaybackRate() {
         }}
         min={0.1}
         max={2}
+        step={0.1}
         aria-labelledby="playback-rate-label"
         variant="option"
-        className="w-12"
       />
     </Row>
   );

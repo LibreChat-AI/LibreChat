@@ -55,7 +55,8 @@ let Group;
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   const mongoUri = mongoServer.getUri();
-  await mongoose.connect(mongoUri);
+  /** Without the background builds of every model, which the lock would have to wait for. */
+  await mongoose.connect(mongoUri, { autoIndex: false, autoCreate: false });
 
   // Initialize all models
   createModels(mongoose);
@@ -838,7 +839,7 @@ describe('PermissionService', () => {
           resourceType: 'non_existent_type',
         }),
       ).rejects.toThrow(
-        'Invalid resourceType: non_existent_type. Valid types: agent, codeEnvironment, promptGroup, mcpServer, remoteAgent, skill, artifact, project, sharedLink',
+        'Invalid resourceType: non_existent_type. Valid types: agent, codeEnvironment, promptGroup, mcpServer, remoteAgent, skill, artifact, project, plugin, sharedLink',
       );
     });
   });
@@ -2444,6 +2445,30 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     expect(groups[0].memberIds).toContain(userEntraId);
     expect(groups[1].memberIds).not.toContain(userEntraId);
     expect(groups[2].memberIds).toContain(userEntraId);
+  });
+
+  it('adds only directory memberships using the stored and returned Entra ID casing', async () => {
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const stored = 'Aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const created = 'Bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    const unrelated = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const excluded = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    await Group.create({ name: 'Existing', source: 'entra', idOnTheSource: stored });
+    getUserEntraGroups.mockResolvedValue([stored.toLowerCase(), created.toUpperCase(), excluded]);
+    getEntraGroupDetailsBatch.mockResolvedValueOnce([
+      { id: created, name: 'New' },
+      { id: unrelated, name: 'Non-member' },
+      { id: excluded, name: 'Excluded' },
+    ]);
+
+    const allowed = new Set([stored.toLowerCase(), created.toLowerCase(), unrelated]);
+    await syncUserEntraGroupMemberships(user, 'token', null, allowed);
+
+    const groups = await Group.find({ source: 'entra' }).sort({ name: 1 }).lean();
+    expect(groups.map(({ idOnTheSource, memberIds }) => [idOnTheSource, memberIds])).toEqual([
+      [stored, [userEntraId]],
+      [created, [userEntraId]],
+    ]);
   });
 
   it('syncs only listed groups and preserves earlier memberships outside the list', async () => {

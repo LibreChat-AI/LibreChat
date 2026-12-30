@@ -9,12 +9,19 @@ import {
   CONTENT_TRAVERSAL_MAX_NODES,
   ContentTraversalLimitError,
 } from '~/protection/adapters/nested';
-import { encodeAndFormatDocuments, dedupeDocumentNames } from './document';
+import {
+  encodeAndFormatDocuments,
+  dedupeDocumentNames,
+  collectPdfImageLimitNote,
+} from './document';
+import { limitDocumentPages } from './pages';
 
 /** Mock the validation module */
 jest.mock('~/files/validation', () => ({
   validatePdf: jest.fn(),
   validateBedrockDocument: jest.fn(),
+  pdfPages: jest.requireActual('~/files/validation').pdfPages,
+  pdfImageLimit: jest.requireActual('~/files/validation').pdfImageLimit,
   getBedrockDocumentLimit: jest.requireActual('~/files/validation').getBedrockDocumentLimit,
   getAnthropicPdfPageLimit: jest.requireActual('~/files/validation').getAnthropicPdfPageLimit,
 }));
@@ -28,7 +35,7 @@ jest.mock('./utils', () => ({
   AttachmentSizeError: jest.requireActual('./utils').AttachmentSizeError,
 }));
 
-import { validatePdf, validateBedrockDocument } from '~/files/validation';
+import { validatePdf, validateBedrockDocument, pdfPages, pdfImageLimit } from '~/files/validation';
 import {
   getFileStream,
   AttachmentSizeError,
@@ -863,6 +870,153 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
           mockStrategyFunctions,
         ),
       ).rejects.toThrow('Document validation failed');
+    });
+
+    it('sends a JSON file to Bedrock as a text part with its name and content', async () => {
+      const req = createMockRequest() as ServerRequest;
+      const file = createMockDocFile(0.1, 'application/json', 'config.json');
+      const text = '{"model":"nova","enabled":true}';
+      const mockContent = Buffer.from(text).toString('base64');
+      const onSentFile = jest.fn();
+      mockedGetFileStream.mockResolvedValue({ file, content: mockContent, metadata: file });
+      mockedValidateBedrockDocument.mockResolvedValue({ isValid: true });
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.BEDROCK, onSentFile },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toEqual([{ type: 'text', text: `File: "config.json"\n\n${text}` }]);
+      expect(result.files).toHaveLength(1);
+      expect(onSentFile).toHaveBeenCalledWith(file);
+      expect(mockedValidateBedrockDocument).toHaveBeenCalledWith(
+        Buffer.byteLength(text),
+        'application/json',
+        expect.any(Buffer),
+        undefined,
+        undefined,
+      );
+    });
+
+    it.each([
+      ['YAML', 'application/yaml', 'settings.yaml', 'key: value\n'],
+      ['XML', 'application/xml', 'feed.xml', '<feed><entry/></feed>'],
+      ['SQL', 'application/sql', 'schema.sql', 'CREATE TABLE t (id INT);'],
+      ['TypeScript', 'application/typescript', 'app.ts', 'export const x = 1;'],
+      ['CSS', 'text/css', 'styles.css', 'body { margin: 0; }'],
+    ])('sends a %s file to Bedrock as a text part', async (_label, mimeType, filename, text) => {
+      const req = createMockRequest() as ServerRequest;
+      const file = createMockDocFile(0.1, mimeType, filename);
+      const mockContent = Buffer.from(text).toString('base64');
+      mockedGetFileStream.mockResolvedValue({ file, content: mockContent, metadata: file });
+      mockedValidateBedrockDocument.mockResolvedValue({ isValid: true });
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [file],
+        { provider: Providers.BEDROCK },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toEqual([{ type: 'text', text: `File: "${filename}"\n\n${text}` }]);
+      expect(result.files).toHaveLength(1);
+      expect(mockedValidateBedrockDocument).toHaveBeenCalledWith(
+        Buffer.byteLength(text),
+        mimeType,
+        expect.any(Buffer),
+        undefined,
+        undefined,
+      );
+    });
+
+    it('sends a mixed list to Bedrock: PDF as document, JSON as text, zip skipped with one warning', async () => {
+      const req = createMockRequest() as ServerRequest;
+      const pdf = createMockFile(1);
+      const jsonText = '{"a":1}';
+      const json = createMockDocFile(0.1, 'application/json', 'data.json');
+      const zip = createMockDocFile(0.1, 'application/zip', 'archive.zip');
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      mockedGetFileStream.mockImplementation(async (_req, attachment) => ({
+        file: attachment,
+        content:
+          attachment.type === 'application/pdf'
+            ? Buffer.from('pdf-bytes').toString('base64')
+            : Buffer.from(jsonText).toString('base64'),
+        metadata: attachment,
+      }));
+      mockedValidateBedrockDocument.mockResolvedValue({ isValid: true });
+
+      const result = await encodeAndFormatDocuments(
+        req,
+        [pdf, json, zip],
+        { provider: Providers.BEDROCK },
+        mockStrategyFunctions,
+      );
+
+      expect(result.documents).toEqual([
+        expect.objectContaining({
+          type: 'file',
+          source_type: 'base64',
+          mime_type: 'application/pdf',
+          data: Buffer.from('pdf-bytes').toString('base64'),
+        }),
+        { type: 'text', text: `File: "data.json"\n\n${jsonText}` },
+      ]);
+      expect(result.files.map(({ filename }) => filename)).toEqual(['test.pdf', 'data.json']);
+      expect(mockedGetFileStream).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"archive.zip" (application/zip)'));
+      const warned = String(warn.mock.calls[0][0]);
+      expect(warned).not.toContain('data.json');
+      expect(warned).not.toContain('test.pdf');
+      warn.mockRestore();
+    });
+
+    it('refuses an oversized JSON for Bedrock from its recorded size, without reading it', async () => {
+      const req = createMockRequest() as ServerRequest;
+      const file = createMockDocFile(8, 'application/json', 'big.json');
+
+      await expect(
+        encodeAndFormatDocuments(
+          req,
+          [file],
+          { provider: Providers.BEDROCK },
+          mockStrategyFunctions,
+        ),
+      ).rejects.toBeInstanceOf(AttachmentSizeError);
+      expect(mockedGetFileStream).not.toHaveBeenCalled();
+    });
+
+    it('refuses an oversized JSON for Bedrock from the size read', async () => {
+      const req = createMockRequest() as ServerRequest;
+      const file = createMockDocFile(0.1, 'application/json', 'big.json');
+      mockedGetFileStream.mockResolvedValue({
+        file,
+        content: Buffer.from('{"a":1}').toString('base64'),
+        metadata: file,
+      });
+      mockedValidateBedrockDocument.mockResolvedValue({
+        isValid: false,
+        error: 'File size (5.0MB) exceeds the 4.5MB limit for Bedrock',
+      });
+
+      await expect(
+        encodeAndFormatDocuments(
+          req,
+          [file],
+          { provider: Providers.BEDROCK },
+          mockStrategyFunctions,
+        ),
+      ).rejects.toThrow('Document validation failed');
+      expect(mockedValidateBedrockDocument).toHaveBeenCalledWith(
+        expect.any(Number),
+        'application/json',
+        expect.any(Buffer),
+        undefined,
+        undefined,
+      );
     });
 
     it('should format OpenAI document with responses API', async () => {
@@ -2065,6 +2219,21 @@ describe('encodeAndFormatDocuments - agents sharing a history', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('"deck.pptx"'));
   });
 
+  it.each([
+    ['reads the history', Providers.OPENAI, [bedrock]],
+    ['is the main agent', Providers.BEDROCK, [{ provider: Providers.OPENAI }]],
+  ])('sends a JSON file as text when a Bedrock agent %s', async (_name, provider, recipients) => {
+    const result = await encodeAndFormatDocuments(
+      req,
+      [file('config.json', 'application/json')],
+      { provider, recipients },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([{ type: 'text', text: `File: "config.json"\n\n${csv}` }]);
+    expect(result.files).toHaveLength(1);
+  });
+
   it("fails the turn with a reader's reason when a PDF exceeds that reader's limits", async () => {
     mockedValidatePdf.mockImplementation(async (_buffer, _size, provider) =>
       provider === Providers.ANTHROPIC
@@ -2213,5 +2382,60 @@ describe('encodeAndFormatDocuments - agents sharing a history', () => {
     );
 
     expect(result.documents).toEqual([expect.objectContaining({ type: 'document' })]);
+  });
+});
+
+describe('collectPdfImageLimitNote', () => {
+  const markedPdf = (file_id: string, filename: string, pages?: number): PayloadContentPart =>
+    Object.assign(
+      { type: 'file', metadata: { filename } } as PayloadContentPart,
+      { [pdfImageLimit]: { file_id, filename } },
+      pages != null ? { [pdfPages]: pages } : {},
+    );
+
+  it('shows once per branch, combines multiple files, repeats on regenerate, and skips dropped PDFs', () => {
+    const payload = [{ content: [markedPdf('f1', 'scan.pdf'), markedPdf('f2', 'appendix.pdf')] }];
+    expect(collectPdfImageLimitNote(payload, [])).toEqual({
+      pdfImageLimit: [
+        { file_id: 'f1', filename: 'scan.pdf' },
+        { file_id: 'f2', filename: 'appendix.pdf' },
+      ],
+    });
+
+    const branch = [
+      {
+        messageId: 'a1',
+        isCreatedByUser: false,
+        metadata: { pdfImageLimit: [{ file_id: 'f1', filename: 'scan.pdf' }] },
+      },
+    ];
+    expect(
+      collectPdfImageLimitNote([{ content: [markedPdf('f1', 'scan.pdf')] }], branch),
+    ).toBeUndefined();
+    expect(
+      collectPdfImageLimitNote([{ content: [markedPdf('f1', 'scan.pdf')] }], branch, 'a1'),
+    ).toEqual({ pdfImageLimit: [{ file_id: 'f1', filename: 'scan.pdf' }] });
+
+    const dropped: Array<{ content: PayloadContentPart[] }> = [
+      { content: [markedPdf('old', 'old.pdf', 80)] },
+      { content: [markedPdf('new', 'new.pdf', 80)] },
+    ];
+    limitDocumentPages(dropped, 100);
+    expect(collectPdfImageLimitNote(dropped, [])).toEqual({
+      pdfImageLimit: [{ file_id: 'new', filename: 'new.pdf' }],
+    });
+  });
+
+  it('handles a paused or stopped answer without the note and shows the note on the next answer', () => {
+    const branchAfterPauseOrStop = [
+      { messageId: 'u1', isCreatedByUser: true },
+      { messageId: 'a1-paused', isCreatedByUser: false, metadata: undefined },
+      { messageId: 'u2', isCreatedByUser: true },
+      { messageId: 'a2-stopped', isCreatedByUser: false, metadata: {} },
+    ];
+    const payload = [{ content: [markedPdf('f1', 'manual.pdf')] }];
+    expect(collectPdfImageLimitNote(payload, branchAfterPauseOrStop)).toEqual({
+      pdfImageLimit: [{ file_id: 'f1', filename: 'manual.pdf' }],
+    });
   });
 });

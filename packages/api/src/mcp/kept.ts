@@ -207,6 +207,7 @@ interface Asked {
 export class KeptCall {
   private readonly id = randomUUID();
   private readonly controller = new AbortController();
+  private readonly stream = new AbortController();
   private readonly clock: Clock;
   private outcome?: Promise<Outcome>;
   private isSettled = false;
@@ -216,6 +217,8 @@ export class KeptCall {
   private report?: RequestOptions['onprogress'];
 
   private readonly asked: Asked[] = [];
+  private pending = 0;
+  private refuseTimer?: NodeJS.Timeout;
   private wake?: () => void;
   private count = 0;
 
@@ -247,6 +250,7 @@ export class KeptCall {
       this.isSettled = true;
       this.clock.stop();
       calls.delete(this);
+      if (!this.hasQuestions) this.closeStream();
     };
     this.outcome = current.run(this, () =>
       send({
@@ -262,49 +266,75 @@ export class KeptCall {
     this.isAllowed = watch();
   }
 
+  /** Closes the POST stream once the call ends and no open question waits to be withdrawn. */
+  get streamSignal(): AbortSignal {
+    return this.stream.signal;
+  }
+
   /** Added to the result, for the model. */
   note(text: string): void {
     this.notes.add(text);
   }
 
+  private get hasQuestions(): boolean {
+    return this.asked.length > 0 || this.pending > 0;
+  }
+
   /** The server asks. Answered by the person, or with `cancel` where that cannot be. */
   async ask(params: Question['params'], signal: AbortSignal): Promise<ElicitResult> {
     const { access, owner } = this.options;
-    if (this.isEnded) return CANCEL;
+    const queue = (show: boolean): Promise<ElicitResult> =>
+      new Promise<ElicitResult>((resolve) => {
+        const question = { method: 'elicitation/create' as const, params };
+        const entry: Asked = {
+          question,
+          reply: (result: ElicitResult) => {
+            signal.removeEventListener('abort', withdraw);
+            const index = this.asked.indexOf(entry);
+            if (index >= 0) this.asked.splice(index, 1);
+            this.goOn();
+            if (!this.hasQuestions && (this.isEnded || this.isSettled)) this.closeStream();
+            resolve(result);
+          },
+        };
+        const withdraw = () => entry.reply(CANCEL);
+        if (
+          signal.aborted ||
+          (!show && (!this.controller.signal.aborted || this.stream.signal.aborted))
+        ) {
+          return entry.reply(CANCEL);
+        }
+        signal.addEventListener('abort', withdraw, { once: true });
+        this.asked.push(entry);
+        if (show) this.wake?.();
+        else this.refuseRest();
+      });
+    if (this.isEnded) return queue(false);
     this.count += 1;
     if (this.count > access.rounds) {
       this.note(`The server "${owner.serverName}" asked the user more often than one call may.`);
       return CANCEL;
     }
     this.clock.stop();
-    this.keeping ??= this.keep();
-    const obstacle = await this.keeping;
+    this.pending += 1;
+    let obstacle: string | undefined;
+    try {
+      this.keeping ??= this.keep();
+      obstacle = await this.keeping;
+    } finally {
+      this.pending -= 1;
+    }
+    if (this.isEnded) return queue(false);
     if (obstacle) {
       this.goOn();
+      if (!this.hasQuestions && this.isSettled) this.closeStream();
       this.note(
         `The server "${owner.serverName}" wanted to ask the user something. ${obstacle}, so this ` +
           'question was not shown.',
       );
       return CANCEL;
     }
-    return new Promise<ElicitResult>((resolve) => {
-      const question = { method: 'elicitation/create' as const, params };
-      const entry = {
-        question,
-        reply: (result: ElicitResult) => {
-          signal.removeEventListener('abort', withdraw);
-          const index = this.asked.indexOf(entry);
-          if (index >= 0) this.asked.splice(index, 1);
-          this.goOn();
-          resolve(result);
-        },
-      };
-      const withdraw = () => entry.reply(CANCEL);
-      if (signal.aborted || this.isEnded) return entry.reply(CANCEL);
-      signal.addEventListener('abort', withdraw, { once: true });
-      this.asked.push(entry);
-      this.wake?.();
-    });
+    return queue(true);
   }
 
   /**
@@ -387,7 +417,7 @@ export class KeptCall {
 
   /** The time of the server runs again once nobody has to answer it. */
   private goOn(): void {
-    if (this.asked.length === 0 && !this.isEnded && !this.isSettled) this.clock.start();
+    if (!this.hasQuestions && !this.isEnded && !this.isSettled) this.clock.start();
   }
 
   private finish(): void {
@@ -404,6 +434,12 @@ export class KeptCall {
     }
   }
 
+  private closeStream(): void {
+    clearTimeout(this.refuseTimer);
+    this.refuseTimer = undefined;
+    this.stream.abort();
+  }
+
   /**
    * After a cancellation an answer could overtake it, and the tool would go on as if the person had
    * replied. So the server hears of the cancellation alone and has time to take its question back.
@@ -411,9 +447,13 @@ export class KeptCall {
   private refuseRest(): void {
     const refuse = () => {
       for (const { reply } of [...this.asked]) reply(CANCEL);
+      this.closeStream();
     };
-    if (this.controller.signal.aborted) setTimeout(refuse, WITHDRAW_MS).unref();
-    else refuse();
+    if (this.controller.signal.aborted && this.hasQuestions) {
+      this.refuseTimer ??= setTimeout(refuse, WITHDRAW_MS).unref();
+    } else {
+      refuse();
+    }
   }
 
   private async nextQuestion(): Promise<Asked> {
@@ -606,6 +646,9 @@ export async function askInCall(
   return CANCEL;
 }
 
+/** Signal that closes a kept call's POST stream after any open question has been withdrawn. */
+export const getKeptStreamSignal = (): AbortSignal | undefined => current.getStore()?.streamSignal;
+
 /** Whether a stored state names a call kept by one of our processes. */
 export const isKeptCall = (state: string | undefined): state is string =>
   state != null && NAME.test(state);
@@ -653,11 +696,15 @@ export async function answerKeptCall(
 }
 
 /** Ends a call whose question or answer goes no further, in this process or another one. */
-export function dropKeptCall(state: string | undefined, flows: KeptCallFlows | undefined): void {
+export function dropKeptCall(
+  state: string | undefined,
+  flows: KeptCallFlows | undefined,
+  reason = 'because LibreChat did not pass its question on',
+): void {
   const [, id, number] = NAME.exec(state ?? '') ?? [];
   if (!id) return;
   const call = kept.get(id);
-  if (call) return call.endBecause('because LibreChat did not pass its question on');
+  if (call) return call.endBecause(reason);
   if (flows) void leaveStop(flows, `${id}:${number}`);
 }
 

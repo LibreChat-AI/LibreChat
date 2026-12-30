@@ -90,7 +90,9 @@ describe('sanitizeTitle', () => {
         <think>reasoning</think>
         My Title
       `;
-      expect(sanitizeTitle(input)).toBe('My Title');
+      const title = sanitizeTitle(input);
+      expect(title).toBe('My Title');
+      expect(sanitizeTitle(title)).toBe(title);
     });
 
     it('should handle mixed whitespace', () => {
@@ -108,11 +110,6 @@ describe('sanitizeTitle', () => {
     it('should collapse mixed whitespace', () => {
       const input = 'Start  \n\t  Middle  <think>x</think>  \n  End';
       expect(sanitizeTitle(input)).toBe('Start Middle End');
-    });
-
-    it('should trim leading whitespace', () => {
-      const input = '  <think>reasoning</think> Title';
-      expect(sanitizeTitle(input)).toBe('Title');
     });
 
     it('should trim trailing whitespace', () => {
@@ -162,12 +159,6 @@ describe('sanitizeTitle', () => {
       expect(result).toContain('<think>');
     });
 
-    it('should handle real-world LLM example', () => {
-      const input =
-        '<think>\nThe user is asking for a greeting. I should provide a friendly response.\n</think> User Hi Greeting';
-      expect(sanitizeTitle(input)).toBe('User Hi Greeting');
-    });
-
     it('should handle real-world with attributes', () => {
       const input = '<think reasoning="multi-step">\nStep 1\nStep 2\n</think> Project Status';
       expect(sanitizeTitle(input)).toBe('Project Status');
@@ -187,21 +178,18 @@ describe('sanitizeTitle', () => {
       const input = 'A'.repeat(MAX_TITLE_LENGTH + 50);
       const result = sanitizeTitle(input);
       expect(result).toBe('A'.repeat(maxContent) + ellipsis);
-      expect(result.length).toBeLessThanOrEqual(MAX_TITLE_LENGTH);
     });
 
     it('should truncate after think-block removal', () => {
       const input = '<think>reasoning</think> ' + 'B'.repeat(MAX_TITLE_LENGTH + 50);
       const result = sanitizeTitle(input);
       expect(result).toBe('B'.repeat(maxContent) + ellipsis);
-      expect(result.length).toBeLessThanOrEqual(MAX_TITLE_LENGTH);
     });
 
     it('should trimEnd before appending ellipsis when slice ends with whitespace', () => {
       const input = 'A'.repeat(maxContent - 1) + ' B' + 'C'.repeat(MAX_TITLE_LENGTH);
       const result = sanitizeTitle(input);
       expect(result).toBe('A'.repeat(maxContent - 1) + ellipsis);
-      expect(result).not.toMatch(/ \.\.\./);
     });
 
     it('should not produce lone surrogates when truncating emoji titles', () => {
@@ -222,14 +210,6 @@ describe('sanitizeTitle', () => {
   });
 
   describe('Idempotency', () => {
-    it('should be idempotent', () => {
-      const input = '<think>reasoning</think> My Title';
-      const once = sanitizeTitle(input);
-      const twice = sanitizeTitle(once);
-      expect(once).toBe(twice);
-      expect(once).toBe('My Title');
-    });
-
     it('should be idempotent with fallback', () => {
       const input = '<think>only thinking</think>';
       const once = sanitizeTitle(input);

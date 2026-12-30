@@ -209,6 +209,108 @@ describe('IntegrationAccounts', () => {
     await expect(accounts.list(U1)).rejects.toThrow();
   });
 
+  const signIn = (login: string) => ({
+    account: { id: '101', login },
+    credential: { type: 'pr_oauth' as const, scope: `grant-${login}`, identifier: 'github' },
+  });
+  const connected = { type: 'integration_oauth' as const, scope: 'flow', identifier: 'github' };
+  /** Runs `other` after the next account update found nothing and before its caller goes on. */
+  const afterMiss = (other: () => Promise<unknown>) => {
+    const { collection } = mongoose.models.IntegrationAccount;
+    const update = collection.findOneAndUpdate.bind(collection);
+    jest.spyOn(collection, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      const found = await update(...args);
+      expect(found).toBeNull();
+      await other();
+      return found;
+    });
+  };
+
+  it.each([
+    ['', { account: { id: '101', login: 'one' } }, { account: { id: '101', login: 'two' } }],
+    [' through an existing sign-in', signIn('one'), signIn('two')],
+  ])('connects the same account twice at the same moment%s', async (_name, one, two) => {
+    let first: Awaited<ReturnType<typeof add>> | undefined;
+    afterMiss(async () => {
+      first = await add(A, one, 1);
+    });
+    const second = await add(A, two, 1);
+
+    expect(first).toMatchObject({ ok: true, created: true });
+    expect(second).toMatchObject({
+      ok: true,
+      created: false,
+      value: { account: { login: 'two' } },
+    });
+    expect(await inA(() => accounts.list(U1))).toHaveLength(1);
+  });
+
+  it('refuses an account that is being disconnected, also when that starts meanwhile', async () => {
+    const conflict = { ok: false, error: { code: 'conflict' } };
+    const disconnect = async () => {
+      const made = await add(A);
+      if (!made.ok) throw new Error('expected an account');
+      await inA(() => accounts.beginRemoval(U1, made.value.id));
+    };
+    afterMiss(disconnect);
+    expect(await add(A)).toEqual(conflict);
+    expect(await add(A)).toEqual(conflict);
+    expect(await inA(() => accounts.list(U1))).toMatchObject([{ disconnecting: true }]);
+  });
+
+  it('does not take the removal of an account in a tenant for one without a tenant', async () => {
+    const made = await add(A);
+    if (!made.ok) throw new Error('expected an account');
+    await inA(() => accounts.beginRemoval(U1, made.value.id));
+
+    const draft: IntegrationAccountDraft = {
+      user: U1,
+      provider: 'github',
+      account: { id: '101', login: 'alice-work' },
+      client: 'oauth_app',
+    };
+    expect(await accounts.upsert(draft)).toMatchObject({ ok: true, created: true });
+    expect(await accounts.list(U1)).toHaveLength(1);
+  });
+
+  it('refuses an existing sign-in for an account connected on its own, also meanwhile', async () => {
+    const conflict = { ok: false, error: { code: 'conflict' } };
+    afterMiss(() => add(A, { credential: connected }));
+    expect(await add(A, signIn('old'))).toEqual(conflict);
+    expect(await add(A, signIn('old'))).toEqual(conflict);
+    const [account] = await inA(() => accounts.list(U1));
+    expect(await inA(() => accounts.credential(U1, account.id))).toMatchObject({
+      account: { account: { login: 'alice-work' } },
+      credential: connected,
+    });
+  });
+
+  it('never changes the account of another person', async () => {
+    const mine = await add(A, { credential: connected });
+    if (!mine.ok) throw new Error('expected an account');
+    const prior = await inA(() => accounts.credential(U1, mine.value.id));
+    const draft: IntegrationAccountDraft = {
+      user: U2,
+      provider: 'github',
+      account: { id: '101', login: 'other' },
+      client: 'oauth_app',
+    };
+
+    expect(await inA(() => accounts.upsert(draft, { prior }))).toEqual({
+      ok: false,
+      error: { code: 'conflict' },
+    });
+    expect(await inA(() => accounts.list(U2))).toEqual([]);
+
+    afterMiss(() => add(A, { credential: connected }));
+    const theirs = await inA(() => accounts.upsert(draft));
+    expect(theirs).toMatchObject({ ok: true, created: true, value: { user: U2 } });
+    expect(await inA(() => accounts.credential(U1, mine.value.id))).toMatchObject({
+      account: { user: U1, account: { login: 'alice-work' } },
+      credential: connected,
+    });
+  });
+
   it('encrypts tokens at rest, enforces CAS, and preserves v2 on shared pr_oauth rows', async () => {
     const created = await add(A, { provider: 'linear', account: { id: 'l-1' } });
     if (!created.ok) throw new Error('expected created');

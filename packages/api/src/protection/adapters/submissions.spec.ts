@@ -2049,3 +2049,39 @@ describe('submitted content adapters', () => {
     );
   });
 });
+
+describe('what a person answered to tools, in a stored message', () => {
+  const asked = (answer: unknown) => ({ tool_call: { inputs: [null, { form: {}, answer }] } });
+  const found = (part: object) =>
+    fieldValues(extractStoredMessageContent({ content: [part] as never })).filter(
+      ({ source }) => source === 'tool_argument',
+    );
+
+  it('is an argument of the tool, on a call of the reply and of any subagent', () => {
+    const path = '/tool_call/inputs/1/answer';
+    const value = { source: 'tool_argument', field: 'arguments', text: '{"day":"Monday"}' };
+    const answer = { day: 'Monday' };
+    expect(found(asked(answer))).toEqual([{ ...value, path: `/content/0${path}` }]);
+    const below = { tool_call: { subagent_content: [{ text: 'x' }, asked(answer)] } };
+    expect(found(below)).toEqual([
+      { ...value, path: `/content/0/tool_call/subagent_content/1${path}` },
+    ]);
+  });
+
+  it('counts as not inspected where it cannot be searched', () => {
+    let deep: object = asked({ day: 'Monday' });
+    for (let depth = 0; depth <= CONTENT_TRAVERSAL_MAX_DEPTH; depth++) {
+      deep = { tool_call: { subagent_content: [deep] } };
+    }
+    const odd = { tool_call: { subagent_content: [{ tool_call: { inputs: 'odd' } }] } };
+    for (const part of [deep, odd]) {
+      let scopes: ReturnType<typeof getContentTraversalScopes> = [];
+      try {
+        found(part);
+      } catch (error) {
+        scopes = getContentTraversalScopes(error as ContentTraversalLimitError);
+      }
+      expect(scopes).toContainEqual({ source: 'tool_argument', fields: ['arguments'] });
+    }
+  });
+});

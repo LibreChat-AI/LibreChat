@@ -1,14 +1,19 @@
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHmac, createCipheriv, createDecipheriv, timingSafeEqual } from 'crypto';
 import type { MCPConnectionTarget, MCPOptions } from '../types';
 import type { MCPAppScope, MCPAppScopeCheck } from './scope';
 import { getMCPAppToolsPublicationGeneration } from '../toolsChanged';
 
 const UNSCOPED = 'v1.';
 const SCOPED = 'v2.';
+/** Says where the App was opened, before the scope if there is one. */
+const TRACED = 'v3.';
 const ALL_TOOLS = '*';
 /** 96 bits per entry keeps a binding short; the full digest still covers the whole scope. */
 const TAG_LENGTH = 16;
 const BINDING_KEY_DOMAIN = 'librechat:mcp-app:server-binding:v1';
+const ORIGIN_KEY_DOMAIN = 'librechat:mcp-app:origin:v1';
+const IV_LENGTH = 12;
+const AUTH_TAG_LENGTH = 16;
 
 export type MCPAppRuntimeTarget =
   | { type: 'stdio'; command: string; args: string[]; cwd: string | null; env: [string, string][] }
@@ -22,8 +27,15 @@ export interface MCPAppBindingSubject {
   runtimeTarget: MCPAppRuntimeTarget;
 }
 
+/** The agent and the chat that opened an App. */
+export interface MCPAppOrigin {
+  agentId?: string;
+  conversationId?: string;
+}
+
 export interface MCPAppBindingCodec {
-  create(subject: MCPAppBindingSubject, scope?: MCPAppScope): string;
+  /** An origin limits nothing. It is only for the rules about the tools that the App calls. */
+  create(subject: MCPAppBindingSubject, scope?: MCPAppScope, origin?: MCPAppOrigin): string;
   verify(binding: string, subject: MCPAppBindingSubject): boolean;
   /**
    * Tells whether a server is still the same one for this person. Opens nothing, unlike a binding,
@@ -34,6 +46,8 @@ export interface MCPAppBindingCodec {
   identify(subject: MCPAppBindingSubject): readonly string[];
   /** The scope a binding carries, or undefined when it carries none. Trust it only after `verify`. */
   readScope(binding: string): MCPAppScopeCheck | undefined;
+  /** The origin a binding carries for this person. Like the scope, it counts only after `verify`. */
+  readOrigin(binding: string, userId: string): MCPAppOrigin | undefined;
 }
 
 /** Keeps routing identity while excluding live request headers and refreshable credentials. */
@@ -74,6 +88,51 @@ export function createMCPAppBindingCodec(...secrets: string[]): MCPAppBindingCod
         hasTool: (name) => checks.some((check) => check.hasTool(name)),
       };
     },
+    readOrigin(binding, userId) {
+      for (const codec of codecs) {
+        const origin = codec.readOrigin(binding, userId);
+        if (origin) return origin;
+      }
+      return undefined;
+    },
+  };
+}
+
+/** Hides the ids from whoever sees the chat later, and lets nobody else read them back. */
+function createOriginSeal(secret: string) {
+  const derive = (use: string) =>
+    createHmac('sha256', secret).update(`${ORIGIN_KEY_DOMAIN}:${use}`).digest();
+  const key = derive('key');
+  const ivKey = derive('iv');
+  return {
+    seal({ agentId, conversationId }: MCPAppOrigin, userId: string): string {
+      const text = JSON.stringify([agentId ?? null, conversationId ?? null]);
+      /** Taken from the content, so that the same App in the same chat has the same binding. */
+      const iv = createHmac('sha256', ivKey)
+        .update(JSON.stringify([userId, text]))
+        .digest()
+        .subarray(0, IV_LENGTH);
+      const cipher = createCipheriv('aes-256-gcm', key, iv).setAAD(Buffer.from(userId));
+      const sealed = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString('base64url');
+    },
+    open(value: string, userId: string): MCPAppOrigin | undefined {
+      const bytes = Buffer.from(value, 'base64url');
+      const start = IV_LENGTH + AUTH_TAG_LENGTH;
+      if (bytes.length <= start) return undefined;
+      const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, IV_LENGTH), {
+        authTagLength: AUTH_TAG_LENGTH,
+      })
+        .setAAD(Buffer.from(userId))
+        .setAuthTag(bytes.subarray(IV_LENGTH, start));
+      try {
+        const text = Buffer.concat([decipher.update(bytes.subarray(start)), decipher.final()]);
+        const [agentId, conversationId]: (string | null)[] = JSON.parse(text.toString('utf8'));
+        return { agentId: agentId ?? undefined, conversationId: conversationId ?? undefined };
+      } catch {
+        return undefined;
+      }
+    },
   };
 }
 
@@ -85,6 +144,12 @@ function getForms(subject: MCPAppBindingSubject): MCPAppBindingSubject[] {
   const { secretMarks, ...serverConfig } = subject.connectionTarget.serverConfig;
   if (!secretMarks) return [subject];
   return [subject, { ...subject, connectionTarget: { ...subject.connectionTarget, serverConfig } }];
+}
+
+/** What a binding carries besides its digest, as it is written there. */
+interface Parts {
+  scope?: string;
+  origin?: string;
 }
 
 function createCodec(secret: string): MCPAppBindingCodec {
@@ -106,7 +171,8 @@ function createCodec(secret: string): MCPAppBindingCodec {
         ? ALL_TOOLS
         : [...new Set(tools.map((name) => tag('tool', name)))].sort().join(','),
     ].join('.');
-  const digest = (subject: MCPAppBindingSubject, scope?: string): string => {
+  const origins = createOriginSeal(secret);
+  const digest = (subject: MCPAppBindingSubject, { scope, origin }: Parts = {}): string => {
     const payload = JSON.stringify({
       userId: subject.userId,
       tenantId: subject.tenantId ?? null,
@@ -115,24 +181,37 @@ function createCodec(secret: string): MCPAppBindingCodec {
       configGeneration: getMCPAppToolsPublicationGeneration(subject.connectionTarget.serverConfig),
       runtimeTarget: subject.runtimeTarget,
       scope,
+      origin,
     });
     return createHmac('sha256', key).update(payload).digest('base64url');
   };
-  const seal = (subject: MCPAppBindingSubject, scope?: string): string =>
-    scope === undefined
-      ? `${UNSCOPED}${digest(subject)}`
-      : `${SCOPED}${scope}.${digest(subject, scope)}`;
-  const getScope = (binding: string): string | undefined =>
-    binding.startsWith(SCOPED)
-      ? binding.slice(SCOPED.length, Math.max(SCOPED.length, binding.lastIndexOf('.')))
-      : undefined;
+  const seal = (subject: MCPAppBindingSubject, parts: Parts): string => {
+    const { scope, origin } = parts;
+    const own = digest(subject, parts);
+    if (origin !== undefined) return `${TRACED}${[origin, scope, own].filter(Boolean).join('.')}`;
+    return scope === undefined ? `${UNSCOPED}${own}` : `${SCOPED}${scope}.${own}`;
+  };
+  const read = (binding: string): Parts => {
+    const isTraced = binding.startsWith(TRACED);
+    if (!isTraced && !binding.startsWith(SCOPED)) return {};
+    const parts = binding.split('.').slice(1, -1);
+    const origin = isTraced ? parts.shift() : undefined;
+    return { origin, scope: isTraced && parts.length === 0 ? undefined : parts.join('.') };
+  };
 
   return {
-    create: (subject, scope) => seal(subject, scope && encodeScope(scope)),
+    create: (subject, scope, origin) =>
+      seal(subject, {
+        scope: scope && encodeScope(scope),
+        origin:
+          origin?.agentId || origin?.conversationId
+            ? origins.seal(origin, subject.userId)
+            : undefined,
+      }),
     verify(binding, subject) {
       const actual = Buffer.from(binding);
       return getForms(subject).some((form) => {
-        const expected = Buffer.from(seal(form, getScope(binding)));
+        const expected = Buffer.from(seal(form, read(binding)));
         return actual.length === expected.length && timingSafeEqual(actual, expected);
       });
     },
@@ -143,7 +222,7 @@ function createCodec(secret: string): MCPAppBindingCodec {
           .digest('base64url'),
       ),
     readScope(binding) {
-      const scope = getScope(binding);
+      const { scope } = read(binding);
       if (scope === undefined) {
         return undefined;
       }
@@ -154,6 +233,10 @@ function createCodec(secret: string): MCPAppBindingCodec {
         isResource: (uri) => resource === tag('resource', uri),
         hasTool: (name) => tools === ALL_TOOLS || names.has(tag('tool', name)),
       };
+    },
+    readOrigin(binding, userId) {
+      const { origin } = read(binding);
+      return origin === undefined ? undefined : origins.open(origin, userId);
     },
   };
 }

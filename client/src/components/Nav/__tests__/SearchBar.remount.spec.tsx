@@ -1,3 +1,4 @@
+import { QueryKeys } from 'librechat-data-provider';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
 type SearchState = {
@@ -21,6 +22,8 @@ const mockSetSearchState = jest.fn((update: SearchState | ((prev: SearchState) =
 });
 
 jest.mock('recoil', () => ({
+  useRecoilCallback: (callback: (context: object) => void) =>
+    callback({ snapshot: { getLoadable: () => ({ valueOrThrow: () => mockSearchState }) } }),
   useRecoilState: () => [mockSearchState, mockSetSearchState],
 }));
 
@@ -29,7 +32,11 @@ jest.mock('react-router-dom', () => ({
   useNavigate: () => jest.fn(),
 }));
 
-const newQueryClient = () => ({ removeQueries: jest.fn(), invalidateQueries: jest.fn() });
+const newQueryClient = () => {
+  const { QueryClient } =
+    jest.requireActual<typeof import('@tanstack/react-query')>('@tanstack/react-query');
+  return new QueryClient({ defaultOptions: { queries: { cacheTime: Infinity } } });
+};
 
 let mockQueryClient = newQueryClient();
 
@@ -104,6 +111,36 @@ describe('SearchBar across a breakpoint remount', () => {
       expect(input().value).toBe('');
     });
   });
+
+  /** On a phone the drawer and the results page each have the field. */
+  it('follows a query typed in the other field, but never while being typed in', () => {
+    const { rerender } = render(<SearchBar />);
+
+    mockSearchState = { ...mockSearchState, query: 'from the drawer' };
+    rerender(<SearchBar />);
+    expect(input().value).toBe('from the drawer');
+
+    input().focus();
+    mockSearchState = { ...mockSearchState, query: 'late echo' };
+    rerender(<SearchBar />);
+    expect(input().value).toBe('from the drawer');
+  });
+
+  it.each([{ query: 'later' }, { enabled: false }])(
+    'keeps cached messages fresh when the departing field is superseded by %o',
+    (change) => {
+      const key = [QueryKeys.messages, 'current'];
+      mockQueryClient.setQueryData(key, []);
+
+      const { unmount } = render(<SearchBar />);
+      type('earlier');
+      mockSearchState = { ...mockSearchState, ...change, isTyping: true };
+      unmount();
+      expect(mockSearchState.debouncedQuery).toBe('');
+      expect(mockSearchState.isTyping).toBe(true);
+      expect(mockQueryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    },
+  );
 
   describe('what the field offers while it rests', () => {
     /** The chord is painted under the pointer only, which is CSS; what is checked

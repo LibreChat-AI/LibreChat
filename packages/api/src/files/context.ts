@@ -100,7 +100,6 @@ export async function extractFileContext({
   );
 
   if (!fileTokenLimit) {
-    // If no token limit, return undefined (no processing)
     return undefined;
   }
 

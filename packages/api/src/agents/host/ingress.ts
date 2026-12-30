@@ -54,7 +54,10 @@ export interface RunIngress {
   /** Sets where runs execute, from the deployment's own configuration. Unset: in this process. */
   configure: (target: RunHostTarget | undefined) => void;
   /** Placed in a route where its execution begins: the rest of the route runs there. */
-  handOver: (protocol: RunHandoverProtocol) => RequestHandler;
+  handOver: (
+    protocol: RunHandoverProtocol,
+    readFixed?: Parameters<typeof createApprovalReader>[1],
+  ) => RequestHandler;
   /** Hands over a queued response whose worker token was checked; `false` when it runs here. */
   handOverWorker: NonNullable<BackgroundResponseWorkerAuthDependencies['handOver']>;
 }
@@ -83,7 +86,7 @@ export function createRunIngress({
   jobs,
   tickets = createTicketLedger(),
 }: RunIngressDependencies): RunIngress {
-  const readApproved = jobs && createApprovalReader(jobs);
+  const readQueued = jobs && createApprovalReader(jobs);
   let target: RunHostTarget | undefined;
 
   /**
@@ -130,6 +133,7 @@ export function createRunIngress({
     protocol: RunHandoverProtocol,
     request: RunHandoverRequest,
     res: Response,
+    readApproved?: ReturnType<typeof createApprovalReader>,
   ): Promise<void> {
     const { user, authStrategy } = request;
     const turn = isTurn(protocol);
@@ -149,8 +153,8 @@ export function createRunIngress({
         return refuseQueuedSession(res);
       }
     }
-    const event = turn ? await readEventRow?.(request) : undefined;
     const approved = turn ? await readApproved?.(request) : undefined;
+    const event = turn ? await readEventRow?.(request) : undefined;
     const { balance, ...grant } = await granted;
     const ip = getBanIp(request);
     const claims = {
@@ -173,12 +177,15 @@ export function createRunIngress({
     configure: (value) => {
       target = value;
     },
-    handOver: (protocol) => (req, res, next) => {
-      /** The chat route starts runs with POST only; it answers anything else itself. */
-      if (protocol === 'chat' && req.method !== 'POST') return next();
-      /** A response asked for in the background is only stored and queued here. */
-      if (!target || (protocol === 'responses' && req.body?.background === true)) return next();
-      start(target, protocol, req as RunHandoverRequest, res).catch(next);
+    handOver: (protocol, readFixed) => {
+      const readApproved = jobs && createApprovalReader(jobs, readFixed);
+      return (req, res, next) => {
+        /** The chat route starts runs with POST only; it answers anything else itself. */
+        if (protocol === 'chat' && req.method !== 'POST') return next();
+        /** A response asked for in the background is only stored and queued here. */
+        if (!target || (protocol === 'responses' && req.body?.background === true)) return next();
+        start(target, protocol, req as RunHandoverRequest, res, readApproved).catch(next);
+      };
     },
     handOverWorker: async (req, res, claims, responses) => {
       if (!target) return false;
@@ -187,7 +194,7 @@ export function createRunIngress({
       const to = target;
       const [{ balance, ...grant }, approved] = await Promise.all([
         readGrant({ userId, tenantId }),
-        readApproved?.(request, { claims, responses }),
+        readQueued?.(request, { claims, responses }),
       ]);
       await send(
         to,

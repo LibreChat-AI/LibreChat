@@ -970,6 +970,7 @@ export function attachAskUserQuestionAnswers<
     }
     const legacyAnswer =
       exactAnswer == null &&
+      indexedAnswer == null &&
       legacyIndex < legacyAnswers.length &&
       !(typeof toolCall.output === 'string' && toolCall.output.length > 0)
         ? legacyAnswers[legacyIndex++]
@@ -998,6 +999,38 @@ export function attachAskUserQuestionAnswers<
   return next ?? content;
 }
 
+/** Record the current permission gate or unanswered question before saving the pause. */
+export function stampPausedCalls(
+  client: { contentParts: TMessageContentParts[]; finalizeSubagentContent(): void },
+  payload?: Agents.HumanInterruptPayload,
+): void {
+  if (!payload || !Array.isArray(client.contentParts)) return;
+  // Only a permission gate proves execution never started. A later pause can be
+  // a request for input from the same tool after it has already done work.
+  const gated =
+    payload.type === 'tool_approval'
+      ? new Set(payload.action_requests.map((request) => request.tool_call_id))
+      : undefined;
+  for (const part of client.contentParts) {
+    if (part?.type !== 'tool_call' || !part.tool_call || !('name' in part.tool_call)) continue;
+    const call = part.tool_call;
+    if (call.id && gated?.has(call.id)) call.awaitingApproval = true;
+    else if (call.awaitingApproval) delete call.awaitingApproval;
+  }
+  if (payload.type !== 'ask_user_question') return;
+  client.finalizeSubagentContent();
+  const content = client.contentParts;
+  const stamped = attachAskUserQuestionArgs(
+    content,
+    Array.isArray(payload.questions) ? { questions: payload.questions } : payload.question,
+    payload.tool_call_id,
+  );
+  if (stamped !== content) {
+    content.length = 0;
+    content.push(...stamped);
+  }
+}
+
 /**
  * Stamp the question onto the paused `ask_user_question` tool-call part's args
  * at PAUSE time (no answer yet). Companion to
@@ -1011,7 +1044,13 @@ export function attachAskUserQuestionAnswers<
 export function attachAskUserQuestionArgs<
   TPart extends {
     type?: string;
-    tool_call?: { id?: string; name?: string; args?: unknown; output?: unknown };
+    tool_call?: {
+      id?: string;
+      name?: string;
+      args?: unknown;
+      output?: unknown;
+      subagent_content?: unknown;
+    };
   },
 >(
   content: TPart[],
@@ -1019,7 +1058,20 @@ export function attachAskUserQuestionArgs<
   toolCallId?: string,
 ): TPart[] {
   const index = findAskUserQuestionContentIndex(content, toolCallId, request);
-  if (index < 0) {
+  // Only an exact call id can place a pause inside a child transcript.
+  if (index < 0 && toolCallId) {
+    for (const [i, part] of content.entries()) {
+      const call = part?.tool_call;
+      const children = call?.subagent_content;
+      if (part?.type !== 'tool_call' || !Array.isArray(children)) continue;
+      const nested = attachAskUserQuestionArgs(children, request, toolCallId);
+      if (nested === children) continue;
+      const next = [...content];
+      next[i] = { ...part, tool_call: { ...call, subagent_content: nested } };
+      return next;
+    }
+  }
+  if (index < 0 || content[index].tool_call?.output) {
     return content;
   }
   const part = content[index];

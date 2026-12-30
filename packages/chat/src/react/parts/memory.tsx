@@ -4,6 +4,7 @@ import type { Context, MutableRefObject, ReactElement, ReactNode, RefObject } fr
 import type { StoredContentPart } from 'librechat-data-provider';
 import type { PrimitiveAtom } from 'jotai';
 import { getPartKeyIndex } from '../../core/content';
+import { partKeys } from '../../core/parts/keys';
 
 export type FoldLevel = 'group' | 'phase';
 
@@ -40,7 +41,11 @@ export type ReplyMemory = {
 
 /** The replies a page remembers, by message id. */
 export type ReplyMemories = {
-  read: (messageId: string, conversation?: string) => ReplyMemory;
+  read: (
+    messageId: string,
+    conversation?: string,
+    saved?: ReadonlyArray<StoredContentPart | undefined>,
+  ) => ReplyMemory;
   move: (memory: ReplyMemory, messageId: string) => void;
 };
 
@@ -132,8 +137,20 @@ export function createReplyMemories(limit: number = KEPT_REPLIES): ReplyMemories
     }
   };
   return {
-    read(messageId, conversation) {
+    read(messageId, conversation, saved) {
       const found = kept.get(messageId);
+      // A remounted row has no previous render. Only reclaim its own preliminary
+      // reply, and only if the saved parts still contain its tool calls.
+      if (found == null && saved != null && conversation != null && !messageId.endsWith('_')) {
+        const live = kept.get(`${messageId}_`);
+        if (live?.conversation === conversation && live.tools.size > 0) {
+          const keys = new Set(partKeys(saved).values());
+          if (Array.from(live.tools.keys()).every((key) => keys.has(key))) {
+            this.move(live, messageId);
+            return live;
+          }
+        }
+      }
       return found == null || elsewhere(found, conversation)
         ? createReplyMemory(messageId, keep)
         : found;
@@ -269,7 +286,11 @@ export function useReplyMemory(
     previous.memory.id !== messageId ||
     elsewhere(previous.memory, conversation)
   ) {
-    shown.current = { memories, memory: memories.read(messageId, conversation), content };
+    shown.current = {
+      memories,
+      memory: memories.read(messageId, conversation, content),
+      content,
+    };
   }
   shown.current!.content = content;
   shown.current!.memory.conversation ??= conversation;

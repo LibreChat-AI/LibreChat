@@ -3,6 +3,7 @@ import {
   logger,
   runAsSystem,
   tenantStorage,
+  isFileDeleting,
   isRuntimeDisabled,
   fixedOccurrenceToken,
 } from '@librechat/data-schemas';
@@ -233,6 +234,8 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
   /** Returns true once process shutdown has started, refusing new fallback sweeps. */
   isShuttingDown?: () => boolean;
+  /** Leaves a deleted schedule to the sweep of another process when its last run ends here. */
+  isErasureDeferred?: () => boolean;
 }
 
 export interface SchedulesService extends ScheduleExecutionMethods {
@@ -656,6 +659,7 @@ export function createSchedulesService(
     return !store.hasScheduleCleanupObligation || (await store.hasScheduleCleanupObligation(scope));
   }
   async function eraseSettledSchedule(scheduleId: string): Promise<boolean> {
+    if (deps.isErasureDeferred?.()) return false;
     for (const pending of pendingBearerFailures.values()) {
       if (pending.identity?.scheduleId === scheduleId) return false;
     }
@@ -774,15 +778,17 @@ export function createSchedulesService(
         null,
         '-text',
       );
-      return (files ?? []).map((file) => ({
-        file_id: file.file_id,
-        filepath: file.filepath,
-        filename: file.filename,
-        type: file.type,
-        height: file.height,
-        width: file.width,
-        source: file.source,
-      }));
+      return (files ?? [])
+        .filter((file) => !isFileDeleting(file))
+        .map((file) => ({
+          file_id: file.file_id,
+          filepath: file.filepath,
+          filename: file.filename,
+          type: file.type,
+          height: file.height,
+          width: file.width,
+          source: file.source,
+        }));
     },
     enqueueTrigger: deps.enqueueAgentTrigger,
     getTriggerDelivery: deps.getTriggerDelivery,

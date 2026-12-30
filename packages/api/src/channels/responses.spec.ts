@@ -576,6 +576,14 @@ describe('the answer so far', () => {
       { failureCode: 'model_busy', retryable: true },
     ],
     [
+      'a run that never started as retryable',
+      {
+        status: 'failed',
+        error: { type: 'server_error', code: 'not_started_in_time', message: 'Not started.' },
+      },
+      { failureCode: 'not_started_in_time', failureReason: undefined, retryable: true },
+    ],
+    [
       'no reason it does not know',
       { status: 'failed', reason: 'of_a_newer_server' as Response['reason'] },
       { failureCode: undefined, retryable: true },

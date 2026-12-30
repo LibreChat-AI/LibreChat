@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -20,7 +20,8 @@ import {
   writeTriggerWidth,
   isModelSelectorResolving,
 } from '../bounds';
-import { resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
+import { activateCatalog, resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
+import { TargetContext, useTargetContext } from '~/Providers/TargetContext';
 import AnnouncerContext from '~/Providers/AnnouncerContext';
 import ModelSelector from '../ModelSelector';
 import store from '~/store';
@@ -28,6 +29,12 @@ import store from '~/store';
 jest.mock('~/hooks/AuthContext', () => ({
   ...jest.requireActual('~/hooks/AuthContext'),
   useAuthContext: () => ({ user: undefined, isAuthenticated: true }),
+}));
+
+let mockAgentAccess = false;
+jest.mock('~/hooks/Roles/useHasAccess', () => ({
+  __esModule: true,
+  default: () => mockAgentAccess,
 }));
 
 jest.mock('librechat-data-provider', () => {
@@ -116,6 +123,23 @@ function ConversationBridge({
   return null;
 }
 
+type SelectedTarget = React.ContextType<typeof TargetContext>['selected'];
+
+function TargetBridge({
+  onReady,
+  children,
+}: {
+  onReady: (setter: (value: SelectedTarget) => void) => void;
+  children: React.ReactNode;
+}) {
+  const target = useTargetContext();
+  const [selected, setSelected] = useState<SelectedTarget>();
+  onReady(setSelected);
+  return (
+    <TargetContext.Provider value={{ ...target, selected }}>{children}</TargetContext.Provider>
+  );
+}
+
 function renderRealModelSelector({
   config = startupConfig,
   initialEntry = '/c/new',
@@ -128,6 +152,7 @@ function renderRealModelSelector({
     logger: { log: console.log, warn: console.warn, error: () => undefined },
   });
   let setConversation: (value: TConversation | null) => void = () => undefined;
+  let setTarget: (value: SelectedTarget) => void = () => undefined;
 
   const result = render(
     <QueryClientProvider client={queryClient}>
@@ -151,7 +176,13 @@ function renderRealModelSelector({
                         setConversation = setter;
                       }}
                     />
-                    <ModelSelector startupConfig={config} />
+                    <TargetBridge
+                      onReady={(setter) => {
+                        setTarget = setter;
+                      }}
+                    >
+                      <ModelSelector startupConfig={config} />
+                    </TargetBridge>
                   </>
                 }
               />
@@ -166,11 +197,13 @@ function renderRealModelSelector({
     ...result,
     queryClient,
     setConversation: (conversation: TConversation | null) => setConversation(conversation),
+    setTarget: (target: SelectedTarget) => setTarget(target),
   };
 }
 
 describe('model selector trigger bounds and resolution', () => {
   beforeEach(() => {
+    mockAgentAccess = false;
     localStorage.clear();
     resetCatalogWarmup();
     getStartupConfig.mockResolvedValue(startupConfig);
@@ -332,6 +365,51 @@ describe('model selector trigger bounds and resolution', () => {
       }),
     ).toBe(false);
   });
+
+  it('waits for the answer of the server about an agent without a known name', () => {
+    const input = {
+      ...baseInput,
+      selectedValues: { endpoint: 'agents', model: 'agent_1', modelSpec: '' },
+      chatSelection: { endpoint: 'agents', model: 'agent_1', modelSpec: '' },
+      mappedEndpoints: [{ value: 'agents', label: 'Agents', hasModels: true, icon: null }],
+    };
+    expect(isModelSelectorResolving({ ...input, agentPending: true })).toBe(true);
+    expect(isModelSelectorResolving({ ...input, agentPending: false })).toBe(false);
+    const agentsMap = { agent_1: { id: 'agent_1', name: 'Researcher' } as never };
+    expect(isModelSelectorResolving({ ...input, agentsMap, agentPending: true })).toBe(false);
+  });
+
+  it.each(['missing', 'denied'] as const)(
+    'never shows or speaks the id of an agent that is %s',
+    async (reason) => {
+      mockAgentAccess = true;
+      getAIEndpoints.mockResolvedValue({
+        [EModelEndpoint.agents]: { order: 0 },
+      } as TEndpointsConfig);
+      const idle = { pending: false, denied: false, missing: false };
+      const { container, setConversation, setTarget } = renderRealModelSelector({
+        initialEntry: '/c/convo-1',
+      });
+      const trigger = () => screen.getByTestId('model-selector-button');
+      act(() => {
+        activateCatalog('agents');
+        setTarget({ ...idle, pending: true });
+        setConversation({
+          conversationId: 'convo-1',
+          endpoint: EModelEndpoint.agents,
+          agent_id: 'agent_gone',
+        } as TConversation);
+      });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      expect(trigger()).toHaveAttribute('aria-busy', 'true');
+      expect(container.innerHTML).not.toContain('agent_gone');
+
+      act(() => setTarget({ ...idle, [reason]: true }));
+      await waitFor(() => expect(trigger()).toHaveTextContent('Unavailable agent'));
+      expect(trigger()).toHaveAccessibleName('Unavailable agent, Select a model');
+      expect(container.innerHTML).not.toContain('agent_gone');
+    },
+  );
 
   it('holds cached width across endpoints load and the 150ms conversation handoff, then settles with Ariakit trigger integration', async () => {
     jest.useFakeTimers();

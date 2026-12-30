@@ -1,4 +1,5 @@
 import { FileSources } from 'librechat-data-provider';
+import { isFileDeleting } from '@librechat/data-schemas';
 import type { Agent, TFile } from 'librechat-data-provider';
 import type { RemoteRunFiles, RemoteRunFileTurn, RunFileInputs } from './ports';
 import { isRunFileSharingRequested } from '../files/session';
@@ -22,7 +23,11 @@ export function createRemoteRunFileTurn({
     async getOwnedFiles(ids, owner) {
       const files = await inputs.loadFiles(ids);
       return files.flatMap((file) => {
-        if (file.user !== owner.userId || (file.tenantId ?? null) !== (owner.tenantId ?? null))
+        if (
+          file.user !== owner.userId ||
+          (file.tenantId ?? null) !== (owner.tenantId ?? null) ||
+          isFileDeleting(file)
+        )
           return [];
         read.set(file.file_id, file);
         const { file_id, filename, filepath, storageKey, bytes, type, metadata, expiredAt } = file;

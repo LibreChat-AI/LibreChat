@@ -1,4 +1,4 @@
-const { logger } = require('@librechat/data-schemas');
+const { logToolFailure } = require('@librechat/api');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const { SearchClient, AzureKeyCredential } = require('@azure/search-documents');
 
@@ -38,7 +38,6 @@ class AzureAISearch extends Tool {
     return azureAISearchJsonSchema;
   }
 
-  // Helper function for initializing properties
   _initializeField(field, envVar, defaultValue) {
     return field || process.env[envVar] || defaultValue;
   }
@@ -53,7 +52,6 @@ class AzureAISearch extends Tool {
 
     this.schema = azureAISearchJsonSchema;
 
-    // Initialize properties using helper function
     this.serviceEndpoint = this._initializeField(
       fields.AZURE_AI_SEARCH_SERVICE_ENDPOINT,
       'AZURE_AI_SEARCH_SERVICE_ENDPOINT',
@@ -65,6 +63,7 @@ class AzureAISearch extends Tool {
       'AZURE_AI_SEARCH_INDEX_NAME',
     );
     this.apiKey = this._initializeField(fields.AZURE_AI_SEARCH_API_KEY, 'AZURE_AI_SEARCH_API_KEY');
+    this.redact = fields.redact;
     this.apiVersion = this._initializeField(
       fields.AZURE_AI_SEARCH_API_VERSION,
       'AZURE_AI_SEARCH_API_VERSION',
@@ -102,7 +101,6 @@ class AzureAISearch extends Tool {
       return;
     }
 
-    // Create SearchClient
     this.client = new SearchClient(
       this.serviceEndpoint,
       this.indexName,
@@ -111,7 +109,6 @@ class AzureAISearch extends Tool {
     );
   }
 
-  // Improved error handling and logging
   async _call(data) {
     const { query } = data;
     try {
@@ -129,7 +126,13 @@ class AzureAISearch extends Tool {
       }
       return JSON.stringify(resultDocuments);
     } catch (error) {
-      logger.error('Azure AI Search request failed', error);
+      logToolFailure({
+        tool: this.name,
+        message: 'Azure AI Search request failed',
+        error,
+        redact: this.redact,
+        secrets: [this.apiKey],
+      });
       return 'There was an error with Azure AI Search.';
     }
   }

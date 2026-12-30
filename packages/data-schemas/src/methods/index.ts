@@ -67,7 +67,9 @@ import {
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
 import { createProcessPresenceMethods, type ProcessPresenceMethods } from './processPresence';
+import { createHealthMethods, type HealthMethods } from './health';
 export type { ProcessPresenceMethods };
+export type { HealthMethods };
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -288,6 +290,7 @@ import {
   createAgentQueuedTurnMethods,
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
   type AgentQueuedTurnMethods,
 } from './queuedTurn';
@@ -314,6 +317,7 @@ import {
   type SkillSuggestionOutcome,
 } from './skillRevision';
 import { createExhibitMethods, type ExhibitMethods } from './exhibit';
+import { createPluginMethods, type PluginMethods } from './plugin';
 import type {
   SkillSyncStatusInput,
   SkillSyncCredentialSummary,
@@ -405,6 +409,7 @@ export type {
 export {
   AgentQueuedTurnCapacityError,
   AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
   AgentQueuedTurnLaneRetiredError,
 };
 
@@ -424,6 +429,7 @@ export type AllMethods = {
   AgentKeyRunMethods &
   ResourceLockMethods &
   ProcessPresenceMethods &
+  HealthMethods &
   PasskeyMethods &
   UserTextKeyMethods &
   RoleMethods &
@@ -470,6 +476,7 @@ export type AllMethods = {
   SkillSyncMethods &
   SkillLifecycleMethods &
   SkillRevisionMethods &
+  PluginMethods &
   ExhibitMethods &
   ListingMethods &
   ListingModerationMethods &
@@ -720,6 +727,7 @@ export function createMethods(
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
     ...createProcessPresenceMethods(mongoose),
+    ...createHealthMethods(mongoose),
     ...createRunBudgetMethods(mongoose),
     ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
@@ -777,6 +785,7 @@ export function createMethods(
     ...createSkillLifecycleMethods(mongoose),
     ...createSkillRevisionMethods(mongoose),
     ...createExhibitMethods(mongoose, aclEntryMethods),
+    ...createPluginMethods(mongoose, aclEntryMethods),
     ...createListingMethods(mongoose),
     ...createListingModerationMethods(mongoose),
     ...createListingBrowseMethods(mongoose, {
@@ -836,13 +845,12 @@ export type {
   ListingJobView,
 } from './listingModeration';
 export type { ListingShareView } from './listing';
+export type { InstallRecord, InstalledRef } from './installs';
 export { COUNTED_INSTALL_STATES } from './installs';
 export type {
   InstallableListing,
   InstallableResult,
   InstallStatusRecord,
-  InstallRecord,
-  InstalledRef,
   ListingInstallMethods,
 } from './listingInstall';
 export type {
@@ -949,6 +957,7 @@ export type {
   SkillLifecycleMethods,
   SkillRevisionMethods,
   SkillSuggestionOutcome,
+  PluginMethods,
   ExhibitMethods,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,

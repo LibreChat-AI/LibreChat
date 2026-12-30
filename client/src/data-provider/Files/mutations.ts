@@ -1,10 +1,10 @@
 import { useToastContext } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, dataService, MutationKeys } from 'librechat-data-provider';
+import { QueryKeys, dataService, MutationKeys, DynamicQueryKeys } from 'librechat-data-provider';
 import type { UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
+import { invalidateRecentFiles, refreshFileLists } from '~/utils/files';
 import useDeleteFailure from '~/hooks/Files/useDeleteFailure';
-import { invalidateRecentFiles } from '~/utils/files';
 import { useGetStartupConfig } from '../Endpoints';
 import { useLocalize } from '~/hooks';
 
@@ -137,26 +137,55 @@ export const useDeleteFilesMutation = (
           });
         }
       }
+      if (vars.agent_id != null && vars.agent_id) {
+        queryClient.invalidateQueries([QueryKeys.agent, vars.agent_id]);
+        queryClient.invalidateQueries({ queryKey: DynamicQueryKeys.agentFiles(vars.agent_id) });
+      }
       onError?.(error, vars, context);
     },
     onSuccess: (data, vars, context) => {
-      /** Only a reported failure leaves a record on disk, so everything else the request named
-       * is gone. Reading it the other way around would strand a row the server never had: a
-       * file another tab already deleted matches no record, and the route answers that with
-       * both id lists empty. Failed ids stay cached so the retry can still find them. */
+      const isAgentRemoval = Boolean(vars.agent_id && vars.tool_resource);
       const failed = new Set(data?.failedFileIds ?? []);
-      queryClient.setQueryData<t.TFile[] | undefined>([QueryKeys.files], (cachefiles) => {
-        const { files: filesDeleted } = vars;
-        const requested = filesDeleted.reduce((acc, file) => {
-          acc.add(file.file_id);
-          return acc;
-        }, new Set<string>());
+      const trashed = new Set(data?.trashedFileIds ?? []);
+      const deleted = new Set(data?.deletedFileIds ?? []);
 
-        return (cachefiles ?? []).filter(
-          (file) => !requested.has(file.file_id) || failed.has(file.file_id),
-        );
-      });
-      invalidateRecentFiles(queryClient);
+      if (isAgentRemoval) {
+        /** Files that stayed in the library remain cached; only files moved to Trash (or deleted
+         * by an older server) leave `[QueryKeys.files]`. */
+        const goneFromLibrary = new Set([...trashed, ...deleted]);
+        if (goneFromLibrary.size > 0) {
+          queryClient.setQueryData<t.TFile[] | undefined>([QueryKeys.files], (cachefiles) =>
+            Array.isArray(cachefiles)
+              ? cachefiles.filter((file) => !goneFromLibrary.has(file.file_id))
+              : cachefiles,
+          );
+        }
+        if (trashed.size > 0) {
+          refreshFileLists(queryClient);
+        } else if (deleted.size > 0) {
+          invalidateRecentFiles(queryClient);
+        } else {
+          queryClient.invalidateQueries({ queryKey: [QueryKeys.trashedFiles] });
+          queryClient.invalidateQueries({ queryKey: [QueryKeys.files] });
+        }
+      } else {
+        /** Only a reported failure leaves a record on disk, so everything else the request named
+         * is gone. Reading it the other way around would strand a row the server never had: a
+         * file another tab already deleted matches no record, and the route answers that with
+         * both id lists empty. Failed ids stay cached so the retry can still find them. */
+        queryClient.setQueryData<t.TFile[] | undefined>([QueryKeys.files], (cachefiles) => {
+          const { files: filesDeleted } = vars;
+          const requested = filesDeleted.reduce((acc, file) => {
+            acc.add(file.file_id);
+            return acc;
+          }, new Set<string>());
+
+          return (cachefiles ?? []).filter(
+            (file) => !requested.has(file.file_id) || failed.has(file.file_id),
+          );
+        });
+        invalidateRecentFiles(queryClient);
+      }
 
       /** A storage failure still answers 200, so reporting success off the status alone would
        * tell the user a file is gone while it is sitting on disk and back in their list. */
@@ -164,19 +193,33 @@ export const useDeleteFilesMutation = (
         const blocked = data?.blockedFileIds?.length ?? 0;
         const mixed =
           blocked > 0 && (failed.size > blocked || Boolean(data?.deletedFileIds?.length));
-        showToast(
-          failed.size > 0
-            ? {
-                message: describeFailure(data?.lockedFiles, blocked > 0, mixed),
-                status: 'error',
-              }
-            : { message: localize('com_ui_delete_success'), status: 'success' },
-        );
+        if (failed.size > 0) {
+          showToast({
+            message: describeFailure(data?.lockedFiles, blocked > 0, mixed),
+            status: 'error',
+          });
+        } else if (trashed.size > 0) {
+          showToast({
+            message: localize('com_files_trashed', { count: trashed.size }),
+            status: 'success',
+          });
+        } else if (isAgentRemoval && deleted.size === 0) {
+          showToast({
+            message: localize('com_ui_project_file_removed'),
+            status: 'success',
+          });
+        } else {
+          showToast({
+            message: localize('com_ui_delete_success'),
+            status: 'success',
+          });
+        }
       }
 
       onSuccess?.(data, vars, context);
       if (vars.agent_id != null && vars.agent_id) {
         queryClient.refetchQueries([QueryKeys.agent, vars.agent_id]);
+        queryClient.invalidateQueries({ queryKey: DynamicQueryKeys.agentFiles(vars.agent_id) });
       }
     },
   });

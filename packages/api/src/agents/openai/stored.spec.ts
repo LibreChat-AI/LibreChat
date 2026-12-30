@@ -3,12 +3,13 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { ContentTypes, RetentionMode } from 'librechat-data-provider';
 import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { ChatCompletionResponse, ChatMessage } from './types';
 import {
   ChatStorageError,
+  createStoredChat,
   createStoredChatReader,
-  saveStoredChatCompletion,
   createChatContinuationCheck,
 } from './stored';
 
@@ -61,6 +62,21 @@ const input: ChatMessage[] = [
   },
   { role: 'tool', tool_call_id: 'call1', content: 'visible result' },
 ];
+type StoredChatOptions = Parameters<typeof createStoredChat>[0];
+/** Stores a whole turn at its end, as a run does whose question was not stored early. */
+const saveStoredChatCompletion = (
+  req: StoredChatOptions['req'],
+  conversationId: string,
+  messages: ChatMessage[],
+  answer: ChatCompletionResponse,
+  deps: StoredChatOptions['deps'],
+  signal?: AbortSignal,
+) =>
+  createStoredChat({ req, conversationId, model: answer.model, deps }).answer({
+    messages,
+    response: answer,
+    signal,
+  });
 let mongo: MongoMemoryReplSet;
 let db: ReturnType<typeof createMethods>;
 const writer = () => ({
@@ -70,7 +86,7 @@ const writer = () => ({
   renewChatPublication: db.renewChatPublication,
   reconcileChatPublication: db.reconcileChatPublication,
   saveConvo: db.saveConvo,
-  saveMessage: db.saveMessage as Parameters<typeof saveStoredChatCompletion>[4]['saveMessage'],
+  saveMessage: db.saveMessage as StoredChatOptions['deps']['saveMessage'],
   deleteMessages: db.deleteMessages,
 });
 function app(owner = user, domain = tenant) {
@@ -214,6 +230,78 @@ it('stores only canonical admitted content and keeps routing metadata outside or
     await mongoose.connection.collection('messages').findOne({ messageId: 'chatcmpl-forged-bulk' }),
   ).not.toHaveProperty('chatCompletionReceipt');
   await app().get('/chatcmpl-forged').expect(404);
+});
+
+describe('an answer of a run with a subagent', () => {
+  const subagent = {
+    id: 'call_child',
+    name: 'subagent',
+    args: '{"description":"Look"}',
+    output: 'child answer',
+    runStepStatus: 'completed' as const,
+    subagentIdentity: { subagentKind: 'agent' as const, subagentAgentId: 'agent_child' },
+    subagent_content: [{ type: ContentTypes.TEXT as const, text: 'private steps' }],
+  };
+  const answerWith = (message: Partial<ChatCompletionResponse['choices'][0]['message']>) => {
+    const [choice] = response.choices;
+    const { tool_results: _, ...rest } = choice.message;
+    return { ...response, choices: [{ ...choice, message: { ...rest, ...message } }] };
+  };
+  const store = (answer: ChatCompletionResponse) =>
+    scope(() =>
+      createStoredChat({
+        req,
+        conversationId: conversation,
+        model: answer.model,
+        deps: writer(),
+      }).answer({ messages: input, response: answer, subagents: [subagent] }),
+    );
+  const read = async () => {
+    const [row] = (await scope(() => db.getMessages({ user, messageId: id }))) ?? [];
+    const completion = await app()
+      .get('/' + id)
+      .expect(200);
+    const page = await app()
+      .get('/' + id + '/messages?order=desc&limit=1')
+      .expect(200);
+    return { content: row.content, completion: completion.body, last: page.body.data[0] };
+  };
+
+  it('keeps its call and steps for the conversation, and reads back as it was answered', async () => {
+    const answer = answerWith({});
+    await store(answer);
+    const { content, completion, last } = await read();
+    expect(content).toEqual([
+      { type: 'think', think: 'public summary' },
+      { type: 'tool_call', tool_call: subagent },
+      { type: 'text', text: 'A public answer' },
+    ]);
+    expect(completion).toEqual(answer);
+    expect(last).toEqual({ id, ...answer.choices[0].message });
+  });
+
+  it('adds the steps to the result the caller asked for, and shows the caller none of them', async () => {
+    const tool = { call_id: 'call_local', name: 'tool', arguments: '{}', output: 'known result' };
+    const result = {
+      call_id: subagent.id,
+      name: subagent.name,
+      arguments: subagent.args,
+      output: subagent.output,
+    };
+    const answer = answerWith({ tool_results: [tool, result] });
+    await store(answer);
+    const { content, completion, last } = await read();
+    expect(content).toHaveLength(4);
+    expect(content).toContainEqual({ type: 'tool_call', tool_call: subagent });
+    expect(completion).toEqual(answer);
+    expect(last).toEqual({ id, ...answer.choices[0].message });
+  });
+
+  it('does not add a result that the caller was told is missing', async () => {
+    const answer = answerWith({ tool_results: [], tool_results_incomplete: true });
+    await store(answer);
+    expect((await read()).completion).toEqual(answer);
+  });
 });
 
 it('returns the MCP servers the run went without as they were answered', async () => {
@@ -934,7 +1022,7 @@ describe('stored Chat publication racing an ordinary conversation save', () => {
     return scope(() => db.saveConvo(ctx, { conversationId: conversation, title: 'Native write' }));
   }
 
-  function publish(writes: Parameters<typeof saveStoredChatCompletion>[4]) {
+  function publish(writes: StoredChatOptions['deps']) {
     return scope(() => saveStoredChatCompletion(followUp, conversation, messages, response, writes))
       .then(() => 'committed')
       .catch((error: unknown) => {
@@ -1104,5 +1192,180 @@ describe('a completion that names a conversation', () => {
     const { status, findKeyAnswer } = await check({}, null);
     expect(status).toBe(200);
     expect(findKeyAnswer).not.toHaveBeenCalled();
+  });
+});
+
+describe('a question stored ahead of its answer', () => {
+  const pending = () => mongoose.connection.collection('chatpublicationrepairs');
+  const known = { ...req, resolvedConversation: { conversationId: conversation } };
+  const earlier = { ...response, id: 'chatcmpl-earlier' };
+  const native = () => writer();
+  const start = (existing: boolean, deps: StoredChatOptions['deps'] = native()) =>
+    createStoredChat({
+      req: existing ? known : req,
+      conversationId: conversation,
+      model: 'agent',
+      deps,
+    });
+  /** The rows of this turn, and whether the conversation lists exactly the rows it has. */
+  const read = async () => {
+    const rows = (await scope(() => db.getMessages({ user, conversationId: conversation }))) ?? [];
+    const convo = await scope(() => db.getConvo(user, conversation));
+    expect((convo?.messages ?? []).map(String).sort()).toEqual(
+      rows.map((row) => String(row._id)).sort(),
+    );
+    const own = rows.filter((row) => !before.has(String(row._id)));
+    return { convo, own };
+  };
+  let before = new Set<string>();
+  const prepare = async (existing: boolean) => {
+    before = new Set();
+    if (!existing) return;
+    await scope(() => saveStoredChatCompletion(req, conversation, input, earlier, native()));
+    const { own } = await read();
+    before = new Set(own.map((row) => String(row._id)));
+  };
+  const answered = async () => {
+    const list = await app()
+      .get('/' + id + '/messages')
+      .expect(200);
+    expect(list.body.data.map((row: ChatMessage) => row.role)).toEqual([
+      ...input.map((message) => message.role),
+      'assistant',
+    ]);
+    expect((await read()).own).toHaveLength(input.length + 1);
+    expect(await pending().countDocuments()).toBe(0);
+  };
+  const answer = (chat: ReturnType<typeof start>) =>
+    scope(() => chat.answer({ messages: input, response }));
+
+  describe.each([
+    ['a new conversation', false],
+    ['an existing conversation', true],
+  ])('in %s', (_label, existing) => {
+    beforeEach(() => prepare(existing));
+
+    it('shows it at once and does not write it again with the answer', async () => {
+      const deps = native();
+      const reserveChatPublication = jest.fn(deps.reserveChatPublication);
+      const chat = start(existing, { ...deps, reserveChatPublication });
+      await scope(() => chat.ask(input));
+      const early = await read();
+      expect(early.own).toHaveLength(input.length);
+      expect(early.convo?.agent_id).toBe('agent');
+      expect(await pending().countDocuments()).toBe(0);
+      await app()
+        .get('/' + id)
+        .expect(404);
+      await answer(chat);
+      await answered();
+      const late = (await read()).own.filter((row) => row.messageId !== id);
+      expect(late).toEqual(early.own);
+      expect(reserveChatPublication).toHaveBeenLastCalledWith(user, conversation, true, 0, {
+        target: String(early.convo?._id),
+      });
+    });
+
+    it('leaves nothing of a question it cannot store, and stores it with the answer', async () => {
+      const deps = native();
+      const saveMessage = jest.fn(deps.saveMessage);
+      const chat = start(existing, { ...deps, saveMessage });
+      saveMessage.mockImplementationOnce(async (...args) => {
+        await deps.saveMessage(...args);
+        throw new Error('no database');
+      });
+      await expect(scope(() => chat.ask(input))).rejects.toThrow(ChatStorageError);
+      expect((await read()).own).toHaveLength(0);
+      await answer(chat);
+      await answered();
+    });
+
+    it.each([
+      ['stored', true],
+      ['not stored', false],
+    ])('finds out later that a question was %s', async (_outcome, commits) => {
+      const deps = native();
+      const reconcileChatPublication = jest.fn(deps.reconcileChatPublication);
+      reconcileChatPublication.mockRejectedValueOnce(new Error('no database'));
+      const saveConvo = jest.fn(deps.saveConvo);
+      saveConvo.mockImplementationOnce(async (...args) => {
+        if (commits) await deps.saveConvo(...args);
+        throw new Error('no database');
+      });
+      const chat = start(existing, { ...deps, saveConvo, reconcileChatPublication });
+      await expect(scope(() => chat.ask(input))).rejects.toThrow(ChatStorageError);
+      await answer(chat);
+      await answered();
+    });
+
+    it('knows of a question whose ticket the recovery worker finished', async () => {
+      const deps = native();
+      const chat = start(existing, {
+        ...deps,
+        async saveConvo(...args) {
+          await deps.saveConvo(...args);
+          await pending().updateMany({}, { $set: { checkAfter: new Date(0) } });
+          await runAsSystem(() => db.repairChatPublications(32));
+          throw new Error('lost acknowledgement');
+        },
+      });
+      await scope(() => chat.ask(input));
+      expect((await read()).own).toHaveLength(input.length);
+    });
+
+    it('refuses the answer while it cannot know, and keeps no part of it', async () => {
+      const deps = native();
+      const unknown = async () => {
+        throw new Error('no database');
+      };
+      const chat = start(existing, {
+        ...deps,
+        saveConvo: unknown,
+        reconcileChatPublication: unknown,
+      });
+      await expect(scope(() => chat.ask(input))).rejects.toThrow(ChatStorageError);
+      await expect(answer(chat)).rejects.toThrow(ChatStorageError);
+      await pending().updateMany({}, { $set: { checkAfter: new Date(0) } });
+      await runAsSystem(() => db.repairChatPublications(32));
+      expect((await read()).own).toHaveLength(0);
+    });
+
+    it('does not bring back a conversation deleted before the answer', async () => {
+      const chat = start(existing);
+      await scope(() => chat.ask(input));
+      await scope(() => db.deleteConvos(user, { conversationId: conversation }));
+      await expect(answer(chat)).rejects.toThrow(ChatStorageError);
+      expect((await read()).convo).toBeNull();
+      expect((await read()).own).toHaveLength(0);
+      expect(await pending().countDocuments()).toBe(0);
+    });
+  });
+
+  it('gives the question the retention that it gets with its answer', async () => {
+    before = new Set();
+    const temporary = {
+      ...req,
+      body: { isTemporary: true },
+      config: {
+        interfaceConfig: {
+          retentionMode: RetentionMode.TEMPORARY,
+          temporaryChatRetention: 24,
+        } as NonNullable<NonNullable<StoredChatOptions['req']>['config']>['interfaceConfig'],
+      },
+    };
+    const chat = createStoredChat({
+      req: temporary,
+      conversationId: conversation,
+      model: 'agent',
+      deps: native(),
+    });
+    await scope(() => chat.ask(input));
+    const early = await read();
+    expect(early.convo?.isTemporary).toBe(true);
+    for (const row of [...early.own, early.convo]) expect(row?.expiredAt).toBeInstanceOf(Date);
+    await answer(chat);
+    const { own, convo } = await read();
+    expect(convo?.expiredAt).toBeInstanceOf(Date);
+    expect(own.every((row) => row.isTemporary && row.expiredAt instanceof Date)).toBe(true);
   });
 });

@@ -73,6 +73,19 @@ jest.mock('~/hooks', () => ({
   usePageTitle: jest.fn(),
   useElementSize: () => ({ ref: () => {}, width: 800, height: 600 }),
 }));
+const mockDrawer = jest.fn(() => false);
+jest.mock('~/hooks/Nav/useDrawerViewport', () => ({
+  __esModule: true,
+  default: () => mockDrawer(),
+}));
+jest.mock('~/components/Nav/SearchBar', () => ({
+  __esModule: true,
+  default: () => <input aria-label="search-field" />,
+}));
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({
+  __esModule: true,
+  default: () => <button type="button" aria-label="open-sidebar" />,
+}));
 jest.mock('~/store', () => ({ __esModule: true, default: { search: 'search-atom' } }));
 /** The row hosts import the whole message renderer; `SearchMessage` is stubbed below. */
 jest.mock('~/components/Chat/Messages/hosts', () => ({}));
@@ -156,6 +169,30 @@ describe('Search route', () => {
 
     expect(screen.getByText('row one')).toBeInTheDocument();
     expect(screen.queryByText('com_ui_search_error')).not.toBeInTheDocument();
+  });
+
+  it('carries its own field and the sidebar button on a phone, where the sidebar is closed', () => {
+    mockUseRecoilValue.mockReturnValue(searchState({ query: '', debouncedQuery: '' }));
+    mockUseQuery.mockReturnValue(queryResult({ data: undefined }));
+    const { rerender } = render(<Search />);
+    expect(screen.queryByLabelText('search-field')).not.toBeInTheDocument();
+
+    mockDrawer.mockReturnValue(true);
+    rerender(<Search />);
+    expect(screen.getByLabelText('search-field')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'open-sidebar' })).toBeInTheDocument();
+    expect(screen.getByText('com_ui_search_a_message')).toBeInTheDocument();
+    mockDrawer.mockReturnValue(false);
+  });
+
+  it('does not ask for a query when the server has message search off', () => {
+    mockUseRecoilValue.mockReturnValue(
+      searchState({ query: '', debouncedQuery: '', enabled: false }),
+    );
+    mockUseQuery.mockReturnValue(queryResult({ data: undefined }));
+    render(<Search />);
+    expect(screen.getByText('com_ui_search_off')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_search_a_message')).not.toBeInTheDocument();
   });
 
   it('renders result rows when data is present', () => {

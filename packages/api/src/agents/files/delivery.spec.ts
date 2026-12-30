@@ -1,3 +1,4 @@
+import { FileContext, hasModelReadableText } from 'librechat-data-provider';
 import type { TurnFileConsumers, TurnDeliveryFile } from 'librechat-data-provider';
 import {
   applyTurnDelivery as materializeTurnDelivery,
@@ -102,6 +103,21 @@ describe('applyTurnDelivery', () => {
     metadata: { destinationChosen: false },
   };
   const pdf = { file_id: 'pdf', type: 'application/pdf', llmDeliveryPath: 'provider' };
+
+  it('does not request another PDF for generated files or files a tool can read', () => {
+    const routing = { ...resolveTurnDeliveryRouting({ agent }), pdfAsText: true };
+    const held = [
+      { ...pdf, embedded: true },
+      inSandbox({ ...pdf, metadata: {} }),
+      { ...pdf, context: FileContext.run_artifact },
+      { ...pdf, context: FileContext.execute_code },
+    ];
+    const files: TurnDeliveryFile[] = [
+      ...materializeTurnDelivery(held, { routing, consumers: noReader }),
+      ...materializeTurnDelivery([pdf], { routing, consumers: runsCode }),
+    ];
+    expect(files.filter(hasModelReadableText)).toEqual([]);
+  });
 
   it('marks a copy of each file this turn delivers as text, leaving the rest untouched', () => {
     const result = applyTurnDelivery([csv, pdf], { agent, config, consumers: noReader });

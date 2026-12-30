@@ -68,12 +68,14 @@ export * from './mcp/agent';
 export * from './mcp/arguments';
 export * from './mcp/contact';
 export * from './mcp/configs';
+export * from './mcp/editable';
 export * from './mcp/obo';
 export * from './mcp/reinitialize';
 export * from './mcp/readiness';
 export * from './mcp/saved';
 export * from './mcp/connect';
 export * from './mcp/publish';
+export { placePrograms } from './mcp/programs/settings';
 export * from './mcp/icons';
 /* Utilities */
 export * from './mcp/utils';

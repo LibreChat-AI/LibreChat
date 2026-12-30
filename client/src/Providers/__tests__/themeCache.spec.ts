@@ -21,7 +21,6 @@ import {
   clearThemeCache,
   writeThemeCache,
   THEME_CACHE_KEY,
-  THEME_CACHE_VERSION,
   reconcileThemeCache,
 } from '../themeCache';
 
@@ -142,7 +141,6 @@ describe('reconcileThemeCache', () => {
 
   it('stamps entries with a version derived from the registry roles', () => {
     expect(cached.v).toBe(themeRoleFingerprint());
-    expect(THEME_CACHE_VERSION).toBe(themeRoleFingerprint());
   });
 });
 

@@ -88,8 +88,16 @@ export default function useQueuedSend({
       }
       /** In answer mode (and any other submission-owned non-steerable state)
        * there is no immediate path. Refuse before touching queue state so a
-       * stale/direct caller cannot perform the old remove-and-restore no-op. */
-      if (isSubmitting && (!duringRunActive || !canSteer || item.recoverySteerId != null)) {
+       * stale/direct caller cannot perform the old remove-and-restore no-op.
+       * Uncertain rows also require a new generation so their `clientRequestId`
+       * rides the start POST and the server can deduplicate an earlier take. */
+      if (
+        isSubmitting &&
+        (!duringRunActive ||
+          !canSteer ||
+          item.recoverySteerId != null ||
+          item.deliveryUncertain === true)
+      ) {
         return;
       }
       /** Keep request-scoped reasoning on a new generation; injecting this
@@ -204,7 +212,8 @@ export default function useQueuedSend({
         return;
       }
       queuedActionClaimsRef.current.add(item.id);
-      void discardQueued(item)
+      /** Into a live run it goes as a steer, and starts no reply that the next row could follow. */
+      void discardQueued(item, { resend: !isSubmitting })
         .then((discarded) => {
           if (discarded) {
             sendLocalRef.current(item, opts);
@@ -214,7 +223,7 @@ export default function useQueuedSend({
           queuedActionClaimsRef.current.delete(item.id);
         });
     },
-    [duringRunActive, discardQueued, sendLocalQueuedNow],
+    [isSubmitting, duringRunActive, discardQueued, sendLocalQueuedNow],
   );
 
   return useMemo(

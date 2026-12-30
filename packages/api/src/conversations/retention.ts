@@ -171,6 +171,26 @@ export function resolveResumableRetention(
   return retention;
 }
 
+/** Resolves the file hold deadline for a turn's retention metadata. Skips holding only when a
+ *  temporary chat has no deadline yet and no fallback temporary deadline was provided. */
+export function resolveHoldExpiredAt(
+  retention?: { isTemporary?: boolean; retentionExpiresAt?: string },
+  temporaryExpiredAt?: Date | (() => Date),
+): { expiredAt?: Date; skip?: boolean } {
+  if (retention?.retentionExpiresAt != null) {
+    const parsed = new Date(retention.retentionExpiresAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      return { expiredAt: parsed };
+    }
+  }
+  if (retention?.isTemporary === true) {
+    const fallback =
+      typeof temporaryExpiredAt === 'function' ? temporaryExpiredAt() : temporaryExpiredAt;
+    return fallback != null ? { expiredAt: fallback } : { skip: true };
+  }
+  return {};
+}
+
 /** Whether a stored conversation is temporary, counting legacy rows that carry only a deadline. */
 export function isTemporaryRecord(record: {
   isTemporary?: boolean | null;

@@ -148,8 +148,8 @@ import { handoffProposalSchema, handoffConfirmationSchema, handoffReceiptSchema 
 import { parseAppRevision, reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSetup';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
+import { getClientLimit, setClientLimits } from './clientLimits';
 import * as permissions from './accessPermissions';
-import { setClientLimits } from './clientLimits';
 import { legacyFileListPage } from './file-list';
 import { failSecretRequest } from './secret';
 import * as endpoints from './api-endpoints';
@@ -755,8 +755,11 @@ export function getCodeEnvironments(): Promise<t.TCodeEnvironmentsResponse> {
   return request.get(endpoints.codeEnvironments());
 }
 
+/** A first message waits for this answer, so the request ends even if the server never answers. */
 export function getCodeEnvironmentStatus(id: string): Promise<t.TCodeEnvironmentStatusResponse> {
-  return request.get(endpoints.codeEnvironmentStatus(id));
+  return request.get(endpoints.codeEnvironmentStatus(id), {
+    timeout: getClientLimit('codeStatusMs'),
+  });
 }
 
 export function moveConversationCodeEnvironment({
@@ -1271,7 +1274,7 @@ export const getSharedFilePreview = (
   return request.get(endpoints.sharedFilePreview(shareId, fileId, projectId));
 };
 
-export const getAgentFiles = (agentId: string): Promise<f.TFile[]> => {
+export const getAgentFiles = (agentId: string): Promise<f.AgentFileEntry[]> => {
   return request.get(endpoints.agentFiles(agentId));
 };
 
@@ -1326,7 +1329,20 @@ export function getActions(): Promise<ag.Action[]> {
  * Agents
  */
 
-export const createAgent = ({ ...data }: ag.AgentCreateParams): Promise<ag.Agent> => {
+function saveWithAvatar(
+  file: File,
+  data: ag.AgentCreateParams | ag.AgentUpdateParams,
+  id?: string,
+): Promise<ag.Agent> {
+  const body = new FormData();
+  body.append('file', file, encodeURIComponent(file.name));
+  body.append('agent', JSON.stringify(data));
+  const path = id ? `/${encodeURIComponent(id)}` : '';
+  return request.postMultiPart(`${endpoints.images()}/agents${path}/save`, body);
+}
+
+export const createAgent = ({ avatar_file, ...data }: ag.AgentCreateParams): Promise<ag.Agent> => {
+  if (avatar_file) return saveWithAvatar(avatar_file, data);
   return request.post(endpoints.agents({}), data);
 };
 
@@ -1361,6 +1377,10 @@ export const updateAgent = ({
   agent_id: string;
   data: ag.AgentUpdateParams;
 }): Promise<ag.Agent> => {
+  if (data.avatar_file) {
+    const { avatar_file, ...fields } = data;
+    return saveWithAvatar(avatar_file, fields, agent_id);
+  }
   return request.patch(
     endpoints.agents({
       path: agent_id,
@@ -2432,8 +2452,12 @@ export function listAgentQueuedTurns(
 
 export function cancelAgentQueuedTurn(
   queuedTurnId: string,
+  resend?: boolean,
 ): Promise<qt.TCancelAgentQueuedTurnResponse> {
-  return request.delete(endpoints.agentQueuedTurn(queuedTurnId));
+  return request.deleteWithOptions(
+    endpoints.agentQueuedTurn(queuedTurnId),
+    resend === true ? { params: { resend } } : undefined,
+  );
 }
 
 export function getSchedule(id: string): Promise<sch.TSchedule> {

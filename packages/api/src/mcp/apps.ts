@@ -12,10 +12,12 @@ import type { TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { OboTokenResolver, OboTrustChecker, UpstreamTokenProvider } from './oauth/obo';
 import type { FlowStateManager } from '~/flow/manager';
 import type { TurnUsage } from '~/insights/record';
+import type { MCPAppOrigin } from './apps/binding';
 import type { MCPOAuthTokens } from './oauth';
 import type * as t from './types';
 import {
   toOpenIDReauthError,
+  MCPToolRateLimitError,
   MCPAuthenticationRefreshError,
   MCPAuthenticationRejectedError,
 } from './errors';
@@ -137,6 +139,7 @@ export type ConfirmAppTool = (catalog: readonly string[]) => Promise<void>;
 /** Declared here rather than importing MCPManager to avoid a circular import. */
 export interface MCPAppsProxyManager {
   validateAppBinding(args: MCPAppValidationContext): Promise<{ valid: true }>;
+  getAppOrigin(args: MCPAppOperationContext): MCPAppOrigin | undefined;
   readResource(args: MCPAppOperationContext & { uri: string }): Promise<unknown>;
   listResources(args: MCPAppOperationContext & { cursor?: string }): Promise<unknown>;
   listResourceTemplates(args: MCPAppOperationContext & { cursor?: string }): Promise<unknown>;
@@ -311,6 +314,7 @@ export function isDeniedAppRequest(error: unknown): boolean {
   return (
     toOpenIDReauthError(error) != null ||
     error instanceof MCPAppBudgetError ||
+    error instanceof MCPToolRateLimitError ||
     error instanceof OpenIDReauthRequiredError ||
     error instanceof MCPAuthenticationRejectedError ||
     error instanceof MCPAuthenticationRefreshError ||
@@ -327,6 +331,9 @@ export function buildAppProxyErrorResponse(
   const reauthError = toOpenIDReauthError(error);
   if (reauthError) {
     return buildAppProxyErrorResponse(reauthError, fallbackMessage);
+  }
+  if (error instanceof MCPToolRateLimitError) {
+    return { status: 429, body: { error: 'rate_limit_exceeded', message: error.message } };
   }
   if (error instanceof MCPAppBudgetError) {
     return { status: error.status, body: { error: error.code, message: error.message } };

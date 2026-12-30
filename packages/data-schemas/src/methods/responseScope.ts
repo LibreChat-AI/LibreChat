@@ -240,8 +240,22 @@ async function seedScopes(
     .session(session ?? null)
     .lean();
   const found = new Set(existing.map((row) => row._id));
-  const missing = keys.filter((key) => !found.has(key));
+  await createScopes(
+    mongoose,
+    keys.filter((key) => !found.has(key)),
+    closed,
+    session,
+  );
+}
+
+async function createScopes(
+  mongoose: typeof import('mongoose'),
+  missing: string[],
+  closed: boolean,
+  session?: ClientSession,
+): Promise<void> {
   if (!missing.length) return;
+  const model = createResponseScopeModel(mongoose);
   if (mongoose.connection.db?.writeConcern?.w === 0)
     throw new Error('Response scope creation requires acknowledged writes');
   try {
@@ -278,6 +292,26 @@ export async function initializeResponseScopes(
   const unique = [...new Set(keys)];
   for (let offset = 0; offset < unique.length; offset += 250)
     await seedScopes(mongoose, unique.slice(offset, offset + 250), false, session);
+}
+
+/** Whether the scopes of a new response are closed, and a way to create those it lacks. */
+export async function readResponseScopes(
+  mongoose: typeof import('mongoose'),
+  owner: ResponseOwner,
+  conversationId: string,
+): Promise<{ closed: boolean; createMissing: () => Promise<void> }> {
+  const keys = responseScopeKeys(owner, conversationId);
+  const rows = await createResponseScopeModel(mongoose)
+    .find({ _id: { $in: keys } })
+    .select('closed expiredAt')
+    .read('primary')
+    .lean();
+  const now = Date.now();
+  const missing = keys.filter((key) => !rows.some((row) => row._id === key));
+  return {
+    closed: rows.some((row) => row.closed || (row.expiredAt && row.expiredAt.getTime() <= now)),
+    createMissing: () => createScopes(mongoose, missing, false),
+  };
 }
 
 export async function isResponseScopeClosed(

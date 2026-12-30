@@ -31,7 +31,6 @@ describe('withMCPRequestSignal', () => {
     const request = jest.fn(async (signal?: AbortSignal) => signal);
     const child = await withMCPRequestSignal(parent.signal, request);
 
-    expect(child).toBeDefined();
     parent.abort();
     expect(child?.aborted).toBe(false);
   });

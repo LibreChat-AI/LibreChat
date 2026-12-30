@@ -85,10 +85,12 @@ const file: Schema<IMongoFile> = new Schema(
     trashedAt: Date,
     trashUploadExpiry: Date,
     trashUsage: Number,
+    trashUsageAt: Date,
     purgeAfter: Date,
     purgeStartedAt: Date,
     purgeRetryable: Boolean,
     purgeIntact: Boolean,
+    purgeIntactAt: Date,
     storageKey: {
       type: String,
     },
@@ -305,6 +307,11 @@ const file: Schema<IMongoFile> = new Schema(
        * for different content can be delayed but not stranded. */
       type: Date,
     },
+    cleanupRefusedAt: { type: Date, select: false },
+    cleanupGraceUntil: { type: Date, select: false },
+    // Only the matching provisional upload hold can be cleared on acceptance.
+    queuedUses: { type: [String], select: false, default: undefined },
+    queuedUploadHold: { type: Date, select: false },
     retentionHold: {
       /* Set while a permanent holder keeps a file that retention would
        * otherwise have expired: the file has no `expiredAt`, and this is

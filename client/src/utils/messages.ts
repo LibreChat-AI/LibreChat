@@ -17,6 +17,8 @@ import {
 import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { BranchSiblingIndex } from '@librechat/chat';
 import type { QueryClient } from '@tanstack/react-query';
+import { clearPauseDrafts, setParkedDrafts } from './drafts';
+import { forgetDraftStart } from './startDraft';
 
 export {
   getPartKeyIndex,
@@ -146,6 +148,9 @@ export const clearDeletedConversationMessagesCache = (
   queryClient: QueryClient,
   conversationId: string,
 ): void => {
+  forgetDraftStart(conversationId);
+  clearPauseDrafts(conversationId);
+  setParkedDrafts(conversationId, []);
   const newConversationAliasesDeleted = newConversationCacheAliases(queryClient, conversationId);
 
   queryClient.removeQueries([QueryKeys.messages, conversationId], { exact: true });

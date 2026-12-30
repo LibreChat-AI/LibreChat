@@ -89,6 +89,7 @@ export default function useGenerationsByLatest({
     Boolean(finish_reason) &&
     finish_reason !== 'stop' &&
     finish_reason !== Constants.TOOL_CALL_LIMIT_FINISH_REASON &&
+    finish_reason !== Constants.CANCELLED_FINISH_REASON &&
     !isContentFilterFinishReason(finish_reason) &&
     !isEditing &&
     !isSubmitting &&

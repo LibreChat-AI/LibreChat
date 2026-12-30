@@ -40,6 +40,8 @@ export const getBestSupportedMimeType = (
   return 'audio/webm';
 };
 
+type Take = { takeId?: number; unattended: boolean };
+
 const useSpeechToTextExternal = (
   setText: (text: string, takeId?: number) => void,
   onTranscriptionComplete: (text: string, takeId?: number) => void,
@@ -53,30 +55,18 @@ const useSpeechToTextExternal = (
   const audioContextRef = useRef<AudioContext | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 
-  const audioChunksRef = useRef<Blob[]>([]);
   /** What the silence monitor heard during the take; `null` until it has looked. */
   const soundRef = useRef<boolean | null>(null);
-  /** Read by the recorder's `stop` handler, which fires a tick after the call
-   *  that ended capture and cannot otherwise tell an abort from a stop. */
-  const abortedRef = useRef(false);
   /** Cleared on unmount so a queued auto-send cannot fire into a gone composer. */
   const autoSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Guards the async permission request: a stream that resolves after unmount
    *  would otherwise hold the microphone open with nothing left to stop it. */
   const isMountedRef = useRef(true);
-  /** The type the recorder was actually constructed with. `handleStop` runs
-   *  from a listener registered at start, so state read there is a render
-   *  behind and could pack the blob as a format the audio is not in. */
-  const audioMimeTypeRef = useRef<string>('');
-  const recordingTakeIdRef = useRef<number | undefined>(undefined);
-  /** The app opened the microphone for this take, so nobody may be there to speak. */
-  const unattendedRef = useRef(false);
+  /** The latest start owns the permission request until a recorder takes over. */
+  const takeRef = useRef<Take | null>(null);
   /** A microphone request is in flight. A start that arrives meanwhile rides on it:
    *  a second request would resolve into a second capture that nothing owns. */
   const startingRef = useRef(false);
-  /** Whether the latest start still stands. An abort clears it and a start sets it, so
-   *  a request that outlives its take is released when it lands instead of recorded. */
-  const wantedRef = useRef(false);
   const self = useRef({}).current;
   const [isListening, setIsListening] = useState(false);
   const [isRequestBeingMade, setIsRequestBeingMade] = useState(false);
@@ -97,12 +87,6 @@ const useSpeechToTextExternal = (
       return 'wav';
     } else {
       return 'webm';
-    }
-  };
-
-  const cleanup = () => {
-    if (mediaRecorderRef.current) {
-      mediaRecorderRef.current = null;
     }
   };
 
@@ -177,32 +161,19 @@ const useSpeechToTextExternal = (
     });
   };
 
-  const handleStop = (recorder: MediaRecorder) => {
-    if (abortedRef.current) {
-      abortedRef.current = false;
-      audioChunksRef.current = [];
-      cleanup();
+  const handleStop = (recorder: MediaRecorder, chunks: Blob[], take: Take) => {
+    if (recorder !== mediaRecorderRef.current) {
       return;
     }
+    mediaRecorderRef.current = null;
+    /* The browser also fires stop when a headset disconnects or permission is revoked. */
+    releaseCapture();
+    setIsListening(false);
 
-    /* The browser ends a recorder by itself when every track of its stream ends (a headset
-       disconnects, the permission is revoked) and fires `stop` though nothing asked for it.
-       Nothing else tells the hook the take is over then; after a Stop this only repeats a
-       release that already happened. A recorder that was replaced meanwhile is not the current
-       one, and its late event must not end the take that replaced it. */
-    if (recorder === mediaRecorderRef.current) {
-      releaseCapture();
-      setIsListening(false);
-    }
-
-    if (audioChunksRef.current.length > 0) {
-      const audioBlob = new Blob(audioChunksRef.current, { type: audioMimeTypeRef.current });
-      audioChunksRef.current = [];
+    const { takeId, unattended } = take;
+    if (chunks.length > 0) {
+      const audioBlob = new Blob(chunks, { type: recorder.mimeType });
       setIsRequestBeingMade(true);
-      cleanup();
-
-      const takeId = recordingTakeIdRef.current;
-      const unattended = unattendedRef.current;
       if (soundRef.current !== false) {
         transcribe(audioBlob, takeId);
         return;
@@ -212,7 +183,7 @@ const useSpeechToTextExternal = (
          to look: the recording itself decides whether there is anything to transcribe. */
       void isSilent(audioBlob).then((silent) => {
         /* Dropped, or the composer left, while the recording was being read. */
-        if (abortedRef.current) {
+        if (takeRef.current !== take) {
           setIsRequestBeingMade(false);
           return;
         }
@@ -228,7 +199,7 @@ const useSpeechToTextExternal = (
       });
     } else {
       showToast({ message: localize('com_ui_speech_too_short'), status: 'warning' });
-      onTranscriptionSettled(recordingTakeIdRef.current);
+      onTranscriptionSettled(takeId);
     }
   };
 
@@ -276,7 +247,6 @@ const useSpeechToTextExternal = (
   };
 
   const startRecording = async (takeId?: number, unattended = false) => {
-    recordingTakeIdRef.current = takeId;
     if (isRequestBeingMade) {
       showToast({ message: localize('com_ui_speech_transcription_pending'), status: 'warning' });
       return;
@@ -308,9 +278,13 @@ const useSpeechToTextExternal = (
        second start would open a second capture whose recorder overwrote the
        first and left it running with no way to stop it. Keep the take id the
        caller just moved to, and let the request already open serve it. */
-    wantedRef.current = true;
-    unattendedRef.current = unattended;
-    if (startingRef.current || mediaRecorderRef.current?.state === 'recording') {
+    if (takeRef.current && mediaRecorderRef.current?.state === 'recording') {
+      takeRef.current.takeId = takeId;
+      takeRef.current.unattended = unattended;
+      return;
+    }
+    takeRef.current = { takeId, unattended };
+    if (startingRef.current) {
       return;
     }
 
@@ -320,7 +294,7 @@ const useSpeechToTextExternal = (
       startingRef.current = false;
       /* Abandoned while the browser was asking: the composer left, or the take
          was dropped. The capture it granted has no owner to release it. */
-      if (!isMountedRef.current || !wantedRef.current) {
+      if (!isMountedRef.current || takeRef.current == null) {
         releaseCapture();
         return;
       }
@@ -328,18 +302,19 @@ const useSpeechToTextExternal = (
 
     if (audioStream.current) {
       try {
-        audioChunksRef.current = [];
-        abortedRef.current = false;
+        const chunks: Blob[] = [];
+        const take = takeRef.current;
         soundRef.current = null;
         const bestMimeType = getBestSupportedMimeType();
-        audioMimeTypeRef.current = bestMimeType;
 
         const recorder = new MediaRecorder(audioStream.current, { mimeType: bestMimeType });
         mediaRecorderRef.current = recorder;
         recorder.addEventListener('dataavailable', (event: BlobEvent) => {
-          audioChunksRef.current.push(event.data);
+          if (recorder === mediaRecorderRef.current) {
+            chunks.push(event.data);
+          }
         });
-        recorder.addEventListener('stop', () => handleStop(recorder));
+        recorder.addEventListener('stop', () => handleStop(recorder, chunks, take));
         recorder.start(100);
         if (!audioContextRef.current && autoTranscribeAudio && speechToText) {
           monitorSilence(audioStream.current, stopRecording);
@@ -352,7 +327,6 @@ const useSpeechToTextExternal = (
            light on behind a UI that offers no way to stop it, and a recorder that
            did start would upload what it heard after the failure toast. */
         externalAbortRecording();
-        cleanup();
         logger.error('Failed to start recording:', error);
         showToast({ message: localize('com_ui_speech_recording_start_error'), status: 'error' });
       }
@@ -393,18 +367,12 @@ const useSpeechToTextExternal = (
     stopRecording();
   };
 
-  /**
-   * Drops the take without transcribing it. `handleStop` is where the audio is
-   * packed into a FormData and uploaded, so an abort has to reach it: the flag
-   * is what stops a discarded take from spending a transcription request.
-   */
+  /** Detach before stop so even synchronous recorder events belong to a discarded take. */
   const externalAbortRecording = () => {
-    abortedRef.current = true;
-    /* A start still waiting on the browser must not record once it lands. */
-    wantedRef.current = false;
-    audioChunksRef.current = [];
+    takeRef.current = null;
 
     const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
     if (recorder && recorder.state !== 'inactive') {
       recorder.stop();
     }
@@ -421,21 +389,18 @@ const useSpeechToTextExternal = (
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      wantedRef.current = false;
+      takeRef.current = null;
 
       if (autoSendTimerRef.current) {
         clearTimeout(autoSendTimerRef.current);
         autoSendTimerRef.current = null;
       }
 
-      abortedRef.current = true;
-      audioChunksRef.current = [];
-
       const recorder = mediaRecorderRef.current;
+      mediaRecorderRef.current = null;
       if (recorder && recorder.state !== 'inactive') {
         recorder.stop();
       }
-      mediaRecorderRef.current = null;
 
       releaseCapture();
     };

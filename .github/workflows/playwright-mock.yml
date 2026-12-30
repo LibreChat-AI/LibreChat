@@ -15,6 +15,31 @@ on:
       - '!otel/**'
       - '!helm/**'
       - '!formal/authz/**'
+      # From here on, what no lane builds, serves or reads. A pull request that changes nothing
+      # else does not start the suite, and merge-gate.yml reports `e2e` with a check named
+      # "Browser tests not needed". Anything that is not listed starts it. A push to dev has no
+      # such list. playwright-matrix.test.mjs fails when the suite names a listed file. The unit
+      # tests of the client packages are not listed: Tailwind reads them when it builds the app.
+      - '!api/**/*.spec.js'
+      - '!api/**/*.test.js'
+      - '!packages/api/src/**/*.spec.ts'
+      - '!packages/api/src/**/*.test.ts'
+      - '!packages/data-schemas/src/**/*.spec.ts'
+      - '!packages/data-schemas/src/**/*.test.ts'
+      # Run by backend-review.yml and channel-gateway.yml.
+      - '!e2e/golden/**'
+      - '!e2e/discord/**'
+      # The database setup of the backend's unit tests.
+      - '!config/__tests__/**'
+      - '!config/jest.environment.cjs'
+      - '!config/jest.setup.mongo.cjs'
+      # Tools of other workflows.
+      - '!scripts/readme/**'
+      - '!scripts/documents-release*'
+      - '!.github/CODEOWNERS'
+      - '!.github/readme-i18n.json'
+      - '!.github/scripts/target-rules*'
+      - '!.github/scripts/*extraction*'
   # Post-merge safety net, as backend-review.yml and frontend-review.yml have for jest. A
   # regression that reaches dev fails this suite on every open pull request, and without a run
   # on dev itself nothing names the merge that caused it. A push runs the pull request profile
@@ -67,7 +92,12 @@ concurrency:
   # finish on a busy day (nine merges landed within 89 seconds on 2026-11-09). A red run
   # therefore covers a range of merges, which its summary lists, and the dev tip always gets a
   # run. Cancelling a dev run whose lanes are done starts the pending one at once.
-  group: playwright-mock-${{ github.event_name == 'push' && 'post-merge-' || '' }}${{ github.ref }}
+  #
+  # A draft's run skips every job, so it takes a third group and never cancels a real run. GitHub
+  # can deliver a push after the "ready for review" that followed it, more than a minute late, and
+  # that run still counts the pull request as a draft. A push to a draft has to stop the run of
+  # the commit it replaces all the same; cancel-closed-prs.yml does that.
+  group: playwright-mock-${{ github.event_name == 'push' && 'post-merge-' || '' }}${{ github.event.pull_request.draft && 'draft-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:

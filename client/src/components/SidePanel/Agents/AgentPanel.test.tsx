@@ -216,6 +216,8 @@ jest.mock('./InstructionsPromptFields', () => ({
   ),
 }));
 
+jest.mock('./Page/Loading', () => () => 'Loading...');
+
 jest.mock('./AgentPanelSkeleton', () => ({
   __esModule: true,
   default: () => <div>{`Loading...`}</div>,
@@ -257,6 +259,25 @@ jest.mock('./AgentConfig', () => ({
   },
 }));
 
+jest.mock('./Page/Form', () => ({
+  __esModule: true,
+  default: (props: {
+    instructionsPromptStatus?: InstructionsPromptStatus;
+    channels?: React.ReactNode;
+    automations?: React.ReactNode;
+    history?: boolean;
+    modelPanel: React.ReactNode;
+  }) => (
+    <div>
+      {`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}
+      {props.channels}
+      {props.automations}
+      {props.history && <button type="button">{`History`}</button>}
+      {mockAgentPanelContext.activePanel === 'model' && props.modelPanel}
+    </div>
+  ),
+}));
+
 jest.mock('./AgentSelect', () => ({
   __esModule: true,
   default: (props: { agentQuery: { data?: Agent } }) => {
@@ -287,7 +308,7 @@ jest.mock('./AgentFooter', () => ({
   },
 }));
 
-/** The page branch only: the version history beside the form reads its own queries. */
+/** The page branch only. */
 jest.mock('~/components/Workspace/Page/Section', () => ({
   Section: ({ title, children }: { title: string; children: React.ReactNode }) => (
     <section aria-label={title}>
@@ -296,13 +317,13 @@ jest.mock('~/components/Workspace/Page/Section', () => ({
     </section>
   ),
 }));
-jest.mock('./Version/VersionPanel', () => ({
-  __esModule: true,
-  default: () => <div data-testid="agent-versions" />,
-}));
+let mockLeave: (leave: () => void, cancel: () => void) => void;
 jest.mock('./Page/Back', () => ({
   __esModule: true,
-  default: () => <div data-testid="agent-back" />,
+  default: ({ onSaveAndLeave }: { onSaveAndLeave: typeof mockLeave }) => {
+    mockLeave = onSaveAndLeave;
+    return <div data-testid="agent-back" />;
+  },
 }));
 jest.mock('./Page/Leaving', () => ({
   __esModule: true,
@@ -339,8 +360,9 @@ jest.mock('react-hook-form', () => {
         ...methods,
         handleSubmit: (onSubmit: any) => (e?: any) => {
           e?.preventDefault?.();
-          mockFormSubmitHandler = () => onSubmit(methods.getValues());
-          return mockFormSubmitHandler;
+          return new Promise<void>((resolve) => {
+            mockFormSubmitHandler = () => resolve(onSubmit(methods.getValues()));
+          });
         },
       };
     },
@@ -351,6 +373,8 @@ jest.mock('react-hook-form', () => {
 // Import after mocks
 import {
   Providers,
+  MemoryAccess,
+  SkillsScope,
   dataService,
   PermissionBits,
   PermissionTypes,
@@ -929,6 +953,37 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
           status: 'info',
         });
       });
+    });
+
+    it('forgets a cleared step limit in the saved option before another edit', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+      const saved = createMockAgent({ name: 'Garden', version: 3 });
+      const previous = {
+        ...saved,
+        recursion_limit: 27,
+        code_environment_id: 'old',
+        git_identity: { name: 'Sam', email: 'sam@example.test' },
+        version: 2,
+      };
+      mockAgentQuery(mockUseGetAgentByIdQuery, previous);
+      mockFormDefaults = {
+        agent: { ...previous, label: 'Garden', value: previous.id },
+        recursion_limit: 27,
+      };
+      mockUpdateAgent.mockResolvedValue(saved);
+      const { container } = render(<AgentPanel />, { wrapper: createWrapper() });
+      await act(async () => {
+        await capturedFormMethods!.register('recursion_limit').onChange({
+          target: { name: 'recursion_limit', value: null },
+        });
+      });
+      fireEvent.submit(container.querySelector('form')!);
+      mockFormSubmitHandler?.();
+      await waitFor(() => expect(capturedFormMethods!.getValues('agent')?.version).toBe(3));
+      expect(mockUpdateAgent.mock.calls[0][0].data.recursion_limit).toBeNull();
+      for (const field of ['recursion_limit', 'git_identity', 'code_environment_id']) {
+        expect(capturedFormMethods!.getValues('agent')).not.toHaveProperty(field);
+      }
     });
 
     it('should show "update success" toast when an edited agent reuses the same version', async () => {
@@ -2001,13 +2056,11 @@ describe('AgentPanel - full page', () => {
     mockAgentQuery(mockUseGetAgentByIdQuery, { name: 'Test Agent', version: 2 });
   });
 
-  it('lays the form out beside its version history and reports a clean agent as saved', () => {
+  it('offers history to the page form and reports a clean agent as saved', () => {
     render(<AgentPanel />, { wrapper: createPageWrapper() });
 
     expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
-    expect(
-      screen.getByRole('complementary', { name: 'com_ui_agent_version_history' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'History' })).toBeInTheDocument();
     expect(mockFooterProps?.save).toBe('saved');
     expect(screen.getByTestId('agent-back')).toBeInTheDocument();
   });
@@ -2026,6 +2079,108 @@ describe('AgentPanel - full page', () => {
     expect(mockRevealChat).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['Spring', 'Summer'])(
+    'sends only the edit when saving the starter %s',
+    async (starter) => {
+      const { mockUpdateAgent } = setupMocks();
+      const agent = createMockAgent({
+        name: 'Test Agent',
+        description: 'Test description',
+        model: undefined,
+        isPublic: true,
+        tools: ['web_search', 'context'],
+        memory_access: MemoryAccess.none,
+        tool_resources: { context: { file_ids: ['spring'] } },
+        avatar: { filepath: '/images/garden.png', source: 'local' },
+        conversation_starters: ['Spring'],
+      });
+      const conversation_starters = [starter];
+      mockFormDefaults = {
+        agent: { ...agent, label: 'Test Agent', value: agent.id },
+        tools: ['context'],
+        model: '',
+        memory_access: agent.memory_access,
+        support_contact: { name: '' },
+        web_search: true,
+        end_after_tools: false,
+        hide_sequential_outputs: false,
+        conversation_starters,
+      };
+      mockUpdateAgent.mockResolvedValue({ ...agent, isPublic: undefined, conversation_starters });
+      await renderAndSubmitForm();
+      const edits = starter === 'Spring' ? {} : { conversation_starters };
+      await waitFor(() => expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(edits));
+      expect(capturedFormMethods?.getValues('agent')?.isPublic).toBe(true);
+    },
+  );
+
+  it.each([SkillsScope.none, SkillsScope.selected, SkillsScope.all])(
+    'pins %s for legacy picks and keeps chain order',
+    async (scope) => {
+      const { mockUpdateAgent } = setupMocks();
+      const agent = createMockAgent({
+        name: 'Test Agent',
+        description: 'Test description',
+        skills: ['garden'],
+        skills_enabled: true,
+        agent_ids: ['first', 'second'],
+      });
+      const edits = {
+        skills_enabled: scope !== SkillsScope.none,
+        skills_scope: scope,
+        agent_ids: ['second', 'first'],
+      };
+      mockFormDefaults = {
+        agent: { ...agent, label: 'Test Agent', value: agent.id },
+        skills: agent.skills,
+        ...edits,
+      };
+      mockUpdateAgent.mockResolvedValue({ ...agent, ...edits });
+      await renderAndSubmitForm();
+      await waitFor(() => expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(edits));
+    },
+  );
+
+  it('keeps the model selection even when only the picture is dirty', async () => {
+    const { mockUpdateAgent } = setupMocks();
+    const agent = createMockAgent({ name: 'Test Agent', description: 'Test description' });
+    mockFormDefaults = { agent: { ...agent, label: 'Test Agent', value: agent.id } };
+    mockUpdateAgent.mockResolvedValue(agent);
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+    const avatar_file = new File(['garden'], 'garden.png');
+    act(() => {
+      capturedFormMethods?.setValue('model', 'gpt-4o');
+      capturedFormMethods?.setValue('avatar_file', avatar_file, { shouldDirty: true });
+      capturedFormMethods?.setValue('avatar_action', 'upload', { shouldDirty: true });
+    });
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    act(() => mockFormSubmitHandler?.());
+    const edits = { model: 'gpt-4o', provider: agent.provider, model_parameters: {}, avatar_file };
+    await waitFor(() => expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(edits));
+  });
+
+  it('stores the starter still on the free line when the save shortcut is pressed', async () => {
+    const { mockUpdateAgent } = setupMocks();
+    mockUpdateAgent.mockResolvedValue(createMockAgent({ version: 3 }));
+    mockFormDefaults = {
+      conversation_starters: ['First'],
+      conversation_starter_draft: ' Still typing ',
+    };
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    act(() => {
+      mockFormSubmitHandler?.();
+    });
+
+    await waitFor(() => {
+      expect(mockUpdateAgent.mock.calls[0]?.[0].data.conversation_starters).toEqual([
+        'First',
+        'Still typing',
+      ]);
+    });
+  });
+
   describe('a chat started while the save runs', () => {
     const pendingUpdate = () => {
       const { mockUpdateAgent } = setupMocks();
@@ -2039,21 +2194,50 @@ describe('AgentPanel - full page', () => {
       return () => finish();
     };
 
-    it('opens once the save lands', async () => {
+    it('keeps the original save and queued chat when the form submits twice', async () => {
       const finish = pendingUpdate();
-      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      const { container } = render(<AgentPanel />, { wrapper: createPageWrapper() });
       act(() => {
         capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
       });
-      act(() => mockFooterProps?.onStartChat?.());
+      const moves: string[] = [];
       act(() => {
-        mockFormSubmitHandler?.();
+        mockFooterProps?.onStartChat?.();
+        mockLeave(
+          () => moves.push('left'),
+          () => moves.push('stayed'),
+        );
       });
+      fireEvent.submit(container.querySelector('form')!);
+      act(() => mockFormSubmitHandler?.());
       await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
       await act(async () => {
         finish();
       });
       await waitFor(() => expect(mockRevealChat).toHaveBeenCalledTimes(1));
+      expect(moves).toEqual(['stayed']);
+    });
+
+    it('saves a pending starter before opening the chat even without other changes', async () => {
+      mockFormDefaults = { conversation_starter_draft: 'Still typing' };
+      mockRevealChat.mockImplementationOnce((start) => start());
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      const { mockUpdateAgent } = setupMocks();
+      await waitFor(() => {
+        expect(mockUpdateAgent.mock.calls[0]?.[0].data.conversation_starters).toContain(
+          'Still typing',
+        );
+      });
+      expect(address).not.toContain('/c/new');
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(address).toBe('/c/new?endpoint=agents&agent_id=agent-123'));
     });
 
     it('starts no second save while one is still running', async () => {
@@ -2108,10 +2292,9 @@ describe('AgentPanel - full page', () => {
       expect(capturedFormMethods?.getValues('tools')).toEqual(tools);
     });
 
-    it('stays in the editor when the avatar upload after the save fails', async () => {
-      const finish = pendingUpdate();
-      const upload = dataService.uploadAgentAvatar as jest.Mock;
-      upload.mockRejectedValueOnce(new Error('upload failed'));
+    it('keeps the picture and other edits for retry if their save fails', async () => {
+      const { mockUpdateAgent } = setupMocks();
+      mockUpdateAgent.mockRejectedValueOnce(new Error('upload failed'));
       render(<AgentPanel />, { wrapper: createPageWrapper() });
       act(() => {
         capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
@@ -2125,16 +2308,14 @@ describe('AgentPanel - full page', () => {
       act(() => {
         mockFormSubmitHandler?.();
       });
-      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
-      await act(async () => {
-        finish();
-      });
-      await waitFor(() => expect(upload).toHaveBeenCalled());
       await waitFor(() =>
-        expect(mockShowToast).toHaveBeenCalledWith(
-          expect.objectContaining({ message: 'com_agents_avatar_upload_error' }),
-        ),
+        expect(mockShowToast).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' })),
       );
+      expect(mockUpdateAgent.mock.calls[0][0].data).toMatchObject({
+        name: 'Renamed',
+        avatar_file: capturedFormMethods?.getValues('avatar_file'),
+      });
+      expect(capturedFormMethods?.getValues('avatar_action')).toBe('upload');
       expect(mockRevealChat).not.toHaveBeenCalled();
     });
 
@@ -2221,7 +2402,7 @@ describe('AgentPanel - full page', () => {
       'page',
       createPageWrapper,
       'com_agents_editor_view_only',
-      () => document.querySelector('[data-page-columns]'),
+      () => screen.queryByText('Loading...'),
     ],
   ] as const)(
     'holds the %s skeleton, not the denial, until the permissions request answers',
@@ -2243,12 +2424,12 @@ describe('AgentPanel - full page', () => {
     },
   );
 
-  it('opens the model step over the form instead of replacing it', () => {
+  it('supplies the model settings to the page without replacing the form', () => {
     mockAgentPanelContext.activePanel = 'model';
     render(<AgentPanel />, { wrapper: createPageWrapper() });
 
     expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toHaveTextContent('Model Panel');
+    expect(screen.getByText('Model Panel')).toBeInTheDocument();
   });
 
   it.each([

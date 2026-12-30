@@ -56,6 +56,7 @@ const loadAddedAgent = (params) =>
  * @param {string} params.primaryAgentId - The primary agent ID
  * @param {Object|undefined} params.userMCPAuthMap - User MCP auth map to merge into
  * @param {Array} [params.accessibleSkillIds] - Full VIEW-accessible skill IDs for the user
+ * @param {string[]} [params.pluginServers] - Servers of the user's plugins, by name
  * @param {Array} [params.editableSkillIds] - Full EDIT-accessible skill IDs for the user
  * @param {boolean} [params.skillsCapabilityEnabled] - Whether endpoint Skills are enabled
  * @param {boolean} [params.ephemeralSkillsToggle] - Per-request ephemeral Skills badge state
@@ -94,6 +95,7 @@ const processAddedConvo = async ({
   userMCPAuthMap,
   accessibleSkillIds = [],
   editableSkillIds = [],
+  pluginServers = [],
   skillsCapabilityEnabled = false,
   ephemeralSkillsToggle = false,
   skillCreateAllowed = false,
@@ -208,6 +210,12 @@ const processAddedConvo = async ({
         modelSpec: selectedModelSpec,
         allowedProviders,
         accessibleSkillIds: scopedSkillIds,
+        pluginServers: resolveAgentScopedSkillIds({
+          agent: addedAgent,
+          accessibleSkillIds: pluginServers,
+          skillsCapabilityEnabled,
+          ephemeralSkillsToggle,
+        }),
         skillAuthoringAvailable: canAuthorSkillFiles({
           agent: addedAgent,
           scopedEditableSkillIds,

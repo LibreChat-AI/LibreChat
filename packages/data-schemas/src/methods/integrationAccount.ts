@@ -547,6 +547,8 @@ export function createIntegrationAccounts(
       }
       // Every retry must respect a sign-in that completed during the legacy profile lookup.
       const legacy = draft.credential?.type === 'pr_oauth';
+      const refusals: Record<string, unknown>[] = [{ disconnecting: true }];
+      if (legacy) refusals.push({ 'credential.type': { $ne: 'pr_oauth' } });
       const update = async (): Promise<IntegrationAccountUpsertResult | null> => {
         if (options?.prior === null) {
           return (await Model.exists(acctFilter)) ? CONFLICT_ERR : null;
@@ -554,8 +556,9 @@ export function createIntegrationAccounts(
         const filter = legacy ? { ...acctFilter, 'credential.type': 'pr_oauth' } : acctFilter;
         const row = await updateRow({ ...filter, disconnecting: { $ne: true } }, updateDoc);
         if (row != null) return { ok: true, value: view(row), created: false };
-        if (await Model.exists(acctFilter)) return CONFLICT_ERR;
-        return null;
+        // Another sign-in may have added the row since: only one that refuses the update conflicts.
+        const refused = await Model.exists({ ...acctFilter, $and: [{ $or: refusals }] });
+        return refused ? CONFLICT_ERR : null;
       };
       const existing = await update();
       if (existing != null) return existing;

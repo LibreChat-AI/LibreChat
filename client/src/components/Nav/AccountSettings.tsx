@@ -188,7 +188,11 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             helpAndFaqURL={startupConfig?.helpAndFaqURL}
             termsOfServiceURL={termsOfServiceUrl}
             privacyPolicyURL={privacyPolicyUrl}
-            onShowShortcuts={() => setShowShortcutsDialog(true)}
+            onShowShortcuts={() => {
+              /** The submenu disappears before the dialog records its opener. */
+              accountSettingsButtonRef.current?.focus({ preventScroll: true });
+              setShowShortcutsDialog(true);
+            }}
           />
 
           <Menu.MenuItem

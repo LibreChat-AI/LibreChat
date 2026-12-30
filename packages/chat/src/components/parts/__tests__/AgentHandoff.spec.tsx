@@ -24,14 +24,6 @@ jest.mock('../useExpandCollapse', () => ({
   }),
 }));
 
-jest.mock('lucide-react', () => ({
-  ...jest.requireActual('lucide-react'),
-  ChevronDown: () => <span data-testid="chevron-down" />,
-  /** The shared CopyButton/ActionButton composition renders both. */
-  Copy: () => <span data-testid="copy-icon" />,
-  Check: () => <span data-testid="check-icon" />,
-}));
-
 const mockCopy = jest.fn(() => true);
 jest.mock('copy-to-clipboard', () => ({
   __esModule: true,
@@ -62,7 +54,6 @@ const renderAgentHandoff = (props: { name: string; args: string | Record<string,
 describe('AgentHandoff', () => {
   beforeEach(() => {
     mockCopy.mockClear();
-    mockCopy.mockReturnValue(true);
   });
 
   it('A11Y-01: renders a semantic button element when hasInfo is true', () => {
@@ -73,16 +64,6 @@ describe('AgentHandoff', () => {
 
     const button = screen.getByRole('button', { name: /Transferred to/i });
     expect(button.tagName).toBe('BUTTON');
-  });
-
-  it('A11Y-02: button has aria-label describing the handoff target', () => {
-    renderAgentHandoff({
-      name: 'lc_transfer_to_agent-123',
-      args: '{"key":"value"}',
-    });
-
-    const button = screen.getByRole('button', { name: /Transferred to/i });
-    expect(button).toHaveAttribute('aria-label');
     expect(button.getAttribute('aria-label')).toContain('Transferred to');
     expect(button.getAttribute('aria-label')).toContain('Test Agent');
   });

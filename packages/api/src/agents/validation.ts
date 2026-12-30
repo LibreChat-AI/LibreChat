@@ -404,9 +404,10 @@ export const agentCreateSchema: z.ZodObject<
 
 /** Update schema extends base with all fields optional and additional update-only fields */
 export const agentUpdateSchema: z.ZodObject<
-  Omit<AgentBaseShape, 'avatar' | 'code_environment_id' | 'git_identity'> & {
+  Omit<AgentBaseShape, 'avatar' | 'code_environment_id' | 'git_identity' | 'recursion_limit'> & {
     avatar: z.ZodOptional<z.ZodUnion<readonly [typeof agentAvatarSchema, z.ZodNull]>>;
     code_environment_id: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    recursion_limit: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     git_identity: typeof agentGitIdentityUpdateSchema;
     provider: z.ZodOptional<z.ZodString>;
     model: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -414,6 +415,7 @@ export const agentUpdateSchema: z.ZodObject<
 > = agentBaseSchema.extend({
   avatar: z.union([agentAvatarSchema, z.null()]).optional(),
   code_environment_id: agentCodeEnvironmentIdSchema.nullable().optional(),
+  recursion_limit: z.number().nullable().optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
   code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),

@@ -56,6 +56,12 @@ const {
   resolveAgentUploadBasePath,
   shouldConvertAgentUploadImage,
   startFileSweeps,
+  createStoredFileChecker,
+  hasLocalFile,
+  hasS3File,
+  hasCloudFrontFile,
+  getAzureContainerClient,
+  getFirebaseStorage,
   deleteAgentWithFiles: deleteAgentWithFilesAndDeps,
   resolveToolRoleGrants,
   resolveAgentUploadRouting,
@@ -282,6 +288,8 @@ const deleteAgentWithFiles = (search, req) =>
     },
   );
 
+const getSweepUserById = (userId) => db.getUserById(userId, 'role idOnTheSource');
+
 /**
  * Deletes expired file storage before removing the corresponding File records.
  *
@@ -291,7 +299,7 @@ const deleteAgentWithFiles = (search, req) =>
  * @param {object} params
  * @param {AppConfig} params.appConfig
  * @param {number} [params.limit]
- * @param {() => Promise<AppConfig>} [params.loadAppConfig]
+ * @param {(options?: object) => Promise<AppConfig>} [params.loadAppConfig]
  * @returns {Promise<{ scanned: number, deleted: number, failed: number }>}
  */
 async function sweepExpiredFiles(options = {}) {
@@ -300,17 +308,36 @@ async function sweepExpiredFiles(options = {}) {
     processDeleteRequest,
     incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
     deferExpiredFile: db.deferExpiredFile,
+    postponeExpiredFileForGrace: db.postponeExpiredFileForGrace,
+    ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     releaseHeldFiles: db.releaseHeldFiles,
+    getUserById: getSweepUserById,
     isShuttingDown: isShutdownInProgress,
     logger,
   });
 }
 
+const hasStoredFile = (req, file, options) =>
+  createStoredFileChecker({
+    hasLocalFile,
+    hasS3File,
+    hasCloudFrontFile,
+    getAzureContainerClient,
+    getFirebaseStorage,
+    ragBaseUrl: process.env.RAG_API_URL,
+    azureContainerName: process.env.AZURE_CONTAINER_NAME,
+  })(req, file, options);
+
 function startExpiredFileSweep(options = {}) {
   return startFileSweeps(options, {
     claimTrashedFile: db.claimTrashedFile,
     retryTrashedFile: db.retryTrashedFile,
+    postponeTrashedFileForGrace: db.postponeTrashedFileForGrace,
+    getCleanupGraceSummary: db.getCleanupGraceSummary,
+    ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     processDeleteRequest,
+    hasStoredFile,
+    getUserById: getSweepUserById,
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
@@ -1282,6 +1309,7 @@ module.exports = {
   sweepExpiredFiles,
   startExpiredFileSweep,
   processDeleteRequest,
+  hasStoredFile,
   deleteAgentWithFiles,
   processAgentFileUpload,
 };

@@ -34,18 +34,16 @@ async function decodeAreaImage(buffer: Buffer): Promise<AreaImageResult> {
     return { ok: false, code: ImageEditErrorCode.imageTooLarge };
   }
   const meta = await sharp(buffer, { limitInputPixels: false }).metadata();
-  const { format, width, height, orientation = 1, pages = 1, isPalette, channels, space } = meta;
+  const { format, width, height, orientation = 1, pages = 1 } = meta;
   if (!format || !FORMATS.has(format) || !width || !height || pages > 1) {
     return { ok: false, code: ImageEditErrorCode.unsupportedImage };
   }
   if (width * height > MAX_AREA_SOURCE_PIXELS || Math.max(width, height) > MAX_AREA_SOURCE_SIDE) {
     return { ok: false, code: ImageEditErrorCode.imageTooLarge };
   }
-  const normalize =
-    format !== 'png' ||
-    isPalette === true ||
-    (channels != null && channels < 3) ||
-    (space != null && space !== 'srgb');
+  // Check the PNG IHDR bit depth and colour type on the wire. Sharp also
+  // reports four decoded channels for RGB with a transparent colour (tRNS).
+  const normalize = format !== 'png' || buffer[24] !== 8 || buffer[25] !== 6;
   if (orientation === 1) {
     return { ok: true, image: { buffer, width, height, format, normalize } };
   }

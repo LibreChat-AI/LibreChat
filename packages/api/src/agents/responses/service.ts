@@ -994,9 +994,6 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   let modelEndedClientCalls: Set<string> | undefined;
   let pendingClientToolDeferrals: Map<string, string> | undefined;
 
-  /**
-   * Ensure message item is started
-   */
   const ensureMessageStarted = (): void => {
     if (!state.messageStarted) {
       emitMessageItemAdded(config);
@@ -1032,9 +1029,6 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     }
   };
 
-  /**
-   * Ensure reasoning item is started
-   */
   const ensureReasoningStarted = (): void => {
     if (!state.reasoningStarted) {
       emitReasoningItemAdded(config);
@@ -1042,9 +1036,6 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     }
   };
 
-  /**
-   * Ensure reasoning content part is started
-   */
   const ensureReasoningContentStarted = (): void => {
     ensureReasoningStarted();
     if (!state.reasoningContentStarted) {

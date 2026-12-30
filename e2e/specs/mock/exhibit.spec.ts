@@ -97,6 +97,10 @@ test('an artifact opens beside the chat, follows its updates and is there after 
     await expect(content(page).locator('h1')).toHaveCSS('color', 'rgb(1, 2, 3)');
     await expect(panel(page).getByRole('heading', { name: TITLE })).not.toBeFocused();
     await expect(row(page, 1)).toHaveAttribute('aria-expanded', 'true');
+    /** Both frames are ours, so a screen reader finds a name on each. */
+    const outer = panel(page).locator('iframe[src]');
+    await expect(outer).toHaveAttribute('title', TITLE);
+    await expect(outer.contentFrame().locator('iframe')).toHaveAttribute('title', TITLE);
     /** What is inside of the frame is the model's, and the frame hides it from this check. */
     const scan = await new AxeBuilder({ page })
       .include('section:has(iframe[src*="/exhibit/"])')
@@ -565,16 +569,18 @@ test('a person changes a file of an artifact, and that is its next version', asy
     );
     const shown = panel(page, title);
     await shown.getByRole('button', { name: 'Show code' }).click();
-    await shown.getByRole('button', { name: 'Edit index.html' }).click();
+    await shown.getByRole('button', { name: 'Edit index.html' }).press('Enter');
     const field = shown.getByRole('textbox', { name: 'Text of index.html' });
+    await expect(field).toBeFocused();
     /** A long text keeps its line numbers beside it: only the box around both scrolls. */
     await field.fill('<p>Line</p>\n'.repeat(200));
     const hidden = () => field.evaluate((text) => text.scrollHeight - text.clientHeight);
     await expect.poll(hidden).toBe(0);
     await field.fill(heading('By a person'));
     await expect(shown.getByText('1 file changed')).toBeVisible();
-    await shown.getByRole('button', { name: 'Save', exact: true }).click();
+    await shown.getByRole('button', { name: 'Save', exact: true }).press('Enter');
     await expect(shown.getByRole('button', { name: 'Version 2' })).toBeVisible();
+    await expect(shown.getByRole('button', { name: 'Edit index.html' })).toBeFocused();
     await expect(content(page, title).locator('h1')).toHaveText('By a person');
   });
 });

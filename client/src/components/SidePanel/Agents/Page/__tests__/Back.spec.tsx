@@ -3,6 +3,8 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import Back from '../Back';
 
 jest.mock('~/hooks', () => ({
@@ -28,7 +30,9 @@ function Harness({ onSaveAndLeave }: { onSaveAndLeave: (leave: () => void) => vo
 function mount(unsaved: boolean, onSaveAndLeave = jest.fn()) {
   render(
     <MemoryRouter initialEntries={['/workspace/agents?agent=agent_1']}>
-      <Harness onSaveAndLeave={onSaveAndLeave} />
+      <WorkspaceContext.Provider value={true}>
+        <Harness onSaveAndLeave={onSaveAndLeave} />
+      </WorkspaceContext.Provider>
     </MemoryRouter>,
   );
   if (unsaved) {
@@ -56,6 +60,13 @@ describe('Back', () => {
     expect(screen.getByTestId('search')).toHaveTextContent('?agent=agent_1');
   });
 
+  it('asks before a starter still on the free line is dropped', () => {
+    mount(false);
+    act(() => form.setValue('conversation_starter_draft', 'Where is my order?'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_agents_editor_back' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('com_agents_editor_leave_title');
+  });
+
   it('leaves at once when the edits are discarded', () => {
     mount(true);
     fireEvent.click(screen.getByRole('button', { name: 'com_agents_editor_back' }));
@@ -73,6 +84,37 @@ describe('Back', () => {
     const leave = onSaveAndLeave.mock.calls[0][0] as () => void;
     act(() => leave());
     expect(screen.getByTestId('search')).toHaveTextContent('');
+  });
+
+  it('restores only after the edited draft has been saved as a version', () => {
+    const history = ['Original'];
+    let finish: (() => void) | undefined;
+    function Restore() {
+      const ask = useAskBeforeLeaving('restore');
+      return <button onClick={() => ask(() => history.push(history[0]))}>{'Restore'}</button>;
+    }
+    render(
+      <MemoryRouter>
+        <WorkspaceContext.Provider value={true}>
+          <Harness
+            onSaveAndLeave={(restore) => {
+              finish = () => {
+                history.push(form.getValues('name') ?? '');
+                restore();
+              };
+            }}
+          />
+          <Restore />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>,
+    );
+    act(() => form.setValue('name', 'Draft', { shouldDirty: true }));
+    fireEvent.click(screen.getByText('Restore'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('com_agents_editor_restore_title');
+    fireEvent.click(screen.getByText('com_agents_editor_restore_save'));
+    expect(history).toEqual(['Original']);
+    act(() => finish?.());
+    expect(history).toEqual(['Original', 'Draft', 'Original']);
   });
 
   it('lets the browser ask before a reload drops unsaved edits', () => {

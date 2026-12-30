@@ -27,7 +27,7 @@ export type MessageHelpers = {
   handleContinue: ReturnType<typeof useChatContext>['handleContinue'];
   latestMessageId: string | undefined;
   copyToClipboard: MessageCopy['copyToClipboard'];
-  regenerateMessage: () => void;
+  regenerateMessage: () => false | void;
 };
 
 export default function useMessageHelpers(
@@ -76,12 +76,12 @@ export default function useMessageHelpers(
     [conversation?.endpoint, agentLookup],
   );
 
-  const regenerateMessage = (): void => {
+  const regenerateMessage = (): false | void => {
     if ((isSubmitting && isCreatedByUser === true) || !message) {
-      return;
+      return false;
     }
 
-    regenerate(message, { addedConvo: getAddedConvo() });
+    return regenerate(message, { addedConvo: getAddedConvo() });
   };
 
   const { copyToClipboard, canCopy } = messagesHost.useMessageCopy({ message, searchResults });

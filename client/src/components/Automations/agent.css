@@ -1,0 +1,112 @@
+/* A second form cannot live inside the agent form. Both use the same grid cell
+   and column rules, so the editor fits the space left by the main column. */
+[data-agent-page] [data-automation-open] > [data-page-form] {
+  grid-area: 1 / 1;
+}
+
+[data-agent-automation] {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  pointer-events: none;
+}
+
+[data-agent-automation] > [data-agent-columns] {
+  height: 100cqh;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+[data-agent-automation] [data-agent-column='main'] {
+  grid-row: 1;
+  min-height: 0;
+}
+
+/* The locked view has no left column. */
+[data-automation-covered] [data-agent-automation] [data-agent-column='main'] {
+  grid-column: 1 / -1;
+}
+
+[data-automation-open] > form[data-page-form] :is([data-agent-column='main'], [data-agent-locked]) {
+  display: none;
+}
+
+/* No room beside the editor. Keep the agent fields mounted with their draft,
+   but take them and the agent's sticky Save button out of the tab order. */
+[data-automation-covered] > form[data-page-form] {
+  display: none;
+}
+
+/* Only the incoming column fades. Back immediately releases the old editor's
+   shortcuts and leave guard, including when reversed during the transition. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-agent-automation] [data-agent-column='main'],
+  [data-automation-return] > form[data-page-form] [data-agent-column='main'],
+  [data-automation-return] > form[data-page-form] > :is([data-agent-columns], [data-agent-locked]) {
+    transition: opacity 150ms var(--resize-ease);
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
+
+[data-agent-actions]:not([data-agent-actions='full'], [data-agent-actions='short'])
+  [data-manage-label],
+:is([data-agent-actions='full'], [data-agent-actions='short']) [data-manage-icon] {
+  display: none;
+}
+
+/* Help text stays with its control in either field layout. */
+[data-agent-automation] [data-agent-field] > :nth-child(n + 3),
+[data-agent-automation] [data-agent-field='events'] > p {
+  grid-column: -2 / -1;
+}
+
+[data-agent-automation] form > .overflow-y-auto {
+  /* Keep the combobox's absolutely positioned screen reader label inside
+     this scroller when the project picker is below the fold. */
+  position: relative;
+  row-gap: var(--agent-field-gap, 1rem);
+}
+
+[data-agent-automation] [data-agent-field='prompt'] {
+  align-items: start;
+}
+
+@container page-build (min-width: 47rem) {
+  [data-agent-automation] :is([data-agent-field='delivery'], [data-agent-field='access']) {
+    align-items: start;
+  }
+
+  @container page-panes (height < 62.75rem) {
+    [data-agent-automation] [data-agent-field] {
+      grid-template-columns: min(13rem, 42%) minmax(0, 1fr);
+    }
+
+    [data-agent-automation] fieldset > section,
+    [data-agent-automation] [data-agent-event-trigger] {
+      row-gap: var(--agent-field-gap);
+    }
+  }
+}
+
+/* The weekly picker needs space for all seven day buttons in a split tablet pane. */
+@container page-build (47rem <= width < 56rem) {
+  @container page-panes (height < 62.75rem) {
+    [data-agent-automation] fieldset > section > [data-agent-field] {
+      grid-template-columns: minmax(6.5rem, min-content) minmax(0, 1fr);
+    }
+
+    [data-agent-automation] fieldset > section > [data-agent-field='trigger'],
+    [data-agent-automation] [data-agent-field='availability'] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    [data-agent-automation]
+      :is([data-agent-field='trigger'], [data-agent-field='availability'])
+      [role='radio'] {
+      padding-inline: 0.375rem;
+    }
+  }
+}

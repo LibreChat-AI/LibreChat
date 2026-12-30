@@ -824,6 +824,24 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
     });
   });
 
+  test('a status snapshot saves the expiry notice before the next sweep', async () => {
+    const streamId = 'reload-before-sweep';
+    const job = await manager.createJob(streamId, 'user-1', streamId);
+    const expiresAt = Date.now() + 10000;
+    const action = buildAction(streamId, { expiresAt });
+    expect(await manager.approvals.pause(streamId, action)).toBe(true);
+    let saved = false;
+    manager.setExpiryReasonWriter(async () => {
+      saved = true;
+    });
+    const read = () => manager.getResumeState(streamId, job.createdAt, { forStatus: true });
+    expect((await read())?.pendingAction?.actionId).toBe(action.actionId);
+    jest.spyOn(Date, 'now').mockReturnValue(expiresAt);
+    await read();
+    expect(saved).toBe(true);
+    expect(await manager.getJobStatus(streamId)).toBe('aborted');
+  });
+
   describe('peek', () => {
     test('returns null for jobs not in requires_action', async () => {
       const streamId = 'stream-running';

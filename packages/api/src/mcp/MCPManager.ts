@@ -111,6 +111,7 @@ import {
 } from './errors';
 import {
   projectMCPAppRuntimeTarget,
+  type MCPAppOrigin,
   type MCPAppBindingCodec,
   type MCPAppBindingSubject,
   type MCPAppRuntimeTarget,
@@ -822,9 +823,14 @@ export class MCPManager extends UserConnectionManager {
     const { serverName, user } = args;
     const capabilityProfile = args.capabilityProfile ?? STANDARD_MCP_CAPABILITY_PROFILE;
     const registry = MCPServersRegistry.getInstance();
-    const serverConfig = await this.getPrincipalServerConfig(serverName, user, args.configServers);
+    const serverConfig =
+      args.serverConfig ??
+      (await this.getPrincipalServerConfig(serverName, user, args.configServers));
 
-    if (!serverConfig) {
+    if (
+      !serverConfig ||
+      (args.serverConfig && (await registry.isHiddenFromPrincipal(serverName, serverConfig, user)))
+    ) {
       logger.warn('[MCP][Discovery] Server configuration not found');
       return { tools: null, oauthRequired: false, oauthUrl: null };
     }
@@ -832,6 +838,7 @@ export class MCPManager extends UserConnectionManager {
     try {
       const useAppConnection =
         capabilityProfile === STANDARD_MCP_CAPABILITY_PROFILE &&
+        !serverConfig.agentKey &&
         canUseAppConnection(serverConfig) &&
         (await registry.isAppServerConfig(serverName, serverConfig));
       const existingAppConnection = useAppConnection
@@ -1056,6 +1063,9 @@ export class MCPManager extends UserConnectionManager {
           : MCPServerInspector.getToolCatalog(serverName, connection, options.deadlineMs, signal);
       const registry = MCPServersRegistry.getInstance();
       const effectiveConfig = serverConfig ?? (await registry.getServerConfig(serverName, userId));
+      if (effectiveConfig?.agentKey) {
+        return { tools: null };
+      }
       const useAppConnection =
         capabilityProfile === STANDARD_MCP_CAPABILITY_PROFILE &&
         effectiveConfig != null &&
@@ -2864,6 +2874,7 @@ export class MCPManager extends UserConnectionManager {
                       resourceUri: resourceMeta.uri,
                     })
                   : undefined,
+                { agentId: agent?.id, conversationId: requestBody?.conversationId },
               )
             : undefined;
         if (resourceMeta && !serverBinding) {
@@ -3374,6 +3385,11 @@ export class MCPManager extends UserConnectionManager {
       );
     }
     return scope;
+  }
+
+  /** Where the App was opened, for the rules about the tools that it calls. */
+  getAppOrigin({ serverBinding, user }: MCPAppOperationContext): MCPAppOrigin | undefined {
+    return this.appBindingCodec?.readOrigin(serverBinding, user.id);
   }
 
   async readResource({

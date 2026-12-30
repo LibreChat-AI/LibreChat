@@ -153,9 +153,9 @@ export async function setUpRemoteAgentRun(
       namedFileIds: readNamedFileIds(envelope, fileLimit),
       /** API-only: an API agent reaches others only by handoff, never by the deprecated chain. */
       agentChain: false,
-      /** API-only: no later turn of an API run would report what a tool does after the run, so
-       *  no agent of one is offered background calls, whatever the deployment or agent allows. */
-      backgroundTools: false,
+      /** API-only: no later turn of an API run would report what a tool does after the run, so the
+       *  run waits for its background calls before it ends (`createRunTasks`). */
+      backgroundEndsWithRun: true,
       skillsToggle: payload.ephemeralAgent?.skills,
       user: { id: userId, role, idOnTheSource: services.user?.idOnTheSource },
     },
@@ -178,6 +178,8 @@ export async function setUpRemoteAgentRun(
         getUserById: deps.db.getUserById,
         canCreateSkill: services.canCreateSkill,
         findAccessibleResources: deps.findAccessibleResources,
+        findPluginSkillIds: deps.findPluginSkillIds,
+        findPluginServers: deps.findPluginServers,
         withDeploymentSkillIds: deps.withDeploymentSkillIds,
       },
       loadTools: loadToolsForSignal(signal),

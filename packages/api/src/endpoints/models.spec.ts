@@ -950,6 +950,138 @@ describe('fetchModels with createTokenConfig true', () => {
     );
     expect(sourceSetCall).toBeDefined();
   });
+
+  it('accepts both { data: [...] } and plain array model responses for ids, token config, and strictDiscovery', async () => {
+    const entries = [
+      {
+        id: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+        pricing: { prompt: '0.00088', completion: '0.00088' },
+        context_length: 131072,
+      },
+      {
+        id: 'deepseek-ai/DeepSeek-V4.1-Flash',
+        pricing: { prompt: '0.0003', completion: '0.0012' },
+        context_length: 1000000,
+      },
+    ];
+    const expectedIds = [
+      'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+      'deepseek-ai/DeepSeek-V4.1-Flash',
+    ];
+    const expectedTokenConfig = {
+      'meta-llama/Llama-3.3-70B-Instruct-Turbo': {
+        context: 131072,
+        listed: 1,
+        prompt: 880,
+        completion: 880,
+      },
+      'deepseek-ai/DeepSeek-V4.1-Flash': {
+        context: 1000000,
+        listed: 1,
+        prompt: 300,
+        completion: 1200,
+      },
+    };
+
+    for (const [label, payload] of [
+      ['wrapped', { data: entries }],
+      ['array', entries],
+    ] as const) {
+      mockTokenConfigSet.mockClear();
+      mockedAxios.get.mockResolvedValueOnce({ data: payload });
+
+      const models = await fetchModels({
+        apiKey: 'testApiKey',
+        baseURL: `https://api.${label}.example/v1`,
+        name: `Test-${label}`,
+        createTokenConfig: true,
+        strictDiscovery: true,
+      });
+
+      expect(models).toEqual(expectedIds);
+      expect(mockTokenConfigSet).toHaveBeenCalledWith(`Test-${label}`, expectedTokenConfig);
+    }
+
+    // Plain array without OpenRouter-shaped pricing (Together AI shape) still yields model ids
+    mockTokenConfigSet.mockClear();
+    mockedAxios.get.mockResolvedValueOnce({
+      data: [
+        {
+          id: 'deepseek-ai/DeepSeek-V4.1-Flash',
+          object: 'model',
+          context_length: 1000000,
+          pricing: { input: 0.3, output: 1.2 },
+        },
+      ],
+    });
+    await expect(
+      fetchModels({
+        apiKey: 'testApiKey',
+        baseURL: 'https://api.together.ai/v1',
+        name: 'Together',
+        createTokenConfig: true,
+        strictDiscovery: true,
+      }),
+    ).resolves.toEqual(['deepseek-ai/DeepSeek-V4.1-Flash']);
+    expect(mockTokenConfigSet).not.toHaveBeenCalled();
+
+    // Empty arrays are accepted under strictDiscovery in both shapes without overwriting token config
+    for (const [label, payload] of [
+      ['empty-wrapped', { data: [] }],
+      ['empty-array', []],
+    ] as const) {
+      mockTokenConfigSet.mockClear();
+      mockedAxios.get.mockResolvedValueOnce({ data: payload });
+      await expect(
+        fetchModels({
+          apiKey: 'testApiKey',
+          baseURL: `https://api.${label}.example/v1`,
+          name: `Test-${label}`,
+          createTokenConfig: true,
+          strictDiscovery: true,
+        }),
+      ).resolves.toEqual([]);
+      expect(mockTokenConfigSet).not.toHaveBeenCalled();
+    }
+
+    // Malformed shapes fail under strictDiscovery and return [] when non-strict
+    const malformed = [
+      ['string-array', ['model-1']],
+      ['missing-id-array', [{ name: 'model-1' }]],
+      ['empty-id-array', [{ id: '' }]],
+      ['null-entry-array', [null]],
+      ['nested-array', [[{ id: 'model-1' }]]],
+      ['wrong-key-object', { models: [{ id: 'model-1' }] }],
+      ['primitive', 'not-a-list'],
+      ['null', null],
+    ] as const;
+
+    for (const [label, payload] of malformed) {
+      mockTokenConfigSet.mockClear();
+      mockedAxios.get.mockResolvedValueOnce({ data: payload });
+      await expect(
+        fetchModels({
+          apiKey: 'testApiKey',
+          baseURL: `https://api.strict-${label}.example/v1`,
+          name: `Strict-${label}`,
+          createTokenConfig: true,
+          strictDiscovery: true,
+        }),
+      ).rejects.toThrow('Invalid model discovery response');
+      expect(mockTokenConfigSet).not.toHaveBeenCalled();
+
+      mockedAxios.get.mockResolvedValueOnce({ data: payload });
+      await expect(
+        fetchModels({
+          apiKey: 'testApiKey',
+          baseURL: `https://api.lenient-${label}.example/v1`,
+          name: `Lenient-${label}`,
+          createTokenConfig: true,
+        }),
+      ).resolves.toEqual([]);
+      expect(mockTokenConfigSet).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe('getOpenAIModels', () => {

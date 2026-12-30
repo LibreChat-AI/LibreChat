@@ -68,6 +68,7 @@ function setup({
       backgroundToolsAvailable,
       accessibleSkillIds: [],
       editableSkillIds: [],
+      pluginServers: [],
       skillCreateAllowed: false,
       ephemeralSkillsToggle: false,
       skillsCapabilityEnabled: false,

@@ -211,6 +211,8 @@ function QueueRow({
   const isIndeterminate = message.server?.status === 'indeterminate';
   const isUnconfirmed =
     message.server?.status === 'uncertain' && message.server.reconciliationExpired === true;
+  const isDeliveryUncertain = message.deliveryUncertain === true;
+  const hasWarningStatus = isRejected || isUnconfirmed || isIndeterminate || isDeliveryUncertain;
   const serverActionable =
     message.server == null ||
     isRejected ||
@@ -219,6 +221,7 @@ function QueueRow({
     | 'com_ui_queued_turn_reconciliation_required'
     | 'com_ui_steer_delivery_unconfirmed'
     | 'com_ui_promoted_steer_interrupted'
+    | 'com_ui_queued_may_be_sent'
     | 'com_ui_queued_turn_failed' = 'com_ui_queued_turn_failed';
   /** Why the row is in that state, for a status the label alone does not explain. */
   let statusHint:
@@ -245,6 +248,8 @@ function QueueRow({
        ended that run. Its words were never sent, so the owner decides. */
     statusLabel = 'com_ui_promoted_steer_interrupted';
     statusHint = 'com_ui_promoted_steer_interrupted_hint';
+  } else if (isDeliveryUncertain) {
+    statusLabel = 'com_ui_queued_may_be_sent';
   }
   /* A server-owned row is a durable ordering boundary. Local rows may move
      only within their contiguous local segment; the client cannot persist a
@@ -500,9 +505,11 @@ function QueueRow({
   /** Any submission-owned non-steerable state (approval pause, answer mode,
    *  while waiting for a run to settle): `sendQueuedNow` has no immediate route and
    *  would no-op. Prefer the flag the hook already exposes over re-deriving it. */
-  /* A recovered item is consumed atomically only when it starts a normal
-     generation. Escalating it would leave or duplicate the parked source. */
+  /* A recovered or delivery-uncertain item is consumed atomically only when it
+     starts a normal generation (carrying its recovery id or clientRequestId for
+     server deduplication). Escalating or steering it would bypass that guard. */
   const isRecovered = message.recoverySteerId != null;
+  const requiresNewGeneration = isRecovered || isDeliveryUncertain;
   const reasoningRequiresNewGeneration =
     steering.duringRunActive && message.reasoningOverride != null;
   const sendDisabled =
@@ -510,17 +517,18 @@ function QueueRow({
     !serverActionable ||
     reasoningRequiresNewGeneration ||
     !steering.canSendQueuedNow ||
-    (isRecovered && steering.duringRunActive);
+    (requiresNewGeneration && steering.duringRunActive);
   /** Shown for the whole run, disabled whenever steering cannot reach it:
    *  an approval pause, or the window before the start POST installs the
    *  generation epoch. Both are states the control must sit out, and hiding it
    *  through them is the discoverability gap this button closes: the pause is
    *  exactly when cutting the reply short is wanted, and the epoch window is
    *  short enough that appearing and vanishing again just reads as a flicker. */
-  const showEscalate = !isRecovered && (steering.pausedOnApproval || steering.duringRunActive);
+  const showEscalate =
+    !requiresNewGeneration && (steering.pausedOnApproval || steering.duringRunActive);
   const { refusal } = message;
   const RefusalIcon = refusal?.failed === true ? ShieldAlert : ShieldX;
-  const resendDisabled = actionPending || (isRecovered && steering.duringRunActive);
+  const resendDisabled = actionPending || (requiresNewGeneration && steering.duringRunActive);
   let sendTitle: string | undefined;
   if (steering.stopping) {
     sendTitle = localize('com_ui_send_now_stopping');
@@ -674,7 +682,7 @@ function QueueRow({
         isDragging ? 'opacity-40' : 'opacity-100',
       )}
     >
-      <div className="flex min-h-11 items-center gap-1.5 px-2.5 py-1.5">
+      <div className="@container flex min-h-11 items-center gap-1.5 px-2.5 py-1.5">
         <IconButton
           ref={gripRef}
           label={localize('com_ui_queue_reorder', {
@@ -716,7 +724,7 @@ function QueueRow({
         </IconButton>
         {refusal == null ? (
           <QueuedIcon
-            warning={isRejected || isUnconfirmed || isIndeterminate}
+            warning={hasWarningStatus}
             hint={
               steering.duringRunActive && !steering.stopping
                 ? localize('com_ui_steer_queued_info')
@@ -726,62 +734,68 @@ function QueueRow({
         ) : (
           <RefusalIcon className="text-text-destructive size-4 shrink-0" aria-hidden="true" />
         )}
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="text-text-primary truncate" title={message.text}>
-            {message.text}
-          </span>
-          {refusal != null && (
-            <span role="status" className="text-text-destructive text-xs wrap-anywhere">
-              {getUnsentText(localize, refusal)}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 @md:flex-row @md:items-center @md:gap-1.5">
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="text-text-primary truncate" title={message.text}>
+              {message.text}
             </span>
-          )}
-          {blocked && !revealed && !message.server?.waiting && (
-            <span className="text-text-secondary text-xs">
-              {localize('com_ui_queued_turn_blocked')}
+            {refusal != null && (
+              <span role="status" className="text-text-destructive text-xs wrap-anywhere">
+                {getUnsentText(localize, refusal)}
+              </span>
+            )}
+            {blocked && !revealed && !message.server?.waiting && (
+              <span className="text-text-secondary text-xs">
+                {localize('com_ui_queued_turn_blocked')}
+              </span>
+            )}
+            {hasWarningStatus && (
+              <span
+                className="text-status-warning text-xs wrap-anywhere"
+                title={statusHint != null ? localize(statusHint) : undefined}
+              >
+                {localize(statusLabel)}
+                {statusHint != null && <span className="sr-only">{localize(statusHint)}</span>}
+              </span>
+            )}
+          </span>
+          {(quoteCount > 0 || fileCount > 0 || (heldByUser && !revealed)) && (
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5 @md:shrink-0">
+              {quoteCount > 0 && (
+                <span className="text-text-secondary flex shrink-0 items-center gap-0.5 text-xs">
+                  <TextQuote className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span aria-hidden="true">{quoteCount}</span>
+                  <span className="sr-only">
+                    {localize('com_ui_queued_quote_count', { 0: String(quoteCount) })}
+                  </span>
+                </span>
+              )}
+              {fileCount > 0 && (
+                <span
+                  className="text-text-secondary shrink-0 text-xs"
+                  title={localize('com_ui_queued_attachment_count', { 0: String(fileCount) })}
+                >
+                  <span className="sr-only">
+                    {localize('com_ui_queued_attachment_count', { 0: String(fileCount) })}
+                  </span>
+                  <span aria-hidden="true">
+                    {localize(
+                      fileCount === 1 ? 'com_ui_attachment_count_one' : 'com_ui_attachment_count',
+                      {
+                        count: fileCount,
+                      },
+                    )}
+                  </span>
+                </span>
+              )}
+              {heldByUser && !revealed && (
+                <span className="text-text-secondary min-w-0 text-xs @md:shrink-0">
+                  {localize('com_ui_queue_held')}
+                </span>
+              )}
             </span>
           )}
         </span>
-        {quoteCount > 0 && (
-          <span className="text-text-secondary flex shrink-0 items-center gap-0.5 text-xs">
-            <TextQuote className="h-3.5 w-3.5" aria-hidden="true" />
-            <span aria-hidden="true">{quoteCount}</span>
-            <span className="sr-only">
-              {localize('com_ui_queued_quote_count', { 0: String(quoteCount) })}
-            </span>
-          </span>
-        )}
-        {fileCount > 0 && (
-          <span
-            className="text-text-secondary shrink-0 text-xs"
-            title={localize('com_ui_queued_attachment_count', { 0: String(fileCount) })}
-          >
-            <span className="sr-only">
-              {localize('com_ui_queued_attachment_count', { 0: String(fileCount) })}
-            </span>
-            <span aria-hidden="true">
-              {localize(
-                fileCount === 1 ? 'com_ui_attachment_count_one' : 'com_ui_attachment_count',
-                {
-                  count: fileCount,
-                },
-              )}
-            </span>
-          </span>
-        )}
-        {(isRejected || isUnconfirmed || isIndeterminate) && (
-          <span
-            className="text-status-warning shrink-0 text-xs"
-            title={statusHint != null ? localize(statusHint) : undefined}
-          >
-            {localize(statusLabel)}
-            {statusHint != null && <span className="sr-only">{localize(statusHint)}</span>}
-          </span>
-        )}
-        {heldByUser && !revealed && (
-          <span className="text-text-secondary shrink-0 text-xs">
-            {localize('com_ui_queue_held')}
-          </span>
-        )}
         {(revealed || message.server?.waiting) && (
           <span className="text-text-secondary shrink-0 text-xs">
             {localize(

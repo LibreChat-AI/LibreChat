@@ -17,3 +17,6 @@ export type AutomationsPanelTarget =
  * Consumed and cleared by AutomationsPanel.
  */
 export const automationsTargetAtom = atom<AutomationsPanelTarget | null>(null);
+
+/** Browser Back restores the original list entry, without the editor's navigation state. */
+export const lastListSearchAtom = atom<{ key: string; search: string } | null>(null);

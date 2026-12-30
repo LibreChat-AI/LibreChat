@@ -284,6 +284,13 @@ export function stripRunInBackgroundArg(args: unknown): unknown {
   return rest;
 }
 
+/** For a run whose caller gets no later turn: nothing it started outlives its response. */
+const RUN_BOUND_PROPERTY: JsonSchemaType = Object.freeze<JsonSchemaType>({
+  type: 'boolean',
+  description:
+    'Set true to run this tool call in the background: it returns immediately with a background_task_id instead of blocking, so you can keep working while it runs. Collect the result with check_background_task before you finish your answer: the task and its result do not outlast this response. Use for a slow call only when you have other work to do meanwhile; otherwise run it in the foreground.',
+});
+
 const RUN_IN_BACKGROUND_PROPERTY: JsonSchemaType = Object.freeze<JsonSchemaType>({
   type: 'boolean',
   description:
@@ -295,7 +302,7 @@ const RUN_IN_BACKGROUND_PROPERTY: JsonSchemaType = Object.freeze<JsonSchemaType>
  * added to its parameters. Never mutates the input (built-in defs are frozen
  * and MCP defs may be shared), and is a no-op if the property already exists.
  */
-export function injectRunInBackgroundParam(def: LCTool): LCTool {
+export function injectRunInBackgroundParam(def: LCTool, endsWithRun = false): LCTool {
   const params = def.parameters;
   const existingProps = params?.properties ?? {};
   if (RUN_IN_BACKGROUND_ARG in existingProps) {
@@ -304,7 +311,10 @@ export function injectRunInBackgroundParam(def: LCTool): LCTool {
   const nextParams: JsonSchemaType = {
     ...params,
     type: 'object',
-    properties: { ...existingProps, [RUN_IN_BACKGROUND_ARG]: RUN_IN_BACKGROUND_PROPERTY },
+    properties: {
+      ...existingProps,
+      [RUN_IN_BACKGROUND_ARG]: endsWithRun ? RUN_BOUND_PROPERTY : RUN_IN_BACKGROUND_PROPERTY,
+    },
   };
   return { ...def, parameters: nextParams };
 }
@@ -405,7 +415,17 @@ const CHECK_BACKGROUND_TASK_WAKEUP_DESCRIPTION = `Check, control, and retrieve t
 
 Give a background_task_id to inspect one task; omit it to list every task in this thread. Background tools and detached subagents use automatic completion delivery: the host resumes you when one finishes, so continue other work or end the turn instead of polling, or pass wait_s to wait now. ${SUBAGENT_ACTIVITY_DESCRIPTION} A task is outstanding until its result is delivered: a finished task with delivery "pending" still arrives as a new turn, so never report it as done on status alone. Polling or cancelling a finished task retires its pending delivery: a poll returns the result now. Controls steer, queue, interrupt, cancel, and cancel_message apply to subagents. Ordinary tool execution remains process-local.`;
 
-function checkBackgroundTaskDescription(subagentCompletionWakeups: boolean): string {
+const CHECK_BACKGROUND_TASK_RUN_DESCRIPTION = `Check, cancel, and retrieve tasks dispatched with run_in_background: true.
+
+Give a background_task_id to poll one task; omit it to list every task in this thread. A task is finished only when its status is "completed", "error", or "cancelled". Results are not pushed to you; collect them here, passing wait_s to wait for a running task instead of polling repeatedly or sleeping in a shell. Tasks do not outlast this response, so collect each result you need before you finish your answer, and use action "cancel" on a task that never ends by itself, such as a server.`;
+
+function checkBackgroundTaskDescription(
+  subagentCompletionWakeups: boolean,
+  endsWithRun: boolean,
+): string {
+  if (endsWithRun) {
+    return CHECK_BACKGROUND_TASK_RUN_DESCRIPTION;
+  }
   return subagentCompletionWakeups
     ? CHECK_BACKGROUND_TASK_WAKEUP_DESCRIPTION
     : CHECK_BACKGROUND_TASK_DESCRIPTION;
@@ -495,10 +515,10 @@ const CHECK_BACKGROUND_TASK_PARAMETERS = Object.freeze<CheckBackgroundTaskParame
   required: [],
 });
 
-function buildCheckBackgroundTaskDefinition(subagentCompletionWakeups: boolean): LCTool {
+function buildCheckBackgroundTaskDefinition(description: string): LCTool {
   return {
     name: CHECK_BACKGROUND_TASK_NAME,
-    description: checkBackgroundTaskDescription(subagentCompletionWakeups),
+    description,
     parameters: CHECK_BACKGROUND_TASK_PARAMETERS,
   };
 }
@@ -511,12 +531,19 @@ export function registerBackgroundTaskTool(params: {
   toolRegistry: LCToolRegistry | undefined;
   toolDefinitions: LCTool[] | undefined;
   subagentCompletionWakeups?: boolean;
+  endsWithRun?: boolean;
 }): { toolDefinitions: LCTool[] } {
-  const { toolRegistry, toolDefinitions, subagentCompletionWakeups = false } = params;
+  const {
+    toolRegistry,
+    toolDefinitions,
+    subagentCompletionWakeups = false,
+    endsWithRun = false,
+  } = params;
   const defs = toolDefinitions ?? [];
-  const desiredDescription = checkBackgroundTaskDescription(subagentCompletionWakeups);
+  const desiredDescription = checkBackgroundTaskDescription(subagentCompletionWakeups, endsWithRun);
   const isOurs = (tool?: { description?: string }): boolean =>
     tool?.description === CHECK_BACKGROUND_TASK_DESCRIPTION ||
+    tool?.description === CHECK_BACKGROUND_TASK_RUN_DESCRIPTION ||
     tool?.description === CHECK_BACKGROUND_TASK_WAKEUP_DESCRIPTION;
 
   const existingDef = defs.find((d) => d.name === CHECK_BACKGROUND_TASK_NAME);
@@ -556,11 +583,35 @@ export function registerBackgroundTaskTool(params: {
     ? defs.filter((d) => d.name !== CHECK_BACKGROUND_TASK_NAME)
     : defs;
   return {
-    toolDefinitions: [
-      ...withoutCollision,
-      buildCheckBackgroundTaskDefinition(subagentCompletionWakeups),
-    ],
+    toolDefinitions: [...withoutCollision, buildCheckBackgroundTaskDefinition(desiredDescription)],
   };
+}
+
+interface BackgroundAgent {
+  toolRegistry?: LCToolRegistry;
+  toolDefinitions?: LCTool[];
+  backgroundToolNames?: string[];
+}
+
+/**
+ * Gives the first agent of a run the poll tool if only agents that it hands over to can start
+ * something in the background: a run that waits for its tasks goes on at its first agent, which
+ * then reads their results. Returns whether it changed that agent.
+ */
+export function letFirstAgentCollect(
+  first: BackgroundAgent,
+  others: Iterable<BackgroundAgent>,
+): boolean {
+  const starts = ({ backgroundToolNames }: BackgroundAgent) => !!backgroundToolNames?.length;
+  if (starts(first) || ![...others].some(starts)) return false;
+  first.toolDefinitions = registerBackgroundTaskTool({
+    toolRegistry: first.toolRegistry,
+    toolDefinitions: first.toolDefinitions,
+    endsWithRun: true,
+  }).toolDefinitions;
+  /** What turns the tool on for an agent. It never runs in the background itself. */
+  first.backgroundToolNames = [CHECK_BACKGROUND_TASK_NAME];
+  return true;
 }
 
 /**
@@ -592,8 +643,10 @@ export function applyBackgroundToolCalls(params: {
    * executor would silently downgrade to foreground.
    */
   excludeTool?: (toolName: string) => boolean;
+  /** The run's caller gets no later turn, so the model is told to collect results in this one. */
+  endsWithRun?: boolean;
 }): { toolDefinitions: LCTool[]; backgroundToolNames: string[] } {
-  const { toolRegistry, capabilityToolNames, excludeTool } = params;
+  const { toolRegistry, capabilityToolNames, excludeTool, endsWithRun } = params;
   const toolOptions = params.toolOptions && expandActionToolOptions(params.toolOptions);
   const defs = params.toolDefinitions ?? [];
   const selectionNames = getSelectionNames(toolOptions, 'run_in_background');
@@ -621,7 +674,7 @@ export function applyBackgroundToolCalls(params: {
       effectiveSources.add(resolved.source);
     }
     backgroundToolNames.push(def.name);
-    const injected = injectRunInBackgroundParam(def);
+    const injected = injectRunInBackgroundParam(def, endsWithRun);
     if (injected === def) {
       return def;
     }
@@ -638,7 +691,11 @@ export function applyBackgroundToolCalls(params: {
     return { toolDefinitions: defs, backgroundToolNames: [] };
   }
 
-  const withPoll = registerBackgroundTaskTool({ toolRegistry, toolDefinitions: nextDefs });
+  const withPoll = registerBackgroundTaskTool({
+    toolRegistry,
+    toolDefinitions: nextDefs,
+    endsWithRun,
+  });
   return { toolDefinitions: withPoll.toolDefinitions, backgroundToolNames };
 }
 
@@ -751,6 +808,8 @@ export interface BackgroundTask {
    * A same-generation manual claim retires it before exposing the result. */
   completionWakeupRetire?: BackgroundToolWakeupAdmission['retire'];
   completionPersistenceFailed?: boolean;
+  /** The model has read the result, was told that the task ended, or cancelled it itself. */
+  reported?: boolean;
   createdAt: number;
   updatedAt: number;
   /** Fixed at the first transition out of running. */
@@ -890,6 +949,10 @@ let lastDispatchStamp = 0;
 function nextDispatchStamp(now: number): number {
   lastDispatchStamp = lastDispatchStamp < now ? now : lastDispatchStamp + 1;
   return lastDispatchStamp;
+}
+
+function canDeliverArtifact(task: BackgroundTask): boolean {
+  return (task.status === 'completed' || task.status === 'error') && task.artifactBlocked !== true;
 }
 
 function toStoredContent(content: unknown): string {
@@ -1490,6 +1553,12 @@ export class BackgroundTaskRegistryClass {
     return { status: 'requested', task };
   }
 
+  /** Records that the model knows how a task ended, so that the end of its run says it once. */
+  markReported(userId: string, conversationId: string, taskId: string): void {
+    const task = this.get(userId, conversationId, taskId);
+    if (task != null) task.reported = true;
+  }
+
   /** Refuses new background tasks; the server is shutting down. Replays still resolve. */
   closeAdmission(): void {
     this.admissionClosed = true;
@@ -1639,8 +1708,14 @@ export class BackgroundTaskRegistryClass {
     userId: string,
     conversationId: string,
     taskId: string,
-    result: { content: unknown; artifact?: unknown; harvestStarted?: boolean },
+    result: {
+      content: unknown;
+      artifact?: unknown;
+      harvestStarted?: boolean;
+      status?: 'completed' | 'error';
+    },
   ): string {
+    const status = result.status ?? 'completed';
     const storedContent = toStoredContent(result.content);
     const task = this.buckets.get(this.key(userId, conversationId))?.tasks.get(taskId);
     if (task == null || task.status !== 'running' || task.artifactBlocked === true) {
@@ -1655,14 +1730,20 @@ export class BackgroundTaskRegistryClass {
       task,
       Math.max(0, desiredChars - currentChars),
     );
-    const retainedContent = hasRetainedCapacity ? storedContent : undefined;
+    // A large artifact must not displace a failure message that fits on its own.
+    const retainText =
+      hasRetainedCapacity ||
+      (status === 'error' &&
+        storedArtifact.chars > 0 &&
+        this.makeRetainedRoom(userId, task, storedContent.length));
+    const retainedContent = retainText ? storedContent : undefined;
     const artifact = hasRetainedCapacity ? storedArtifact.artifact : undefined;
     const artifactChars = hasRetainedCapacity ? storedArtifact.chars : 0;
     const updated = this.update(userId, conversationId, taskId, {
-      status: 'completed',
-      result: retainedContent,
+      status,
+      result: status === 'completed' ? retainedContent : undefined,
       artifact,
-      error: undefined,
+      error: status === 'error' ? retainedContent : undefined,
       ...(result.harvestStarted === true ? { harvestStarted: true, harvestPending: true } : {}),
       /** Marks that an artifact existed even after `claimArtifact` clears it,
        *  so re-polls keep the "produced an artifact" note. */
@@ -1671,9 +1752,9 @@ export class BackgroundTaskRegistryClass {
     if (updated) {
       this.cancellationRequests.delete(task);
       this.updatePayloadUsage(task, {
-        result: retainedContent?.length ?? 0,
+        result: status === 'completed' ? (retainedContent?.length ?? 0) : 0,
         artifact: artifactChars,
-        error: 0,
+        error: status === 'error' ? (retainedContent?.length ?? 0) : 0,
       });
     }
     return storedContent;
@@ -1695,7 +1776,7 @@ export class BackgroundTaskRegistryClass {
       return;
     }
     const task = this.buckets.get(this.key(userId, conversationId))?.tasks.get(taskId);
-    if (task == null || task.status !== 'completed' || task.artifactBlocked === true) {
+    if (task == null || !canDeliverArtifact(task)) {
       return;
     }
     const measured = toStoredArtifact(taskId, attachments);
@@ -1716,7 +1797,7 @@ export class BackgroundTaskRegistryClass {
     attachments: unknown[] = [],
   ): void {
     const task = this.buckets.get(this.key(userId, conversationId))?.tasks.get(taskId);
-    if (task == null || task.status !== 'completed' || task.artifactBlocked === true) {
+    if (task == null || !canDeliverArtifact(task)) {
       return;
     }
     if (attachments.length === 0) {
@@ -1764,7 +1845,7 @@ export class BackgroundTaskRegistryClass {
     const task = bucket?.tasks.get(taskId);
     if (
       !task ||
-      task.status !== 'completed' ||
+      !canDeliverArtifact(task) ||
       task.harvestPending === true ||
       task.artifact == null ||
       task.artifactDelivered
@@ -1782,7 +1863,7 @@ export class BackgroundTaskRegistryClass {
       messageId: task.messageId,
       harvestStarted: task.harvestStarted,
       artifact,
-      content: task.result,
+      content: task.result ?? task.error,
     };
   }
 
@@ -1794,12 +1875,7 @@ export class BackgroundTaskRegistryClass {
   restoreArtifact(userId: string, conversationId: string, taskId: string, artifact: unknown): void {
     const bucket = this.buckets.get(this.key(userId, conversationId));
     const task = bucket?.tasks.get(taskId);
-    if (
-      !task ||
-      task.status !== 'completed' ||
-      task.artifactBlocked === true ||
-      task.artifact != null
-    ) {
+    if (!task || !canDeliverArtifact(task) || task.artifact != null) {
       return;
     }
     /** Same size bound as `complete()` — a restore path must not resurrect
@@ -1994,7 +2070,7 @@ export class BackgroundTaskRegistryClass {
     if (task == null) {
       return;
     }
-    const result = options?.keepResult ? task.result : undefined;
+    const result = options?.keepResult ? (task.result ?? task.error) : undefined;
     const storedError = truncateMiddle(error, MAX_RESULT_CHARS);
     const hasRetainedCapacity = this.makeRetainedRoom(
       userId,
@@ -2135,10 +2211,16 @@ export function registerBackgroundTaskShutdown(options: BackgroundTaskShutdownOp
 /** Content for the synthetic ToolMessage returned when a call is backgrounded. */
 export function buildBackgroundHandleContent(
   task: Pick<BackgroundTask, 'id' | 'toolName' | 'status'>,
-  options: { completionWakeup?: boolean; liveArtifactPollRequired?: boolean } = {},
+  options: {
+    completionWakeup?: boolean;
+    liveArtifactPollRequired?: boolean;
+    endsWithRun?: boolean;
+  } = {},
 ): string {
   let message: string;
-  if (options.liveArtifactPollRequired === true) {
+  if (options.endsWithRun === true) {
+    message = `Started "${task.toolName}" in the background. Call ${CHECK_BACKGROUND_TASK_NAME} with background_task_id "${task.id}" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action "cancel" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status "completed".`;
+  } else if (options.liveArtifactPollRequired === true) {
     message = `Started "${task.toolName}" in the background. This tool can return a live artifact, so you must call ${CHECK_BACKGROUND_TASK_NAME} with background_task_id "${task.id}" and wait_s until it completes; do not end the turn expecting artifact delivery from an automatic continuation. If the settled result is content-only, the host may still resume you automatically.`;
   } else if (options.completionWakeup === true) {
     message = `Started "${task.toolName}" in the background. Continue independent work or end the turn; the host will resume you when task "${task.id}" finishes. If you need the result before you can continue, call ${CHECK_BACKGROUND_TASK_NAME} with this background_task_id and wait_s instead of polling or sleeping.`;
@@ -2646,6 +2728,8 @@ export async function runCheckBackgroundTask(params: {
   recoverDeadBackgroundToolClaim?: BackgroundToolDeadClaimRecovery;
   /** Trusted deployment policy. Defaults false for backward compatibility. */
   ordinaryToolCancellation?: boolean;
+  /** The run cancels its own tasks when it ends, so its model may always cancel those itself. */
+  endsWithRun?: boolean;
   /** Durable view of this conversation's undelivered background completions. */
   pendingCompletions?: PendingBackgroundCompletionControls;
 }): Promise<string> {
@@ -2679,7 +2763,11 @@ export async function runCheckBackgroundTask(params: {
           /** A finished task has no execution to stop, so the live-cancellation
            * policy does not apply: cancelling it falls through to the poll path,
            * which retires its pending delivery. */
-          if (params.ordinaryToolCancellation !== true && task.status === 'running') {
+          if (
+            params.ordinaryToolCancellation !== true &&
+            !(params.endsWithRun === true && task.messageId === params.generationId) &&
+            task.status === 'running'
+          ) {
             return JSON.stringify({
               status: 'invalid',
               background_task_id: taskId,
@@ -2698,6 +2786,7 @@ export async function runCheckBackgroundTask(params: {
             cancellation.status === 'requested' ||
             cancellation.status === 'already_requested'
           ) {
+            backgroundTaskRegistry.markReported(userId, conversationId, taskId);
             return JSON.stringify({
               ...serializeTask(cancellation.task, { includeResult: false }),
               status: 'cancellation_requested',
@@ -2963,6 +3052,9 @@ export async function runCheckBackgroundTask(params: {
           }
         }
       }
+      if (task.status !== 'running') {
+        backgroundTaskRegistry.markReported(userId, conversationId, taskId);
+      }
       return JSON.stringify(serializeTask(task, { includeResult: true }));
     }
 
@@ -3196,7 +3288,9 @@ export async function runCheckBackgroundTask(params: {
     return JSON.stringify({
       status: 'not_found',
       background_task_id: taskId,
-      message: 'No background task with that id exists in this thread.',
+      message: params.endsWithRun
+        ? 'This server process has no background task with that id. A task that was started before this response was paused may have been started by another server process. Its result cannot be read here, and it is cancelled when this response ends. It may have done its work or part of it: check that before you repeat anything that changes data.'
+        : 'No background task with that id exists in this thread.',
     });
   }
 
@@ -3418,7 +3512,7 @@ export function getBackgroundCodeDelivery(params: {
   if (
     !task ||
     task.harvestStarted !== true ||
-    (task.status === 'completed' && task.harvestPending === true)
+    (canDeliverArtifact(task) && task.harvestPending === true)
   ) {
     return undefined;
   }

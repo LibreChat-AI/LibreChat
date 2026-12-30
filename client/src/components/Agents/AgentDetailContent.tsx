@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
-import { useHref, useNavigate } from 'react-router-dom';
-import { Constants, EModelEndpoint } from 'librechat-data-provider';
-import { ArrowUpRight, MessageSquarePlus, Pin, PinOff, X } from 'lucide-react';
+import { useHref } from 'react-router-dom';
+import { Constants } from 'librechat-data-provider';
+import { ArrowUpRight, Pin, PinOff, X } from 'lucide-react';
 import {
   Button,
   Spinner,
@@ -16,8 +16,8 @@ import {
 import type t from 'librechat-data-provider';
 import type { MorphOffset } from './morph';
 import Description, { getViewerDescription, isHtmlDescription } from '~/components/ui/Description';
+import StartChat, { chatLocation, useStartChat } from './StartChat';
 import AgentContact, { resolveAgentContact } from './AgentContact';
-import { useMarketplaceHost } from './MarketplaceContext';
 import { useFavorites, useLocalize } from '~/hooks';
 import { cn, renderAgentAvatar } from '~/utils';
 import ResetApprovals from './ResetApprovals';
@@ -56,7 +56,6 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
   actionsDisabled = false,
 }) => {
   const localize = useLocalize();
-  const navigate = useNavigate();
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const titleRef = useRef<HTMLHeadingElement>(null);
   const unavailableRef = useRef<HTMLParagraphElement>(null);
@@ -86,28 +85,8 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
     }
     return starters;
   }, [agent.conversation_starters]);
-  const chatSearch = useMemo(
-    () => new URLSearchParams({ endpoint: EModelEndpoint.agents, agent_id: agent.id }).toString(),
-    [agent.id],
-  );
-  const { resetNewConversation } = useMarketplaceHost();
-  const chatHref = useHref({ pathname: '/c/new', search: `?${chatSearch}` });
-
-  const handleStartChat = (prompt?: string) => {
-    const params = new URLSearchParams(chatSearch);
-    if (prompt) {
-      params.set('prompt', prompt);
-    }
-    /* The chat route initializes from these query params through `useQueryParams`, which
-       keeps added conversations and leaves the new-chat message cache alone. Starting an
-       agent from the marketplace is a new conversation with that agent, not another column
-       beside whatever was already open and not the transcript the last one left under
-       `NEW_CONVO` — both belong to the app's conversation state, so the host drops them
-       the way `newConversation` used to. */
-    resetNewConversation();
-    navigate({ pathname: '/c/new', search: `?${params.toString()}` });
-  };
-
+  const handleStartChat = useStartChat(agent.id);
+  const chatHref = useHref(chatLocation(agent.id));
   const shareUrl = useMemo(() => new URL(chatHref, window.location.origin).toString(), [chatHref]);
 
   const animateDialog = !reducedMotion;
@@ -327,18 +306,11 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                   <CopyLink url={shareUrl} disabled={actionsDisabled} />
                   <ResetApprovals agentId={agent.id} disabled={actionsDisabled} />
                 </div>
-                <Button
+                <StartChat
+                  agentId={agent.id}
+                  disabled={actionsDisabled}
                   className="w-full sm:w-auto"
-                  aria-disabled={actionsDisabled || undefined}
-                  onClick={() => {
-                    if (!actionsDisabled) {
-                      handleStartChat();
-                    }
-                  }}
-                >
-                  <MessageSquarePlus className="size-theme-icon" aria-hidden="true" />
-                  {localize('com_agents_start_chat')}
-                </Button>
+                />
               </div>
             )}
           </div>

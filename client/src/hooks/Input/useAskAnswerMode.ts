@@ -626,11 +626,9 @@ export default function useAskAnswerMode(conversationId?: string | null) {
       const digit = Number.parseInt(e.key, 10);
       if (!Number.isNaN(digit) && digit >= 1 && digit <= Math.min(options.length, 9)) {
         e.preventDefault();
+        setSelected(digit - 1);
         if (multiSelect) {
-          setSelected(digit - 1);
           toggleChecked(digit - 1);
-        } else {
-          setSelected(digit - 1);
         }
         return true;
       }
@@ -728,8 +726,9 @@ export default function useAskAnswerMode(conversationId?: string | null) {
     /** The last submission failed but the question is still answerable — the
      *  popover surfaces this so a composer/popover answer doesn't fail
      *  silently (the chat card's error line is hidden while the popover is up). */
-    errored: status === 'error' || status === 'balance',
+    errored: status === 'error' || status === 'balance' || status === 'unavailable',
     exhausted: status === 'balance',
+    unavailable: status === 'unavailable',
     /** Model-supplied "Other"-style label, folded into the inline input. */
     otherLabel,
     draftId,

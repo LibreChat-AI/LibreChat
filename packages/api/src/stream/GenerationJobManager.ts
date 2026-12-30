@@ -138,6 +138,7 @@ import {
   TERMINAL_PERSISTENCE_TIMEOUT_MS,
 } from './internal/timing';
 import { filterPersistableAbortContent } from './abortContent';
+import { withRunRecovery } from '~/agents/host/context';
 import { toClientPendingAction } from '~/agents/hitl/policy';
 import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
@@ -1128,6 +1129,30 @@ class GenerationJobManagerClass {
    * successor that never owned the departing SSE response. */
   private fencedSubscriberDetachments = new Set<string>();
 
+  private readonly publications = new Map<Promise<void>, { streamId: string; startedAt: Date }>();
+
+  /** External persistence continues after provider drain. Track it under the same shutdown deadline. */
+  beginTerminalPublication(streamId: string): () => void {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.publications.set(promise, { streamId, startedAt: new Date() });
+    return () => {
+      this.publications.delete(promise);
+      resolve();
+    };
+  }
+
+  /** Map iteration follows insertion order. No publication begun before this time is still open. */
+  publicationFloor(): Date {
+    return this.publications.values().next().value?.startedAt ?? new Date();
+  }
+
+  isPublishing(streamId: string): boolean {
+    for (const publication of this.publications.values()) {
+      if (publication.streamId === streamId) return true;
+    }
+    return false;
+  }
+
   /** Rejects new jobs once graceful shutdown has started. */
   private shuttingDown = false;
 
@@ -1179,6 +1204,7 @@ class GenerationJobManagerClass {
   private approvalExpiredHandler: ApprovalExpiredHandler | undefined;
   private expiryReasonWriter: ExpiryReasonWriter | undefined;
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
+  private generationEndHandler?: (streamId: string, createdAt: number, at?: number) => void;
   private lostRunHandler: LostRunHandler | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
   /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
@@ -1220,18 +1246,21 @@ class GenerationJobManagerClass {
 
   /** Never throws: a failed hand-off leaves the steers parked, as before. */
   private async handleInterrupted(job: SerializableJobData): Promise<void> {
-    if (this.interruptedHandler == null || !job.userId) return;
+    const handler = this.interruptedHandler;
+    if (handler == null || !job.userId) return;
     try {
-      await this.interruptedHandler({
-        streamId: job.streamId,
-        createdAt: job.createdAt,
-        conversationId: job.conversationId ?? job.streamId,
-        userId: job.userId,
-        ...(job.tenantId != null && { tenantId: job.tenantId }),
-        /** An unsaved response leaves the user message as the turn's anchor. */
-        responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
-        ...(job.ephemeralRun != null && { ephemeralRun: job.ephemeralRun }),
-      });
+      await withRunRecovery(job.runTicketId, () =>
+        handler({
+          streamId: job.streamId,
+          createdAt: job.createdAt,
+          conversationId: job.conversationId ?? job.streamId,
+          userId: job.userId,
+          ...(job.tenantId != null && { tenantId: job.tenantId }),
+          /** An unsaved response leaves the user message as the turn's anchor. */
+          responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
+          ...(job.ephemeralRun != null && { ephemeralRun: job.ephemeralRun }),
+        }),
+      );
     } catch (error) {
       logger.error(
         `[GenerationJobManager] Interrupted steer hand-off failed: ${job.streamId}`,
@@ -1480,6 +1509,12 @@ class GenerationJobManagerClass {
     this.jobStore.setCompactionRetirement?.(handler);
   }
 
+  setGenerationEndHandler(
+    handler?: (streamId: string, createdAt: number, at?: number) => void,
+  ): void {
+    this.generationEndHandler = handler;
+  }
+
   setLostRunHandler(handler?: LostRunHandler): void {
     this.lostRunHandler = handler;
   }
@@ -1528,7 +1563,10 @@ class GenerationJobManagerClass {
 
   /** Installs a durable, generation-fenced terminal lifecycle adapter. */
   setTerminalHostActionHandler(handler?: TerminalHostActionHandler): void {
-    this.terminalHostActionHandler = handler;
+    this.terminalHostActionHandler =
+      handler &&
+      ((streamId, job, steps, content) =>
+        withRunRecovery(job.runTicketId, () => handler(streamId, job, steps, content)));
   }
 
   /**
@@ -1637,6 +1675,11 @@ class GenerationJobManagerClass {
       return;
     }
 
+    this.generationEndHandler?.(
+      streamId,
+      createdAt,
+      job?.createdAt === createdAt ? job.completedAt : undefined,
+    );
     if (runtime) {
       runtime.pausePersistenceTimeoutRetired = true;
     }
@@ -2537,7 +2580,12 @@ class GenerationJobManagerClass {
 
     const acknowledged: number[] = [];
     let allReceiptsDelivered = true;
-    const hasExpiredLease = receipts.some((receipt) => receipt.providerLeaseExpired === true);
+    let hasExpiredLease = false;
+    for (const [index, receipt] of receipts.entries()) {
+      hasExpiredLease ||= receipt.providerLeaseExpired === true;
+      const endedAt = receipt.completedAt ?? receipts[index + 1]?.createdAt ?? job.createdAt;
+      this.generationEndHandler?.(streamId, receipt.createdAt, endedAt);
+    }
     if (hasExpiredLease) {
       try {
         if (
@@ -2964,6 +3012,7 @@ class GenerationJobManagerClass {
               expectCreatedAt: job.createdAt,
             })
           ) {
+            this.generationEndHandler?.(streamId, job.createdAt);
             /** A direct terminal transition builds no claim, so it announces itself. */
             this.notifyGenerationSettled({
               streamId,
@@ -2982,6 +3031,7 @@ class GenerationJobManagerClass {
         try {
           const current = await this.jobStore.getJob(streamId);
           if (current?.createdAt === job.createdAt && current.status === 'error') {
+            this.generationEndHandler?.(streamId, current.createdAt, current.completedAt);
             this.notifyGenerationSettled({
               streamId,
               conversationId: current.conversationId,
@@ -3444,6 +3494,7 @@ class GenerationJobManagerClass {
       replacementEpochs.set(localPredecessor.createdAt, observedPredecessorJob?.conversationId);
     }
     for (const [predecessorCreatedAt, predecessorConversationId] of replacementEpochs) {
+      this.generationEndHandler?.(streamId, predecessorCreatedAt, jobData.createdAt);
       await this.notifyReplacedGeneration(
         streamId,
         predecessorCreatedAt,
@@ -3994,11 +4045,15 @@ class GenerationJobManagerClass {
   }
 
   getJobTerminalOutcome(job: t.GenerationJob): Agents.TerminalOutcome | undefined {
-    return terminalOutcome(
+    const outcome = terminalOutcome(
       job.status,
       { ...job.metadata, createdAt: job.createdAt, completedAt: job.completedAt },
       job.finalEvent,
     );
+    if (outcome?.status === 'aborted' && job.error === APPROVAL_EXPIRED_ERROR) {
+      outcome.approvalExpired = true;
+    }
+    return outcome;
   }
 
   async getGenerationEpoch(streamId: string): Promise<number> {
@@ -4634,10 +4689,16 @@ class GenerationJobManagerClass {
    * promoting a slow terminal writer to stale-owner recovery. */
   async getGenerationSettlementState(
     streamId: string,
-  ): Promise<GenerationSettlementState | undefined> {
+  ): Promise<
+    | (GenerationSettlementState & Pick<SerializableJobData, 'userId' | 'tenantId' | 'runTicketId'>)
+    | undefined
+  > {
     const job = await this.jobStore.getJob(streamId);
     if (job == null) return undefined;
     return {
+      userId: job.userId,
+      tenantId: job.tenantId,
+      runTicketId: job.runTicketId,
       createdAt: job.createdAt,
       completedAt: job.completedAt,
       status: job.status,
@@ -4860,6 +4921,7 @@ class GenerationJobManagerClass {
       return null;
     }
 
+    this.generationEndHandler?.(streamId, createdAt, completedAt);
     const claim: TerminalJobClaim = Object.freeze({
       streamId,
       createdAt,
@@ -5387,9 +5449,11 @@ class GenerationJobManagerClass {
 
     if (beforeErrorPublication) {
       const recovery = this.terminalClaimRecoveries.get(claim);
+      let turnStored = false;
       let persistenceFinalized = false;
       try {
         const conversation = await beforeErrorPublication();
+        turnStored = true;
         persistenceFinalized =
           claim.terminalPersistenceOwner === 'external' ||
           (await this.finalizeTerminalPayload(
@@ -5404,8 +5468,17 @@ class GenerationJobManagerClass {
           `[GenerationJobManager] Failed required error persistence for ${streamId}:`,
           persistenceError,
         );
+        const owned = claim.terminalPersistenceOwner !== 'external';
+        /** Without a stored turn an open page has no history to read the reason from. Once the job
+         * is settled it gets the error the job holds, as a page that connects later does. */
+        if (owned && !turnStored) {
+          persistenceFinalized = await this.finalizeTerminalPayload(
+            claim,
+            JSON.stringify(buildTerminalPersistenceReconcile(claim)),
+          ).catch(() => false);
+        }
         try {
-          if (claim.terminalPersistenceOwner !== 'external')
+          if (owned && !persistenceFinalized)
             await this.publishTerminalPayload(claim, null, recovery != null);
         } catch (publishError) {
           logger.error(
@@ -5482,6 +5555,8 @@ class GenerationJobManagerClass {
       retainTerminalPersistence?: true;
       /** Nobody stopped it: the run ends as failed, with the same final event. */
       failed?: boolean;
+      /** A person stopped it: the reply of the final event is marked so. */
+      stopped?: boolean;
       /** Epoch observed by the authenticated route. Without this fence, a
        * same-stream replacement between authorization and the manager read
        * could be stopped by a stale request intended for its predecessor. */
@@ -5771,6 +5846,7 @@ class GenerationJobManagerClass {
     // Use the snapshot that selected the winning source status so host-side
     // content transforms see metadata committed by that transition.
     jobData = currentAfterConflict ?? jobData;
+    this.generationEndHandler?.(streamId, jobData.createdAt, terminalPersistenceStartedAt);
     const terminalClaim: TerminalJobClaim = Object.freeze({
       streamId,
       createdAt: jobData.createdAt,
@@ -5921,7 +5997,7 @@ class GenerationJobManagerClass {
               parentMessageId: userMessageId,
               conversationId: jobData.conversationId,
               content: abortContent,
-              ...partialAssistantFields(jobData),
+              ...partialAssistantFields(jobData, options?.stopped),
               sender: jobData.sender ?? 'AI',
               endpoint: jobData.endpoint,
               iconURL: jobData.iconURL,
@@ -9544,12 +9620,13 @@ class GenerationJobManagerClass {
      *  one is being awaited — the controller registers its detached chain just before its
      *  initialization settlement resolves — and a one-time snapshot would return between
      *  the two, tearing down the store and transport under a still-running provider. */
-    while (this.openProviderExecutions.size > 0) {
+    while (this.openProviderExecutions.size > 0 || this.publications.size > 0) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         break;
       }
       const pending = [...this.openProviderExecutions.values()].map((entry) => entry.promise);
+      pending.push(...this.publications.keys());
       let timer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
@@ -9563,6 +9640,11 @@ class GenerationJobManagerClass {
           clearTimeout(timer);
         }
       }
+    }
+    if (this.publications.size > 0) {
+      logger.warn(
+        `[GenerationJobManager] ${this.publications.size} terminal publication(s) still pending at shutdown`,
+      );
     }
     const unsettled = this.openProviderExecutions.size;
     if (unsettled > 0) {
@@ -10165,6 +10247,7 @@ class GenerationJobManagerClass {
       entry.settle();
     }
     this.openProviderExecutions.clear();
+    this.publications.clear();
   }
 
   /** Positive owner receipt; a job flag alone also covers initialization and owner loss. */
@@ -10676,6 +10759,8 @@ class GenerationJobManagerClass {
     streamId: string,
     expectedCreatedAt?: number,
     options?: {
+      /** Authorized status reads must settle an expired pause before history is reloaded. */
+      forStatus?: boolean;
       durableOnly?: boolean;
       validateEarlyBufferRecovery?: boolean;
       /**
@@ -10871,6 +10956,20 @@ class GenerationJobManagerClass {
     ) {
       return null;
     }
+    const pending = verifiedJob.pendingAction;
+    if (
+      options?.forStatus &&
+      expectedCreatedAt != null &&
+      verifiedJob.status === 'requires_action' &&
+      pending?.actionId &&
+      pending.actionId === verifiedJob.pendingActionId &&
+      Number.isFinite(pending.expiresAt) &&
+      isPendingActionExpired(verifiedJob)
+    ) {
+      // The route reads the job again after this snapshot. A concurrent answer or new
+      // pause wins over expiry through the action and generation checks in the store.
+      await this.expireApproval(streamId, pending.actionId, expectedCreatedAt);
+    }
     /** Redis reconstruction has no completion event for ask_user_question or an approval.
      * Apply their stamps from the generation-fenced job read so reload,
      * status, resume, and abort all expose the same authoritative content. */
@@ -11053,6 +11152,7 @@ class GenerationJobManagerClass {
       return false;
     }
 
+    this.generationEndHandler?.(streamId, expiredJob.createdAt, expiredJob.completedAt);
     await this.runApprovalExpiredHandler(streamId, expiredJob);
     await this.notifyApprovalExpiredRuntime(streamId, expiredJob.createdAt, observedRuntime);
     /** Expiry is a direct `requires_action -> aborted` transition that never builds a
@@ -11288,6 +11388,7 @@ class GenerationJobManagerClass {
       // The `errorEvent` flag (set by emitError) keeps this idempotent vs the win path.
       const runtime = this.runtimeState.get(streamId);
       if (job?.status === 'aborted' && job.error === APPROVAL_EXPIRED_ERROR) {
+        this.generationEndHandler?.(streamId, job.createdAt, job.completedAt);
         // Retry the durable host hook ONLY while its marker is unacknowledged, so a
         // successful ack prevents duplicate work. The terminal SSE relay below is
         // separately idempotent (emitError's errorEvent flag) and always runs so a
@@ -11514,6 +11615,7 @@ class GenerationJobManagerClass {
       if (this.runtimeState.get(streamId) !== observedRuntime) {
         continue;
       }
+      this.generationEndHandler?.(streamId, observedRuntime.createdAt);
       observedRuntime.startupTelemetry?.end('error', new Error(REAPED_JOB_ERROR));
       observedRuntime.startupTelemetry = undefined;
       this.releaseAbortSubscription(observedRuntime);

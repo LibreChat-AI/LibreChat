@@ -9,23 +9,19 @@ const mockAssertCredentialSetBinding = jest.fn((serverName, tokenCredentialSetId
 const mockRevokeOAuthToken = jest.fn();
 const mockGetServerConfig = jest.fn();
 const mockGetOAuthServers = jest.fn();
-const mockGetAllowedDomains = jest.fn();
-const mockGetAllowedAddresses = jest.fn();
 const mockDeleteFlow = jest.fn();
 const mockDeleteFlowAndStateMapping = jest.fn();
 const mockGetLogStores = jest.fn();
 const mockFindToken = jest.fn();
 const mockDeleteTokens = jest.fn();
-const mockLoggerInfo = jest.fn();
 const mockLoggerWarn = jest.fn();
 const mockLoggerError = jest.fn();
 const mockGetTenantId = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
-  logger: { info: mockLoggerInfo, warn: mockLoggerWarn, error: mockLoggerError },
+  logger: { info: jest.fn(), warn: mockLoggerWarn, error: mockLoggerError },
   getTenantId: (...args) => mockGetTenantId(...args),
-  webSearchKeys: [],
 }));
 
 jest.mock('@librechat/api', () => {
@@ -48,8 +44,6 @@ jest.mock('@librechat/api', () => {
         return tenantId ? `tenant:${encodeURIComponent(tenantId)}:${flowId}` : flowId;
       },
     },
-    isOAuthServer: (config) =>
-      config.requiresOAuth !== false && (config.requiresOAuth || config.oauth != null),
     MCPTokenStorage: {
       getRevocationTokens: (...args) => mockGetTokens(...args),
       getClientInfoAndMetadata: (...args) => mockGetClientInfoAndMetadata(...args),
@@ -57,7 +51,6 @@ jest.mock('@librechat/api', () => {
       deleteUserTokens: (...args) => mockDeleteUserTokens(...args),
     },
     normalizeHttpError: jest.fn(),
-    extractWebSearchEnvVars: jest.fn(),
     needsRefresh: jest.fn(),
     getNewS3URL: jest.fn(),
   };
@@ -72,7 +65,6 @@ jest.mock('librechat-data-provider', () => ({
     mcp_prefix: 'mcp_',
   },
   FileSources: {},
-  ResourceType: {},
 }));
 
 jest.mock('~/config', () => ({
@@ -87,8 +79,6 @@ jest.mock('~/config', () => ({
   getMCPServersRegistry: jest.fn(() => ({
     getServerConfig: (...args) => mockGetServerConfig(...args),
     getOAuthServers: (...args) => mockGetOAuthServers(...args),
-    getAllowedDomains: (...args) => mockGetAllowedDomains(...args),
-    getAllowedAddresses: (...args) => mockGetAllowedAddresses(...args),
   })),
 }));
 
@@ -205,8 +195,6 @@ const clientMetadata = {
 function setupOAuthServerFound() {
   mockGetServerConfig.mockResolvedValue(serverConfig);
   mockGetOAuthServers.mockResolvedValue(new Set([serverName]));
-  mockGetAllowedDomains.mockReturnValue(['https://acme.example.com']);
-  mockGetAllowedAddresses.mockReturnValue(null);
   mockGetClientInfoAndMetadata.mockResolvedValue({ clientInfo, clientMetadata });
   mockFindToken.mockImplementation(async ({ type }) => ({
     token: `encrypted-${type}`,
@@ -257,23 +245,16 @@ describe('maybeUninstallOAuthMCP', () => {
 
     await maybeUninstallOAuthMCP(userId, pluginKey, appConfig);
 
+    expect(mockGetServerConfig).toHaveBeenCalledWith(serverName, userId, undefined, undefined, {
+      includeHidden: true,
+    });
+    expect(mockGetOAuthServers).toHaveBeenCalledWith(userId, { includeHidden: true });
+
     expect(mockGetTokens).not.toHaveBeenCalled();
     expect(mockDeleteUserTokens).toHaveBeenCalledTimes(1);
     expect(mockDeleteUserTokens.mock.calls[0][0]).toMatchObject({ userId, serverName });
     expect(mockDeleteFlow).toHaveBeenCalledTimes(1);
     expect(mockDeleteFlowAndStateMapping).toHaveBeenCalledTimes(1);
-  });
-
-  test('resolves the server past a profile hide, so revocation still reaches it', async () => {
-    setupOAuthServerFound();
-    mockGetClientInfoAndMetadata.mockResolvedValue(null);
-
-    await maybeUninstallOAuthMCP(userId, pluginKey, appConfig);
-
-    expect(mockGetServerConfig).toHaveBeenCalledWith(serverName, userId, undefined, undefined, {
-      includeHidden: true,
-    });
-    expect(mockGetOAuthServers).toHaveBeenCalledWith(userId, { includeHidden: true });
   });
 
   test('scopes metadata-missing cleanup to token records snapshotted before flow cancellation', async () => {

@@ -33,6 +33,18 @@ export const ROLE_LOCALIZATIONS: Record<AccessRoleIds, RoleKeys> = {
     name: 'com_ui_role_owner',
     description: 'com_ui_role_owner_desc',
   },
+  plugin_viewer: {
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+  },
+  plugin_editor: {
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+  },
+  plugin_owner: {
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+  },
   // MCPServer roles
   mcpServer_viewer: {
     name: 'com_ui_mcp_server_role_viewer',

@@ -209,6 +209,20 @@ describe('activityTreeFromProjection', () => {
     }
   });
 
+  it('counts a refused call as cancelled', () => {
+    const items: SubagentActivityItem[] = [
+      {
+        type: 'tool',
+        toolCallId: 'a',
+        name: 'subagent',
+        output: 'Blocked: Approval required for "subagent"',
+        status: 'completed',
+      },
+    ];
+    const tree = activityTreeFromProjection(items, { startedAt: 100, settledAt: 900 });
+    expect(tree?.root.turns[0].children[0].status).toBe('cancelled');
+  });
+
   it('re-checks completed calls for failures and marks the tree as rebuilt', () => {
     const items: SubagentActivityItem[] = [
       {

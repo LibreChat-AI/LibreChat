@@ -1,125 +1,42 @@
 import { math } from './math';
 
 describe('math', () => {
-  describe('number input passthrough', () => {
-    test('should return number as-is when input is a number', () => {
-      expect(math(42)).toBe(42);
-    });
+  test.each([42, 0, -10, 0.5, Number.MAX_SAFE_INTEGER])(
+    'number input passthrough for %j',
+    (input) => {
+      expect(math(input)).toBe(input);
+    },
+  );
 
-    test('should return zero when input is 0', () => {
-      expect(math(0)).toBe(0);
-    });
-
-    test('should return negative numbers as-is', () => {
-      expect(math(-10)).toBe(-10);
-    });
-
-    test('should return decimal numbers as-is', () => {
-      expect(math(0.5)).toBe(0.5);
-    });
-
-    test('should return very large numbers as-is', () => {
-      expect(math(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
-    });
+  test.each([
+    ['42', 42],
+    ['0', 0],
+    ['-10', -10],
+    ['0.5', 0.5],
+    ['  42  ', 42],
+    ['9007199254740991', Number.MAX_SAFE_INTEGER],
+  ])('simple string number parsing %j as %d', (input, expected) => {
+    expect(math(input)).toBe(expected);
   });
 
-  describe('simple string number parsing', () => {
-    test('should parse simple integer string', () => {
-      expect(math('42')).toBe(42);
-    });
-
-    test('should parse zero string', () => {
-      expect(math('0')).toBe(0);
-    });
-
-    test('should parse negative number string', () => {
-      expect(math('-10')).toBe(-10);
-    });
-
-    test('should parse decimal string', () => {
-      expect(math('0.5')).toBe(0.5);
-    });
-
-    test('should parse string with leading/trailing spaces', () => {
-      expect(math('  42  ')).toBe(42);
-    });
-
-    test('should parse large number string', () => {
-      expect(math('9007199254740991')).toBe(Number.MAX_SAFE_INTEGER);
-    });
-  });
-
-  describe('mathematical expressions - multiplication', () => {
-    test('should evaluate simple multiplication', () => {
-      expect(math('2 * 3')).toBe(6);
-    });
-
-    test('should evaluate chained multiplication (BAN_DURATION pattern: 1000 * 60 * 60 * 2)', () => {
-      // 2 hours in milliseconds
-      expect(math('1000 * 60 * 60 * 2')).toBe(7200000);
-    });
-
-    test('should evaluate SESSION_EXPIRY pattern (1000 * 60 * 15)', () => {
-      // 15 minutes in milliseconds
-      expect(math('1000 * 60 * 15')).toBe(900000);
-    });
-
-    test('should evaluate multiplication without spaces', () => {
-      expect(math('2*3')).toBe(6);
-    });
-  });
-
-  describe('mathematical expressions - addition and subtraction', () => {
-    test('should evaluate simple addition', () => {
-      expect(math('2 + 3')).toBe(5);
-    });
-
-    test('should evaluate simple subtraction', () => {
-      expect(math('10 - 3')).toBe(7);
-    });
-
-    test('should evaluate mixed addition and subtraction', () => {
-      expect(math('10 + 5 - 3')).toBe(12);
-    });
-
-    test('should handle negative results', () => {
-      expect(math('3 - 10')).toBe(-7);
-    });
-  });
-
-  describe('mathematical expressions - division', () => {
-    test('should evaluate simple division', () => {
-      expect(math('10 / 2')).toBe(5);
-    });
-
-    test('should evaluate division resulting in decimal', () => {
-      expect(math('7 / 2')).toBe(3.5);
-    });
-  });
-
-  describe('mathematical expressions - parentheses', () => {
-    test('should evaluate expression with parentheses (REFRESH_TOKEN_EXPIRY pattern)', () => {
-      // 7 days in milliseconds: (1000 * 60 * 60 * 24) * 7
-      expect(math('(1000 * 60 * 60 * 24) * 7')).toBe(604800000);
-    });
-
-    test('should evaluate nested parentheses', () => {
-      expect(math('((2 + 3) * 4)')).toBe(20);
-    });
-
-    test('should respect operator precedence with parentheses', () => {
-      expect(math('2 * (3 + 4)')).toBe(14);
-    });
-  });
-
-  describe('mathematical expressions - modulo', () => {
-    test('should evaluate modulo operation', () => {
-      expect(math('10 % 3')).toBe(1);
-    });
-
-    test('should evaluate modulo with larger numbers', () => {
-      expect(math('100 % 7')).toBe(2);
-    });
+  test.each([
+    ['2 * 3', 6],
+    ['1000 * 60 * 60 * 2', 7200000],
+    ['1000 * 60 * 15', 900000],
+    ['2*3', 6],
+    ['2 + 3', 5],
+    ['10 - 3', 7],
+    ['10 + 5 - 3', 12],
+    ['3 - 10', -7],
+    ['10 / 2', 5],
+    ['7 / 2', 3.5],
+    ['(1000 * 60 * 60 * 24) * 7', 604800000],
+    ['((2 + 3) * 4)', 20],
+    ['2 * (3 + 4)', 14],
+    ['10 % 3', 1],
+    ['100 % 7', 2],
+  ])('mathematical expressions %j as %d', (input, expected) => {
+    expect(math(input)).toBe(expected);
   });
 
   describe('complex real-world expressions', () => {

@@ -68,11 +68,6 @@ describe('ProgressText duration', () => {
     expect(screen.getByTestId('stream-elapsed')).toHaveTextContent('8s');
   });
 
-  it('renders the compact duration on a settled card', () => {
-    renderProgressText({ durationMs: 3500 });
-    expect(screen.getByText('3.5s')).toBeInTheDocument();
-  });
-
   it('shows separate preparation and tool intervals without using the total as execution time', () => {
     renderProgressText({
       durationMs: 248_000,

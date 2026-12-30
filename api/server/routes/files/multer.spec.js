@@ -8,7 +8,12 @@ const multer = require('multer');
 const express = require('express');
 const request = require('supertest');
 const { Readable } = require('stream');
-const { ErrorController, removeStagedUpload } = require('@librechat/api');
+const {
+  ErrorController,
+  removeStagedUpload,
+  agentUpload,
+  agentFormLimit,
+} = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const {
   createMulterInstance,
@@ -736,6 +741,27 @@ describe('Multer Configuration', () => {
         loggerError.mockRestore();
         done();
       });
+    });
+
+    it('accepts agent text up to the JSON limit and clears uploads after a refusal', async () => {
+      const app = express();
+      const upload = await createMulterInstance({ fileConfig: {}, fieldSize: agentFormLimit });
+      app.use((req, res, next) => {
+        req.user = mockReq.user;
+        req.config = mockReq.config;
+        next();
+      });
+      app.post('/save', agentUpload(upload.single('file')), (req, res) => res.sendStatus(403));
+      const send = () =>
+        request(app).post('/save').attach('file', Buffer.from('image'), 'plant.png');
+      await send()
+        .field('agent', ' '.repeat(3 * 1024 * 1024))
+        .expect(403);
+      await send()
+        .field('agent', ' '.repeat(3 * 1024 * 1024 + 1))
+        .expect(413);
+      await send().attach('file', Buffer.from('image'), 'leaf.png').expect(400);
+      expect(fs.readdirSync(path.join(tempDir, 'temp', mockReq.user.id))).toEqual([]);
     });
 
     it('stages overlapping uploads with the same name separately and removes them', async () => {

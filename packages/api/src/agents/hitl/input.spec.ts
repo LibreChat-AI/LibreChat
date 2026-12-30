@@ -3,6 +3,7 @@ import {
   attachToolInputs,
   stampToolInputs,
   getToolInputTexts,
+  readAnsweredInputs,
   resolveToolInputResume,
   appendResolvedToolInputs,
   parseResolvedToolInputs,
@@ -85,6 +86,24 @@ describe('the records of answered questions', () => {
     expect(content).toEqual(shown);
   });
 
+  it('are put on the calls of subagents, at any depth', () => {
+    const stored = appendResolvedToolInputs(undefined, action('one', 'deep'), { deep: answer });
+    const wrap = (id: string, ...subagent_content: object[]) => ({
+      type: 'tool_call',
+      tool_call: { id, name: 'subagent', subagent_content },
+    });
+    const asked = { type: 'tool_call', tool_call: { id: 'deep', name: 'book_mcp_calendar' } };
+    const other = wrap('other', { type: 'text', text: 'hello' });
+    const content = [wrap('outer', wrap('inner', asked)), other];
+    const before = structuredClone(content);
+    const shown = attachToolInputs(content, { resolvedToolInputs: stored });
+    const inputs = [{ actionId: 'one', form, answer }];
+    const named = { ...asked, tool_call: { ...asked.tool_call, inputs } };
+    expect(shown).toEqual([wrap('outer', wrap('inner', named)), other]);
+    expect(shown[1]).toBe(other);
+    expect(content).toEqual(before);
+  });
+
   it('are left out when what is stored cannot be read', () => {
     for (const raw of [undefined, '', '{', '{}', '[]', '[{"toolCallId":"a"}]', '[null]']) {
       expect(parseResolvedToolInputs(raw)).toBeUndefined();
@@ -94,6 +113,11 @@ describe('the records of answered questions', () => {
   it('are not made from a pause of another kind', () => {
     const other = { actionId: 'one', payload: { type: 'tool_approval' } } as Agents.PendingAction;
     expect(appendResolvedToolInputs(undefined, other, { a: answer })).toBeUndefined();
+  });
+
+  it('ignore inherited prototype keys when reading answers', () => {
+    expect(readAnsweredInputs(action('one', 'toString'), {})).toEqual([]);
+    expect(appendResolvedToolInputs(undefined, action('one', 'toString'), {})).toBeUndefined();
   });
 });
 
@@ -123,6 +147,19 @@ describe('mayToolsAsk', () => {
     expect(mayToolsAsk(req, [agent('book_mcp_other')], config('auto'))).toBe(false);
     expect(mayToolsAsk(req, [asks], config('auto', 0))).toBe(false);
     expect(mayToolsAsk(req, [asks], undefined)).toBe(false);
+  });
+
+  it('also holds when only a subagent has such a tool, loaded or not', () => {
+    const below = { tools: ['book_mcp_calendar'] };
+    for (const agent of [
+      { subagentAgentConfigs: [below] },
+      { subagentAgentConfigs: [{ lazySubagentConfigs: [below] }] },
+      { subagentGraphConfigs: [{ memberConfigs: [below] }] },
+    ]) {
+      const agents = [agent] as Parameters<typeof mayToolsAsk>[1];
+      expect(mayToolsAsk(req, agents, config('auto'))).toBe(true);
+      expect(mayToolsAsk(req, agents, config('legacy'))).toBe(false);
+    }
   });
 
   it('holds for a run that goes on with an answer, whatever the settings say by then', () => {

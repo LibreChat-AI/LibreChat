@@ -131,6 +131,7 @@ function createChatHost<TToolContext extends WorkspaceAttachmentToolContext>(
         signal,
         requestBody,
         accessibleSkillIds,
+        pluginServers: connected.computePluginServers?.(agent),
         loadTools: deps.loadTools(signal),
         skillStates: access.skillStates,
         requestFiles: connected.requestFiles,

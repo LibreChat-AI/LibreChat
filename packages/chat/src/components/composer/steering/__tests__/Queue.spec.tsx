@@ -1198,6 +1198,160 @@ describe('Queue', () => {
       expect(screen.queryByText('Interrupted, not sent')).not.toBeInTheDocument();
     });
 
+    it('labels an uncertain start row as possibly sent and marks a local row behind it as waiting', () => {
+      renderQueue(
+        [
+          queued({
+            id: 'q-uncertain',
+            text: 'First queued message',
+            needsExplicitSend: true,
+            deliveryUncertain: true,
+          }),
+          queued({
+            id: 'q-next',
+            text: 'Second queued message',
+          }),
+        ],
+        steeringWith({ duringRunActive: false, canSteer: false, canSendQueuedNow: true }),
+      );
+
+      const [first, second] = screen.getAllByTestId('queued-message-row').map((row) => within(row));
+      expect(first.getByText('May already have been sent')).toBeInTheDocument();
+      expect(first.queryByText('Waiting for the message above')).not.toBeInTheDocument();
+      expect(first.getByRole('button', { name: 'Send now' })).toBeEnabled();
+      expect(first.getByLabelText('Edit message')).toBeEnabled();
+      expect(first.getByLabelText('Remove message')).toBeEnabled();
+
+      expect(first.getByLabelText('Disable queue')).toBeDisabled();
+      expect(second.getByText('Waiting for the message above')).toBeInTheDocument();
+      expect(second.getByRole('button', { name: 'Send now' })).toBeEnabled();
+    });
+
+    it('blocks steering or escalating a delivery-uncertain row while another run is active', () => {
+      renderQueue(
+        [
+          queued({
+            id: 'q-uncertain',
+            text: 'Possibly sent turn',
+            needsExplicitSend: true,
+            deliveryUncertain: true,
+          }),
+        ],
+        steeringWith({ duringRunActive: true, canSteer: true, canSendQueuedNow: true }),
+      );
+
+      expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled();
+      expect(screen.queryByTestId('queued-interrupt-now')).not.toBeInTheDocument();
+    });
+
+    describe('status label under the message text', () => {
+      /* jsdom has no layout, so these assert structure only: the label sits
+         inside the same column as the message text, after it, exactly once.
+         The text element is the one carrying the full text in its title. */
+      const labelInTextColumn = (labelText: string) => {
+        const label = screen.getByText(labelText);
+        const text = screen.getByTitle('follow up on this');
+        expect(text.parentElement).toBe(label.parentElement);
+        const siblings = Array.from(text.parentElement!.children);
+        expect(siblings.indexOf(label)).toBeGreaterThan(siblings.indexOf(text));
+        expect(screen.getAllByText(labelText)).toHaveLength(1);
+        return label;
+      };
+
+      it('places the generic failure label under the text, with no hint', () => {
+        renderQueue([queued({ server: { status: 'rejected' } })]);
+
+        const label = labelInTextColumn('Queued message failed');
+        expect(label).not.toHaveAttribute('title');
+      });
+
+      it('places the reconciliation label under the text, with its hint', () => {
+        renderQueue([queued({ server: { id: 'server-q1', status: 'indeterminate' } })]);
+
+        const label = labelInTextColumn('Awaiting reconciliation');
+        expect(label).toHaveAttribute(
+          'title',
+          expect.stringContaining('could not yet confirm whether this message reached the agent'),
+        );
+        expect(label).toHaveTextContent(
+          'We could not yet confirm whether this message reached the agent.',
+        );
+      });
+
+      it('places the unconfirmed-delivery label under the text, with its hint', () => {
+        renderQueue([
+          queued({
+            server: { id: 'server-q1', status: 'rejected', errorCode: 'ADMISSION_UNCONFIRMED' },
+          }),
+        ]);
+
+        const label = labelInTextColumn('Delivery unconfirmed');
+        expect(label).toHaveAttribute(
+          'title',
+          expect.stringContaining('Check the conversation before sending it again'),
+        );
+        expect(label).toHaveTextContent('Check the conversation before sending it again');
+      });
+
+      it('places the expired-uncertain label under the text, with no hint', () => {
+        renderQueue([
+          queued({
+            server: {
+              id: 'server-q1',
+              status: 'uncertain',
+              reconciliationExpired: true,
+            },
+          }),
+        ]);
+
+        const label = labelInTextColumn('Delivery unconfirmed');
+        expect(label).not.toHaveAttribute('title');
+      });
+
+      it('places the interrupted label under the text, with its hint', () => {
+        renderQueue([
+          queued({
+            clientRequestId: getPromotedSteerRequestId('client-steer-1'),
+            server: { id: 'server-q1', status: 'rejected', errorCode: 'PARENT_NOT_FOUND' },
+          }),
+        ]);
+
+        const label = labelInTextColumn('Interrupted, not sent');
+        expect(label).toHaveAttribute('title', expect.stringContaining('server restarted'));
+        expect(label).toHaveTextContent('Send it now, edit it, or remove it.');
+      });
+
+      it('shows no status label for a row without a failure state', () => {
+        renderQueue([queued({ server: { id: 'server-q1', status: 'queued' } })]);
+
+        for (const labelText of [
+          'Queued message failed',
+          'Awaiting reconciliation',
+          'Delivery unconfirmed',
+          'Interrupted, not sent',
+        ]) {
+          expect(screen.queryByText(labelText)).not.toBeInTheDocument();
+        }
+      });
+
+      it('shows a refusal and a status label together, each once, in order', () => {
+        renderQueue([
+          queued({
+            refusal: { plugin: 'Guard', failed: false, reason: 'No version.', canSend: false },
+            server: { status: 'rejected' },
+          }),
+        ]);
+
+        const text = screen.getByTitle('follow up on this');
+        const refusal = screen.getByText('Not sent. Guard: No version.');
+        const label = labelInTextColumn('Queued message failed');
+        expect(screen.getAllByText('Not sent. Guard: No version.')).toHaveLength(1);
+        const siblings = Array.from(text.parentElement!.children);
+        expect(siblings.indexOf(refusal)).toBeGreaterThan(siblings.indexOf(text));
+        expect(siblings.indexOf(label)).toBeGreaterThan(siblings.indexOf(refusal));
+      });
+    });
+
     it('dismisses an expired uncertain row without discarding or restoring it', () => {
       const onRestore = jest.fn();
       renderQueue(

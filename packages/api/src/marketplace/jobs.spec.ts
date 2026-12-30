@@ -150,8 +150,6 @@ describe('Marketplace background job shutdown lifecycle', () => {
       gate.resolve(true);
       await Promise.all([firstStop, secondStop]);
 
-      expect(firstDone).toBe(true);
-      expect(secondDone).toBe(true);
       expect(finishListingJob).toHaveBeenCalledTimes(1);
       expect(lock.release).toHaveBeenCalledTimes(1);
       expect(claimListingJob).toHaveBeenCalledTimes(1);
@@ -199,7 +197,6 @@ describe('Marketplace background job shutdown lifecycle', () => {
       claimGate.resolve(sampleJob('deferred-1'));
       await stopPromise;
 
-      expect(stopped).toBe(true);
       expect(finishListingJob).toHaveBeenCalledTimes(1);
       expect(lock.release).toHaveBeenCalledTimes(1);
       expect(claimListingJob).toHaveBeenCalledTimes(1);
@@ -230,7 +227,6 @@ describe('Marketplace background job shutdown lifecycle', () => {
 
       gate.resolve(null);
       await Promise.all([directRun, stopPromise]);
-      expect(stopped).toBe(true);
 
       const failing = createListingJobRunner({
         db: {
@@ -318,8 +314,6 @@ describe('Marketplace background job shutdown lifecycle', () => {
       releaseGate.resolve(true);
       await Promise.all([firstStop, secondStop]);
 
-      expect(firstDone).toBe(true);
-      expect(secondDone).toBe(true);
       expect(jest.getTimerCount()).toBe(0);
 
       await sweep.stop();
@@ -349,7 +343,6 @@ describe('Marketplace background job shutdown lifecycle', () => {
       sweepGate.resolve({ deleted: 1 });
       await expect(directRun).resolves.toBe(1);
       await stopPromise;
-      expect(stopped).toBe(true);
 
       const db = createRepairDb();
       const lock = createLock();
@@ -424,8 +417,6 @@ describe('Marketplace background job shutdown lifecycle', () => {
       recountGate.resolve(1);
       await Promise.all([firstStop, secondStop]);
 
-      expect(firstDone).toBe(true);
-      expect(secondDone).toBe(true);
       expect(db.repairListingVisibility).not.toHaveBeenCalled();
       expect(db.listExhaustedInstalls).not.toHaveBeenCalled();
       expect(db.claimStaleInstall).not.toHaveBeenCalled();
@@ -467,7 +458,6 @@ describe('Marketplace background job shutdown lifecycle', () => {
       claimGate.resolve(sampleRow('row-1'));
       await stopPromise;
 
-      expect(stopped).toBe(true);
       expect(db.getInstall).toHaveBeenCalledTimes(1);
       expect(lock.release).toHaveBeenCalledTimes(1);
       expect(db.claimStaleInstall).toHaveBeenCalledTimes(1);

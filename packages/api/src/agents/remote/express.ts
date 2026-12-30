@@ -20,6 +20,7 @@ import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelop
 import type { ResolveToolRoleGrantsParams } from '~/tools/rolePermissions';
 import type { GeneratedFileQueueDeps } from '~/files/provision/callback';
 import type { PrimeInvokedSkillsForProfilesDeps } from '../skillFiles';
+import type { ChannelMessageReader } from '../responses/person';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
 import type { ResponseTitleHost } from '../responses/title';
@@ -37,6 +38,7 @@ import { createSkillFilePrimer, primeInvokedSkillsForProfiles } from '../skillFi
 import { resolveStreamKeepaliveMs, startSseKeepalive } from '~/stream/keepalive';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
+import { hasChannelName, readChannelMessage } from '../responses/person';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createOwnerTextFactory, readUsageKey } from '../host/keys';
 import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
@@ -124,6 +126,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   } & UserTextKeyMethods &
     RemoteRunDb &
     RemoteMemoryDb &
+    ChannelMessageReader &
     RunContextDb &
     Omit<
       RemoteAgentDeps['initializerDb'],
@@ -147,6 +150,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   cancelPausedA2A?: ResponseRuntimeOptions['cancelPausedA2A'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
   getSkillToolDeps(): ReturnType<RemoteAgentDeps['getSkillToolDeps']> & SkillPrimeDeps;
+  getKeptCalls: RemoteAgentDeps['getKeptCalls'];
   getEndpointModels(
     req: ServerRequest,
     ...args: Parameters<RemoteAgentServices['getEndpointModels']>
@@ -455,6 +459,7 @@ function bindResponsesOutput(
       },
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
     retire: () => retireWorkerResponse(req, GenerationJobManager, wiring.cancelPausedA2A),
+    channelMessage: hasChannelName(req) ? () => readChannelMessage(req, wiring.db) : undefined,
     createRuntime: (options) =>
       createResponseExecutionRuntime(req, res, {
         ...options,
@@ -531,6 +536,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     },
     getSkillMethods: wiring.getSkillMethods,
     getSkillToolDeps: wiring.getSkillToolDeps,
+    getKeptCalls: wiring.getKeptCalls,
     getAppConfig: wiring.getAppConfig,
     buildAgentToolContext: wiring.buildAgentToolContext,
     resolveMemoryAvailability: wiring.resolveMemoryAvailability,
@@ -543,6 +549,8 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     getStrategyFunctions: wiring.getStrategyFunctions,
     contextualizeModelUsage: wiring.contextualizeModelUsage,
     findAccessibleResources: wiring.findAccessibleResources,
+    findPluginSkillIds: wiring.findPluginSkillIds,
+    findPluginServers: wiring.findPluginServers,
     withDeploymentSkillIds: wiring.withDeploymentSkillIds,
     getEffectivePermissions: wiring.getEffectivePermissions,
   };

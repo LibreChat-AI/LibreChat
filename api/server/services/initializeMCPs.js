@@ -25,6 +25,7 @@ const {
   updateMCPServerTools,
 } = require('./Config/mcp');
 const { createMCPManager, getMCPServersRegistry, createMCPServersRegistry } = require('~/config');
+const { findServers } = require('./pluginLibrary');
 const db = require('~/models');
 
 /**
@@ -97,6 +98,7 @@ async function initializeMCPs({ sealed, programs } = {}) {
       ),
       sealed,
       programs?.start,
+      findServers,
     );
   } catch (error) {
     logger.error('[MCP] Failed to initialize MCPServersRegistry:', error);
@@ -134,6 +136,7 @@ async function initializeMCPs({ sealed, programs } = {}) {
 
     if (mcpServers && Object.keys(mcpServers).length > 0) {
       const mcpTools = await publishAppTools({
+        sealed,
         programs,
         servers: mcpServers,
         manager: mcpManager,

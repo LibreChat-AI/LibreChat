@@ -22,6 +22,7 @@ const {
   reportRoleCacheInvalidation,
   initializeDeploymentPlugins,
   createExpiryReasonWriter,
+  createRunSettlementHandler,
   registerDeploymentPluginHooks,
   getSubmissionPlugins,
   checkPluginSubmission,
@@ -64,6 +65,7 @@ const configureGenerationStreams = (appConfig) => {
   );
   GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
   GenerationJobManager.setLostRunHandler(endLostRun);
+  GenerationJobManager.setGenerationEndHandler(createRunSettlementHandler(appConfig));
   GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(

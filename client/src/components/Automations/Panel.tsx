@@ -1,24 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { History, Plug, Workflow, X } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import { Clock, History, Pencil, Plug, ShieldCheck, Webhook, Workflow, X } from 'lucide-react';
-import {
-  Alert,
-  Button,
-  Chip,
-  EmptyState,
-  FilterInput,
-  Skeleton,
-  TooltipAnchor,
-} from '@librechat/client';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Alert, Button, EmptyState, FilterInput, Skeleton } from '@librechat/client';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
-import type { LucideIcon } from 'lucide-react';
 import type { AutomationsPanelTarget } from './state';
 import type { CreateTrigger } from './CreateMenu';
-import type { LocalizeFunction } from '~/common';
 import type { AutomationItem } from './items';
+import type { EntryProps } from './Menu';
 import {
   useAllEventSubscriptions,
   useEventConnections,
@@ -27,14 +18,13 @@ import {
 } from '~/data-provider/Events';
 import useLoadFailure, { joinFailures, leadingError, useKeptFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
+import { automationsAgentFilterAtom, automationsTargetAtom, lastListSearchAtom } from './state';
 import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
 import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
-import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
-import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
@@ -42,48 +32,16 @@ import { useOpenEventConnections } from '~/components/Events/state';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { TileSkeletons } from '~/components/Workspace/Skeletons';
-import { Tile, TileGrid } from '~/components/Workspace/Tile';
 import CreateMenu, { offeredProviders } from './CreateMenu';
 import SchedulePanelEditor from './SchedulePanelEditor';
+import { TileGrid } from '~/components/Workspace/Tile';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import LoadError from '~/components/ui/LoadError';
 import EventPanelEditor from './EventPanelEditor';
 import { useLiveAnnouncer } from '~/Providers';
 import { cn } from '~/utils';
-import Fix from './Fix';
+import Card from './Card';
 import Row from './Row';
-
-function tileIcon(item: AutomationItem): LucideIcon {
-  if (item.kind === 'schedule') {
-    return Clock;
-  }
-  if (item.provider === 'webhook') {
-    return Webhook;
-  }
-  return Workflow;
-}
-
-function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
-  if (item.attention != null) {
-    return (
-      <Chip tone={item.attention.tone} className="shrink-0">
-        {item.attention.label}
-      </Chip>
-    );
-  }
-  if (!item.enabled) {
-    return (
-      <span className="text-text-tertiary shrink-0 text-xs">
-        {localize('com_ui_automations_state_off')}
-      </span>
-    );
-  }
-  return (
-    <span className="text-text-tertiary shrink-0 text-xs tabular-nums">
-      {item.next ?? localize('com_ui_automations_state_on')}
-    </span>
-  );
-}
 
 function ListSkeleton() {
   const workspace = useWorkspace();
@@ -200,15 +158,20 @@ function AvailableAutomations({
     }
   }, [setAtomAgentFilter, workspace, params, setParams]);
 
-  const [search, setSearch] = useState('');
+  const location = useLocation();
+  const [last, remember] = useAtom(lastListSearchAtom);
+  const [search, setSearch] = useState<string>(() => {
+    if (!workspace) return '';
+    if (last?.key === location.key) return last.search;
+    const saved = location.state?.automationSearch;
+    return typeof saved === 'string' ? saved : '';
+  });
   const [rowError, setRowError] = useState<string | null>(null);
   const [editor, setEditor] = useState<AutomationsPanelTarget | null>(null);
-  const [grantItem, setGrantItem] = useState<AutomationItem | null>(null);
 
   const panelRef = useRef<HTMLElement | null>(null);
   const pendingFocusRef = useRef<{ kind: AutomationItem['kind']; id: string } | null>(null);
   const lastSubscriptionRef = useRef<Subscription | undefined>(undefined);
-  const grantTriggerRef = useRef<HTMLButtonElement | null>(null);
   const createTriggerRef = useRef<HTMLButtonElement>(null);
   const connectionsTriggerRef = useRef<HTMLButtonElement>(null);
   const lastAnnouncedQueryRef = useRef('');
@@ -223,8 +186,6 @@ function AvailableAutomations({
   }, [workspace, pendingTarget, setPendingTarget]);
 
   const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name ?? '', [agents]);
-  const describe = (item: AutomationItem) =>
-    [item.when, nameOf(item.agentId)].filter(Boolean).join(' · ');
 
   const connectionChoices = useMemo(() => connections.data ?? [], [connections.data]);
   const items = useMemo<AutomationItem[]>(() => {
@@ -283,12 +244,6 @@ function AvailableAutomations({
 
   const trimmedQuery = search.trim();
   useEffect(() => {
-    if (items.length === 0 && search !== '') {
-      setSearch('');
-    }
-  }, [items.length, search]);
-
-  useEffect(() => {
     if (trimmedQuery === '') {
       lastAnnouncedQueryRef.current = '';
       return;
@@ -305,29 +260,32 @@ function AvailableAutomations({
     });
   }, [trimmedQuery, shown.length, announcePolite, localize]);
 
-  const focusAfterDelete = useCallback((deletedId: string, deletedKind: AutomationItem['kind']) => {
-    const container = panelRef.current;
-    if (container != null) {
-      const rows = Array.from(
-        container.querySelectorAll<HTMLElement>('[data-testid="automation-row"]'),
-      );
-      const index = rows.findIndex(
-        (row) =>
-          row.dataset.automationId === deletedId && row.dataset.automationKind === deletedKind,
-      );
-      const nextRow = rows[index + 1] ?? rows[index - 1];
-      const nextButton = nextRow?.querySelector<HTMLButtonElement>('button');
-      if (nextButton != null) {
-        nextButton.focus();
+  const focusAfterDelete = useCallback(
+    (deletedId: string, deletedKind: AutomationItem['kind']) => {
+      const container = panelRef.current;
+      if (container != null) {
+        const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-automation-id]'));
+        const index = rows.findIndex(
+          (row) =>
+            row.dataset.automationId === deletedId && row.dataset.automationKind === deletedKind,
+        );
+        /* Cards after the deleted one move up and may be mounted anew, which would lose the focus. */
+        const [near, far] = workspace ? [index - 1, index + 1] : [index + 1, index - 1];
+        const nextRow = rows[near] ?? rows[far];
+        const nextButton = nextRow?.querySelector<HTMLButtonElement>('button');
+        if (nextButton != null) {
+          nextButton.focus();
+          return;
+        }
+      }
+      if (createTriggerRef.current?.isConnected) {
+        createTriggerRef.current.focus();
         return;
       }
-    }
-    if (createTriggerRef.current?.isConnected) {
-      createTriggerRef.current.focus();
-      return;
-    }
-    container?.focus();
-  }, []);
+      container?.focus();
+    },
+    [workspace],
+  );
 
   const loading =
     (canSchedules && schedules.isLoading) ||
@@ -339,6 +297,12 @@ function AvailableAutomations({
     ...(canEvents ? [subscriptions, connections] : []),
   ].filter((query) => query.isError && query.data == null);
   const isError = unanswered.length > 0;
+  useEffect(() => {
+    if (items.length === 0 && search !== '' && !loading && !isError) {
+      setSearch('');
+    }
+  }, [items.length, search, loading, isError]);
+
   const retrying = schedules.isFetching || subscriptions.isFetching || connections.isFetching;
   const loadError = leadingError(...unanswered.map((query) => query.error));
   const refetch = () => unanswered.forEach((query) => void query.refetch());
@@ -356,52 +320,46 @@ function AvailableAutomations({
     eventsOn &&
     (canEvents || access.isError || access.data?.read === true || access.data?.manage === true);
 
+  const openForm = useCallback(
+    (query: string) => {
+      askBeforeLeaving(() => {
+        remember({ key: location.key, search });
+        navigate(activityHref(query), {
+          state: { automationList: location.search, automationSearch: search },
+        });
+      });
+    },
+    [askBeforeLeaving, remember, location.key, location.search, search, navigate],
+  );
+
   const handleOpenItem = useCallback(
     (item: AutomationItem) => {
       setRowError(null);
-      if (item.kind === 'schedule') {
-        if (workspace) {
-          askBeforeLeaving(() => navigate(activityHref(`schedule=${encodeURIComponent(item.id)}`)));
-          return;
-        }
-        pendingFocusRef.current = { kind: 'schedule', id: item.id };
-        setEditor({ kind: 'schedule', id: item.id });
-        return;
-      }
       if (workspace) {
-        askBeforeLeaving(() =>
-          navigate(activityHref(`subscription=${encodeURIComponent(item.id)}`)),
-        );
+        const param = item.kind === 'schedule' ? 'schedule' : 'subscription';
+        openForm(`${param}=${encodeURIComponent(item.id)}`);
         return;
       }
-      pendingFocusRef.current = { kind: 'event', id: item.id };
-      setEditor({ kind: 'event', id: item.id });
+      pendingFocusRef.current = { kind: item.kind, id: item.id };
+      setEditor({ kind: item.kind, id: item.id });
     },
-    [workspace, askBeforeLeaving, navigate],
+    [workspace, openForm],
   );
 
   const handlePickCreate = useCallback(
     (trigger: CreateTrigger) => {
       setRowError(null);
-      if (trigger === 'schedule') {
-        if (workspace) {
-          const query = new URLSearchParams({ schedule: 'new' });
-          if (agentFilter) {
-            query.set('agent', agentFilter);
-          }
-          askBeforeLeaving(() => navigate(activityHref(query.toString())));
-          return;
-        }
-        pendingFocusRef.current = { kind: 'schedule', id: 'new' };
-        setEditor({ kind: 'schedule', id: 'new', agentId: agentFilter ?? undefined });
+      if (workspace) {
+        const query = new URLSearchParams(
+          trigger === 'schedule' ? { schedule: 'new' } : { subscription: 'new', provider: trigger },
+        );
+        if (agentFilter) query.set('agent', agentFilter);
+        openForm(query.toString());
         return;
       }
-      if (workspace) {
-        const query = new URLSearchParams({ subscription: 'new', provider: trigger });
-        if (agentFilter) {
-          query.set('agent', agentFilter);
-        }
-        askBeforeLeaving(() => navigate(activityHref(query.toString())));
+      if (trigger === 'schedule') {
+        pendingFocusRef.current = { kind: 'schedule', id: 'new' };
+        setEditor({ kind: 'schedule', id: 'new', agentId: agentFilter ?? undefined });
         return;
       }
       pendingFocusRef.current = { kind: 'event', id: 'new' };
@@ -412,7 +370,7 @@ function AvailableAutomations({
         agentId: agentFilter ?? undefined,
       });
     },
-    [workspace, askBeforeLeaving, navigate, agentFilter],
+    [workspace, openForm, agentFilter],
   );
 
   const handleConnect = useCallback(
@@ -486,6 +444,17 @@ function AvailableAutomations({
     </div>
   );
 
+  const entryProps = (item: AutomationItem): EntryProps => ({
+    item,
+    agentName: nameOf(item.agentId),
+    canWrite: item.kind === 'schedule' ? canCreateSchedules : canCreateEvents,
+    canDelete: item.kind === 'schedule' ? canCreateSchedules : canEvents,
+    onOpen: () => handleOpenItem(item),
+    onDeleted: () => focusAfterDelete(item.id, item.kind),
+    onError: setRowError,
+    onActed: noteActed,
+  });
+
   const renderList = () => {
     if (shown.length === 0) {
       return (
@@ -499,76 +468,9 @@ function AvailableAutomations({
     if (workspace) {
       return (
         <TileGrid label={localize('com_ui_automations')}>
-          {shown.map((item) => {
-            if (item.kind === 'event' && item.subscription != null) {
-              return (
-                <Tile
-                  key={`${item.kind}:${item.id}`}
-                  icon={tileIcon(item)}
-                  title={item.name}
-                  description={describe(item)}
-                  badge={renderTileBadge(item, localize)}
-                  actionsGutter="pe-20"
-                  actions={
-                    <div className="flex items-center gap-1">
-                      <TooltipAnchor
-                        description={localize('com_ui_events_grant_title')}
-                        render={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-button-sm"
-                            aria-label={`${localize('com_ui_events_grant_title')}: ${item.name}`}
-                            onClick={(event) => {
-                              grantTriggerRef.current = event.currentTarget;
-                              setGrantItem(item);
-                            }}
-                          >
-                            <ShieldCheck className="size-4" aria-hidden="true" />
-                          </Button>
-                        }
-                      />
-                      <TooltipAnchor
-                        description={localize(canCreateEvents ? 'com_ui_edit' : 'com_ui_open')}
-                        render={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-button-sm"
-                            aria-label={`${localize(canCreateEvents ? 'com_ui_edit' : 'com_ui_open')}: ${item.name}`}
-                            onClick={() => handleOpenItem(item)}
-                          >
-                            <Pencil className="size-4" aria-hidden="true" />
-                          </Button>
-                        }
-                      />
-                    </div>
-                  }
-                />
-              );
-            }
-            return (
-              <Tile
-                key={`${item.kind}:${item.id}`}
-                icon={tileIcon(item)}
-                title={item.name}
-                description={describe(item)}
-                badge={renderTileBadge(item, localize)}
-                actionsGutter="pe-32"
-                actions={
-                  canCreateSchedules && item.schedule != null && item.missing?.step != null ? (
-                    <Fix
-                      schedule={item.schedule}
-                      missing={item.missing}
-                      step={item.missing.step}
-                      onActed={noteActed}
-                    />
-                  ) : undefined
-                }
-                onClick={() => handleOpenItem(item)}
-              />
-            );
-          })}
+          {shown.map((item) => (
+            <Card key={`${item.kind}:${item.id}`} {...entryProps(item)} />
+          ))}
         </TileGrid>
       );
     }
@@ -586,17 +488,7 @@ function AvailableAutomations({
         </h3>
         <ul className="flex flex-col gap-px">
           {section.list.map((item) => (
-            <Row
-              key={`${item.kind}:${item.id}`}
-              item={item}
-              agentName={nameOf(item.agentId)}
-              canWrite={item.kind === 'schedule' ? canCreateSchedules : canCreateEvents}
-              canDelete={item.kind === 'schedule' ? canCreateSchedules : canEvents}
-              onOpen={() => handleOpenItem(item)}
-              onDeleted={() => focusAfterDelete(item.id, item.kind)}
-              onError={setRowError}
-              onActed={noteActed}
-            />
+            <Row key={`${item.kind}:${item.id}`} {...entryProps(item)} />
           ))}
         </ul>
       </section>
@@ -765,11 +657,7 @@ function AvailableAutomations({
           />
           <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
             <LoadError
-              title={localize(
-                editor.id === 'new'
-                  ? 'com_ui_automations_load_error'
-                  : 'com_ui_automations_item_load_error',
-              )}
+              title={localize('com_ui_automations_item_load_error')}
               failure={editorFailure}
             />
           </PanelContent>
@@ -952,16 +840,6 @@ function AvailableAutomations({
             )}
           </div>
         </PanelFooter>
-      )}
-      {grantItem?.subscription != null && (
-        <EventGrant
-          canConfirm={canCreateEvents}
-          subscription={grantItem.subscription}
-          workspaces={grantItem.codeWorkspaces === true}
-          name={grantItem.name}
-          onOpenChange={(open) => !open && setGrantItem(null)}
-          triggerRef={grantTriggerRef}
-        />
       )}
     </section>
   );

@@ -132,7 +132,10 @@ export default function HeaderMenu({
         : localize('com_ui_temporary'),
       ariaChecked: temporary.isTemporary,
       disabled: temporary.isEnforced,
-      className: temporary.isTemporary ? 'bg-surface-active' : undefined,
+      className: cn(
+        temporary.isTemporary && 'bg-surface-active',
+        temporary.isEnforced && 'aria-disabled:opacity-100',
+      ),
       icon: temporary.isTemporary ? (
         <Check className="text-text-primary size-4" />
       ) : (

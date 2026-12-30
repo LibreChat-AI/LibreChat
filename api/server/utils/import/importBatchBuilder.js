@@ -103,7 +103,6 @@ class ImportBatchBuilder {
    * @returns {void}
    */
   startConversation(endpoint) {
-    // we are simplifying by using a single model for the entire conversation
     this.endpoint = endpoint || EModelEndpoint.openAI;
     this.conversationId = uuidv4();
     this.lastMessageId = Constants.NO_PARENT;

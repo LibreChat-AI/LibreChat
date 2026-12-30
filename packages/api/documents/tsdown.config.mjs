@@ -1,8 +1,10 @@
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { readdirSync, readFileSync } from 'node:fs';
 import { defineConfig } from 'tsdown';
 
 const here = import.meta.dirname;
+const pdfjs = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 const PACKAGE = /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/;
 const LICENSE = /^(licen[cs]e|notice)/i;
 
@@ -55,4 +57,6 @@ export default defineConfig({
   // pdf.js draws with this package if it is there. Reading text and pages needs no drawing.
   deps: { alwaysBundle: (id) => !id.startsWith('@napi-rs/canvas'), onlyBundle: false },
   plugins: [licenses],
+  // pdf.js opens these by name while it reads a PDF. They come with their licence.
+  copy: [{ from: path.join(pdfjs, 'cmaps'), to: path.join(here, 'dist') }],
 });

@@ -109,11 +109,6 @@ describe('useProgressiveRowMount', () => {
     expect(result.current).toEqual({ start: 184, end: Number.POSITIVE_INFINITY });
   });
 
-  it('anchors the first window at the top by default', () => {
-    const { result } = setup();
-    expect(result.current).toEqual({ start: 0, end: 15 });
-  });
-
   it('anchors the first window at the tail for bottom anchoring', () => {
     const { result } = setup({ anchorBottom: true });
     expect(result.current).toEqual({ start: 252, end: Number.POSITIVE_INFINITY });

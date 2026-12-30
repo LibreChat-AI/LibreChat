@@ -1683,26 +1683,28 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // newer occurrence that raced in fails this branch and is preserved by the second.
     // DocumentDB rules out a conditional pipeline `$unset`, so this is a classic-operator
     // CAS branch rather than one update.
-    const cleared = await Schedule()
-      .findOneAndUpdate(
-        { ...filter, 'lastRun.status': 'requires_action' },
-        { ...mutation, $unset: { lastRun: 1, ...(unset ?? {}) } },
-        { returnDocument: 'after' },
-      )
-      .lean<ISchedule>();
+    const clearPause = () =>
+      Schedule()
+        .findOneAndUpdate(
+          { ...filter, 'lastRun.status': 'requires_action' },
+          { ...mutation, $unset: { lastRun: 1, ...(unset ?? {}) } },
+          { returnDocument: 'after' },
+        )
+        .lean<ISchedule>();
+    const cleared = await clearPause();
     if (cleared != null) {
       return cleared;
     }
-    // SECOND branch: no dead pause to clear (terminal history survives untouched), or the
-    // row is gone / a concurrent edit moved the revision — a null here is the true
-    // gone/conflict signal the caller distinguishes.
-    return Schedule()
+    // A run can project a pause without moving configRevision between these writes.
+    // Preserve terminal history, then retry the guarded clear once on a miss.
+    const edited = await Schedule()
       .findOneAndUpdate(
-        filter,
+        { ...filter, 'lastRun.status': { $ne: 'requires_action' } },
         { ...mutation, ...(unset ? { $unset: unset } : {}) },
         { returnDocument: 'after' },
       )
       .lean<ISchedule>();
+    return edited ?? clearPause();
   }
 
   async function updateScheduleWithSlot(

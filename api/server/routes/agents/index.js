@@ -10,6 +10,7 @@ const {
   stopGeneration,
   toStopResponse,
   canStopGeneration,
+  findNewChatRun,
   isPendingActionStale,
   projectAssistantPendingAction,
   getGenerationElapsedMs,
@@ -496,7 +497,9 @@ const chatStatus = async (req, res) => {
     }
 
     const authorizedCreatedAt = job.createdAt;
-    resumeState = await GenerationJobManager.getResumeState(conversationId, authorizedCreatedAt);
+    resumeState = await GenerationJobManager.getResumeState(conversationId, authorizedCreatedAt, {
+      forStatus: true,
+    });
     const verifiedJob = await GenerationJobManager.getJob(conversationId);
     if (!verifiedJob) {
       return sendJoblessStatus(req, res, conversationId);
@@ -671,33 +674,13 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
     let jobStreamId = streamCandidate || conversationCandidate || abortKeyCandidate || null;
     let job = jobStreamId ? await GenerationJobManager.getJob(jobStreamId) : null;
 
-    /** Fallback only for the explicit new-conversation placeholder. An unknown
-     * concrete id (including a typo/stale tab) must never abort an unrelated
-     * active job. If several new-chat starts are active, the epoch selects the
-     * exact one; an unfenced legacy request is safe only when unambiguous. */
-    const canResolveNewPlaceholder =
-      !jobStreamId && (streamId === 'new' || conversationId === 'new') && userId;
-    if (!job && canResolveNewPlaceholder) {
-      logger.debug(`[AgentStream] Job not found by ID, checking active jobs for user: ${userId}`);
-      const activeJobIds = await GenerationJobManager.getActiveJobIdsForUser(
-        userId,
-        req.user.tenantId,
+    /** Only for the explicit placeholder: an unknown id, such as one of a stale tab, stops nothing. */
+    if (!jobStreamId && (streamId === 'new' || conversationId === 'new')) {
+      const found = await findNewChatRun(
+        { user: req.user, generationCreatedAt },
+        GenerationJobManager,
       );
-      const candidates = [];
-      for (const activeJobId of activeJobIds) {
-        const activeJob = await GenerationJobManager.getJob(activeJobId);
-        if (
-          !activeJob ||
-          (activeJob.status !== 'running' && activeJob.status !== 'requires_action') ||
-          activeJob.metadata?.userId !== userId ||
-          hasTenantMismatch(activeJob, req.user) ||
-          (generationCreatedAt != null && activeJob.createdAt !== generationCreatedAt)
-        ) {
-          continue;
-        }
-        candidates.push({ streamId: activeJobId, job: activeJob });
-      }
-      if (candidates.length > 1) {
+      if (!found.ok) {
         return sendGenerationJson(
           res,
           409,
@@ -705,11 +688,8 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
           requestProtocolVersion,
         );
       }
-      if (candidates.length === 1) {
-        jobStreamId = candidates[0].streamId;
-        job = candidates[0].job;
-        logger.debug(`[AgentStream] Found active job for user: ${jobStreamId}`);
-      }
+      jobStreamId = found.value?.streamId ?? null;
+      job = found.value?.job ?? null;
     }
 
     logger.debug(`[AgentStream] Computed jobStreamId: ${jobStreamId}`);
@@ -941,7 +921,7 @@ if (useMessageUserLimiter) {
   );
 }
 
-chatRouter.use(runIngress.handOver('chat'));
+chatRouter.use(runIngress.handOver('chat', require('~/server/services/Schedules/approval')));
 chatRouter.use('/', chat);
 router.use('/chat', chatRouter);
 

@@ -14,11 +14,13 @@ import {
   responseCauses,
   responseRatings,
   responseForwards,
+  responseInputs,
   responseSubagents,
   responseSummary,
   responseToolRound,
 } from './types';
 import { attachSubagentContent, copySubagentBuffers } from '../aggregation';
+import { attachInputRecords } from '../hitl/input';
 
 const rootParent = String(Constants.NO_PARENT);
 
@@ -68,6 +70,7 @@ export function projectResponseMessage(
         | typeof responseCauses
         | typeof responseRatings
         | typeof responseForwards
+        | typeof responseInputs
       >
     >,
   mcpServerNames?: Readonly<Record<string, string>>,
@@ -147,7 +150,7 @@ export function projectResponseMessage(
   if (subagents?.size) attachSubagentContent(content, copySubagentBuffers(subagents));
   return {
     text,
-    content,
+    content: attachInputRecords(content, response[responseInputs]),
     ...(response.status == null
       ? {}
       : {

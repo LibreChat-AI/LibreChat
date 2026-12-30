@@ -1,5 +1,6 @@
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import { isPluginSkillId } from '~/plugins/library/ids';
 
 /** Hard cap on explicit override entries stored on a user document. */
 export const MAX_SKILL_STATES = 200;
@@ -129,6 +130,8 @@ export interface PruneOrphansDeps {
   findExistingSkillIds: (validIds: string[]) => Promise<string[]>;
   /** Returns IDs the current user has VIEW access to via ACL. */
   findAccessibleSkillIds: () => Promise<Array<Types.ObjectId | string>>;
+  /** The skills of the user's plugins, also of those that are switched off. */
+  findPluginSkillIds: () => Promise<{ toString(): string }[]>;
 }
 
 /**
@@ -148,15 +151,18 @@ export async function pruneOrphanSkillStates(
   if (validIds.length === 0) {
     return {};
   }
-  const [existing, accessible] = await Promise.all([
-    deps.findExistingSkillIds(validIds),
+  const plugged = validIds.filter(isPluginSkillId);
+  const [existing, accessible, inPlugins] = await Promise.all([
+    deps.findExistingSkillIds(validIds.filter((id) => !isPluginSkillId(id))),
     deps.findAccessibleSkillIds(),
+    plugged.length > 0 ? deps.findPluginSkillIds() : [],
   ]);
+  const pluginSet = new Set(inPlugins.map(String));
   const existingSet = new Set(existing);
   const accessibleSet = new Set(accessible.map((id) => id.toString()));
   const pruned: SkillStatesRecord = {};
   for (const id of validIds) {
-    if (existingSet.has(id) && accessibleSet.has(id)) {
+    if (pluginSet.has(id) || (existingSet.has(id) && accessibleSet.has(id))) {
       pruned[id] = skillStates[id];
     }
   }

@@ -1,5 +1,6 @@
 export * from './access';
 export * from './avatars';
+export * from './upload';
 export * from './authorizeTools';
 export * from './attachments';
 export * from './artifacts';
@@ -13,6 +14,7 @@ export * from './chat/origin';
 export * from './chat/rating';
 export * from './chat/state';
 export * from './chat/steer';
+export * from './charger';
 export * from './chat/usage';
 export * from './callerCapabilities';
 export * from './client';

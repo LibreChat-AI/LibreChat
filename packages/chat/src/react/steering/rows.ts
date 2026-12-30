@@ -142,6 +142,9 @@ export default function useQueueRows({
   const toggleQueuedHold = useCallback(
     (id: string, held: boolean) =>
       updateQueuedMessage(id, (item) => {
+        if (item.deliveryUncertain === true) {
+          return item;
+        }
         if (held) {
           return { ...item, needsExplicitSend: true, heldByUser: true };
         }

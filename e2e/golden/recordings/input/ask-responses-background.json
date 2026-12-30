@@ -1,0 +1,804 @@
+{
+  "caller": {
+    "accepted": {
+      "body": {
+        "background": true,
+        "completed_at": null,
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "queued",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": null,
+        "user": null
+      },
+      "status": 202,
+      "type": "application/json"
+    },
+    "read": {
+      "body": {
+        "accounting": {
+          "calls": [
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1101,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 101,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1102,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 102,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1103,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 103,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1104,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 104,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            }
+          ],
+          "coverage": "none",
+          "currency": "USD",
+          "reason": "pricing_unavailable",
+          "status": "unavailable"
+        },
+        "background": true,
+        "completed_at": "<time>",
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [
+          {
+            "arguments": "{\"run_in_background\":true}",
+            "call_id": "call_golden_101_1",
+            "id": "<item:1>",
+            "name": "ask_mcp_asking",
+            "status": "completed",
+            "type": "function_call"
+          },
+          {
+            "call_id": "call_golden_101_1",
+            "id": "<item:2>",
+            "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"running\",\"message\":\"Started \\\"ask_mcp_asking\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+            "status": "completed",
+            "type": "function_call_output"
+          },
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "It runs. ",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:3>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          {
+            "arguments": "{\"background_task_id\":\"<id:1>\"}",
+            "call_id": "call_golden_103_1",
+            "id": "<item:4>",
+            "name": "check_background_task",
+            "status": "completed",
+            "type": "function_call"
+          },
+          {
+            "call_id": "call_golden_103_1",
+            "id": "<item:5>",
+            "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer a call in the background. The tool did not finish. If you still need it, call it again without `run_in_background`, so that the user can be asked.\"}",
+            "status": "completed",
+            "type": "function_call_output"
+          },
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "I need your name.",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:6>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 4410,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 410,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "primary": {
+            "input_tokens": 4410,
+            "output_tokens": 410,
+            "total_tokens": 4820
+          },
+          "subagent": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 4820
+        },
+        "user": null
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [
+    {
+      "args": {},
+      "headers": {},
+      "method": "tools/call",
+      "server": "asking",
+      "tool": "ask"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Who am I?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["ask_mcp_asking", "check_background_task"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Who am I?",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"run_in_background\":true}",
+                "name": "ask_mcp_asking"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"running\",\"message\":\"Started \\\"ask_mcp_asking\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "name": "ask_mcp_asking",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["ask_mcp_asking", "check_background_task"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Who am I?",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"run_in_background\":true}",
+                "name": "ask_mcp_asking"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"running\",\"message\":\"Started \\\"ask_mcp_asking\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "name": "ask_mcp_asking",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "It runs. ",
+          "role": "assistant"
+        },
+        {
+          "content": "Background tasks of this response have ended: <id:1> (ask_mcp_asking): error. Read each result you need with check_background_task: it is not available after this response. Then finish your answer. What you have written is already part of it, so do not repeat that.",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["ask_mcp_asking", "check_background_task"],
+      "usage": {
+        "input": 1103,
+        "output": 103
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Who am I?",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"run_in_background\":true}",
+                "name": "ask_mcp_asking"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"running\",\"message\":\"Started \\\"ask_mcp_asking\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "name": "ask_mcp_asking",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "It runs. ",
+          "role": "assistant"
+        },
+        {
+          "content": "Background tasks of this response have ended: <id:1> (ask_mcp_asking): error. Read each result you need with check_background_task: it is not available after this response. Then finish your answer. What you have written is already part of it, so do not repeat that.",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"background_task_id\":\"<id:1>\"}",
+                "name": "check_background_task"
+              },
+              "id": "call_golden_103_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer a call in the background. The tool did not finish. If you still need it, call it again without `run_in_background`, so that the user can be asked.\"}",
+          "name": "check_background_task",
+          "role": "tool",
+          "tool_call_id": "call_golden_103_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["ask_mcp_asking", "check_background_task"],
+      "usage": {
+        "input": 1104,
+        "output": 104
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "files": [],
+        "fixedScheduleClaim": "<id:3>",
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<resp:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "golden-main",
+        "tags": [],
+        "title": "Golden main",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": true,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 4410,
+        "keyId": "<object:3>",
+        "outputTokens": 410,
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Who am I?",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:4>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Who am I?",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "tool_call": {
+              "args": "{\"run_in_background\":true}",
+              "id": "call_golden_101_1",
+              "mcpServerName": "asking",
+              "name": "ask_mcp_asking",
+              "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"running\",\"message\":\"Started \\\"ask_mcp_asking\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+              "roundId": "<step:1>",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
+          {
+            "text": "It runs. ",
+            "type": "text"
+          },
+          {
+            "tool_call": {
+              "args": "{\"background_task_id\":\"<id:1>\"}",
+              "id": "call_golden_103_1",
+              "name": "check_background_task",
+              "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer a call in the background. The tool did not finish. If you still need it, call it again without `run_in_background`, so that the user can be asked.\"}",
+              "roundId": "<step:2>",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
+          {
+            "text": "I need your name.",
+            "type": "text"
+          }
+        ],
+        "contextMeta": {
+          "calibrationRatio": "<estimate>",
+          "encoding": "o200k_base",
+          "fading": {
+            "budgetTokens": "<estimate>",
+            "masked": false,
+            "v": 2
+          },
+          "fadingTiers": [
+            {
+              "agentId": "<agent main>",
+              "budgetTokens": "<estimate>",
+              "masked": false,
+              "v": 2
+            }
+          ]
+        },
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:1>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 7,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 2,
+              "toolMessageTokenCounts": {
+                "ask_mcp_asking": "<estimate>",
+                "check_background_task": "<estimate>"
+              },
+              "toolMessageTokens": "<estimate>",
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "ask_mcp_asking": "<estimate>",
+                "check_background_task": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 104,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:1>"
+          },
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1101,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 101,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1102,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 102,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1103,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 103,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1104,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 104,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": true,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "keyId": "<object:3>",
+            "outputLayout": [
+              {
+                "callId": "call_golden_101_1",
+                "id": "<item:1>",
+                "type": "function_call"
+              },
+              {
+                "callId": "call_golden_101_1",
+                "id": "<item:2>",
+                "type": "function_call_output"
+              },
+              {
+                "id": "<item:3>",
+                "textParts": 1,
+                "type": "message"
+              },
+              {
+                "callId": "call_golden_103_1",
+                "id": "<item:4>",
+                "type": "function_call"
+              },
+              {
+                "callId": "call_golden_103_1",
+                "id": "<item:5>",
+                "type": "function_call_output"
+              },
+              {
+                "id": "<item:6>",
+                "textParts": 1,
+                "type": "message"
+              }
+            ],
+            "previousResponseId": null,
+            "status": "completed",
+            "usage": {
+              "input_tokens": 4410,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 410,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 4410,
+                "output_tokens": 410,
+                "total_tokens": 4820
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 4820
+            }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 4410,
+            "output": 410
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:4>",
+        "sender": "Agent",
+        "text": "It runs. I need your name.",
+        "tokenCount": 410,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -103,
+        "tokenType": "completion",
+        "tokenValue": -618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -104,
+        "tokenType": "completion",
+        "tokenValue": -624,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1103,
+        "tokenType": "prompt",
+        "tokenValue": -6618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1104,
+        "tokenType": "prompt",
+        "tokenValue": -6624,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

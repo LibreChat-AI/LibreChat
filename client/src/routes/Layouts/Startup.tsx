@@ -20,11 +20,6 @@ const headerMap: Record<string, TranslationKeys> = {
   '/login/2fa/setup': 'com_auth_two_factor_setup_required',
 };
 
-/** The line under a screen's title, for the screens that carry one. */
-const descriptionMap: Record<string, TranslationKeys> = {
-  '/forgot-password': 'com_auth_reset_password_description',
-};
-
 export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: boolean }) {
   const [error, setError] = useState<TranslationKeys | null>(null);
   const [headerText, setHeaderText] = useState<TranslationKeys | null>(null);
@@ -107,8 +102,10 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
     <AuthLayout
       header={header(headerText ?? headerMap[location.pathname])}
       description={
-        headerText == null && descriptionMap[location.pathname] != null
-          ? localize(descriptionMap[location.pathname])
+        headerText == null &&
+        location.pathname === '/forgot-password' &&
+        startupConfig?.emailEnabled === true
+          ? localize('com_auth_reset_password_description')
           : undefined
       }
       onRetry={() => void refetch()}

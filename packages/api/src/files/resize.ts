@@ -502,6 +502,7 @@ async function withCredentials<T extends { buffer: Buffer; bytes?: number }>(
     provider?: ProviderImage;
     parent?: Buffer;
     label?: WatermarkLabel;
+    unchanged?: boolean;
     toolName: string;
     setting?: ImageGenerationSetting;
   },
@@ -668,17 +669,19 @@ export type DirectImageUploadRequest = {
   };
 };
 
+type ImageRetentionRequest = {
+  fileRetentionSource?: unknown;
+  user?: { id?: string; tenantId?: string };
+  body?: { conversationId?: string; isTemporary?: unknown };
+  config?: { interfaceConfig?: unknown; paths?: unknown };
+};
+
 /**
  * Builds the minimal request context needed by `uploadImageBuffer` for legacy non-agent tools
  * that avoid retaining the full Express `req` object.
  */
 export function buildDirectImageUploadRequest(options: {
-  retentionRequest?: {
-    fileRetentionSource?: unknown;
-    user?: { id?: string; tenantId?: string };
-    body?: { conversationId?: string; isTemporary?: unknown };
-    config?: { interfaceConfig?: unknown; paths?: unknown };
-  };
+  retentionRequest?: ImageRetentionRequest;
   userId?: string;
   tenantId?: string;
   fileStrategy?: string;
@@ -711,12 +714,7 @@ export type DirectGeneratedImageOptions<TResult = unknown> = {
   fileStrategy?: string;
   fileStrategies?: Record<string, string>;
   imageGeneration?: ImageGenerationSetting;
-  retentionRequest?: {
-    fileRetentionSource?: unknown;
-    user?: { id?: string; tenantId?: string };
-    body?: { conversationId?: string; isTemporary?: unknown };
-    config?: { interfaceConfig?: unknown; paths?: unknown };
-  };
+  retentionRequest?: ImageRetentionRequest;
   /** Guarded bounded remote reader (enforces timeout, byte cap, redirects, and SSRF checks). */
   readRemoteFileBuffer?: RemoteFileDownloader['readRemoteFileBuffer'];
   processFileURL: (params: {
@@ -833,6 +831,8 @@ export async function prepareUploadedImageBuffer(
     context?: string;
     setting?: ImageGenerationSetting;
     toolName?: string;
+    /** The buffer was already re-encoded, so it is not what the tool returned. */
+    resized?: boolean;
   },
 ): Promise<{
   buffer: Buffer;
@@ -859,7 +859,13 @@ export async function prepareUploadedImageBuffer(
       width: width ?? prepared.width,
       height: height ?? prepared.height,
     },
-    { toolName, setting, original: image.buffer, label: watermarked?.label },
+    {
+      toolName,
+      setting,
+      original: image.buffer,
+      label: watermarked?.label,
+      unchanged: !watermarked && !options.resized,
+    },
   );
 }
 

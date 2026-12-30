@@ -304,12 +304,23 @@ describe('telemetry SDK lifecycle', () => {
     expect(hook?.(request)).toBe(ignored);
   });
 
+  function httpOptions() {
+    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
+    return mockHttpInstrumentation.mock.calls[0]?.[0];
+  }
+
+  function outgoingHook() {
+    const hook = httpOptions()?.startOutgoingSpanHook;
+    if (!hook) {
+      throw new Error('HTTP instrumentation startOutgoingSpanHook was not configured');
+    }
+    return hook;
+  }
+
   it('tracks HTTP server request spans for completion updates', () => {
     const span = {} as Span;
     const request = new IncomingMessage(new Socket());
-    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
-    const instrumentationOptions = mockHttpInstrumentation.mock.calls[0]?.[0];
-    const requestHook = instrumentationOptions?.requestHook;
+    const requestHook = httpOptions()?.requestHook;
 
     if (!requestHook) {
       throw new Error('HTTP instrumentation requestHook was not configured');
@@ -323,9 +334,7 @@ describe('telemetry SDK lifecycle', () => {
   it('redacts incoming URL attributes before HTTP spans are exported', () => {
     const request = new IncomingMessage(new Socket());
     request.url = '/oauth/callback?code=secret-code&state=secret-state';
-    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
-    const instrumentationOptions = mockHttpInstrumentation.mock.calls[0]?.[0];
-    const startIncomingSpanHook = instrumentationOptions?.startIncomingSpanHook;
+    const startIncomingSpanHook = httpOptions()?.startIncomingSpanHook;
 
     if (!startIncomingSpanHook) {
       throw new Error('HTTP instrumentation startIncomingSpanHook was not configured');
@@ -345,14 +354,7 @@ describe('telemetry SDK lifecycle', () => {
   });
 
   it('redacts outgoing HTTP URL query attributes before client spans are exported', () => {
-    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
-    const instrumentationOptions = mockHttpInstrumentation.mock.calls[0]?.[0];
-    const startOutgoingSpanHook = instrumentationOptions?.startOutgoingSpanHook;
-
-    if (!startOutgoingSpanHook) {
-      throw new Error('HTTP instrumentation startOutgoingSpanHook was not configured');
-    }
-
+    const startOutgoingSpanHook = outgoingHook();
     const attributes = startOutgoingSpanHook({
       protocol: 'http:',
       hostname: '127.0.0.1',
@@ -372,14 +374,7 @@ describe('telemetry SDK lifecycle', () => {
   });
 
   it('redacts delimiter-less outgoing query segments and preserves separate HTTP ports', () => {
-    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
-    const instrumentationOptions = mockHttpInstrumentation.mock.calls[0]?.[0];
-    const startOutgoingSpanHook = instrumentationOptions?.startOutgoingSpanHook;
-
-    if (!startOutgoingSpanHook) {
-      throw new Error('HTTP instrumentation startOutgoingSpanHook was not configured');
-    }
-
+    const startOutgoingSpanHook = outgoingHook();
     const attributes = startOutgoingSpanHook({
       protocol: 'https:',
       host: 'api.example.com',
@@ -399,14 +394,7 @@ describe('telemetry SDK lifecycle', () => {
   });
 
   it('keeps outgoing HTTP URLs absolute when request options omit an origin', () => {
-    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
-    const instrumentationOptions = mockHttpInstrumentation.mock.calls[0]?.[0];
-    const startOutgoingSpanHook = instrumentationOptions?.startOutgoingSpanHook;
-
-    if (!startOutgoingSpanHook) {
-      throw new Error('HTTP instrumentation startOutgoingSpanHook was not configured');
-    }
-
+    const startOutgoingSpanHook = outgoingHook();
     const attributes = startOutgoingSpanHook({
       protocol: 'http:',
       path: '/custom-action?api_key=LC_ACTION_QUERY_SECRET_67890',
@@ -423,14 +411,7 @@ describe('telemetry SDK lifecycle', () => {
   });
 
   it('uses the agent protocol for outgoing URL attributes when request protocol is absent', () => {
-    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
-    const instrumentationOptions = mockHttpInstrumentation.mock.calls[0]?.[0];
-    const startOutgoingSpanHook = instrumentationOptions?.startOutgoingSpanHook;
-
-    if (!startOutgoingSpanHook) {
-      throw new Error('HTTP instrumentation startOutgoingSpanHook was not configured');
-    }
-
+    const startOutgoingSpanHook = outgoingHook();
     const attributes = startOutgoingSpanHook({
       agent: new HttpsAgent(),
       hostname: 'api.example.com',
@@ -448,14 +429,7 @@ describe('telemetry SDK lifecycle', () => {
   });
 
   it('does not infer HTTPS from port 443 without protocol context', () => {
-    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
-    const instrumentationOptions = mockHttpInstrumentation.mock.calls[0]?.[0];
-    const startOutgoingSpanHook = instrumentationOptions?.startOutgoingSpanHook;
-
-    if (!startOutgoingSpanHook) {
-      throw new Error('HTTP instrumentation startOutgoingSpanHook was not configured');
-    }
-
+    const startOutgoingSpanHook = outgoingHook();
     const attributes = startOutgoingSpanHook({
       hostname: 'api.example.com',
       port: 443,
@@ -473,14 +447,7 @@ describe('telemetry SDK lifecycle', () => {
   });
 
   it('brackets IPv6 hostnames in outgoing HTTP URL attributes', () => {
-    initializeTelemetry({ OTEL_TRACING_ENABLED: 'true' });
-    const instrumentationOptions = mockHttpInstrumentation.mock.calls[0]?.[0];
-    const startOutgoingSpanHook = instrumentationOptions?.startOutgoingSpanHook;
-
-    if (!startOutgoingSpanHook) {
-      throw new Error('HTTP instrumentation startOutgoingSpanHook was not configured');
-    }
-
+    const startOutgoingSpanHook = outgoingHook();
     const attributes = startOutgoingSpanHook({
       protocol: 'http:',
       hostname: '::1',

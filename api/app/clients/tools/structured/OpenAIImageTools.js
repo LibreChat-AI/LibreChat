@@ -16,7 +16,7 @@ const {
   configuredRequestBudget,
   getImageGenClientOptions,
   appendImageEditOptions,
-  resolveImageEditFiles,
+  resolveImageEdit,
   guardAreaEdit,
   appendAreaParts,
   resolveDownloadPath,
@@ -203,6 +203,9 @@ function createOpenAIImageTools(fields = {}) {
         read: readRemoteFileBuffer,
         baseUrl: baseURL,
         signal: runnableConfig?.signal,
+        tool: 'image_gen_oai',
+        redact: imageGenTool.redact ?? fields.redact,
+        secrets: [apiKey],
       });
 
       if (!image.ok) {
@@ -241,7 +244,18 @@ function createOpenAIImageTools(fields = {}) {
       assertImagePrompt(prompt);
 
       /** Set when this call edits the image the user selected an area of. */
-      const gate = guardAreaEdit(req, 'image_edit_oai', 'OpenAI image editing', image_ids);
+      const gate = await resolveImageEdit(req, image_ids, imageFiles, (ids) =>
+        getFiles(
+          {
+            user: req.user.id,
+            file_id: { $in: ids },
+            height: { $exists: true },
+            width: { $exists: true },
+          },
+          {},
+          {},
+        ),
+      );
       if (!gate.ok) {
         return returnValue(gate.message);
       }
@@ -264,18 +278,6 @@ function createOpenAIImageTools(fields = {}) {
       /** @type {Record<FileSources, undefined | NodeStreamDownloader<File>>} */
       const streamMethods = {};
 
-      const orderedFiles = await resolveImageEditFiles(area?.ids ?? image_ids, imageFiles, (ids) =>
-        getFiles(
-          {
-            user: req.user.id,
-            file_id: { $in: ids },
-            height: { $exists: true },
-            width: { $exists: true },
-          },
-          {},
-          {},
-        ),
-      );
       /** @type {AbortSignal | undefined} */
       let derivedSignal;
       /** @type {() => void} */
@@ -284,7 +286,7 @@ function createOpenAIImageTools(fields = {}) {
       try {
         let areaNote = '';
         let attachArea = (artifact) => artifact;
-        for (const [index, imageFile] of orderedFiles.entries()) {
+        for (const [index, imageFile] of gate.files.entries()) {
           /** @type {NodeStream<File>} */
           let stream;
           /** @type {NodeStreamDownloader<File>} */
@@ -302,17 +304,18 @@ function createOpenAIImageTools(fields = {}) {
           if (!getDownloadStream) {
             throw new Error(`No download stream method found for source: ${source}`);
           }
-          stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
-          if (!stream) {
-            throw new Error('Failed to get download stream for image file');
-          }
           if (area && index === 0) {
             ({ note: areaNote, attach: attachArea } = await appendAreaParts(
               formData,
-              stream,
+              () => getDownloadStream(req, resolveDownloadPath(imageFile)),
               area,
+              source,
             ));
             continue;
+          }
+          stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
+          if (!stream) {
+            throw new Error('Failed to get download stream for image file');
           }
           formData.append('image[]', stream, {
             filename: imageFile.filename,
@@ -362,6 +365,9 @@ function createOpenAIImageTools(fields = {}) {
           read: readRemoteFileBuffer,
           baseUrl: baseURL,
           signal: derivedSignal,
+          tool: 'image_edit_oai',
+          redact: imageEditTool.redact ?? fields.redact,
+          secrets: [apiKey],
         });
         if (!image.ok) {
           return returnValue(image.message);

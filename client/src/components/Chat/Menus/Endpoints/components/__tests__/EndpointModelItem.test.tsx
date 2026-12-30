@@ -140,10 +140,6 @@ describe('EndpointModelItem', () => {
     it('shows the provider mark on a first-party row', () => {
       renderItem();
       expect(screen.getByRole('img', { name: 'Anthropic', hidden: true })).toBeInTheDocument();
-    });
-
-    it('keeps the mark out of the row accessible name', () => {
-      renderItem();
       expect(screen.queryByRole('img')).not.toBeInTheDocument();
     });
 

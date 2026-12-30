@@ -267,7 +267,7 @@ extraction:
   image:
     registry: ghcr.io
     repository: librechat-ai/code-interpreter-extraction
-    tag: "1.362" # keep the quotes
+    tag: "1.382" # keep the quotes
   concurrency: 1
   resources:
     requests: { cpu: 50m, memory: 256Mi }
@@ -278,8 +278,8 @@ extraction:
   a `tag` of your own you get the version that belongs to the chart.
 - One document may use up to 2 GiB, and Kubernetes ends the container at its limit. Add 2Gi to the
   limit for every further document that `concurrency` allows at the same time.
-- The container has no readiness probe. LibreChat stays available without it, and uploads say that a
-  document could not be read.
+- The extraction container has no readiness probe. While it is stopped or restarting, the whole pod
+  is unready and the Service stops sending it traffic.
 - `port` (8000) is on the loopback address. Change it if a container you added listens there.
 - A cluster that cannot pull the image needs a copy of it in `image`, or `enabled: false`. LibreChat
   then reads documents itself, as before.
@@ -287,6 +287,70 @@ extraction:
   values. For a service outside the pod, set `enabled: false` and `fileConfig.extractionService`.
 
 What the settings mean is in [docs/document-extraction.md](../../docs/document-extraction.md).
+
+## MCP programs in their own pod
+
+An MCP server of `type: stdio` is a program. It runs in LibreChat's pod, or with `agentHost.enabled` in
+the agent host's. `mcpPrograms.enabled=true` adds a Deployment that runs all of them instead. The default
+is `false`, and then nothing about the release changes. `image.tag` has to be a release that contains
+`packages/api/dist/program-service.cjs`, which v0.9.0 does not.
+
+```
+openssl rand -hex 32 | tr -d '\n' | kubectl create secret generic librechat-mcp-programs --from-file=token=/dev/stdin
+```
+
+```yaml
+mcpPrograms:
+  enabled: true
+  tokenSecret:
+    name: librechat-mcp-programs
+```
+
+LibreChat and the agent host get the address and the token from the chart; `librechat.yaml` needs nothing.
+They start no program themselves then. The container of the programs gets the SHA-256 of the token and no
+variable, Secret, volume or service account of LibreChat's. What a program has there and what it needs from
+you is described in [docs/mcp-programs.md](../../docs/mcp-programs.md).
+
+**Users.** Each program runs as a user of its own and without capabilities. For that the container starts as
+`root` with `CHOWN`, `DAC_OVERRIDE`, `KILL`, `SETGID` and `SETUID`. The Pod Security Standard `baseline`
+allows this. `restricted` and the default of OpenShift do not, and the pod is then refused: `kubectl get
+events` says why. Either allow it for this pod, or set `mcpPrograms.separateUsers=false`. Then the pod runs
+as user 1000 without capabilities, and **every program can read the files and variables of the others,
+including values that people saved for a server**. Use that only with programs you trust with it.
+
+**Files.** Add what a program needs with `volumes` and `volumeMounts`, at the path that its settings name.
+Programs have users of their own, so the files have to be readable for everybody or for the group in
+`mcpPrograms.group`. The folder of `DEPLOYMENT_PLUGINS_DIR`, if you use one, has to be there too.
+
+**Folders.** What programs store, and what `npx` and `uvx` download, ends with the pod.
+`storage.existingClaim` keeps it on a volume of yours. Without one, `storage.sizeLimit` (5Gi) is the limit,
+and Kubernetes replaces the pod above it.
+
+**Network.** `networkPolicy` lets only LibreChat and the agent host in, and programs out to DNS and to public
+addresses. Private addresses are closed. Open the ones that a program needs, for example a database:
+
+```yaml
+mcpPrograms:
+  networkPolicy:
+    egress:
+      - to:
+          - ipBlock:
+              cidr: 10.0.12.0/24
+        ports:
+          - port: 5432
+```
+
+It has an effect only if the network plugin of the cluster enforces policies. LibreChat talks to the service
+over plain HTTP inside the cluster, as it does to the agent host.
+
+**Memory.** The service takes about 75 MB. A server started with `npx` or `uvx` takes 130 to 300 MB, and every
+replica of LibreChat starts its own copy of it. There is no limit unless you set one in `resources`.
+
+There is one replica, and an update ends the running programs. They start again with their next use.
+
+**Changing the token.** The file may hold several tokens, one per line: all are accepted and the first is
+sent. Add the new one as the second line and restart the service, then move it to the first and restart
+LibreChat and the agent host, then remove the old one and restart the service.
 
 ## Generation protocol compatibility
 

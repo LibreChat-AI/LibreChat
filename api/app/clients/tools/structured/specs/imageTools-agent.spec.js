@@ -18,6 +18,7 @@ const FluxAPI = require('../FluxAPI');
 jest.mock('axios');
 jest.mock('@librechat/data-schemas', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() },
+  shortenErrorText: (text) => text,
 }));
 jest.mock('path', () => ({
   resolve: jest.fn(),

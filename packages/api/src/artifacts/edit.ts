@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import type { TEditArtifactRequest } from 'librechat-data-provider';
+import type { TEditArtifactRequest, MessageFilterPiiConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { applyForcedRetention, ForcedRetentionStore } from '../conversations/retention';
@@ -8,6 +8,7 @@ import type { mergeUserSubmittedPaths } from '../agents/hitl/protection';
 import type { findAllArtifacts, replaceArtifactContent } from './update';
 import type { withMessageToolCallPreviews } from '../messages/previews';
 import type { isContentFilterError } from '../middleware/contentFilter';
+import { messageFilterErrorBody } from '../middleware/contentFilter';
 import { sendHistoryReadError } from '../messages/history';
 import { unescapeLaTeX } from '../utils/latex';
 
@@ -37,6 +38,7 @@ type EditContext = {
 };
 
 interface EditDependencies {
+  getLegacyPii?: (req: EditRequest) => MessageFilterPiiConfig | undefined;
   getMessage: (filter: {
     user: string;
     messageId: string;
@@ -88,6 +90,11 @@ export async function handleArtifactEdit(
       res.status(400).json({ error: 'Invalid request parameters' });
       return;
     }
+    const replacement = unescapeLaTeX(updated) ?? updated;
+    const legacyPii = deps.getLegacyPii?.(req);
+    if (legacyPii) {
+      deps.assertStoredMessageMutationAllowed(undefined, { updated, text: replacement }, legacyPii);
+    }
     deps.assertStoredMessageMutationAllowed(req.config?.filters, { original, updated });
     const user = req.user.id;
     const message = await deps.getMessage({ user, messageId });
@@ -118,7 +125,7 @@ export async function handleArtifactEdit(
             target.text,
             artifact,
             unescapeLaTeX(original) ?? original,
-            unescapeLaTeX(updated) ?? updated,
+            replacement,
           );
     if (!target || !text) {
       res.status(400).json({ error: 'Original content not found in target artifact' });
@@ -172,7 +179,7 @@ export async function handleArtifactEdit(
     );
   } catch (error) {
     if (deps.isContentFilterError(error)) {
-      res.status(error.statusCode).json(error.body);
+      res.status(error.statusCode).json(messageFilterErrorBody(error));
       return;
     }
     sendHistoryReadError(res, error, logger, 'Error editing artifact:');

@@ -4,6 +4,11 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { useAtomValue, useSetAtom, Provider as JotaiProvider } from 'jotai';
+import {
+  SCHEDULE_APPROVAL_REASON,
+  HOOK_FAILURE_APPROVAL_REASON,
+  SUBSCRIPTION_APPROVAL_REASON,
+} from 'librechat-data-provider';
 import type { PtcTraceEntry } from '../../../core/ptc';
 import { MessagePartsHostProvider, emptyToolCallChrome } from '../../../react/host';
 import { ptcTraceByToolCallId, ptcTraceKey } from '../../../react/stream/ptc';
@@ -94,6 +99,28 @@ describe('PtcToolTrace', () => {
     renderTrace([{ callId: 'a', name: 'write_file', status: 'error' }]);
 
     expect(screen.getAllByText('failed').length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    [HOOK_FAILURE_APPROVAL_REASON, /^Not run: Approval policy hook failed/],
+    [SCHEDULE_APPROVAL_REASON, /^Not run: You asked to approve each use/],
+    [SUBSCRIPTION_APPROVAL_REASON, /^Not run: You asked to approve each use/],
+  ])('explains the coded reason %s in words', (code, words) => {
+    renderTrace([{ callId: 'a', name: 'write_file', status: 'error', refused: true, error: code }]);
+
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(code))).not.toBeInTheDocument();
+  });
+
+  it('says that a refused call did not run, with the reason where it may be shown', () => {
+    renderTrace([
+      { callId: 'a', name: 'write_file', status: 'error', refused: true, error: 'Not allowed' },
+      { callId: 'b', name: 'read_file', status: 'error', refused: true },
+    ]);
+
+    expect(screen.getByText('Not run: Not allowed')).toBeInTheDocument();
+    expect(screen.getAllByText('not run').length).toBeGreaterThan(1);
+    expect(screen.queryByText('failed')).not.toBeInTheDocument();
   });
 
   it('speaks a completion status even when the call was too fast to time', () => {

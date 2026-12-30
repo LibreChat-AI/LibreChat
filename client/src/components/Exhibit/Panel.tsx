@@ -162,10 +162,11 @@ export default function Panel({
    * ones were saved or dropped by the question first.
    */
   const onShow = useCallback(
-    (next: number, held: boolean) =>
+    (next: number, held: boolean, selectNote?: () => void) =>
       guard(() => {
         drop();
-        setMarked(null);
+        selectNote?.();
+        setMarked(selectNote ? { shown: next, number: next } : null);
         display(next, held);
       }),
     [guard, display, drop],
@@ -285,8 +286,8 @@ export default function Panel({
     }
   }, [isOvertaken]);
   /** The list of versions may have been loaded since, and know of a newer one. */
-  const show = (next: number, listed = next) =>
-    onShow(next, next < Math.max(newest ?? next, listed));
+  const show = (next: number, listed = next, selectNote?: () => void) =>
+    onShow(next, next < Math.max(newest ?? next, listed), selectNote);
   /**
    * Only names the artifact. What the page says about its errors stays out of the person's own
    * words: the agent reads it with its tool, where it is marked as coming from the page.
@@ -337,10 +338,7 @@ export default function Panel({
                     isNoted={isNoted}
                     hidesNames={known?.hidesNames}
                     onAsk={onAsk}
-                    onVersion={(next) => {
-                      show(next);
-                      setMarked({ shown: next, number: next });
-                    }}
+                    onVersion={(next, select) => show(next, next, select)}
                     onClose={() => setMarked(null)}
                   />
                 </Suspense>

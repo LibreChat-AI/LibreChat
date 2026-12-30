@@ -1,11 +1,5 @@
 import { Types } from 'mongoose';
 import {
-  logger,
-  AgentQueuedTurnCapacityError,
-  AgentQueuedTurnConflictError,
-  AgentQueuedTurnLaneRetiredError,
-} from '@librechat/data-schemas';
-import {
   Constants,
   enqueueAgentQueuedTurnSchema,
   MAX_AGENT_QUEUED_TURN_TEXT_LENGTH,
@@ -13,6 +7,14 @@ import {
   isAgentsEndpoint,
   isEphemeralAgentId,
 } from 'librechat-data-provider';
+import {
+  isFileDeleting,
+  logger,
+  AgentQueuedTurnCapacityError,
+  AgentQueuedTurnConflictError,
+  AgentQueuedTurnFilesUnavailableError,
+  AgentQueuedTurnLaneRetiredError,
+} from '@librechat/data-schemas';
 import type {
   AgentQueuedTurnEphemeralRun,
   AgentQueuedTurnActiveRecord,
@@ -63,11 +65,6 @@ export interface AgentQueuedTurnHttpDeps {
   methods: QueuedTurnHttpMethods;
   lifecycle: Pick<AgentQueuedTurnLifecycle, 'schedule' | 'cancel'>;
   getFiles?: SteerFileFetcher;
-  updateFilesUsage?: (
-    files: Array<{ file_id: string }>,
-    fileIds?: string[],
-    options?: { user?: string; tenantId?: string | null },
-  ) => Promise<unknown[]>;
   checkAgentAccess?: (run: { agentId?: string; endpoint?: string }) => Promise<boolean>;
   isPrincipalActive?: (userId: string) => boolean | Promise<boolean>;
   /** The conversation's generation, whose settings a model-only chat's turn
@@ -277,7 +274,7 @@ async function resolveFiles(
   if (files.length === 0) {
     return {};
   }
-  if (deps.getFiles == null || deps.updateFilesUsage == null) {
+  if (deps.getFiles == null) {
     return {
       error: { status: 503, body: { code: 'FILE_STORAGE_UNAVAILABLE' } },
     };
@@ -291,32 +288,38 @@ async function resolveFiles(
   const byId = new Map(docs.map((doc) => [doc.file_id, doc]));
   const resolved = ids.flatMap((id): TAgentQueuedTurnFileRef[] => {
     const doc = byId.get(id);
-    const ref = doc == null ? null : toSteerFileRef(sanitizeFileForTransmit(doc));
+    const ref =
+      doc == null || !sameTenant(doc.tenantId, user.tenantId) || isFileDeleting(doc)
+        ? null
+        : toSteerFileRef(sanitizeFileForTransmit(doc));
     return ref == null ? [] : [{ ...ref, file_id: id }];
   });
   if (resolved.length !== ids.length) {
     return { error: { status: 400, body: { code: 'INVALID_FILES' } } };
   }
-  const retained = await deps.updateFilesUsage(
-    ids.map((file_id) => ({ file_id })),
-    undefined,
-    { user: user.id, tenantId: user.tenantId },
-  );
-  const retainedIds = new Set<string>();
-  for (const file of retained) {
-    if (
-      file != null &&
-      typeof file === 'object' &&
-      'file_id' in file &&
-      typeof file.file_id === 'string'
-    ) {
-      retainedIds.add(file.file_id);
-    }
-  }
-  if (!ids.every((id) => retainedIds.has(id))) {
-    return { error: { status: 503, body: { code: 'FILE_RETENTION_FAILED' } } };
-  }
   return { files: resolved };
+}
+
+function enqueueFailure(error: unknown): AgentQueuedTurnHttpResult {
+  if (error instanceof AgentQueuedTurnCapacityError) {
+    return { status: 429, body: { code: 'QUEUED_TURN_QUEUE_FULL' } };
+  }
+  if (error instanceof AgentQueuedTurnConflictError) {
+    return {
+      status: 409,
+      body: { code: 'QUEUED_TURN_IDEMPOTENCY_CONFLICT' },
+    };
+  }
+  if (error instanceof AgentQueuedTurnLaneRetiredError) {
+    return { status: 409, body: { code: 'QUEUED_TURN_CONVERSATION_DELETING' } };
+  }
+  if (error instanceof AgentQueuedTurnFilesUnavailableError) {
+    if (error.retryable) {
+      return { status: 503, body: { code: 'FILE_RETENTION_FAILED' } };
+    }
+    return { status: 400, body: { code: 'INVALID_FILES' } };
+  }
+  throw error;
 }
 
 export async function handleAgentQueuedTurnEnqueue(
@@ -372,11 +375,16 @@ export async function handleAgentQueuedTurnEnqueue(
   /** Request identity is the durable receipt address. Resolve it before
    * mutable conversation/agent/file preconditions so an accepted turn remains
    * observable even if those resources change before a lost-response replay. */
-  const existing = await deps.methods.getAgentQueuedTurnByClientRequestId({
-    ...scope,
-    conversationId: input.conversationId,
-    clientRequestId: input.clientRequestId,
-  });
+  let existing: AgentQueuedTurnRecord | null;
+  try {
+    existing = await deps.methods.getAgentQueuedTurnByClientRequestId({
+      ...scope,
+      conversationId: input.conversationId,
+      clientRequestId: input.clientRequestId,
+    });
+  } catch (error) {
+    return enqueueFailure(error);
+  }
   if (existing != null) {
     if (!matchesReplayIntent(existing, input, text, quotes)) {
       return { status: 409, body: { code: 'QUEUED_TURN_IDEMPOTENCY_CONFLICT' } };
@@ -458,6 +466,7 @@ export async function handleAgentQueuedTurnEnqueue(
     };
     const queued = await deps.methods.enqueueAgentQueuedTurn({
       ...enqueueInput,
+      ...(resolvedFiles.files != null && { requireLiveFiles: true }),
       ...(input.afterStop === true && { afterStop: true }),
       ...(admission.pluginContext && { pluginContext: admission.pluginContext }),
       openidSession: deps.sealSession?.(input.conversationId, input.clientRequestId),
@@ -496,19 +505,7 @@ export async function handleAgentQueuedTurnEnqueue(
       },
     };
   } catch (error) {
-    if (error instanceof AgentQueuedTurnCapacityError) {
-      return { status: 429, body: { code: 'QUEUED_TURN_QUEUE_FULL' } };
-    }
-    if (error instanceof AgentQueuedTurnConflictError) {
-      return {
-        status: 409,
-        body: { code: 'QUEUED_TURN_IDEMPOTENCY_CONFLICT' },
-      };
-    }
-    if (error instanceof AgentQueuedTurnLaneRetiredError) {
-      return { status: 409, body: { code: 'QUEUED_TURN_CONVERSATION_DELETING' } };
-    }
-    throw error;
+    return enqueueFailure(error);
   }
 }
 
@@ -559,6 +556,7 @@ export async function handleAgentQueuedTurnCancel(
   user: SteerRequestUser,
   queuedTurnId: unknown,
   deps: AgentQueuedTurnHttpDeps,
+  resend?: unknown,
 ): Promise<AgentQueuedTurnHttpResult> {
   if (typeof queuedTurnId !== 'string' || queuedTurnId.length === 0) {
     return { status: 400, body: { code: 'INVALID_QUEUED_TURN' } };
@@ -571,6 +569,7 @@ export async function handleAgentQueuedTurnCancel(
     ...scope,
     queuedTurnId,
     settledAt: new Date(),
+    ...(resend === 'true' && { resend: true }),
   });
   if (cancelled.outcome === 'not_found') {
     return { status: 404, body: { code: 'QUEUED_TURN_NOT_FOUND' } };

@@ -395,7 +395,7 @@ interface ScheduleDispatch {
     },
     log: Log,
   ) => Promise<void>;
-  releaseForeground: () => Promise<void> | undefined;
+  releaseForeground: (releaseChild?: () => Promise<void>) => Promise<void>;
   createJob: (
     streamId: string,
     userId: string,
@@ -607,7 +607,14 @@ export function createScheduleDispatch(
           log.warn('[ResumableAgentController] Failed to record completed provider drain', error);
         });
     },
-    releaseForeground: () => (transferred ? undefined : release()),
+    async releaseForeground(releaseChild) {
+      if (transferred) return;
+      try {
+        await releaseChild?.();
+      } finally {
+        await release();
+      }
+    },
     createJob(
       streamId: string,
       userId: string,

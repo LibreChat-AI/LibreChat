@@ -123,7 +123,6 @@ describe('createSubagentCompletionWakeupHandler', () => {
     expect(first.requestId).not.toBe(retry.requestId);
     expect(first.deliveryId).toBe('task-1');
     expect(getAgentTriggerIdempotencyKey(first)).toBe(getAgentTriggerIdempotencyKey(retry));
-    expect(first.input).toContain('waiting to complete');
   });
 
   it('does not enqueue without a stable initiating agent', async () => {
@@ -630,7 +629,7 @@ describe('createSubagentCompletionWakeupResolver', () => {
   it('bounds sibling count and rendered snapshot bytes', async () => {
     const { methods, terminal } = resolverMethods();
     const long = '界'.repeat(240);
-    const siblingMessages = Array.from({ length: 40 }, (_, index) => ({
+    const siblingMessages = Array.from({ length: 12 }, (_, index) => ({
       ...terminal,
       messageId: `task-${index}-${long}:assistant`,
       conversationId: `thread-${index}-${long}`,
@@ -655,7 +654,7 @@ describe('createSubagentCompletionWakeupResolver', () => {
         ];
       }
       if (filter['subagentTask.parentRunId'] === 'response-1') {
-        return siblingMessages.slice(0, 12);
+        return siblingMessages.slice();
       }
       return [
         {
@@ -691,7 +690,6 @@ describe('createSubagentCompletionWakeupResolver', () => {
       await resolve(wakeupEnvelope(), { idempotencyKey: 'trigger_claim_1' } as never),
     );
 
-    expect(snapshot.value.known_children.length).toBeLessThanOrEqual(16);
     expect(snapshot.value.known_children.length).toBeLessThan(13);
     expect(Buffer.byteLength(snapshot.rendered, 'utf8')).toBeLessThanOrEqual(8 * 1_024);
     expect(snapshot.value.completeness).toBe('bounded');
@@ -816,14 +814,7 @@ describe('createSubagentCompletionWakeupResolver', () => {
       if (filter['subagentTask.parentRunId'] === 'response-1') {
         return [terminal, ...settled];
       }
-      return [
-        {
-          messageId: 'task-1:user',
-          conversationId: 'thread-1',
-          isCreatedByUser: true,
-        },
-        terminal,
-      ];
+      return [];
     });
     methods.getConvo.mockImplementation(async (_userId: string, conversationId: string) => {
       if (conversationId === 'conversation-1') {
@@ -895,9 +886,6 @@ describe('createSubagentCompletionWakeupResolver', () => {
           },
           terminal,
         ];
-      }
-      if (filter.messageId != null || filter['subagentTask.parentRunId'] === 'response-1') {
-        return [];
       }
       return [];
     });

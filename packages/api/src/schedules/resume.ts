@@ -57,7 +57,7 @@ export function createFixedApprovalResolver(deps: {
   canAccess: (target: Target) => Promise<boolean>;
   registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
   jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'getJob'>;
-}): (req: Request, res: Response) => Promise<GenerationJob | null> {
+}): (req: Request, res?: Response) => Promise<GenerationJob | null> {
   return async (req, res) => {
     const { conversationId, actionId, generationCreatedAt } = req.body ?? {};
     const user = (req as ServerRequest).user;
@@ -94,7 +94,7 @@ export function createFixedApprovalResolver(deps: {
         }
       }
     }
-    res.status(409).json({ code: 'FIXED_RESUME_TARGET_CHANGED' });
+    res?.status(409).json({ code: 'FIXED_RESUME_TARGET_CHANGED' });
     return null;
   };
 }

@@ -1,4 +1,4 @@
-const fs = require('fs').promises;
+const mongoSanitize = require('express-mongo-sanitize');
 const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const {
@@ -6,7 +6,8 @@ const {
   updateAgent,
   refreshAgentS3AvatarUrl,
   persistAgentWithCopiedS3Avatar,
-  replaceAgentAvatar,
+  avatarForm,
+  createAgentSaver,
   toCreatedAgent,
   sendAgentRefusal,
   checkAgentContent,
@@ -31,13 +32,7 @@ const {
   normalizeToolResourceFiles,
   resolveDuplicateToolResources,
   pruneToolResourceFileIds,
-  inspectContent,
   checkActionContent,
-  extractFileContent,
-  hasActiveFileFieldPolicy,
-  contentFilterBlockResponse,
-  contentFilterUninspectableResponse,
-  getBlockedUninspectableFileField,
   isActiveAgentWorkspaceConfiguration,
   resolveAgentWorkspaceRestoreConfiguration,
   validateStatefulCodeEnvironment,
@@ -50,6 +45,7 @@ const {
   authorizeAgentRestore,
   getSafeAgentHandlerErrorResponse,
   getSafeErrorText,
+  getSafeErrorMetadata,
   loadAttachedAgentActions,
   loadAgentActionSets,
   applySdkAgentBindingWrite,
@@ -57,10 +53,9 @@ const {
   prepareDuplicateMCP,
   sanitizeAzureAgent,
   sanitizeAzureAgents,
-  removeStagedUpload,
   supportsImageArea,
   settleAll,
-  copySecretsToAgent,
+  withCopiedAgentSecrets,
 } = require('@librechat/api');
 const {
   Tools,
@@ -277,20 +272,31 @@ const getAgentToolFilterDeps = (req, mcpPermissionContext) => ({
     }),
 });
 
+const saveAgent = createAgentSaver({
+  getFileStrategy: (req, options) => getFileStrategy(req.config, options),
+  getStrategyFunctions,
+  getLogStores,
+  getAgent: (id) => db.getAgent({ id }, { avatar: 1 }, { primary: true }),
+  deleteFileByFilter: db.deleteFileByFilter,
+});
+
 /**
  * Runs the shared creation service with this request's user, config and CJS collaborators.
  * @param {ServerRequest} req
  * @param {unknown} input - Agent create payload.
  * @param {Record<string, unknown>} [fixed] - Server-owned fields merged over the validated record.
  */
-const createAgentForRequest = (req, input, fixed) =>
+const createAgentForRequest = (req, input, fixed, avatar) =>
   createAgent(input, {
     user: req.user,
     config: req.config,
     request: req,
     fixed,
     deps: {
-      createAgent: (agentData) => db.createAgent(agentData).then(toCreatedAgent),
+      createAgent: (agentData) =>
+        saveAgent(req, avatar, agentData.id, agentData, (data) =>
+          db.createAgent(data).then(toCreatedAgent),
+        ),
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
@@ -312,7 +318,10 @@ const createAgentForRequest = (req, input, fixed) =>
  * @param {ServerResponse} res - The response object.
  * @returns {Promise<Agent>} 201 - success response - application/json
  */
-const createAgentHandler = createAgentPanelCreateHandler({ createAgent: createAgentForRequest });
+const createAgentHandler = (avatar) =>
+  createAgentPanelCreateHandler({
+    createAgent: (req, input) => createAgentForRequest(req, input, undefined, avatar),
+  });
 
 /**
  * Retrieves an Agent by ID.
@@ -465,16 +474,24 @@ const getAgentVersionsHandler = async (req, res) => {
  * @param {import('@librechat/api').AuthorizedAgent<'EDIT'>} authorized
  * @param {unknown} input - Agent update payload.
  */
-const updateAgentForRequest = (req, authorized, input) => {
+const updateAgentForRequest = (req, authorized, input, editorSave = false, avatar) => {
   /** Request-scoped, so the MCP use check and tool authorization share one context. */
   const mcpPermissionContext = createMCPPermissionContext(req);
   return updateAgent(authorized, input, {
+    editorSave,
     user: req.user,
     config: req.config,
     request: req,
     deps: {
       updateAgent: (search, updateData, options) =>
-        db.updateAgent(search, updateData, options).then(toUpdatableAgent),
+        saveAgent(
+          req,
+          avatar,
+          search.id,
+          updateData,
+          (data) => db.updateAgent(search, data, options).then(toUpdatableAgent),
+          authorized.agent.avatar,
+        ),
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
@@ -494,10 +511,12 @@ const updateAgentForRequest = (req, authorized, input) => {
  * Updates an Agent. `canAccessAgentResource` has authorized and loaded it for EDIT.
  * @route PATCH /Agents/:id
  */
-const updateAgentHandler = createAgentUpdateHandler({
-  updateAgent: updateAgentForRequest,
-  sanitizeAgent: sanitizeAzureAgent,
-});
+const updateAgentHandler = (avatar) =>
+  createAgentUpdateHandler({
+    updateAgent: (req, authorized, input) =>
+      updateAgentForRequest(req, authorized, input, true, avatar),
+    sanitizeAgent: sanitizeAzureAgent,
+  });
 
 /**
  * Duplicates an Agent based on the provided ID.
@@ -531,6 +550,7 @@ const duplicateAgentHandler = async (req, res) => {
       updatedAt: _updatedAt,
       tool_resources: _tool_resources = {},
       versions: _versions,
+      secret_tools: _secretTools,
       __v: _v,
       ...cloneData
     } = agent;
@@ -696,7 +716,10 @@ const duplicateAgentHandler = async (req, res) => {
           userId,
           tenantId: req.user.tenantId,
         },
-        (avatar) => db.createAgent({ ...newAgentData, avatar }),
+        (avatar) =>
+          withCopiedAgentSecrets(db, req.config, id, newAgentData, (secret_tools) =>
+            db.createAgent({ ...newAgentData, avatar, secret_tools }),
+          ),
       );
     } catch (error) {
       await db.deleteActions({ agentId: newAgentId, user: userId }).catch((cleanupError) => {
@@ -707,7 +730,6 @@ const duplicateAgentHandler = async (req, res) => {
       });
       throw error;
     }
-    await copySecretsToAgent(db, id, newAgentId);
 
     try {
       await Promise.all([
@@ -749,7 +771,7 @@ const duplicateAgentHandler = async (req, res) => {
       actions: newActionsList,
     });
   } catch (error) {
-    logger.error(`[/Agents/:id/duplicate] Error duplicating Agent: ${getSafeErrorText(error)}`);
+    logger.error('[/Agents/:id/duplicate] Error duplicating Agent', getSafeErrorMetadata(error));
     const { status, body } = getSafeAgentHandlerErrorResponse(error, 'Failed to duplicate agent');
     return res.status(status).json(body);
   }
@@ -961,26 +983,8 @@ const getListAgentsHandler = async (req, res) => {
  * @param {string} [req.body.avatar] - Optional avatar for the agent's avatar.
  * @returns {Promise<void>} 200 - success response - application/json
  */
-const uploadAgentAvatarHandler = async (req, res) => {
-  try {
-    const appConfig = req.config;
-    if (!req.file) {
-      return res.status(400).json({ message: 'No file uploaded' });
-    }
-    filterFile({ req, file: req.file, image: true, isAvatar: true });
-    if (hasActiveFileFieldPolicy(req.config?.filters, ['name', 'content'])) {
-      const finding = inspectContent(extractFileContent({ name: req.file.originalname }), {
-        filters: req.config.filters,
-      });
-      if (finding != null) {
-        return res.status(400).json(contentFilterBlockResponse(finding));
-      }
-      const uninspectableField = getBlockedUninspectableFileField(req.config.filters, ['content']);
-      if (uninspectableField != null) {
-        return res.status(400).json(contentFilterUninspectableResponse(uninspectableField));
-      }
-    }
-
+const uploadAgentAvatarHandler = avatarForm(
+  async (req, res, avatar) => {
     const { agent_id } = req.params;
     if (!agent_id) {
       return res.status(400).json({ message: 'Agent ID is required' });
@@ -992,48 +996,15 @@ const uploadAgentAvatarHandler = async (req, res) => {
       return res.status(404).json({ error: 'Agent not found' });
     }
 
-    const buffer = await fs.readFile(req.file.path);
-    const fileStrategy = getFileStrategy(appConfig, { isAvatar: true });
-    const resizedBuffer = await resizeAvatar({
-      userId: req.user.id,
-      input: buffer,
-    });
-
-    const { processAvatar } = getStrategyFunctions(fileStrategy);
-    const avatarUrl = await processAvatar({
-      buffer: resizedBuffer,
-      userId: req.user.id,
-      manual: 'false',
-      agentId: agent_id,
-      tenantId: req.user.tenantId,
-    });
-
-    const updatedAgent = await replaceAgentAvatar({
+    const updatedAgent = await saveAgent(
       req,
-      agentId: agent_id,
-      previous: existingAgent.avatar,
-      next: {
-        filepath: avatarUrl,
-        source: fileStrategy,
-      },
-      userId: req.user.id,
-      tenantId: req.user.tenantId,
-      updateAgent: (data) =>
-        db.updateAgent({ id: agent_id }, data, {
-          updatingUserId: req.user.id,
-        }),
-      getAgent: () => db.getAgent({ id: agent_id }, { avatar: 1 }, { primary: true }),
-      getDeleter: (source) => getStrategyFunctions(source)?.deleteFile,
-      deleteFileByFilter: db.deleteFileByFilter,
-    });
+      avatar,
+      agent_id,
+      {},
+      (data) => db.updateAgent({ id: agent_id }, data, { updatingUserId: req.user.id }),
+      existingAgent.avatar,
+    );
     await attachOwnerContacts([updatedAgent]);
-
-    try {
-      const avatarCache = getLogStores(CacheKeys.S3_EXPIRY_INTERVAL);
-      await avatarCache.delete(getAgentListAvatarRefreshKey(req.user));
-    } catch (cacheErr) {
-      logger.error('[/:agent_id/avatar] Error invalidating avatar refresh cache', cacheErr);
-    }
 
     // Same EDIT-scoped restricted-stub treatment as the other write handlers.
     const presentedAgent = await instructionsPromptAccess.presentForEditor({
@@ -1042,22 +1013,10 @@ const uploadAgentAvatarHandler = async (req, res) => {
     });
 
     res.status(201).json(sanitizeAzureAgent(presentedAgent));
-  } catch (error) {
-    const message = 'An error occurred while updating the Agent Avatar';
-    logger.error(
-      `[/:agent_id/avatar] ${message} (${req.params?.agent_id ?? 'unknown agent'})`,
-      error,
-    );
-    res.status(500).json({ message });
-  } finally {
-    try {
-      await removeStagedUpload(req.file.path);
-      logger.debug('[/:agent_id/avatar] Temp. image upload file deleted');
-    } catch {
-      logger.debug('[/:agent_id/avatar] Temp. image upload file already deleted');
-    }
-  }
-};
+  },
+  filterFile,
+  resizeAvatar,
+);
 
 /**
  * Reverts an agent to a previous version from its version history.
@@ -1296,19 +1255,29 @@ const getAgentCategories = async (req, res) => {
     });
   }
 };
+const withAvatar = (handler) =>
+  avatarForm(
+    (req, res, avatar) => handler(avatar)(req, res),
+    filterFile,
+    resizeAvatar,
+    mongoSanitize.sanitize,
+  );
+
 module.exports = {
-  createAgent: createAgentHandler,
+  createAgent: createAgentHandler(),
   createAgentForRequest,
   updateAgentForRequest,
   getAgentToolFilterDeps,
   getAgent: (req, res) => getAgentHandler(req, res, false),
   getAgentExpanded: (req, res) => getAgentHandler(req, res, true),
   getAgentVersions: getAgentVersionsHandler,
-  updateAgent: updateAgentHandler,
+  updateAgent: updateAgentHandler(),
   duplicateAgent: duplicateAgentHandler,
   deleteAgent: deleteAgentHandler,
   getListAgents: getListAgentsHandler,
   uploadAgentAvatar: uploadAgentAvatarHandler,
+  createWithAvatar: withAvatar(createAgentHandler),
+  updateWithAvatar: withAvatar(updateAgentHandler),
   revertAgentVersion: revertAgentVersionHandler,
   getAgentCategories,
   filterAuthorizedTools,

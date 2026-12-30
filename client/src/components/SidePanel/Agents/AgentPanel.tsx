@@ -1,28 +1,9 @@
-import React, {
-  useMemo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useId,
-} from 'react';
-import { useAtom } from 'jotai';
+import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
 import isEqual from 'lodash/isEqual';
 import { useNavigate } from 'react-router-dom';
 import { LockKeyhole, Plus } from 'lucide-react';
-import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
-import {
-  Button,
-  OGDialog,
-  MorphIcon,
-  EmptyState,
-  OGDialogTitle,
-  OGDialogContent,
-  TooltipAnchor,
-  useToastContext,
-} from '@librechat/client';
+import { Button, EmptyState, useToastContext } from '@librechat/client';
 import {
   MemoryScope,
   MemoryAccess,
@@ -65,6 +46,7 @@ import {
   getInstructionsPromptErrorCode,
   instructionsPromptErrorKeys,
 } from './instructionsPromptUtils';
+import { useAgentEditor, AgentEditorContext } from '~/components/Automations/useAgentEditor';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
@@ -75,19 +57,19 @@ import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
+import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
+import { agentAfterSave } from '~/data-provider/Agents/mutations';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
+import AgentEditor from '~/components/Automations/AgentEditor';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
-import { Section } from '~/components/Workspace/Page/Section';
+import { ErrorCard, PanelTransition } from '~/components/ui';
 import BackButton from '~/components/SidePanel/BackButton';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
+import { sameField } from './Version/isActiveVersion';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
-import { agentHistoryOpenAtom } from './Page/state';
 import SecretsPage from '~/components/Secrets/Page';
-import { PanelTransition } from '~/components/ui';
-import VersionPanel from './Version/VersionPanel';
-import { hasUnsavedEdits } from './Page/unsaved';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
 import Leaving from './Page/Leaving';
@@ -104,11 +86,13 @@ import {
 import { getSupportContactErrors } from './Advanced/SupportContact';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
+import { useScrollbar } from './Page/columns';
 import AgentConfig from './AgentConfig';
 import AgentSelect from './AgentSelect';
 import AgentFooter from './AgentFooter';
 import Automations from './Automations';
 import ModelPanel from './ModelPanel';
+import PageForm from './Page/Form';
 import Channels from './Channels';
 
 /* Helpers */
@@ -134,14 +118,9 @@ function getSaveErrorToastMessage(
 
 function getUpdateToastMessage(
   noVersionChange: boolean,
-  avatarActionState: AgentForm['avatar_action'],
   name: string | null | undefined,
   localize: (key: TranslationKeys, vars?: Record<string, unknown>) => string,
-): string | null {
-  // If only avatar upload is pending (separate endpoint), suppress the no-changes toast.
-  if (noVersionChange && avatarActionState === 'upload') {
-    return null;
-  }
+): string {
   if (noVersionChange) {
     return localize('com_ui_no_changes');
   }
@@ -197,6 +176,21 @@ export function isSavedAgentOption(
   savedId: string,
 ): option is NonNullable<AgentForm['agent']> {
   return option != null && typeof option !== 'string' && option.id === savedId;
+}
+
+function savedOption(option: NonNullable<AgentForm['agent']>, saved: Agent) {
+  // The response omits cleared fields. Only keep presentation data from the old option.
+  const { value, icon, knowledge_files, context_files, code_files, isEditable } = option;
+  return {
+    value,
+    icon,
+    knowledge_files,
+    context_files,
+    code_files,
+    isEditable,
+    ...agentAfterSave(saved, option),
+    label: saved.name ?? '',
+  };
 }
 
 /**
@@ -338,7 +332,10 @@ export function composeAgentUpdatePayload(
       code_workspace_id,
       code_additional_workspace_ids,
       git_identity: normalizedGitIdentity,
-      recursion_limit,
+      recursion_limit:
+        typeof recursion_limit === 'number' || recursion_limit === undefined
+          ? recursion_limit
+          : null,
       category,
       support_contact,
       conversation_starters: resolveConversationStarters(
@@ -404,6 +401,32 @@ export function computeInstructionsPromptChanged(
     lastLoadedPrompt ?? null,
   );
   return !isEqual(current, stored);
+}
+
+/** PATCH only edits. A form reset fills defaults that older records never stored.
+ * Sending a whole form also undoes unrelated edits made in another tab. */
+function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdateParams {
+  if (!stored) return payload;
+  const changes = { ...payload };
+  for (const key of Object.keys(payload) as Array<keyof AgentUpdateParams & keyof Agent>) {
+    if (payload[key] === undefined || sameField(key, payload, stored)) {
+      delete changes[key];
+    }
+  }
+  // Pin the choice shown for legacy picks on the first save, even when it was left alone.
+  const legacyPicks = stored.skills_scope === undefined && stored.skills?.length;
+  const skills = ['skills', 'skills_scope', 'skills_enabled'];
+  if (legacyPicks || skills.some((key) => key in changes)) {
+    changes.skills_scope = payload.skills_scope;
+    changes.skills_enabled = payload.skills_enabled;
+  }
+  // A second tab may have changed the other parts of this selection.
+  if ('provider' in changes || 'model' in changes || 'model_parameters' in changes) {
+    changes.provider = payload.provider;
+    changes.model = payload.model;
+    changes.model_parameters = payload.model_parameters;
+  }
+  return changes;
 }
 
 type UploadAvatarFn = (variables: { agent_id: string; formData: FormData }) => Promise<Agent>;
@@ -744,6 +767,9 @@ function AgentPanelBody({
   const modelsReady = !selectedProvider || isProviderReady(selectedProvider);
   const modelsError =
     selectedModelsQuery?.isFetchedAfterMount === true && selectedModelsQuery.isError;
+  const failedModels = providerEndpoints
+    .map((endpoint) => modelsQuery.endpointQueries[endpoint])
+    .filter((query) => query?.isError && query.isFetchedAfterMount);
   const submittedStartersRef = useRef<SubmittedStarters | null>(null);
   const submittedInstructionsRef = useRef<{
     agentId: string;
@@ -806,10 +832,13 @@ function AgentPanelBody({
     },
     [endpointsConfig, getValues, resetField, setValue],
   );
+  const [restoring, setRestoring] = useState(false);
   const [isAvatarUploadInFlight, setIsAvatarUploadInFlight] = useState(false);
 
   const uploadAvatarMutation = useUploadAgentAvatarMutation({
-    onSuccess: (updatedAgent) => {
+    onMutate: (variables) => afterSave.begin(variables),
+    onSuccess: (updatedAgent, variables) => {
+      if (!afterSave.current(variables)) return;
       showToast({ message: localize('com_ui_upload_agent_avatar') });
       /* The stored avatar, written back: not an edit made while a queued save waits. */
       afterSave.quietly();
@@ -820,13 +849,20 @@ function AgentPanelBody({
 
       const agentOption = getValues('agent');
       if (isSavedAgentOption(agentOption, updatedAgent.id)) {
-        setValue('agent', { ...agentOption, ...updatedAgent }, { shouldDirty: false });
+        setValue('agent', savedOption(agentOption, updatedAgent), { shouldDirty: false });
       }
     },
     onError: () => {
       showToast({ message: localize('com_ui_upload_error'), status: 'error' });
     },
   });
+
+  const syncAvatar = (file: File | undefined, saved: Agent) => {
+    if (!file || file !== getValues('avatar_file')) return;
+    setValue('avatar_preview', saved.avatar?.filepath ?? '', { shouldDirty: false });
+    setValue('avatar_file', null, { shouldDirty: false });
+    setValue('avatar_action', null, { shouldDirty: false });
+  };
 
   const handleAvatarUpload = useCallback(
     async (agentId?: string | null) => {
@@ -862,7 +898,7 @@ function AgentPanelBody({
   /** What to do once the next save has landed, such as opening a chat with what was
    *  just stored. Cleared when that save fails or never starts, and skipped when a field
    *  was edited while it ran. */
-  const afterSave = useQueuedSave(methods.watch);
+  const afterSave = useQueuedSave(methods.watch, current_agent_id);
   const runAfterSave = afterSave.run;
   const previousVersionRef = useRef<number | undefined>();
   const submittedDirtyRef = useRef(false);
@@ -961,6 +997,7 @@ function AgentPanelBody({
   /* Mutations */
   const update = useUpdateAgentMutation({
     onMutate: (variables) => {
+      afterSave.begin(variables);
       /** The agent as it stands before the write, taken from the expanded query so every
        *  submitted field is comparable. The mutation replaces this cache entry on success,
        *  so it has to be captured here to stay comparable afterwards. */
@@ -968,7 +1005,8 @@ function AgentPanelBody({
       submittedDirtyRef.current = hasPersistedDirtyFields(dirtyFields, getValues('avatar_action'));
       submittedRef.current = { payload: variables.data, previous: expandedAgentQuery.data };
     },
-    onSuccess: async (data) => {
+    onSuccess: (data, variables) => {
+      if (!afterSave.current(variables)) return;
       afterSave.land();
       const avatarActionState = getValues('avatar_action');
       /** An update whose result matches the newest version is written without recording a
@@ -982,15 +1020,10 @@ function AgentPanelBody({
         !persistedEdit &&
         previousVersionRef.current !== undefined &&
         data.version === previousVersionRef.current;
-      const toastMessage = getUpdateToastMessage(
-        noVersionChange,
-        avatarActionState,
-        data.name,
-        localize,
-      );
-      if (toastMessage) {
-        showToast({ message: toastMessage, status: noVersionChange ? 'info' : undefined });
-      }
+      showToast({
+        message: getUpdateToastMessage(noVersionChange, data.name, localize),
+        status: noVersionChange ? 'info' : undefined,
+      });
 
       syncSavedInstructions(data);
       syncSavedStarters(data);
@@ -998,23 +1031,11 @@ function AgentPanelBody({
 
       const agentOption = getValues('agent');
       if (isSavedAgentOption(agentOption, data.id)) {
-        setValue('agent', { ...agentOption, ...data }, { shouldDirty: false });
+        setValue('agent', savedOption(agentOption, data), { shouldDirty: false });
       }
 
-      /* A failed upload leaves its file pending, so a queued leave or chat waits for a retry. */
-      let avatarFailed = false;
-      try {
-        await handleAvatarUpload(data.id ?? agent_id);
-      } catch (error) {
-        avatarFailed = true;
-        console.error('[AgentPanel] Avatar upload failed after update', error);
-        showToast({
-          message: localize('com_agents_avatar_upload_error'),
-          status: 'error',
-        });
-      }
-
-      if (avatarActionState === 'reset') {
+      syncAvatar(variables.data.avatar_file, data);
+      if (variables.data.avatar === null && avatarActionState === 'reset') {
         afterSave.quietly();
         setValue('avatar_action', null, { shouldDirty: false });
         setValue('avatar_file', null, { shouldDirty: false });
@@ -1025,13 +1046,10 @@ function AgentPanelBody({
       previousVersionRef.current = undefined;
       submittedDirtyRef.current = false;
       submittedRef.current = {};
-      if (avatarFailed) {
-        afterSave.drop();
-        return;
-      }
       runAfterSave(data.id ?? agent_id);
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      if (!afterSave.current(variables)) return;
       afterSave.drop();
       showToast({
         message: getSaveErrorToastMessage(err, 'com_agents_update_error', localize),
@@ -1041,35 +1059,27 @@ function AgentPanelBody({
   });
 
   const create = useCreateAgentMutation({
-    onSuccess: async (data) => {
-      afterSave.land();
+    onMutate: (variables) => afterSave.begin(variables),
+    onSuccess: (data, variables) => {
+      if (!afterSave.current(variables)) return;
+      // Replacing "new" with the created ID would cancel a blocked Back.
+      afterSave.land(data.id);
+      const leaving = workspace && afterSave.pending();
+      const adopt = () => setCurrentAgentId(data.id);
       syncSavedInstructions(data);
       syncSavedStarters(data);
-      setCurrentAgentId(data.id);
+      if (!leaving) adopt();
       showToast({
         message: `${localize('com_agents_create_success')} ${
           data.name ?? localize('com_ui_agent')
         }`,
       });
 
-      let avatarFailed = false;
-      try {
-        await handleAvatarUpload(data.id);
-      } catch (error) {
-        avatarFailed = true;
-        console.error('[AgentPanel] Avatar upload failed after create', error);
-        showToast({
-          message: localize('com_agents_avatar_upload_error'),
-          status: 'error',
-        });
-      }
-      if (avatarFailed) {
-        afterSave.drop();
-        return;
-      }
-      runAfterSave(data.id);
+      syncAvatar(variables.avatar_file, data);
+      runAfterSave(data.id, leaving ? adopt : undefined);
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      if (!afterSave.current(variables)) return;
       afterSave.drop();
       showToast({
         message: getSaveErrorToastMessage(err, 'com_agents_create_error', localize),
@@ -1078,11 +1088,21 @@ function AgentPanelBody({
     },
   });
 
-  const onSubmit = useCallback(
-    async (data: AgentForm): Promise<SubmitOutcome> => {
-      if (!selectionReady) {
+  const save = useCallback(
+    async (form: AgentForm): Promise<SubmitOutcome> => {
+      if (!selectionReady || restoring) {
         return 'stopped';
       }
+      /* The page's free starter line reads as a starter, so every save takes what stands on it,
+         also one that starts while somebody is still typing there. */
+      const starters = workspace ? withStarterDraft(form) : null;
+      const data = starters ? { ...form, conversation_starters: starters } : form;
+      const promoteStarter = () => {
+        if (!starters) return;
+        afterSave.quietly();
+        setValue('conversation_starters', starters, { shouldDirty: true });
+        setValue('conversation_starter_draft', '');
+      };
       const supportContactErrors = getSupportContactErrors(data.support_contact, localize);
       if (supportContactErrors.name != null || supportContactErrors.email != null) {
         if (supportContactErrors.name != null) {
@@ -1124,6 +1144,8 @@ function AgentPanelBody({
       );
       const basePayload = {
         ...composed.payload,
+        ...(data.avatar_action === 'upload' &&
+          data.avatar_file && { avatar_file: data.avatar_file }),
         ...composeRuntimePayload(data, remote, {
           model: composed.model,
           provider: composed.provider,
@@ -1133,7 +1155,16 @@ function AgentPanelBody({
       const { provider, model } = basePayload;
 
       if (agent_id) {
-        if (data.avatar_action === 'upload' && isAvatarUploadOnlyDirty(dirtyFields)) {
+        const changes = agentChanges(
+          basePayload,
+          isSavedAgentOption(data.agent, agent_id) ? data.agent : undefined,
+        );
+        if (
+          data.avatar_action === 'upload' &&
+          !starters &&
+          isAvatarUploadOnlyDirty(dirtyFields) &&
+          Object.keys(changes).every((key) => key === 'avatar_file')
+        ) {
           try {
             const uploaded = await handleAvatarUpload(agent_id);
             if (uploaded) {
@@ -1157,7 +1188,8 @@ function AgentPanelBody({
             ? { agentId: agent_id, source: data.instructionsSource, link: data.instructionsPrompt }
             : null;
         submittedStartersRef.current = { agentId: agent_id, starters: data.conversation_starters };
-        update.mutate({ agent_id, data: basePayload });
+        promoteStarter();
+        await update.mutateAsync({ agent_id, data: changes }).catch(() => undefined);
         return 'pending';
       }
 
@@ -1199,11 +1231,15 @@ function AgentPanelBody({
         link: data.instructionsPrompt,
       };
       submittedStartersRef.current = { agentId: '', starters: data.conversation_starters };
-      create.mutate({
-        ...basePayload,
-        git_identity: basePayload.git_identity ?? undefined,
-        repositoryInstructions: basePayload.repositoryInstructions,
-      });
+      promoteStarter();
+      await create
+        .mutateAsync({
+          ...basePayload,
+          recursion_limit: basePayload.recursion_limit ?? undefined,
+          git_identity: basePayload.git_identity ?? undefined,
+          repositoryInstructions: basePayload.repositoryInstructions,
+        })
+        .catch(() => undefined);
       return 'pending';
     },
     [
@@ -1215,9 +1251,12 @@ function AgentPanelBody({
       instructionsPromptStatus,
       models,
       isProviderReady,
+      restoring,
       selectionReady,
       setActivePanel,
       setError,
+      setValue,
+      afterSave,
       update,
       showToast,
       startupConfig,
@@ -1284,20 +1323,23 @@ function AgentPanelBody({
    * switch, since the permission defaults to granted.
    */
   const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
-  const eventsSection =
-    activePanel === Panel.builder &&
+  const automationsUnavailable = startupConfig?.automationsUnavailable === 'clustered';
+  const showAutomations =
+    (activePanel === Panel.builder || workspace) &&
     !agentQuery.isInitialLoading &&
     Boolean(user?.id) &&
     canUseAgents &&
-    (canUseEvents || canSchedules) ? (
-      <Automations
-        agentId={isPersistedAgent ? current_agent_id! : undefined}
-        canSchedules={canSchedules}
-        canEvents={canUseEvents}
-        canCreateEvents={canCreateEvents}
-        unavailable={startupConfig?.automationsUnavailable === 'clustered'}
-      />
-    ) : null;
+    (canUseEvents || canSchedules);
+  const automationAgent = isPersistedAgent ? current_agent_id! : undefined;
+  const eventsSection = showAutomations ? (
+    <Automations
+      agentId={automationAgent}
+      canSchedules={canSchedules}
+      canEvents={canUseEvents}
+      canCreateEvents={canCreateEvents}
+      unavailable={automationsUnavailable}
+    />
+  ) : null;
 
   const formRef = useRef<HTMLFormElement>(null);
   const agentName = useWatch({ control, name: 'name' });
@@ -1321,62 +1363,16 @@ function AgentPanelBody({
     />
   ) : null;
   const isSaving =
+    restoring ||
     create.isLoading ||
     update.isLoading ||
     isAvatarUploadInFlight ||
     uploadAvatarMutation.isLoading;
   const saveFailed = create.isError || update.isError;
   const canChat = isPersistedAgent && !loading;
-  /** Only a saved agent has a history to show beside the form. */
+  /** Only a saved agent has a history. */
   const hasHistory = canEditAgent && isPersistedAgent && !loading;
-  const [historyOpen, setHistoryOpen] = useAtom(agentHistoryOpenAtom);
-  const historyId = useId();
-  const historyLabel = localize(
-    historyOpen ? 'com_ui_agent_version_history_hide' : 'com_ui_agent_version_history_show',
-  );
-  /* Putting the pane away can widen the form into two columns, which swaps the Profile copy
-     of the toggle for the Capabilities one. Focus follows it to the copy that is showing. */
-  const pressed = useRef<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const from = pressed.current;
-    pressed.current = null;
-    if (from == null || from.getClientRects().length > 0) {
-      return;
-    }
-    const next = Array.from(
-      formRef.current?.querySelectorAll<HTMLElement>('[data-agent-preview-toggle] button') ?? [],
-    ).find((button) => button.getClientRects().length > 0);
-    next?.focus();
-  }, [historyOpen]);
-  /* Only where the history has a pane of its own; a narrow page keeps it in the form. The
-     toggle sits on the heading of the column nearest the pane: Capabilities when the form
-     has two columns, Profile when it has one. The page's CSS shows one of the two. */
-  const historyToggle = (placement: 'single' | 'split') =>
-    hasHistory ? (
-      <span data-agent-preview-toggle="" data-page-split={placement}>
-        <TooltipAnchor
-          description={historyLabel}
-          side="bottom"
-          render={
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={historyLabel}
-              aria-expanded={historyOpen}
-              aria-controls={historyId}
-              onClick={(event) => {
-                pressed.current = event.currentTarget;
-                setHistoryOpen(!historyOpen);
-              }}
-            >
-              <MorphIcon icon={historyOpen ? PanelRightClose : PanelRightOpen} className="size-4" />
-            </Button>
-          }
-        />
-      </span>
-    ) : undefined;
-
+  const panes = useScrollbar();
   /** Whether edits are pending is left to the parts that show it, which follow the form
    *  as it is typed; this panel would otherwise re-render on every keystroke. */
   let saveState: SaveState = 'saved';
@@ -1392,7 +1388,22 @@ function AgentPanelBody({
     saveState = 'new';
   }
 
-  useSaveShortcut(formRef, workspace && canEditAgent, create.isLoading || update.isLoading);
+  const canCreateSchedules = useHasAccess({
+    permissionType: PermissionTypes.SCHEDULES,
+    permission: Permissions.CREATE,
+  });
+  const automation = useAgentEditor(
+    workspace && showAutomations && !automationsUnavailable ? automationAgent : undefined,
+    {
+      canSchedules,
+      canEvents: canUseEvents,
+      canCreateSchedules,
+      canCreateEvents,
+    },
+  );
+  const editingAutomation = automation.selection != null;
+  const covered = editingAutomation && (!canEditAgent || !automation.columns.split);
+  useSaveShortcut(formRef, workspace && canEditAgent && !covered && !secretsOpen, isSaving);
 
   const openChat = useCallback(
     (id: string) => revealChat(() => (openPageChat ? openPageChat(id) : onSelectAgent(id))),
@@ -1401,44 +1412,52 @@ function AgentPanelBody({
   /** Saves, then runs `action` with the stored agent's id once the save has landed. A chat
    *  only ever runs what is stored, so this is how unsaved edits reach one. */
   const saveThen = useCallback(
-    (action: (agentId: string) => void) => {
-      /* A save is already running: another request would store a second agent, and this
-         action would replace the one queued with it. The running save settles first. */
-      if (create.isLoading || update.isLoading) {
+    async (action?: (agentId: string) => void, cancel?: () => void) => {
+      const attempt = !isSaving && afterSave.acquire();
+      if (!attempt) {
+        cancel?.();
         return;
       }
-      afterSave.queue(action);
-      void handleSubmit(
-        async (data) => {
-          const outcome = await onSubmit(data);
-          /* An avatar-only save uploads on its own and starts no agent write to wait for; a
-             save that never started keeps the editor open and forgets what was queued. */
-          if (outcome === 'saved') {
-            runAfterSave(agent_id);
-          } else if (outcome === 'stopped') {
-            afterSave.drop();
-          }
-        },
-        () => {
-          afterSave.drop();
-        },
-      )();
+      if (action) afterSave.queue(action, cancel);
+      try {
+        await handleSubmit(async (data) => {
+          if (!attempt.active()) return;
+          const outcome = await save(data);
+          // Picture-only saves finish here. Other writes run the action in onSuccess.
+          if (attempt.active() && outcome === 'saved') runAfterSave(agent_id);
+        })();
+      } finally {
+        attempt.release();
+      }
     },
-    [afterSave, agent_id, create.isLoading, handleSubmit, onSubmit, runAfterSave, update.isLoading],
+    [afterSave, agent_id, handleSubmit, isSaving, save, runAfterSave],
   );
-  const startChat = useCallback(() => {
-    const { dirtyFields: dirty, defaultValues } = methods.formState;
-    if (canEditAgent && hasUnsavedEdits(dirty, getValues(), defaultValues)) {
-      saveThen(openChat);
-      return;
-    }
-    if (agent_id) {
-      openChat(agent_id);
-    }
-  }, [agent_id, canEditAgent, getValues, methods, openChat, saveThen]);
+  const onSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void saveThen();
+  };
+  const startChat = () =>
+    !restoring &&
+    automation.ask(() => {
+      const { dirtyFields: dirty, defaultValues } = methods.formState;
+      const values = getValues();
+      const unsaved =
+        (workspace && withStarterDraft(values) != null) ||
+        hasUnsavedEdits(dirty, values, defaultValues);
+      if (canEditAgent && unsaved) {
+        saveThen(openChat);
+        return;
+      }
+      if (agent_id) {
+        openChat(agent_id);
+      }
+    });
 
+  // A restore replaces the entire draft, unlike a background refetch of this same agent.
+  const [revision, setRevision] = useState(0);
   const agentSelect = (
     <AgentSelect
+      key={revision}
       createMutation={create}
       agentQuery={agentQuery}
       setCurrentAgentId={setCurrentAgentId}
@@ -1477,42 +1496,39 @@ function AgentPanelBody({
       })}
     </>
   );
-  const footer = canEditAgent && selectionReady && !agentQuery.isInitialLoading && !secretsOpen && (
-    <AgentFooter
-      formId={formId}
-      save={saveState}
-      version={agentQuery.data?.version}
-      onStartChat={workspace && canChat ? startChat : undefined}
-      createMutation={create}
-      updateMutation={update}
-      isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
-      remote={isRemoteChoice(remote)}
-      activePanel={activePanel}
-      setActivePanel={setActivePanel}
-      setCurrentAgentId={setCurrentAgentId}
-    />
-  );
+  const footer = !covered &&
+    canEditAgent &&
+    selectionReady &&
+    !agentQuery.isInitialLoading &&
+    !secretsOpen && (
+      <AgentFooter
+        formId={formId}
+        save={saveState}
+        version={agentQuery.data?.version}
+        onStartChat={workspace && canChat ? startChat : undefined}
+        createMutation={create}
+        updateMutation={update}
+        isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
+        remote={isRemoteChoice(remote)}
+        activePanel={activePanel}
+        setActivePanel={setActivePanel}
+        setCurrentAgentId={setCurrentAgentId}
+      />
+    );
 
   if (workspace) {
     const editable = canEditAgent && selectionReady && !loading;
-    /* One page, two panes. The form is the build pane; the preview beside it mirrors what
-       is typed and hands off to a real chat. The banners sit above both, so neither pane's
-       first line moves when one appears. */
+    /* Keep the agent form mounted while the automation takes over its main column. */
     return (
       <FormProvider {...methods}>
         <Back
           name={agentName ?? ''}
+          isSaving={isSaving}
           onSaveAndLeave={saveThen}
           onBack={secretsOpen ? closeSecrets : undefined}
         />
-        <div
-          data-workspace-wide=""
-          data-page=""
-          data-agent-page=""
-          data-preview={hasHistory ? 'open' : 'closed'}
-          data-history={historyOpen ? 'open' : 'closed'}
-        >
-          {editable && saveFailed && (
+        <div data-workspace-wide="" data-page="" data-agent-page="">
+          {editable && !covered && saveFailed && (
             <Failed
               formId={formId}
               onDismiss={() => {
@@ -1526,113 +1542,114 @@ function AgentPanelBody({
               {secretsPage}
             </div>
           )}
-          <div data-page-panes="" className={secretsOpen ? 'hidden!' : undefined}>
-            <form
-              ref={formRef}
-              id={formId}
-              /* Fields validate through the form and say so beside their label; the
+          <div
+            ref={panes}
+            data-page-panes=""
+            data-automation-open={editingAutomation || undefined}
+            data-automation-covered={covered || undefined}
+            data-automation-return={automation.returning || undefined}
+            className={secretsOpen ? 'hidden!' : undefined}
+          >
+            <AgentEditorContext.Provider value={automation}>
+              <form
+                ref={formRef}
+                id={formId}
+                /* Fields validate through the form and say so beside their label; the
                  browser's own bubble would cover that message. */
-              noValidate={true}
-              onSubmit={handleSubmit(onSubmit)}
-              aria-label="Agent configuration form"
-              data-page-form=""
-            >
-              {/* A page reaches other agents through its list, so the switcher stays only for
-                the form state it loads. */}
-              <div className="hidden">{agentSelect}</div>
-              {showSkeleton && <PageLoading />}
-              {selectionError}
-              {showNotAvailable && (
-                <div data-agent-columns="">
-                  <div className="col-span-full flex flex-col items-center gap-4 py-8">
-                    <EmptyState
-                      icon={LockKeyhole}
-                      title={localize('com_agents_editor_view_only')}
-                      description={localize('com_agents_editor_view_only_desc')}
-                    />
-                    {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
-                    {channelsSection != null && (
-                      <div className="w-full max-w-md">{channelsSection}</div>
-                    )}
-                    {eventsSection != null && (
-                      <div className="w-full max-w-md">{eventsSection}</div>
-                    )}
-                  </div>
-                </div>
-              )}
-              {editable && (
-                <AgentConfig
-                  instructionsPromptStatus={instructionsPromptStatus}
-                  onRetryInstructionsPrompt={retryInstructionsPrompt}
-                  channels={channelsSection}
-                  events={eventsSection}
-                  providers={providers}
-                  remote={remote}
-                  profileAction={historyToggle('single')}
-                  capabilitiesAction={historyToggle('split')}
-                />
-              )}
-              {showNotAvailable && (
-                <WorkspaceActions>
-                  <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
-                    <LockKeyhole className="size-4" aria-hidden="true" />
-                    {localize('com_agents_editor_view_only')}
-                  </span>
-                  {canChat && (
-                    <span data-agent-start="">
-                      <Button type="button" variant="outline" size="sm" onClick={startChat}>
-                        {localize('com_agents_start_chat')}
-                      </Button>
-                    </span>
-                  )}
-                </WorkspaceActions>
-              )}
-              {footer}
-            </form>
-            {/* A saved agent's history sits beside the form on a wide screen; on a narrow one it
-              stays a row inside the form instead. */}
-            {hasHistory && (
-              <aside
-                id={historyId}
-                data-agent-preview=""
-                aria-label={localize('com_ui_agent_version_history')}
-                /* Put away, it slides out of reach of the keyboard and screen readers too. */
-                inert={!historyOpen ? '' : undefined}
+                noValidate={true}
+                onSubmit={onSubmit}
+                aria-label="Agent configuration form"
+                data-page-form=""
+                inert={covered ? '' : undefined}
               >
-                {/* The same section heading as the form's, so the three columns line up. */}
-                <Section title={localize('com_ui_agent_version_history')}>
-                  <VersionPanel />
-                </Section>
-              </aside>
+                {/* A page reaches other agents through its list, so the switcher stays only for
+                the form state it loads. */}
+                <div className="hidden">{agentSelect}</div>
+                {showSkeleton && <PageLoading />}
+                {selectionError}
+                {showNotAvailable && (
+                  <div data-agent-locked="">
+                    <div className="flex flex-col items-center gap-4 py-8">
+                      <EmptyState
+                        icon={LockKeyhole}
+                        title={localize('com_agents_editor_view_only')}
+                        description={localize('com_agents_editor_view_only_desc')}
+                      />
+                      {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
+                      {channelsSection != null && (
+                        <div className="w-full max-w-md">{channelsSection}</div>
+                      )}
+                      {eventsSection != null && (
+                        <div className="w-full max-w-md">{eventsSection}</div>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {editable && (
+                  <PageForm
+                    modelPanel={modelPanel}
+                    modelError={
+                      failedModels.length > 0 && (
+                        <ErrorCard
+                          message={localize('com_error_models_not_loaded')}
+                          action={{
+                            label: localize('com_ui_retry'),
+                            onClick: () => failedModels.forEach((query) => void query.refetch()),
+                          }}
+                        />
+                      )
+                    }
+                    instructionsPromptStatus={instructionsPromptStatus}
+                    onRetryInstructionsPrompt={retryInstructionsPrompt}
+                    channels={channelsSection}
+                    automations={eventsSection}
+                    editingAutomation={editingAutomation}
+                    providers={providers}
+                    remote={remote}
+                    history={hasHistory}
+                    isSaving={isSaving}
+                    onRestoring={setRestoring}
+                    onRestored={() => {
+                      if (editingAutomation) automation.close();
+                      setRevision((value) => value + 1);
+                    }}
+                  />
+                )}
+                {showNotAvailable && (
+                  <WorkspaceActions>
+                    <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
+                      <LockKeyhole className="size-4" aria-hidden="true" />
+                      {localize('com_agents_editor_view_only')}
+                    </span>
+                    {canChat && !covered && (
+                      <span data-agent-start="">
+                        <Button type="button" variant="outline" size="sm" onClick={startChat}>
+                          {localize('com_agents_start_chat')}
+                        </Button>
+                      </span>
+                    )}
+                  </WorkspaceActions>
+                )}
+                {footer}
+              </form>
+            </AgentEditorContext.Provider>
+            {automation.selection && (
+              <AgentEditor
+                key={automation.selection.key}
+                selection={automation.selection}
+                columns={automation.columns.ref}
+                onClose={automation.close}
+              />
             )}
           </div>
         </div>
-        {/* The model and its parameters are one step inside the editor, so on a page they
-          open over it instead of replacing it. */}
-        <OGDialog
-          open={editable && activePanel === Panel.model}
-          onOpenChange={(open) => {
-            if (!open) {
-              setActivePanel(Panel.builder);
-            }
-          }}
-        >
-          {/* The view's own title line carries the way out, level with its title. */}
-          <OGDialogContent
-            showCloseButton={false}
-            className="max-h-[85dvh] w-11/12 max-w-5xl overflow-y-auto"
-          >
-            <OGDialogTitle className="sr-only">{localize('com_ui_model_parameters')}</OGDialogTitle>
-            {modelPanel}
-          </OGDialogContent>
-        </OGDialog>
       </FormProvider>
     );
   }
 
   return (
     <FormProvider {...methods}>
-      <Leaving onSaveAndLeave={saveThen} />
+      <Leaving isSaving={isSaving} onSaveAndLeave={saveThen} />
       {secretsPage && (
         <PanelTransition id={Panel.secrets}>
           <div className="px-3 pt-2 pb-3">
@@ -1643,7 +1660,7 @@ function AgentPanelBody({
       )}
       <form
         id={formId}
-        onSubmit={handleSubmit(onSubmit)}
+        onSubmit={onSubmit}
         className={cn(
           'flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3',
           secretsOpen && 'hidden',
@@ -1727,7 +1744,6 @@ function AgentPanelBody({
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
                   events={eventsSection}
-                  providers={providers}
                   remote={remote}
                 />
               )}

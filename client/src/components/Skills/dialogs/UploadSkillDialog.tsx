@@ -14,6 +14,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { SkillImportFailureReason } from 'librechat-data-provider';
+import type { RefObject } from 'react';
 import type { ImportFailure } from './importFailure';
 import type { TranslationKeys } from '~/hooks';
 import { useGetFileConfig, useImportSkillMutation } from '~/data-provider';
@@ -24,6 +25,7 @@ import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 interface UploadSkillDialogProps {
+  triggerRef?: RefObject<HTMLButtonElement>;
   isOpen: boolean;
   setIsOpen: (open: boolean) => void;
 }
@@ -52,7 +54,11 @@ function failureHeadingKey(code: ImportFailure['code']): TranslationKeys {
   return 'com_ui_skill_upload_failed_files';
 }
 
-export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDialogProps) {
+export default function UploadSkillDialog({
+  isOpen,
+  setIsOpen,
+  triggerRef,
+}: UploadSkillDialogProps) {
   const localize = useLocalize();
   const navigate = useNavigate();
   const { search } = useLocation();
@@ -168,6 +174,7 @@ export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDial
   return (
     <OGDialog
       open={isOpen}
+      triggerRef={triggerRef}
       onOpenChange={(open) => {
         if (!open) {
           dialogSessionRef.current += 1;
@@ -240,7 +247,7 @@ export default function UploadSkillDialog({ isOpen, setIsOpen }: UploadSkillDial
               <div>
                 <p className="font-medium">{localize('com_ui_skill_upload_requirements')}</p>
                 <ul className="mt-1 list-disc ps-4">
-                  <li>{localize('com_ui_skill_upload_req_md')}</li>
+                  <li>{localize('com_ui_skill_upload_md_hint')}</li>
                   <li>{localize('com_ui_skill_upload_req_zip')}</li>
                   <li>{localize('com_ui_skill_upload_req_size', { 0: displayedSizeLimit })}</li>
                 </ul>

@@ -166,6 +166,8 @@ describe('LangfusePromptsDialog', () => {
       await userEvent.click(listButton());
 
       expect(await screen.findByText('greeting')).toBeInTheDocument();
+      expect(mockGetLangfusePrompts).toHaveBeenCalledTimes(1);
+      expect(lastListParams()).toEqual({ page: 1, limit: 10 });
       expect(screen.getByText('support-chat')).toBeInTheDocument();
       expect(screen.getByText('chat')).toBeInTheDocument();
       expect(screen.getByText('1, 2, 3')).toBeInTheDocument();
@@ -207,16 +209,6 @@ describe('LangfusePromptsDialog', () => {
       expect(
         await screen.findByText('com_ui_langfuse_prompt_error_upstream_status:400'),
       ).toBeInTheDocument();
-    });
-
-    it('omits empty filter fields and keeps the page and limit defaults', async () => {
-      mockGetLangfusePrompts.mockResolvedValue(listResponse());
-      renderDialog();
-
-      await userEvent.click(listButton());
-
-      await waitFor(() => expect(mockGetLangfusePrompts).toHaveBeenCalledTimes(1));
-      expect(lastListParams()).toEqual({ page: 1, limit: 10 });
     });
 
     it('sends the typed filters and converts the date field to an exact ISO instant', async () => {
@@ -328,16 +320,7 @@ describe('LangfusePromptsDialog', () => {
         await screen.findByText('com_ui_langfuse_prompts_get_result:2,production'),
       ).toBeInTheDocument();
       expect(screen.getByDisplayValue('Hello {{name}}')).toBeInTheDocument();
-    });
-
-    it('resolves Production without a version in the request', async () => {
-      mockGetLangfusePrompt.mockResolvedValue(getResponse());
-      renderDialog();
-
-      await userEvent.type(screen.getByLabelText('com_ui_langfuse_prompts_get_name'), 'greeting');
-      await userEvent.click(getButton());
-
-      await waitFor(() => expect(mockGetLangfusePrompt).toHaveBeenCalledTimes(1));
+      expect(mockGetLangfusePrompt).toHaveBeenCalledTimes(1);
       expect(lastGetParams()).toEqual({ name: 'greeting' });
     });
 

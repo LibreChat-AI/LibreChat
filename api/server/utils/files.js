@@ -55,7 +55,6 @@ const cleanFileName = (fileName) => {
     return fileName;
   }
 
-  // Remove UUID pattern: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx__
   const cleaned = fileName.replace(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}__/i,
     '',

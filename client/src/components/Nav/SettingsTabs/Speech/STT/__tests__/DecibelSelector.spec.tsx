@@ -10,7 +10,9 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-const Stored = () => <output>{String(useAtomValue(decibelValueAtom))}</output>;
+const Stored = () => (
+  <output aria-label="Stored value">{String(useAtomValue(decibelValueAtom))}</output>
+);
 
 describe('DecibelSelector', () => {
   beforeEach(() => localStorage.clear());
@@ -43,6 +45,6 @@ describe('DecibelSelector', () => {
     await userEvent.tripleClick(field);
     await userEvent.keyboard('-50');
 
-    expect(screen.getByRole('status')).toHaveTextContent('-50');
+    expect(screen.getByRole('status', { name: 'Stored value' })).toHaveTextContent('-50');
   });
 });

@@ -36,6 +36,28 @@
               "provider": "openAI",
               "reason": "pricing_unavailable",
               "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1102,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 102,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1103,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 103,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
             }
           ],
           "coverage": "none",
@@ -76,7 +98,36 @@
           {
             "call_id": "call_golden_201_1",
             "id": "<item:3>",
-            "output": "plain echo one",
+            "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"running\",\"message\":\"Started \\\"echo_mcp_plain\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+            "status": "completed",
+            "type": "function_call_output"
+          },
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "It runs. ",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:4>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          {
+            "arguments": "{\"background_task_id\":\"<id:1>\"}",
+            "call_id": "call_golden_102_1",
+            "id": "<item:5>",
+            "name": "check_background_task",
+            "status": "completed",
+            "type": "function_call"
+          },
+          {
+            "call_id": "call_golden_102_1",
+            "id": "<item:6>",
+            "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"completed\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"result\":\"plain echo one\"}",
             "status": "completed",
             "type": "function_call_output"
           },
@@ -89,7 +140,7 @@
                 "type": "output_text"
               }
             ],
-            "id": "<item:4>",
+            "id": "<item:7>",
             "role": "assistant",
             "status": "completed",
             "type": "message"
@@ -116,25 +167,25 @@
         "top_p": 1,
         "truncation": "disabled",
         "usage": {
-          "input_tokens": 3504,
+          "input_tokens": 5709,
           "input_tokens_details": {
             "cached_tokens": 0
           },
-          "output_tokens": 504,
+          "output_tokens": 709,
           "output_tokens_details": {
             "reasoning_tokens": 0
           },
           "primary": {
-            "input_tokens": 3504,
-            "output_tokens": 504,
-            "total_tokens": 4008
+            "input_tokens": 5709,
+            "output_tokens": 709,
+            "total_tokens": 6418
           },
           "subagent": {
             "input_tokens": 0,
             "output_tokens": 0,
             "total_tokens": 0
           },
-          "total_tokens": 4008
+          "total_tokens": 6418
         },
         "user": null
       },
@@ -164,7 +215,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["lc_transfer_to_<agent child>"],
+      "tools": ["check_background_task", "lc_transfer_to_<agent child>"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -184,7 +235,7 @@
       "model": "golden-child",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_plain"],
+      "tools": ["check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1201,
         "output": 201
@@ -215,7 +266,7 @@
           ]
         },
         {
-          "content": "plain echo one",
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"running\",\"message\":\"Started \\\"echo_mcp_plain\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
           "name": "echo_mcp_plain",
           "role": "tool",
           "tool_call_id": "call_golden_201_1"
@@ -224,10 +275,158 @@
       "model": "golden-child",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_plain"],
+      "tools": ["check_background_task", "echo_mcp_plain"],
       "usage": {
         "input": 1202,
         "output": 202
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Hand it over",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{}",
+                "name": "lc_transfer_to_<agent child>"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "Successfully transferred to <agent child>",
+          "name": "lc_transfer_to_<agent child>",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\",\"run_in_background\":true}",
+                "name": "echo_mcp_plain"
+              },
+              "id": "call_golden_201_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"running\",\"message\":\"Started \\\"echo_mcp_plain\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "name": "echo_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_201_1"
+        },
+        {
+          "content": "It runs. ",
+          "role": "assistant"
+        },
+        {
+          "content": "Background tasks of this response have ended: <id:1> (echo_mcp_plain): completed. Read each result you need with check_background_task: it is not available after this response. Then finish your answer. What you have written is already part of it, so do not repeat that.",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["check_background_task", "lc_transfer_to_<agent child>"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Hand it over",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{}",
+                "name": "lc_transfer_to_<agent child>"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "Successfully transferred to <agent child>",
+          "name": "lc_transfer_to_<agent child>",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\",\"run_in_background\":true}",
+                "name": "echo_mcp_plain"
+              },
+              "id": "call_golden_201_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"running\",\"message\":\"Started \\\"echo_mcp_plain\\\" in the background. Call check_background_task with background_task_id \\\"<id:1>\\\" to retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. Collect it before you finish your answer: the task and its result do not outlast this response. Cancel it with action \\\"cancel\\\" if it never ends by itself, such as a server. Do not assume it has finished until you have polled and seen status \\\"completed\\\". The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "name": "echo_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_201_1"
+        },
+        {
+          "content": "It runs. ",
+          "role": "assistant"
+        },
+        {
+          "content": "Background tasks of this response have ended: <id:1> (echo_mcp_plain): completed. Read each result you need with check_background_task: it is not available after this response. Then finish your answer. What you have written is already part of it, so do not repeat that.",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"background_task_id\":\"<id:1>\"}",
+                "name": "check_background_task"
+              },
+              "id": "call_golden_102_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"completed\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"result\":\"plain echo one\"}",
+          "name": "check_background_task",
+          "role": "tool",
+          "tool_call_id": "call_golden_102_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["check_background_task", "lc_transfer_to_<agent child>"],
+      "usage": {
+        "input": 1103,
+        "output": 103
       }
     }
   ],
@@ -240,9 +439,9 @@
         "endedAt": "<time>",
         "entry": "responses",
         "expiresAt": "<time>",
-        "inputTokens": 3504,
+        "inputTokens": 5709,
         "keyId": "<object:1>",
-        "outputTokens": 504,
+        "outputTokens": 709,
         "runId": "<resp:1>",
         "startedAt": "<time>",
         "state": "succeeded",
@@ -253,7 +452,7 @@
     "usage": [
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -267,7 +466,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -281,7 +480,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -295,7 +494,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -309,7 +508,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -323,7 +522,35 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -103,
+        "tokenType": "completion",
+        "tokenValue": -618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -332,6 +559,34 @@
         "rawAmount": -1101,
         "tokenType": "prompt",
         "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1103,
+        "tokenType": "prompt",
+        "tokenValue": -6618,
         "updatedAt": "<time>",
         "user": "<user>"
       }

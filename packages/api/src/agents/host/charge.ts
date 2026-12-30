@@ -12,8 +12,8 @@ import type { Router } from 'express';
 import type { RunHostSettings } from './settings';
 import type { RunTicket } from './ticket';
 import { getBalanceTerms } from '~/middleware/checkBalance';
+import { getRecoveryTicket, getRunTicket } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { getRunTicket } from './context';
 import { readRunTicket } from './ticket';
 
 /** Where the web process writes what a run costs. */
@@ -77,7 +77,7 @@ const transactionSchema: z.ZodType<RemoteTransaction> = z.object({
 
 const chargeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('record'), docs: z.array(transactionSchema).min(1) }),
-  z.object({ kind: z.literal('debit'), debitId: id, credits }),
+  z.object({ kind: z.literal('debit'), debitId: id, credits, holdId: id.optional() }),
   z.object({
     kind: z.literal('reserve'),
     /** Empty where a balance is only read: that applies a refill that is due, and holds nothing. */
@@ -98,7 +98,7 @@ type Charge = z.infer<typeof chargeSchema>;
 
 const requestSchema = z.object({ ticket: z.string(), user: id, charge: chargeSchema });
 
-const leftSchema = z.object({ left: z.number() });
+const debitedSchema = z.object({ left: z.number(), held: z.number().optional() });
 const takenSchema = z.object({ taken: z.boolean() });
 const reservedSchema: z.ZodType<{ reservation: BalanceReservationResult | null }> = z.object({
   reservation: z.object({ reserved: z.boolean(), balance: z.number() }).nullable(),
@@ -132,6 +132,7 @@ export function createRunCharges(
     try {
       response = await fetch(new URL(RUN_CHARGE_PATH, web.url), {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
         body,
         signal: exiting.aborted
@@ -146,7 +147,7 @@ export function createRunCharges(
   }
 
   async function ask(user: string, charge: Charge, again = true): Promise<unknown> {
-    const ticket = getRunTicket();
+    const ticket = charge.kind === 'release' ? getRecoveryTicket() : getRunTicket();
     if (!ticket) throw new Error('Only a run can be charged from this process');
     const body = JSON.stringify({ ticket, user, charge });
     const started = Date.now();
@@ -176,14 +177,17 @@ export function createRunCharges(
       const kept = docs.map((doc) => transactionSchema.parse(removeNullishValues(doc)));
       await ask(user, { kind: 'record', docs: kept });
     },
-    debit: async (user, amount) =>
-      leftSchema.parse(
+    debit: async (user, amount, holdId) => {
+      const { left, held } = debitedSchema.parse(
         await ask(user, {
           kind: 'debit',
           debitId: randomBytes(12).toString('base64url'),
           credits: amount,
+          holdId,
         }),
-      ).left,
+      );
+      return { tokenCredits: left, held };
+    },
     reserve: async ({ user, ...request }) =>
       reservedSchema.parse(await ask(user, { kind: 'reserve', ...request })).reservation,
     /** Whoever renews tries again on their own. */
@@ -248,7 +252,7 @@ export function addRunChargeCalls(
         return {};
       }
       case 'debit': {
-        const { tokenCredits } = await db.updateBalance({
+        const { tokenCredits, held } = await db.updateBalance({
           user,
           balanceConfig: balance,
           debit: {
@@ -256,8 +260,9 @@ export function addRunChargeCalls(
             until: new Date(Date.now() + retryWindow(queueTimeoutMs())),
           },
           incrementValue: -charge.credits,
+          holdId: charge.holdId,
         });
-        return { left: tokenCredits };
+        return { left: tokenCredits, held };
       }
       case 'reserve': {
         const { kind: _kind, ...request } = charge;
@@ -281,7 +286,11 @@ export function addRunChargeCalls(
       return void res.status(400).json({ error: { code: 'invalid_run_charge' } });
     }
     const { ticket, user, charge } = parsed.data;
-    const run = readRunTicket(ticket, signingSecret());
+    const run = readRunTicket(
+      ticket,
+      signingSecret(),
+      charge.kind === 'release' ? 'release' : undefined,
+    );
     if (run?.userId !== user) {
       return void res.status(403).json({ error: { code: 'invalid_run_ticket' } });
     }

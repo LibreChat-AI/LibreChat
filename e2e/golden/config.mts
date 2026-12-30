@@ -110,6 +110,7 @@ export function createConfig(
   },
   {
     approvalSeconds,
+    runEndMs,
     audited,
     limited,
     filtered,
@@ -117,6 +118,7 @@ export function createConfig(
     redacted,
     fixed,
     slack,
+    discord,
     delegated,
     exhibits,
     signIn,
@@ -133,6 +135,7 @@ export function createConfig(
     granted,
     guarded,
     rare,
+    asking,
     bounded,
     personal,
     priced,
@@ -207,6 +210,14 @@ export function createConfig(
             customPatterns: [{ id: 'golden', label: 'unwanted word', regex: UNWANTED }],
           },
         },
+        ...(asking && {
+          toolArguments: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [{ id: 'golden', label: 'blocked word', regex: BLOCKED }],
+            },
+          },
+        }),
       },
     }),
     ...(reported && { filters: createReported() }),
@@ -235,6 +246,7 @@ export function createConfig(
     mcpServers: {
       ...(programs && createPrograms(programs)),
       plain: server('plain'),
+      ...(asking && { asking: { ...server('asking'), protocol: 'auto' } }),
       /* Nothing answers here; abort retry backoff quickly instead of waiting 6s per connect. */
       gone: server('gone', undefined, 500),
       /* Local mock answers in a few ms (or after a 300ms hold); fail fast when marked down. */
@@ -295,7 +307,19 @@ export function createConfig(
         ...(runHost && { host: runHost }),
         ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
         ...((granted || bounded) && { events: { enabled: true } }),
-        ...(slack && { channels: { enabled: true } }),
+        ...(slack && {
+          channels: { enabled: true, ...(slack === 'webhook' && { transport: 'webhook' }) },
+        }),
+        ...(discord && {
+          channels: {
+            enabled: true,
+            discord: {
+              enabled: true,
+              gateway: { enabled: true },
+              worker: { placement: 'external' },
+            },
+          },
+        }),
         capabilities: [
           'deferred_tools',
           'subagents',
@@ -358,6 +382,7 @@ export function createConfig(
         ...(stable && { promptCache: { stableContext: true } }),
         ...(timed && { promptMessageTimestamps: true }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
+        ...(runEndMs != null && { backgroundTasks: { runEndWaitMs: runEndMs } }),
         remoteApi: {
           background: { enabled: true },
           a2a: { enabled: true },

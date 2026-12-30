@@ -6,7 +6,7 @@ import {
   EToolResources,
   defaultAgentFormValues,
 } from 'librechat-data-provider';
-import type { Agent, TFile, StatefulCodeEnvironment } from 'librechat-data-provider';
+import type { Agent, AgentFileEntry, StatefulCodeEnvironment } from 'librechat-data-provider';
 import type { DropdownValueSetter, TAgentOption, ExtendedFile } from '~/common';
 
 /**
@@ -60,13 +60,15 @@ export const getDefaultAgentFormValues = (
 export const processAgentOption = ({
   agent: _agent,
   fileMap,
+  missing = 'unavailable',
 }: {
   agent?: Agent;
-  fileMap?: Record<string, TFile | undefined>;
+  fileMap?: Record<string, AgentFileEntry | undefined>;
+  missing?: 'loading' | 'failed' | 'unavailable';
 }): TAgentOption => {
   const isGlobal = _agent?.isPublic ?? false;
 
-  const context_files = _agent?.tool_resources?.context?.file_ids ?? [];
+  const context_files = [...(_agent?.tool_resources?.context?.file_ids ?? [])];
   if (_agent?.tool_resources?.ocr?.file_ids) {
     /** Backwards-compatibility */
     context_files.push(..._agent.tool_resources.ocr.file_ids);
@@ -100,12 +102,8 @@ export const processAgentOption = ({
     list?: Array<[string, ExtendedFile]>;
   }) => {
     const file = fileMap[file_id];
-    const source =
-      tool_resource === EToolResources.file_search
-        ? FileSources.vectordb
-        : (file?.source ?? FileSources.local);
-
-    if (file) {
+    const search = tool_resource === EToolResources.file_search;
+    if (file && !('trashed' in file)) {
       list?.push([
         file_id,
         {
@@ -119,7 +117,7 @@ export const processAgentOption = ({
           preview: file.filepath,
           metadata: file.metadata,
           progress: 1,
-          source,
+          source: search ? FileSources.vectordb : (file.source ?? FileSources.local),
         },
       ]);
     } else {
@@ -128,11 +126,12 @@ export const processAgentOption = ({
         {
           file_id,
           type: '',
-          filename: '',
+          filename: file?.filename ?? '',
+          availability: file ? 'trashed' : missing,
           size: 1,
           progress: 1,
           filepath: EModelEndpoint.agents,
-          source,
+          source: search ? FileSources.vectordb : FileSources.local,
         },
       ]);
     }

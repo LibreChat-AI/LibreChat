@@ -6,6 +6,7 @@ import {
   toInputRequired,
   toQuestionError,
   MCPQuestionError,
+  getBackgroundAdvice,
   MCPQuestionRefusedError,
 } from './questions';
 
@@ -122,6 +123,18 @@ describe('toQuestionError', () => {
       state: 'opaque',
     });
     expect(error.message).not.toContain('opaque');
+  });
+
+  it('tells a call in the background apart from a run that nobody can answer', () => {
+    const error = read({ ...link('https://pay.example/a'), requestState: 'opaque' });
+    const advice = getBackgroundAdvice(error);
+    expect(error.message).toContain('nobody can answer in this run');
+    expect(advice).toContain('call it again without `run_in_background`');
+    expect(advice).not.toContain('in this run');
+    expect(advice).not.toContain('opaque');
+    for (const text of [error.message, advice]) expect(text).toContain('"Please"');
+    expect(getBackgroundAdvice(new Error('refused'))).toBeUndefined();
+    expect(getBackgroundAdvice(read({ requestState: 'a'.repeat(10_000_000) }))).toBeUndefined();
   });
 });
 

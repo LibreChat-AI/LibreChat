@@ -89,6 +89,12 @@ export type QueuedMessage = {
    * the failure surface offers Retry and "Send as new", and auto-sending here
    * would start a turn the user never asked for with text that was refused. */
   needsExplicitSend?: boolean;
+  /** Its start POST ended ambiguously (5xx, network error, timeout, or after
+   * an uncertain retry), so the server may already have taken this message. */
+  deliveryUncertain?: boolean;
+  /** User message ids attempted for this row; seeing any confirmed in chat
+   * history or a live run proves the server took it and clears the row. */
+  sentMessageIds?: string[];
   /** Why a plugin did not let it in. The row waits until its writer changes or resends it. */
   refusal?: PluginRefusal;
   /** Its writer chose to send it although a plugin could not check it. */

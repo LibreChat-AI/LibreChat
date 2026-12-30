@@ -211,11 +211,9 @@ export default function useSharePointPicker({
         const message = event.data;
 
         if (message?.type === 'initialize' && message.channelId === channelIdRef.current) {
-          // Get the MessagePort from the event
           portRef.current = event.ports[0];
 
           if (portRef.current) {
-            // Set up the port message listener
             portRef.current.addEventListener('message', portMessageHandler);
             portRef.current.start();
 

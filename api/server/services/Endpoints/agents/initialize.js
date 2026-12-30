@@ -49,6 +49,8 @@ const { filterFilesByAgentAccess } = require('~/server/services/Files/permission
 const {
   getSkillToolDeps,
   getSkillDbMethods,
+  findPluginSkillIds,
+  findPluginServers,
   buildAgentToolContext,
   resolveMemoryAvailability,
   enrichLoadedToolsWithAgentContext,
@@ -318,6 +320,8 @@ const initializeClientWithProvider = async ({
         getSkillByName: skillDbMethods.getSkillByName,
         canCreate: () => getSkillToolDeps().canCreateSkill({ req }),
         findAccessible: findAccessibleResources,
+        findPlugins: findPluginSkillIds,
+        findPluginServers,
         prime: (input) => primeInvokedSkillsForProfiles({ req, ...input, ...getSkillToolDeps() }),
       },
       resolveToolRoleGrants: () =>

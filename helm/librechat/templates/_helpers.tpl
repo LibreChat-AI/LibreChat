@@ -321,7 +321,7 @@ enabled: true
 image:
   registry: ghcr.io
   repository: librechat-ai/code-interpreter-extraction
-  tag: "1.362"
+  tag: "1.382"
   pullPolicy: IfNotPresent
 port: 8000
 concurrency: 1
@@ -341,6 +341,11 @@ resources:
 {{/* Not empty when the pods get the service. */}}
 {{- define "librechat.extraction.enabled" -}}
 {{- if (include "librechat.extraction.settings" . | fromYaml).enabled }}true{{ end -}}
+{{- end }}
+
+{{/* Not empty when the MCP programs run in a Deployment of their own (_mcp-programs.tpl). */}}
+{{- define "librechat.mcpPrograms.enabled" -}}
+{{- if (.Values.mcpPrograms).enabled }}true{{ end -}}
 {{- end }}
 
 {{/*

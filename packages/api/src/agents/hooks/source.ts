@@ -44,6 +44,7 @@ export interface HostedSubmission extends SubmissionCheck {
 export type SubmissionHost = (
   check: HostedSubmission,
   signal: AbortSignal,
+  onGuardFailure?: PluginGuardFailure,
 ) => Promise<SubmissionVerdict>;
 
 /** The plugins that read messages, and what it means when none of them answers. */

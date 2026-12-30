@@ -22,9 +22,11 @@ import type { RunFileSessionDeps } from './session';
 import type { RunFileToolContext } from './host';
 import type { ServerRequest } from '~/types';
 import { createRunFileHost, resolveRunFileCodeExecutionContext } from './host';
+import { getProvisionedFileNotice } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '../../files/operations';
 import { allowSkillUse } from '~/skills/learning.helper';
 import { createToolExecuteHandler } from '../handlers';
+import { RagEmbeddingError } from '~/files/rag/errors';
 import * as sessionModule from './session';
 
 jest.mock('../prewarm', () => ({ markSandboxReady: jest.fn() }));
@@ -944,6 +946,27 @@ describe('run file execution host', () => {
     expect(h.contexts.get('worker')?.codeExecutionContext?.codeSessionKey).toBe(
       'base-agent-session',
     );
+  });
+
+  it('keeps a refused setup file out of a subagent search after publication', async () => {
+    const h = harness();
+    await h.prepare();
+    const embed = h.provisionToVectorDB.getMockImplementation()!;
+    h.provisionToVectorDB.mockImplementation(async (params) => {
+      if (params.file.file_id === 'worker-setup') {
+        throw new RagEmbeddingError('RAG_EMBEDDING_REFUSED', { fileRefused: true });
+      }
+      return embed(params);
+    });
+    await h.host.provision(['file_search'], 'worker', h.signal, identity());
+    await h.publishOutput();
+    h.provisionToVectorDB.mockImplementation(embed);
+
+    const files = await h.host.provision(['file_search'], 'worker', h.signal, identity());
+    expect(getProvisionedFileNotice(files, 'file_search')).toContain('"worker-setup.csv"');
+    expect(
+      h.host.getContext('worker', identity())?.tool_resources?.file_search?.file_ids,
+    ).not.toContain('worker-setup');
   });
 
   it('refreshes after publication while retaining successful resources, context and setup hydration', async () => {

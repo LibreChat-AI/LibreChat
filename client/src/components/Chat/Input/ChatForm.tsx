@@ -234,7 +234,7 @@ const ChatForm = memo(function ChatForm({
   const [isTextAreaFocused, setIsTextAreaFocused] = useState(false);
 
   const chatDirection = useAtomValue(chatDirectionAtom);
-  const { isTemporary } = useChatSettings();
+  const { isTemporary, saveDrafts } = useChatSettings();
 
   const [showStopButton, setShowStopButton] = useAtom(showStopButtonByIndex(index));
   const plusPopoverAtom = useMemo(() => store.showPlusPopoverFamily(index), [index]);
@@ -460,6 +460,8 @@ const ChatForm = memo(function ChatForm({
     setFiles,
     textAreaRef,
     answerModeActive: composerReserved,
+    settleText,
+    persistRestoredContext: saveDrafts && !(index === 0 && isTemporary),
   });
   useReturnedDraft({
     index,
@@ -468,6 +470,9 @@ const ChatForm = memo(function ChatForm({
     isSubmitting,
     conversationId,
     editToComposer,
+    canRestoreToComposer,
+    answerModeActive: composerReserved,
+    conversationTemporary: isTemporaryConversation(conversation),
     settleText,
   });
   /* Surfaces outside the composer (a steer cancelled from the thread) re-home

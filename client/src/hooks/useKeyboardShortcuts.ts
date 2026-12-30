@@ -378,6 +378,11 @@ function isWithinOpenMenu(target: HTMLElement | null): boolean {
   return target instanceof Element && target.closest('[role="menu"], [role="listbox"]') != null;
 }
 
+function isPanelActive(button: HTMLButtonElement): boolean {
+  /** The rail marks the current page. Mobile shortcut targets report the panel directly. */
+  return (button.dataset.panelActive ?? button.getAttribute('aria-pressed')) === 'true';
+}
+
 function isUnavailableElement(el: HTMLElement): boolean {
   return (
     el.getAttribute('aria-disabled') === 'true' ||
@@ -600,11 +605,7 @@ export function useShortcutActions(): ShortcutAction[] {
       '[data-testid="nav-panel-conversations"]',
     );
     let switchedPanel = false;
-    if (
-      panelButton &&
-      !isUnavailableElement(panelButton) &&
-      panelButton.getAttribute('aria-pressed') !== 'true'
-    ) {
+    if (panelButton && !isUnavailableElement(panelButton) && !isPanelActive(panelButton)) {
       switchedPanel = true;
       panelButton.click();
     }
@@ -866,7 +867,7 @@ export function useShortcutActions(): ShortcutAction[] {
         if (!btn || isUnavailableElement(btn)) {
           return false;
         }
-        if (btn.getAttribute('aria-pressed') !== 'true') {
+        if (!isPanelActive(btn)) {
           btn.click();
           return true;
         }

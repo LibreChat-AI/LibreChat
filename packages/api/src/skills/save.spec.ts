@@ -171,10 +171,6 @@ describe('agent skill file saver', () => {
       expect.objectContaining({ expectedFileId: 'initial', createOnly: false, isExecutable: true }),
     );
     expect(h.deleteFile).not.toHaveBeenCalled();
-    expect(h.deleteFile).not.toHaveBeenCalledWith(
-      h.params.req,
-      expect.objectContaining({ filepath: '/uploads/new' }),
-    );
   });
 
   it('deletes only the losing upload when the browser wins after storage starts', async () => {
@@ -219,10 +215,6 @@ describe('agent skill file saver', () => {
     });
     expect(committedRevision).not.toBe('');
     expect(h.deleteFile).not.toHaveBeenCalled();
-    expect(h.deleteFile).not.toHaveBeenCalledWith(
-      h.params.req,
-      expect.objectContaining({ filepath: '/uploads/new' }),
-    );
   });
 
   it('deletes an unreferenced upload when Mongo does not return a saved row', async () => {

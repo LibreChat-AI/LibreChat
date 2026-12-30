@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Alert } from '@librechat/client';
-import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useOpenEventConnections } from '~/components/Events/state';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -64,6 +64,8 @@ export default function Automations() {
 }
 
 function AvailableAutomations() {
+  const navigate = useNavigate();
+  const { state } = useLocation();
   const [params, setParams] = useSearchParams();
   const openEventConnections = useOpenEventConnections();
   const schedule = params.get('schedule');
@@ -98,21 +100,29 @@ function AvailableAutomations() {
     return <Navigate to={activityHref(next.toString())} replace />;
   }
 
+  function leave() {
+    if (typeof state?.automationList === 'string') {
+      navigate(
+        { pathname: '/workspace/automations', search: state.automationList },
+        { replace: true, state: { automationSearch: state.automationSearch } },
+      );
+      return;
+    }
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (schedule) {
+        next.delete('schedule');
+      } else {
+        next.delete('subscription');
+        next.delete('provider');
+      }
+      next.delete('agent');
+      return next;
+    });
+  }
+
   if (schedule != null && schedule !== '') {
-    return (
-      <Schedule
-        id={schedule}
-        agentId={params.get('agent') || undefined}
-        onLeave={() =>
-          setParams((prev) => {
-            const next = new URLSearchParams(prev);
-            next.delete('schedule');
-            next.delete('agent');
-            return next;
-          })
-        }
-      />
-    );
+    return <Schedule id={schedule} agentId={params.get('agent') || undefined} onLeave={leave} />;
   }
 
   if (subscription != null && subscription !== '') {
@@ -121,15 +131,7 @@ function AvailableAutomations() {
         id={subscription}
         provider={params.get('provider')}
         agentId={params.get('agent')}
-        onLeave={() =>
-          setParams((prev) => {
-            const next = new URLSearchParams(prev);
-            next.delete('subscription');
-            next.delete('provider');
-            next.delete('agent');
-            return next;
-          })
-        }
+        onLeave={leave}
       />
     );
   }

@@ -11,6 +11,7 @@ import {
   simpleChoices,
   simpleToolApproval,
 } from './review';
+import { ServiceError } from './transport';
 import { ChannelClient } from './client';
 import { loadConfig } from './config';
 import { SlackClient } from './slack';
@@ -641,6 +642,42 @@ describe('bounded recoverable review presentation', () => {
       expect(backend).toHaveBeenCalledTimes(1);
     },
   );
+  test('sends a private link for what a tool asks, and none of the question', async () => {
+    const { backend, slack, flow } = setup();
+    const { expiresAt } = ref();
+    const form = {
+      server: 'calendar',
+      questions: [
+        { key: 'q', kind: 'link', message: 'Pay the deposit', url: 'https://pay.example' },
+      ],
+    };
+    const payload = {
+      type: 'tool_input',
+      id: 'batch',
+      requests: [{ tool_call_id: 'c', request: form }],
+    };
+    backend.mockResolvedValueOnce(
+      json({
+        url: 'https://chat.example/review',
+        actionId: 'action',
+        pendingAction: { actionId: 'action', expiresAt, payload },
+      }),
+    );
+    await flow.control(
+      'channel_run_review',
+      JSON.stringify({ runId: 'run', revision: 'r1' }),
+      interaction(),
+      bundle,
+    );
+    expect(slack).toHaveBeenCalledTimes(1);
+    expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    const sent = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+    expect(sent.get('user')).toBe('U1');
+    expect(sent.get('text')).toContain('A tool needs your answer to go on.');
+    expect(sent.get('blocks')).toContain('https://chat.example/review');
+    expect(sent.toString()).not.toMatch(/deposit|pay\.example/);
+  });
+
   test('a rejected modal open falls back to the actor-private browser link without submitting a decision', async () => {
     const { backend, slack, flow } = setup();
     const reference = ref();
@@ -666,6 +703,190 @@ describe('bounded recoverable review presentation', () => {
     expect(notification.get('user')).toBe('U1');
     expect(notification.get('blocks')).toContain('https://chat.example/review');
     expect(backend).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the form of a tool that asks', () => {
+  const form = (expiresAt: number): NonNullable<Review['pendingAction']> => ({
+    actionId: 'action',
+    expiresAt,
+    payload: {
+      type: 'tool_input',
+      id: 'batch',
+      requests: [
+        {
+          tool_call_id: 'call',
+          name: 'book',
+          arguments: {},
+          round: 1,
+          request: {
+            server: 'travel',
+            questions: [
+              {
+                key: 'q',
+                kind: 'form',
+                message: 'Who comes?',
+                fields: [
+                  { name: 'people', label: 'People', kind: 'number', required: true, max: 12 },
+                  { name: 'note', label: 'Note', kind: 'text' },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  const open = (reference: ReturnType<typeof ref>, more: object = {}) =>
+    json({
+      url: 'https://chat.example/review',
+      actionId: 'action',
+      pendingAction: form(reference.expiresAt),
+      ...more,
+    });
+  const filled = (people: string, note = '') => ({
+    input_0_0_0: { value: { value: people } },
+    input_0_0_1: { value: { value: note } },
+  });
+  const sent = (reference: ReturnType<typeof ref>, values = filled('4')): ReviewInteraction => {
+    const { view, ...rest } = submission(reference);
+    if (!view) throw new Error('Expected a window');
+    return { ...rest, channelId: '', view: { ...view, id: 'V1', hash: 'h1', values } };
+  };
+  const button = (reference: ReturnType<typeof ref>) =>
+    JSON.stringify({ ...reference, decision: 'reject', scope: 'once' });
+  const decline = (flow: ReviewFlow, reference: ReturnType<typeof ref>, from = sent(reference)) =>
+    flow.decideInline('channel_native_decline', button(reference), from, bundle);
+  type Fetch = ReturnType<typeof setup>['backend'];
+  const decision = ({ mock }: Fetch) => {
+    const call = mock.calls.find(([url]) => String(url).endsWith('/review/decision'));
+    return call && JSON.parse(String(call[1]?.body)).decision;
+  };
+  const shown = ({ mock }: Fetch) =>
+    mock.calls
+      .filter(([url]) => /views\.(open|update)$/.test(String(url)))
+      .map(([, init]) => {
+        const body = new URLSearchParams(String(init?.body));
+        return { ...Object.fromEntries(body), view: JSON.parse(String(body.get('view'))) };
+      });
+
+  test('opens with "Decline" and the way to the page beside each other', async () => {
+    const { backend, slack, flow } = setup();
+    backend.mockResolvedValueOnce(open(ref()));
+    const control = JSON.stringify({ runId: 'run', revision: 'r1' });
+    await flow.control('channel_run_review', control, interaction(), bundle);
+    expect(slack).toHaveBeenCalledTimes(1);
+    const [{ view }] = shown(slack);
+    expect(view.submit.text).toBe('Send');
+    expect(view.blocks.at(-1).elements).toMatchObject([
+      { text: { text: 'Decline' }, action_id: 'channel_native_decline' },
+      { text: { text: 'Open in LibreChat' }, url: 'https://chat.example/review' },
+    ]);
+  });
+
+  test('sends what was filled in and closes', async () => {
+    const { backend, flow } = setup();
+    const reference = ref();
+    backend.mockResolvedValueOnce(open(reference)).mockResolvedValueOnce(receipt());
+    await expect(flow.submit(sent(reference), bundle)).resolves.toEqual({
+      response_action: 'clear',
+    });
+    expect(decision(backend)).toEqual({
+      actionId: 'action',
+      inputs: { call: { replies: { q: { action: 'accept', content: { people: 4 } } } } },
+    });
+  });
+
+  test('stays open and says at the field what is wrong', async () => {
+    const { backend, flow } = setup();
+    const reference = ref();
+    backend.mockResolvedValueOnce(open(reference));
+    await expect(flow.submit(sent(reference, filled('20')), bundle)).resolves.toEqual({
+      response_action: 'errors',
+      errors: { input_0_0_0: 'Enter a number up to 12.' },
+    });
+    expect(decision(backend)).toBeUndefined();
+  });
+
+  test('stays open for an answer the content rules refuse', async () => {
+    const { backend, flow } = setup();
+    const reference = ref();
+    const refused = new Response(JSON.stringify({ error: 'content_filter_block' }), {
+      status: 400,
+    });
+    backend.mockResolvedValueOnce(open(reference)).mockResolvedValueOnce(refused);
+    await expect(flow.submit(sent(reference), bundle)).resolves.toEqual({
+      response_action: 'errors',
+      errors: { input_0_0_0: expect.stringContaining('Your answer was not sent') },
+    });
+  });
+
+  test('declines without what was typed, and says so in the window', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend.mockResolvedValueOnce(open(reference)).mockResolvedValueOnce(receipt());
+    await decline(flow, reference, sent(reference, filled('20', 'typed')));
+    expect(decision(backend)).toEqual({
+      actionId: 'action',
+      inputs: { call: { replies: { q: { action: 'decline' } } } },
+    });
+    expect(shown(slack)).toEqual([
+      expect.objectContaining({ view_id: 'V1', hash: 'h1', view: expect.any(Object) }),
+    ]);
+    const [{ view }] = shown(slack);
+    expect(view.blocks[0].text.text).toContain('You declined to answer travel.');
+    expect(view).not.toHaveProperty('submit');
+  });
+
+  test.each<[string, () => Promise<Response>, string]>([
+    ['expired', async () => new Response('{}', { status: 409 }), 'Review unavailable'],
+    [
+      'refused for an empty balance',
+      async () => new Response(JSON.stringify({ error: 'token_balance' }), { status: 429 }),
+      'Not enough balance',
+    ],
+    [
+      'unanswered',
+      async () => {
+        throw new ServiceError(503);
+      },
+      'Submission unconfirmed',
+    ],
+  ])('says in the window when a "Decline" was %s', async (_, answer, title) => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend.mockResolvedValueOnce(open(reference)).mockImplementationOnce(answer);
+    await decline(flow, reference);
+    expect(shown(slack)[0].view.title.text).toBe(title);
+  });
+
+  test('shows an earlier answer that is already saved instead of declining', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    const saved = {
+      actionId: 'action',
+      inputs: { call: { replies: { q: { action: 'cancel' } } } },
+    };
+    const pendingDecision = { intentId: 'saved', decision: saved };
+    backend.mockResolvedValueOnce(open(reference, { pendingDecision }));
+    await decline(flow, reference);
+    expect(decision(backend)).toBeUndefined();
+    expect(shown(slack)[0].view.callback_id).toBe('channel_native_review');
+    expect(JSON.parse(shown(slack)[0].view.private_metadata).savedIntentId).toBe('saved');
+  });
+
+  test('takes "Decline" only from the person it was shown to, and only for a form', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    await decline(flow, reference, { ...sent(reference), actorId: 'U2' });
+    expect(backend).not.toHaveBeenCalled();
+    expect(shown(slack)[0].view.title.text).toBe('Review unavailable');
+    backend.mockResolvedValueOnce(open(reference, { pendingAction: action(reference.expiresAt) }));
+    await decline(flow, reference);
+    expect(decision(backend)).toBeUndefined();
+    await expect(
+      flow.decideInline('channel_native_approve_once', button(reference), sent(reference), bundle),
+    ).rejects.toThrow('Mismatched');
   });
 });
 

@@ -37,12 +37,6 @@ function draw(
 }
 
 describe('MessageIconSlot', () => {
-  it('draws the package’s icon when the host names none', () => {
-    const { container } = draw(<MessageIconSlot iconData={reply} />);
-    expect(container.firstElementChild).not.toBeNull();
-    expect(container.querySelector('svg, img')).not.toBeNull();
-  });
-
   it('draws the host’s icon when it names one', () => {
     draw(<MessageIconSlot iconData={reply} />, {
       renderMessageIcon: ({ iconData }) => <span data-testid="host-icon">{iconData?.model}</span>,

@@ -11,7 +11,7 @@ export interface MarkupProps extends Omit<LayerProps, 'onKept'> {
   isNoted: boolean;
   /** Notes can be kept, and this person may do so. */
   canKeep: boolean;
-  onVersion: (version: number) => void;
+  onVersion: (version: number, select: () => void) => void;
 }
 
 /** The notes on the artifact, if there are some, and the drawing of new ones. */

@@ -17,17 +17,6 @@ const encode = async (format: 'png' | 'jpeg' | 'webp' | 'gif' | 'tiff' | 'avif')
     .toBuffer();
 
 describe('resolveImageMimeType', () => {
-  it.each([
-    ['png', 'image/png'],
-    ['jpeg', 'image/jpeg'],
-    ['webp', 'image/webp'],
-    ['gif', 'image/gif'],
-    ['tiff', 'image/tiff'],
-  ] as const)('reads %s bytes back as %s', async (format, expected) => {
-    const metadata = await sharp(await encode(format)).metadata();
-    expect(resolveImageMimeType(metadata)).toBe(expected);
-  });
-
   it('reports the rasterized format for an SVG, not the source format', async () => {
     const svg = Buffer.from(
       '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">' +

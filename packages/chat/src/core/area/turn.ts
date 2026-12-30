@@ -1,4 +1,9 @@
-import { Constants, ContentTypes, ImageEditErrorCode } from 'librechat-data-provider';
+import {
+  Constants,
+  ContentTypes,
+  ImageEditErrorCode,
+  resolveDisplayToolCall,
+} from 'librechat-data-provider';
 import type {
   TAttachment,
   TFile,
@@ -7,6 +12,7 @@ import type {
   TMessage,
   TSubmission,
 } from 'librechat-data-provider';
+import { extractText } from '../parts/output';
 import { classifyErrorText } from '../errors';
 
 /** The picture an area edit produced, with what the tool was asked for. */
@@ -47,6 +53,17 @@ export function areaNextStep(code?: string): 'retry' | 'redraw' | 'none' {
 
 type ImageFile = TAttachment & Partial<TFile> & { toolCallId?: string };
 
+function parseArgs(args: unknown): Record<string, unknown> | undefined {
+  if (typeof args !== 'string') {
+    return args as Record<string, unknown> | undefined;
+  }
+  try {
+    return JSON.parse(args) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The arguments of the reply's tool call that made a file, when they can be read. */
 function argsOf(reply: TMessage, toolCallId?: string): Record<string, unknown> | undefined {
   for (const part of reply.content ?? []) {
@@ -57,14 +74,7 @@ function argsOf(reply: TMessage, toolCallId?: string): Record<string, unknown> |
     if (!call || call.id !== toolCallId) {
       continue;
     }
-    if (typeof call.args !== 'string') {
-      return call.args as Record<string, unknown> | undefined;
-    }
-    try {
-      return JSON.parse(call.args) as Record<string, unknown>;
-    } catch {
-      return undefined;
-    }
+    return parseArgs(resolveDisplayToolCall(call).args);
   }
   return undefined;
 }
@@ -92,6 +102,54 @@ function imageOf(
     }
   }
   return null;
+}
+
+const imageTools = new Set([
+  'image_edit_oai',
+  'image_gen_oai',
+  'gemini_image_gen',
+  'flux',
+  'stable-diffusion',
+]);
+
+// Tool failures can be followed by a normal assistant message. Only trust the
+// approved refusal from an image tool, never a code quoted in the reply text.
+function toolErrorCode(reply: TMessage, source: string): ImageEditErrorCode | undefined {
+  const parts = reply.content ?? [];
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (part?.type !== ContentTypes.TOOL_CALL || !part.tool_call) {
+      continue;
+    }
+    const stored = 'function' in part.tool_call ? part.tool_call.function : part.tool_call;
+    if (!('name' in stored)) {
+      continue;
+    }
+    const call = resolveDisplayToolCall(stored);
+    if (!imageTools.has(call.name)) {
+      continue;
+    }
+    const { rawError, text } = extractText(typeof call.output === 'string' ? call.output : '');
+    const output = rawError || text;
+    const match = /^Error: The [^(]+\((image_edit_[a-z_]+)\)\./.exec(output);
+    // A restored turn can be refused before the tool arguments are checked.
+    const restored = output.startsWith('Error: The selected image area cannot be applied (');
+    if (!restored) {
+      if (call.name !== 'image_edit_oai') {
+        continue;
+      }
+      const args = 'arguments' in call ? call.arguments : call.args;
+      const ids = parseArgs(args)?.image_ids;
+      if (Array.isArray(ids) && !ids.includes(source)) {
+        continue;
+      }
+      if (!Array.isArray(ids) && !match) {
+        continue;
+      }
+    }
+    return match ? Object.values(ImageEditErrorCode).find((code) => code === match[1]) : undefined;
+  }
+  return undefined;
 }
 
 /** The code of the error a reply carries, if it carries one. */
@@ -266,5 +324,5 @@ export function readAreaTurn({
   const stopped = reply.unfinished === true || reply.finish_reason === 'incomplete';
   return stopped && code == null && !reply.error
     ? { status: 'stopped' }
-    : { status: 'failed', code };
+    : { status: 'failed', code: code ?? toolErrorCode(reply, source) };
 }

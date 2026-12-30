@@ -2709,6 +2709,7 @@ describe('saving a subscription, and the tool access it renews', () => {
           getRoleByName: async () =>
             ({ permissions: { [PermissionTypes.SKILLS]: { [Permissions.USE]: true } } }) as IRole,
           findAccessibleResources: async () => [...skills.keys()],
+          findPluginSkillIds: async () => [],
           withDeploymentSkillIds: (ids) => ids,
           listSkillsByAccess: async ({ accessibleIds }) => ({
             skills: accessibleIds.map((_id) => ({

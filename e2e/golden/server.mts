@@ -4,7 +4,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomInt } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
@@ -40,6 +40,8 @@ const KEPT = [
 
 /** What the gateway of a Slack connection shows for itself. */
 export const CHANNEL_TOKEN = 'golden-channel-service-token-golden';
+/** The same of the gateway for Discord. */
+export const DISCORD_TOKEN = 'golden-discord-service-token-golden';
 export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
 const REDIS = {
@@ -51,6 +53,8 @@ const REDIS = {
 
 /** Runs of the agents API execute in a second process, in every file (`npm run e2e:golden:host`). */
 export const HOSTED = process.env.GOLDEN_HOST === 'true';
+/** Whether programs run in the program service. */
+export const SERVED = process.env.GOLDEN_SERVICE === 'true';
 
 /** What a handed-over run may look for on its request, or in its settings, and not find. */
 const UNSET = new Set<string>([
@@ -205,6 +209,8 @@ export interface Setup {
   priced?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
+  /** Milliseconds a run of the agents API waits for its background commands (`runEndWaitMs`). */
+  runEndMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
   drainMs?: number;
   /** Runs can be held just before they start (`hold`), and count as lost after 75 seconds. */
@@ -213,7 +219,7 @@ export interface Setup {
   forgets?: boolean;
   /**
    * Agents may use memories. Instructions with the word `BLOCKED` and memories with the word
-   * `UNWANTED` may not reach a model.
+   * `UNWANTED` may not reach a model. With `asking`, neither may an answer to a tool with `BLOCKED`.
    */
   filtered?: boolean;
   /** `REPORTED` in messages, files and what goes to and comes from tools is reported, not refused. */
@@ -222,8 +228,13 @@ export interface Setup {
   redacted?: boolean;
   /** A schedule may write into a chat that exists. */
   fixed?: boolean;
-  /** Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). */
-  slack?: boolean;
+  /**
+   * Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). With `webhook` it is the
+   * real program, and the test plays Slack (`channels/gateway.mts`).
+   */
+  slack?: boolean | 'webhook';
+  /** Agents can be asked in Discord, through its gateway and a worker (`channels/discord.test.mts`). */
+  discord?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -253,6 +264,8 @@ export interface Setup {
    * remembers, and counts of what is used. Nothing caches the groups a person is in.
    */
   rare?: boolean;
+  /** An MCP server is there whose tools ask the person something (`/asking` in `mcp.mts`). */
+  asking?: boolean;
   /**
    * Every tool that changes something of the person's is there, and no rule lets one run unasked.
    * Actions may reach the provider's address and no other.
@@ -297,8 +310,11 @@ export class Server {
   hostEnv: Record<string, string | undefined> = {};
   config: unknown;
   private home = '';
+  private serviceUrl = '';
   private child: ChildProcess | undefined;
   private runner: ChildProcess | undefined;
+  /** Runs the programs of MCP servers, with `SERVED`. */
+  private service: ChildProcess | undefined;
   private boot = '';
   /** Owned here, not by the server, so it is stopped even when the server is killed. */
   private database: MongoMemoryServer | MongoMemoryReplSet | undefined;
@@ -347,6 +363,7 @@ export class Server {
     /* `boot.cjs` makes this link, and fails on one that an earlier try left. */
     fs.rmSync(path.join(this.home, 'exhibit'), { force: true });
     fs.writeFileSync(this.log, '');
+    const service = this.setup.programs && SERVED ? await this.startService() : {};
     const { origin, host, tokenFile } = this;
     /* As the default: a subagent in the background goes on after its turn. */
     const ticketGraceMs = this.setup.bounded ? 3_600_000 : 0;
@@ -425,7 +442,9 @@ export class Server {
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
       ...(this.setup.slack && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
+      ...(this.setup.discord && { DISCORD_SERVICE_TOKEN: DISCORD_TOKEN }),
       ...(this.setup.programs && SPLIT),
+      ...service,
       ...(this.setup.plugins && {
         DEPLOYMENT_PLUGIN_HOOKS: 'true',
         DEPLOYMENT_PLUGINS_DIR: path.join(
@@ -476,8 +495,42 @@ export class Server {
   }
 
   /** The process that serves the app, and the one that executes runs where there is one. */
-  get pids(): { web?: number; host?: number } {
-    return { web: this.child?.pid, host: this.runner?.pid };
+  get pids(): { web?: number; host?: number; service?: number } {
+    return { web: this.child?.pid, host: this.runner?.pid, service: this.service?.pid };
+  }
+
+  /** Ends the process that runs programs as a crash does. */
+  killService(): Promise<void> {
+    return crash(this.service);
+  }
+
+  /** Starts it where it does not run, again at its address, and says where the others find it. */
+  async startService(): Promise<NodeJS.ProcessEnv> {
+    const folder = path.join(this.home, 'service');
+    const tokenFile = path.join(folder, 'token');
+    this.serviceUrl ||= `http://127.0.0.1:${await freePort()}`;
+    const found = { MCP_PROGRAMS_URL: this.serviceUrl, MCP_PROGRAMS_TOKEN_FILE: tokenFile };
+    if (this.service && this.service.exitCode == null && this.service.signalCode == null) {
+      return found;
+    }
+    fs.mkdirSync(folder, { recursive: true });
+    const { host } = new URL(this.serviceUrl);
+    const env = {
+      ...environment(),
+      MCP_PROGRAMS_TOKEN_FILE: tokenFile,
+      MCP_PROGRAMS_VERIFIER_FILE: path.join(folder, 'verifier'),
+      MCP_PROGRAMS_FOLDER: path.join(folder, 'programs'),
+      MCP_PROGRAMS_LISTEN: host,
+    };
+    const root = this.setup.root ?? path.join(import.meta.dirname, '..', '..');
+    const file = path.join(root, 'packages', 'api', 'dist', 'program-service.cjs');
+    const made = spawnSync(process.execPath, [file, 'provision'], { env, encoding: 'utf8' });
+    if (made.status !== 0) throw new Error(`No token was made: ${made.stderr}`);
+    const log = fs.openSync(this.log, 'a');
+    this.service = spawn(process.execPath, [file], { env, stdio: ['ignore', log, log] });
+    fs.closeSync(log);
+    if (await this.bound(this.service, this.serviceUrl, host)) return found;
+    throw new Error(`Its port was taken:\n${this.tail()}`);
   }
 
   /** Ends the process that serves the app as a crash does. The other one goes on. */
@@ -488,6 +541,11 @@ export class Server {
   /** Ends it as a crash does, with no time to finish anything. */
   killHost(): Promise<void> {
     return crash(this.runner);
+  }
+
+  /** Shuts down the process that executes runs, as a deployment does. It is not started again. */
+  shutDown(): Promise<void> {
+    return end(this.runner ?? this.child);
   }
 
   /** With `holds`: from now on no run of this server gets to its start. */
@@ -502,7 +560,7 @@ export class Server {
 
   /** Ends every process of this server as a crash does. */
   async kill(): Promise<void> {
-    await Promise.all([this.child, this.runner].map(crash));
+    await Promise.all([this.child, this.runner, this.service].map(crash));
   }
 
   private run(env: NodeJS.ProcessEnv): ChildProcess {
@@ -628,7 +686,7 @@ export class Server {
   }
 
   async stop(): Promise<void> {
-    await Promise.all([this.runner, this.child].map(end));
+    await Promise.all([this.runner, this.child, this.service].map(end));
     await this.link?.stop();
     if (this.database) await stopMongo(this.database);
     if (this.host) {

@@ -815,7 +815,10 @@ export interface PrimeInvokedSkillsDeps {
   } | null>;
   /** The primary agent can author skill files; its history primes then carry the learning footer. */
   skillAuthoringAvailable?: boolean;
-  listSkillFiles: (skillId: Types.ObjectId | string) => Promise<SkillFileRecord[]>;
+  listSkillFiles: (
+    skillId: Types.ObjectId | string,
+    version?: number,
+  ) => Promise<SkillFileRecord[]>;
   getStrategyFunctions: PrimeSkillFilesParams['getStrategyFunctions'];
   batchUploadCodeEnvFiles: PrimeSkillFilesParams['batchUploadCodeEnvFiles'];
   getSessionInfo?: PrimeSkillFilesParams['getSessionInfo'];
@@ -878,7 +881,7 @@ export function createSkillFilePrimer(
       }
       const skillFiles = selectCodeEnvSkillFiles(
         skill,
-        await deps.listSkillFiles(skill._id),
+        await deps.listSkillFiles(skill._id, skill.version),
         deps.req.config,
       );
       if (skillFiles.length === 0) {
@@ -1055,7 +1058,7 @@ export async function primeInvokedSkills(
         skill,
         files: selectCodeEnvSkillFiles(
           skill,
-          await deps.listSkillFiles(skill._id),
+          await deps.listSkillFiles(skill._id, skill.version),
           deps.req.config,
         ),
       })),

@@ -8,6 +8,7 @@ import type { EventRow } from './context';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
 
 const audience = 'librechat-agent-run';
+const recovery = { queue: 'librechat-agent-queue', release: 'librechat-agent-release' };
 
 /**
  * Longer than any run. A background tool that outlives it still stores its result; only the
@@ -149,8 +150,18 @@ export function mintRunTicket(
   secret: string,
 ): { ticket: string; ticketId: string } {
   if (!secret) throw new Error('A run ticket needs a signing secret');
-  const ticketId = randomUUID();
-  const { signIn } = claims;
+  const { signIn, userId, tenantId, runId } = claims;
+  // A generation stores only its handover ID. Give that ID its own signature so another
+  // process can queue follow-ups or release an outstanding hold after the run ends.
+  const ticketId =
+    claims.turn || claims.queued
+      ? jwt.sign({ runId, userId, tenantId }, secret, {
+          algorithm: 'HS256',
+          audience: claims.queued ? recovery.release : recovery.queue,
+          jwtid: randomUUID(),
+          expiresIn: RUN_TICKET_LIFETIME_MS / 1000,
+        })
+      : randomUUID();
   const sealed =
     signIn?.kind === 'person'
       ? {
@@ -168,9 +179,16 @@ export function mintRunTicket(
 }
 
 /** The run a ticket was issued for, or `null` for one that is forged, expired or malformed. */
-export function readRunTicket(ticket: string, secret: string): RunTicket | null {
+export function readRunTicket(
+  ticket: string,
+  secret: string,
+  purpose?: keyof typeof recovery,
+): RunTicket | null {
   try {
-    const payload = jwt.verify(ticket, secret, { algorithms: ['HS256'], audience });
+    const payload = jwt.verify(ticket, secret, {
+      algorithms: ['HS256'],
+      audience: purpose ? [audience, recovery[purpose]] : audience,
+    });
     const parsed = claimsSchema.safeParse(payload);
     if (!parsed.success || typeof payload === 'string') return null;
     const { jti: ticketId, iat } = payload;

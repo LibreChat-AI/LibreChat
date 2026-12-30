@@ -279,6 +279,82 @@ it.each<
   }),
 );
 
+const toolInput: Agents.HumanInterruptPayload = {
+  type: 'tool_input',
+  id: 'batch',
+  requests: [
+    {
+      tool_call_id: 'call',
+      name: 'book',
+      arguments: {},
+      round: 1,
+      request: {
+        server: 'calendar',
+        questions: [
+          {
+            key: 'day',
+            kind: 'form',
+            message: 'Which day?',
+            fields: [
+              { kind: 'text', name: 'day', label: 'Day', required: true, maxLength: 10 },
+              { kind: 'text', name: 'when', label: 'When', format: 'date-time' },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+};
+const answered = (content: Record<string, string>) => ({
+  call: { replies: { day: { action: 'accept' as const, content } } },
+});
+
+it('stores the answers to what tools ask, as the form allows them', () =>
+  scoped(async () => {
+    const { action } = await setup(toolInput);
+    const f = fixture();
+    const { actionId } = action;
+    const refused = { ok: false, status: 400, code: 'invalid_response_decision' };
+    const send = (body: object) => f.submit(owner, responseId, { actionId, ...body });
+    expect(await send({ answer: 'Monday' })).toEqual(refused);
+    expect(await send({ decisions: [{ tool_call_id: 'call', decision: 'approve' }] })).toEqual(
+      refused,
+    );
+    expect(await send({ inputs: {} })).toEqual(refused);
+    expect(await send({ inputs: answered({}) })).toEqual(refused);
+    expect(await send({ inputs: answered({ day: 'far too long' }) })).toEqual(refused);
+    expect(
+      await send({ inputs: answered({ day: 'Monday', when: '2026-12-28T24:00:00Z' }) }),
+    ).toEqual(refused);
+    expect(
+      await send({ inputs: answered({ day: 'Monday', when: '2026-12-28T10:00:00+99:99' }) }),
+    ).toEqual(refused);
+    expect(await send({ inputs: { ...answered({ day: 'Monday' }), other: {} } })).toEqual(refused);
+    expect(f.enqueue).not.toHaveBeenCalled();
+
+    const inputs = answered({ day: 'Monday', when: '2026-02-28T23:59:59+05:30' });
+    expect(await send({ inputs })).toMatchObject({ ok: true });
+    expect(await send({ inputs })).toMatchObject({ ok: true });
+    expect(await send({ inputs: answered({ day: 'Friday' }) })).toMatchObject({ status: 409 });
+    const { resume } = (await storage.read(owner, responseId))!;
+    expect(JSON.parse(resume!.resolutionJSON)).toEqual({
+      type: 'tool_input',
+      id: 'batch',
+      answers: inputs,
+    });
+  }));
+
+it.each([
+  ['a question', undefined],
+  ['an approval', toolCall],
+])('takes no answers to a tool for %s', (_name, payload) =>
+  scoped(async () => {
+    const { action } = await setup(payload);
+    const decision = { actionId: action.actionId, inputs: answered({ day: 'Monday' }) };
+    expect(await fixture().submit(owner, responseId, decision)).toMatchObject({ status: 400 });
+  }),
+);
+
 it('keeps one hold when a decision is sent several times at once', () =>
   scoped(async () => {
     const { action } = await setup();

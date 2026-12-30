@@ -143,9 +143,6 @@ const useHandleKeyUp = ({
     [getLatestMessage],
   );
 
-  /**
-   * Main key up handler.
-   */
   const handleKeyUp = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       const text = textAreaRef.current?.value;

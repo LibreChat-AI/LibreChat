@@ -237,6 +237,34 @@ function isModelList(value: unknown): value is string[] {
   );
 }
 
+function isModelEntry(item: unknown): item is { id: string } {
+  return (
+    item != null &&
+    typeof item === 'object' &&
+    !Array.isArray(item) &&
+    typeof (item as { id?: unknown }).id === 'string' &&
+    (item as { id: string }).id.length > 0
+  );
+}
+
+/** Extracts model IDs from either `{ data: [...] }` or a plain JSON array of `{ id }` objects. */
+function extractModelIds(input: unknown): string[] {
+  if (Array.isArray(input)) {
+    if (!input.every(isModelEntry)) {
+      throw new Error('Invalid model discovery response');
+    }
+    return input.map((item) => item.id);
+  }
+  if (
+    input != null &&
+    typeof input === 'object' &&
+    Array.isArray((input as { data?: unknown }).data)
+  ) {
+    return (input as { data: Array<{ id: string }> }).data.map((item) => item.id);
+  }
+  throw new Error('Invalid model discovery response');
+}
+
 /**
  * Fetches models from the specified base API path or Azure, based on the provided configuration.
  *
@@ -435,8 +463,12 @@ export async function fetchModels({
 
     const input = res.data;
 
-    const validationResult = inputSchema.safeParse(input);
-    if (validationResult.success && createTokenConfig) {
+    models = extractModelIds(input);
+    if (strictDiscovery && !isModelList(models)) {
+      throw new Error('Invalid model discovery response');
+    }
+
+    if (models.length > 0 && createTokenConfig && inputSchema.safeParse(input).success) {
       const endpointTokenConfig = processModelData(input);
       try {
         const cache = tokenConfigCache();
@@ -447,10 +479,6 @@ export async function fetchModels({
       } catch (error) {
         logger.warn('[fetchModels] Failed to cache token config:', getSafeErrorMetadata(error));
       }
-    }
-    models = input.data.map((item: { id: string }) => item.id);
-    if (strictDiscovery && !isModelList(models)) {
-      throw new Error('Invalid model discovery response');
     }
   } catch (error) {
     if (strictDiscovery || signal?.aborted) {

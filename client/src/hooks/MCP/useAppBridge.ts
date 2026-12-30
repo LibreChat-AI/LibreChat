@@ -13,6 +13,7 @@ import type { AppToolResult } from '~/utils/mcpApps';
 import type { MCPAppAction } from './approval';
 import {
   callMCPAppTool,
+  MCPAppToolRefusedError,
   fetchMCPResourceHtml,
   readMCPResource,
   listMCPResources,
@@ -154,6 +155,8 @@ export type UseAppBridgeParams = {
   /** Only a host-owned approval control may resolve this; missing control denies actions. */
   onRequestAction?: (action: MCPAppAction, signal: AbortSignal) => Promise<boolean>;
   onCancelAction?: () => void;
+  /** The person agreed to a tool, but the deployment's rules do not let it run. */
+  onToolRefused?: (toolName: string) => void;
   /** View-owned retry generation. Each attempt gets an isolated bridge and resource query. */
   attempt: number;
   onSizeChanged: (params: SizeParams) => void;
@@ -172,6 +175,7 @@ export function useAppBridge({
   userId,
   onRequestAction,
   onCancelAction,
+  onToolRefused,
   attempt,
   onSizeChanged,
   active = true,
@@ -198,6 +202,7 @@ export function useAppBridge({
   const askRef = useRef(ask);
   const requestActionRef = useRef(onRequestAction);
   const cancelActionRef = useRef(onCancelAction);
+  const toolRefusedRef = useRef(onToolRefused);
   const maxActionPreviewCharsRef = useRef(maxActionPreviewChars);
   const onSizeChangedRef = useRef(onSizeChanged);
   const onLoadedRef = useRef(onLoaded);
@@ -206,6 +211,7 @@ export function useAppBridge({
   askRef.current = ask;
   requestActionRef.current = onRequestAction;
   cancelActionRef.current = onCancelAction;
+  toolRefusedRef.current = onToolRefused;
   maxActionPreviewCharsRef.current = maxActionPreviewChars;
   onSizeChangedRef.current = onSizeChanged;
   onLoadedRef.current = onLoaded;
@@ -454,6 +460,11 @@ export function useAppBridge({
           }
           return await callMCPAppTool(serverName, serverBinding, toolName, args, actionSignal);
         } catch (error) {
+          if (error instanceof MCPAppToolRefusedError) {
+            if (!cancelled) toolRefusedRef.current?.(toolName);
+            /** An App that shows its errors has the reason too. */
+            return { content: [{ type: 'text', text: error.message }], isError: true };
+          }
           logger.error('[MCP App] Tool action failed', error);
           return { content: [], isError: true };
         }

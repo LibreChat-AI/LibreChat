@@ -127,6 +127,10 @@ export function aliasMCPToolOptions(
   }
 }
 
+/** The entry that stands for every tool of a server. */
+const allToolsOf = (server: string): string =>
+  `${Constants.mcp_all}${Constants.mcp_delimiter}${normalizeServerName(server)}`;
+
 /**
  * Builds a tool registry from agent-level tool_options.
  *
@@ -141,8 +145,10 @@ export function buildToolRegistryFromAgentOptions(
   const registry: LCToolRegistry = new Map();
 
   for (const tool of tools) {
-    const { name, description, parameters } = tool;
-    const agentOptions = agentToolOptions[name];
+    const { name, description, parameters, serverName } = tool;
+    /** What is set for all tools of a server counts for each that has nothing of its own. */
+    const agentOptions =
+      agentToolOptions[name] ?? (serverName ? agentToolOptions[allToolsOf(serverName)] : undefined);
 
     const allowed_callers: AllowedCaller[] =
       agentOptions?.allowed_callers && agentOptions.allowed_callers.length > 0

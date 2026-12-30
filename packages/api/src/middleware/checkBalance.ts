@@ -52,9 +52,16 @@ export interface BalanceReservation {
   release: () => Promise<void>;
 }
 
-/** A reservation and what it holds, in credits. */
+/** What a run still holds, in whole credits. Each of its confirmed charges lowers it. */
+export interface BalanceHold {
+  readonly id: string;
+  amount: number;
+}
+
+/** A reservation and what it held at first, in credits. */
 export interface HeldBalance extends BalanceReservation {
   credits: number;
+  hold: BalanceHold;
 }
 
 /** The balance reservations admitted during one turn. */
@@ -134,6 +141,7 @@ function holdReservation(
   const retryEveryMs = Math.min(ttlMs / 20, 5_000);
   let timer: NodeJS.Timeout | undefined;
   let released: Promise<void> | undefined;
+  const hold: BalanceHold = { id: reservationId, amount: Math.ceil(amount) };
 
   const schedule = (delayMs: number) => {
     timer = setTimeout(renew, Math.min(delayMs, MAX_TIMER_DELAY_MS));
@@ -162,10 +170,11 @@ function holdReservation(
 
   return {
     credits: amount,
+    hold,
     release: () => {
       clearTimeout(timer);
       released ??= deps
-        .releaseBalanceReservation({ user, reservationId, amount })
+        .releaseBalanceReservation({ user, reservationId, amount: hold.amount })
         .catch((error) => {
           logger.error('[Balance.check] Failed to release balance reservation', { user, error });
         });

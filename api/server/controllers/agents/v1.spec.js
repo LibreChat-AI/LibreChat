@@ -113,6 +113,7 @@ const {
   duplicateAgent: duplicateAgentHandler,
   revertAgentVersion: revertAgentVersionHandler,
   updateAgent: routeUpdateAgent,
+  updateWithAvatar,
   updateAgentForRequest,
   getListAgents: getListAgentsHandler,
   uploadAgentAvatar: uploadAgentAvatarHandler,
@@ -3878,10 +3879,22 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const resB = makeRes();
       const reqA = { ...mockReq, body: { version_index: 2 } };
       const reqB = { ...mockReq, body: { version_index: 0 } };
+      /** Neither saves before both have read the same revision. */
+      const { getAgent } = db;
+      let read = 0;
+      let bothRead;
+      const gate = new Promise((resolve) => (bothRead = resolve));
+      const reads = jest.spyOn(db, 'getAgent').mockImplementation(async (...args) => {
+        const agent = await getAgent(...args);
+        if (++read === 2) bothRead();
+        await gate;
+        return agent;
+      });
       await Promise.all([
         revertAgentVersionHandler(reqA, resA),
         revertAgentVersionHandler(reqB, resB),
       ]);
+      reads.mockRestore();
       const statuses = [
         resA.status.mock.calls[0]?.[0] ?? 200,
         resB.status.mock.calls[0]?.[0] ?? 200,
@@ -8248,6 +8261,37 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
         resizeAvatar.mockResolvedValue(Buffer.from('resized'));
       });
+
+      afterEach(() => {
+        if (mockReq.file?.path) fs.rmSync(mockReq.file.path, { force: true });
+      });
+
+      test.each([{}, { conversation_starters: ['Summer'] }])(
+        'saves a replacement picture in one version with changes %j',
+        async (changes) => {
+          const agent = await db.createAgent({
+            id: `agent_${nanoid()}`,
+            author: new mongoose.Types.ObjectId(),
+            name: 'Garden',
+            provider: 'openAI',
+            model: 'gpt-4',
+            avatar: { source: 'local', filepath: '/images/old.png' },
+          });
+          mockReq.params = { id: agent.id };
+          mockReq.file = { path: createTempAvatarFile(), originalname: 'garden.png' };
+          mockReq.body = { agent: JSON.stringify(changes) };
+          await authorizeUpdate(mockReq, mockRes, () => updateWithAvatar(mockReq, mockRes));
+          const stored = await Agent.findOne({ id: agent.id }).lean();
+          expect(stored.versions).toHaveLength(2);
+          expect(stored.versions[0].avatar.filepath).toBe('/images/old.png');
+          expect(stored.versions[1]).toMatchObject({
+            avatar: { filepath: 'https://cdn.example/avatar.png' },
+            ...changes,
+          });
+          expect(String(stored.versions[1].updatedBy)).toBe(String(mockReq.user.id));
+          expect(stored.avatar).toEqual(stored.versions[1].avatar);
+        },
+      );
 
       test('redacts an inaccessible link inside versions[] in the avatar-upload response', async () => {
         const { groupId } = await createPromptGroupFixture('Avatar History Restricted Group');

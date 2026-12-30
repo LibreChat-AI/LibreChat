@@ -365,6 +365,21 @@ function collectApprovalAgents(roots: readonly (ToolApprovalAdmissionAgent | nul
   return { agents, lazyAgentIds, lazyAgents };
 }
 
+/** The names of the tools of these agents and of every subagent below them, loaded or not. */
+export function* getReachableToolNames(
+  roots: readonly (ToolApprovalAdmissionAgent | null | undefined)[],
+): Iterable<string> {
+  for (const agent of collectApprovalAgents(roots).agents) {
+    const { tools, toolRegistry, toolDefinitions } = readAdmissionSurface(agent);
+    for (const tool of tools ?? []) {
+      const name = typeof tool === 'string' ? tool : tool.name;
+      if (name) yield name;
+    }
+    yield* toolRegistry?.keys() ?? [];
+    for (const { name } of toolDefinitions ?? []) if (name) yield name;
+  }
+}
+
 /**
  * Whether an initialized run can pause through tool approval or a top-level
  * `ask_user_question`. Eager tools are matched exactly across every subagent

@@ -140,7 +140,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
   );
 
   const { onSelectEndpoint, onSelectSpec } = useSelectMention({
-    // presets,
     modelSpecs,
     getConversation,
     endpointsConfig,
@@ -178,7 +177,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
 
   const keyProps = useKeyDialog();
 
-  /** Memoized search results */
   const searchResults = useMemo(() => {
     if (!searchValue) {
       return null;

@@ -88,7 +88,6 @@ export function useApplyNewAgentTemplate() {
 /**
  * Creates a callback function to get the current ephemeral agent state
  * for a specified conversation ID without subscribing the component.
- * Returns a Loadable object synchronously.
  */
 export function useGetEphemeralAgent() {
   const getEphemeralAgent = useRecoilCallback(

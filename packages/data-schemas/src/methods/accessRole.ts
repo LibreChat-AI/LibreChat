@@ -78,6 +78,27 @@ const DEFAULT_ACCESS_ROLES = [
     permBits: RoleBits.OWNER,
   },
   {
+    accessRoleId: AccessRoleIds.PLUGIN_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.PLUGIN,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.PLUGIN_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.PLUGIN,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.PLUGIN_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.PLUGIN,
+    permBits: RoleBits.OWNER,
+  },
+  {
     accessRoleId: AccessRoleIds.LISTING_VIEWER,
     name: 'com_ui_role_viewer',
     description: 'com_ui_role_viewer_desc',

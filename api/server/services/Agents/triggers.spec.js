@@ -26,6 +26,7 @@ jest.mock('@librechat/api', () => ({
   createCheckpointDeletionReclaimer: jest.fn((getJobs) => () => getJobs('owner', 'tenant')),
   createBackgroundToolDeadClaimRecovery: jest.fn(() => jest.fn()),
   createSessionRunBudgetReader: jest.requireActual('@librechat/api').createSessionRunBudgetReader,
+  createSendLockReader: jest.requireActual('@librechat/api').createSendLockReader,
   createSessionStartAuthorization:
     jest.requireActual('@librechat/api').createSessionStartAuthorization,
   isEnabled: jest.requireActual('@librechat/api').isEnabled,
@@ -127,6 +128,17 @@ describe('agent trigger service composition', () => {
       onRecord: expect.any(Function),
     });
     expect(composition.agentTriggerDeadLetters).toBe(mockCreateDeadLetters.mock.results[0].value);
+  });
+
+  it("tells the queue how long the tenant's config lets a queued message take to start", async () => {
+    require('./triggers');
+    const { createAgentQueuedTurnLifecycle } = require('@librechat/api');
+    const { getAppConfig } = require('~/server/services/Config/app');
+    getAppConfig.mockResolvedValue({ interfaceConfig: { queuedSendLockTimeoutMs: 45_000 } });
+
+    const { getSendLockMs } = createAgentQueuedTurnLifecycle.mock.calls.at(-1)[0];
+    await expect(getSendLockMs('tenant')).resolves.toBe(45_000);
+    expect(getAppConfig).toHaveBeenCalledWith({ tenantId: 'tenant' });
   });
 
   it('uses complete owner job discovery for checkpoint evidence reclamation', async () => {

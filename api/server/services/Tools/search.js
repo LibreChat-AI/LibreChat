@@ -63,24 +63,13 @@ function createOnSearchResults(res, streamId = null, jobCreatedAt) {
     context.searchResultData = data;
 
     // Map sources to links
-    for (let i = 0; i < data.organic.length; i++) {
-      const source = data.organic[i];
-      if (source.link) {
-        context.sourceMap.set(source.link, {
-          type: 'organic',
-          index: i,
-          turn,
-        });
-      }
-    }
-    for (let i = 0; i < data.topStories.length; i++) {
-      const source = data.topStories[i];
-      if (source.link) {
-        context.sourceMap.set(source.link, {
-          type: 'topStories',
-          index: i,
-          turn,
-        });
+    for (const type of ['organic', 'topStories']) {
+      const sources = data[type];
+      for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        if (source.link) {
+          context.sourceMap.set(source.link, { type, index: i, turn });
+        }
       }
     }
 

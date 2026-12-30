@@ -18,21 +18,20 @@ import type { RunHostSettings } from './settings';
 import type { RunOwnDependencies } from './own';
 import { AgentTriggerServiceUnavailableError } from '../triggers/service';
 import { parseAgentTriggerEnvelope } from '../triggers/envelope';
+import { createRunAnswers, RunRefusal } from './question';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { addRunAutomationCall } from './automation';
 import { addRunViolationCalls } from './violation';
 import { addRunApprovalCalls } from './approvals';
 import { requireServiceToken } from './intake';
 import { createTicketLedger } from './ledger';
-import { createRunAnswers } from './question';
 import { addRunServerCalls } from './servers';
 import { addRunBindingCall } from './binding';
+import { getRecoveryTicket } from './context';
 import { addRunSignInCalls } from './signin';
 import { addRunSecretCalls } from './secret';
 import { addRunChargeCalls } from './charge';
 import { addRunAnswerCall } from './answer';
-import { getRunTicket } from './context';
-import { readRunTicket } from './ticket';
 import { addRunFindCall } from './find';
 import { addRunOwnCall } from './own';
 
@@ -67,6 +66,7 @@ const wakeSchema = z.union([
     settled: z.boolean().optional(),
   }),
   z.object({ deliveryKeys: z.array(z.string().min(1)).min(1) }),
+  z.object({ placeOf: z.string().min(1), open: z.boolean().optional() }),
 ]);
 
 const receiptSchema = z.object({
@@ -99,6 +99,7 @@ export function createRunQueueClient({
   const send = (path: string, body: unknown) =>
     fetch(new URL(path, web.url), {
       method: 'POST',
+      redirect: 'error',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(queueTimeoutMs),
@@ -106,7 +107,7 @@ export function createRunQueueClient({
 
   return {
     enqueue: async (envelope, options) => {
-      const ticket = getRunTicket();
+      const ticket = getRecoveryTicket();
       if (!ticket) throw new Error('Only a run can queue work from this process');
       const response = await send(RUN_QUEUE_PATHS.queue, { ticket, envelope, options });
       if (response.ok) return receiptSchema.parse(await response.json());
@@ -127,7 +128,7 @@ export function createRunQueueClient({
 export interface RunQueueRouterDependencies {
   /** Undefined while runs execute in this process; read again until it is set. */
   settings: () => RunHostSettings | undefined;
-  service: Pick<AgentTriggerService, 'enqueue' | 'expediteCompletionWakeups'>;
+  service: Pick<AgentTriggerService, 'enqueue' | 'expediteCompletionWakeups' | 'fillPlace'>;
   signingSecret: () => string;
   /** Answers what runs ask about their user: tokens, and what only this process opens or signs. */
   signIn?: Omit<RunQuestionDependencies & RunSignInDependencies, 'signingSecret' | 'tickets'>;
@@ -189,19 +190,23 @@ export function createRunQueueRouter({
   });
   router.use(json({ limit: '4mb' }));
 
+  const questions =
+    signIn && createRunAnswers(() => graceMs, { ...signIn, signingSecret, tickets });
   router.post('/queue', async (req, res) => {
+    if (!questions) return refuse(res, 404, 'not_found');
     const parsed = queueSchema.safeParse(req.body);
     if (!parsed.success) return refuse(res, 400, 'invalid_run_work');
-    const { ticket, envelope, options } = parsed.data;
-    const run = readRunTicket(ticket, signingSecret());
-    if (!run) return refuse(res, 403, 'invalid_run_ticket');
+    const { envelope, options } = parsed.data;
     try {
+      // Detached actions can finish after the parent run's grace period.
+      const { run } = await questions.admitQueue(parsed.data);
       const { principal } = parseAgentTriggerEnvelope(envelope);
       if (principal.userId !== run.userId || principal.tenantId !== run.tenantId) {
         return refuse(res, 403, 'invalid_run_ticket');
       }
       res.json(await service.enqueue(envelope, options));
     } catch (error) {
+      if (error instanceof RunRefusal) return refuse(res, 403, error.code);
       logger.error('[agent host] Work of a run was not queued', getSafeErrorMetadata(error));
       if (error instanceof TypeError) return refuse(res, 400, 'invalid_run_work');
       const unavailable = error instanceof AgentTriggerServiceUnavailableError;
@@ -212,12 +217,13 @@ export function createRunQueueRouter({
   router.post('/wake', (req, res) => {
     const parsed = wakeSchema.safeParse(req.body);
     if (!parsed.success) return refuse(res, 400, 'invalid_run_work');
-    service.expediteCompletionWakeups(parsed.data);
+    if ('placeOf' in parsed.data) service.fillPlace(parsed.data);
+    else service.expediteCompletionWakeups(parsed.data);
     res.status(204).end();
   });
   if (charges) addRunChargeCalls(router, signingSecret, () => timeoutMs, charges);
-  if (signIn) {
-    const answer = createRunAnswers(() => graceMs, { ...signIn, signingSecret, tickets });
+  if (signIn && questions) {
+    const { answer } = questions;
     addRunSignInCalls(router, answer, { ...signIn, tickets });
     if (secrets) addRunSecretCalls(router, answer, secrets);
     if (approvals) addRunApprovalCalls(router, answer, approvals);

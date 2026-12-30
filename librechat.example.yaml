@@ -21,12 +21,16 @@ cache: true
 
 # Readiness checks used by /readyz in addition to mandatory server startup checks.
 # Redis is checked by default; set false to opt out. OIDC is opt-in and only gates
-# readiness after OpenID login is configured.
+# readiness after OpenID login is configured. The database is opt-in: servers that
+# share one database all leave traffic together while it does not answer.
+# Redis and the database count as down after silentMs without an answer.
 # server:
 #   readiness:
 #     checks:
 #       redis: true
 #       oidc: true
+#       database: false
+#     silentMs: 5000 # 3000-300000
 
 # Role entries expire and use generation fencing by default. Coming from
 # v0.8.9, stop every old server before the new version takes traffic, and add
@@ -87,6 +91,7 @@ cache: true
 #   sharepointPickerMs: 20000 # SharePoint picker loading before it offers a retry
 #   cloudfrontMs: 15000  # CloudFront signed-cookie refresh
 #   logoutRetryMs: 3000  # time a sign-in waits for a retried logout to answer
+#   codeStatusMs: 15000  # one request for a code workspace's status; a first message waits for up to three
 #   uploadConcurrency: 3 # project files uploaded at once (1 to 10)
 
 # Chat Projects: the ceilings a single project may reach. Every field is optional and
@@ -238,7 +243,7 @@ projects:
 
 # Granular file storage strategies (new format - recommended)
 # Allows different storage strategies for different file types
-# fileStrategy:
+# fileStrategies:
 #   avatar: "s3"        # Storage for user/agent avatar images
 #   image: "firebase"   # Storage for uploaded images in chats
 #   document: "local"   # Storage for document uploads (PDFs, text files, etc.)
@@ -737,23 +742,22 @@ interface:
   #   # Show each server's support contact (or its owner's name) on MCP cards and detail views,
   #   # and the contact fields in the server editor (default: false).
   #   contacts: true
-  # Controls user permissions for MCP (Model Context Protocol) server management
-  # - use: Allow users to use configured MCP servers
-  # - create: Allow users to create and manage new MCP servers
-  # - share: Allow users to share MCP servers with other users
-  # - public: Allow users to share MCP servers publicly (with everyone)
-
-  # Creation / edit MCP server config Dialog config example
-  # trustCheckbox:
-  #   label:
-  #     en: 'I understand and I want to continue'
-  #     de: 'Ich verstehe und möchte fortfahren'
-  #     de-DE: 'Ich verstehe und möchte fortfahren' # You can narrow translation to regions like (de-DE or de-CH)
-  #   subLabel:
-  #     en: |
-  #       Librechat hasn't reviewed this MCP server. Attackers may attempt to steal your data or trick the model into taking unintended actions, including destroying data. <a href="https://google.de" target="_blank"><strong>Learn more.</strong></a>
-  #     de: |
-  #       LibreChat hat diesen MCP-Server nicht überprüft. Angreifer könnten versuchen, Ihre Daten zu stehlen oder das Modell zu unbeabsichtigten Aktionen zu verleiten, einschließlich der Zerstörung von Daten. <a href="https://google.de" target="_blank"><strong>Mehr erfahren.</strong></a>
+  #   # Controls user permissions for MCP (Model Context Protocol) server management
+  #   # - use: Allow users to use configured MCP servers
+  #   # - create: Allow users to create and manage new MCP servers
+  #   # - share: Allow users to share MCP servers with other users
+  #   # - public: Allow users to share MCP servers publicly (with everyone)
+  #   # Creation / edit MCP server config Dialog config example
+  #   trustCheckbox:
+  #     label:
+  #       en: 'I understand and I want to continue'
+  #       de: 'Ich verstehe und möchte fortfahren'
+  #       de-DE: 'Ich verstehe und möchte fortfahren' # You can narrow translation to regions like (de-DE or de-CH)
+  #     subLabel:
+  #       en: |
+  #         Librechat hasn't reviewed this MCP server. Attackers may attempt to steal your data or trick the model into taking unintended actions, including destroying data. <a href="https://google.de" target="_blank"><strong>Learn more.</strong></a>
+  #       de: |
+  #         LibreChat hat diesen MCP-Server nicht überprüft. Angreifer könnten versuchen, Ihre Daten zu stehlen oder das Modell zu unbeabsichtigten Aktionen zu verleiten, einschließlich der Zerstörung von Daten. <a href="https://google.de" target="_blank"><strong>Mehr erfahren.</strong></a>
 
   # Temporary chat retention period in hours (default: 720, min: 1, max: 8760)
   # temporaryChatRetention: 1
@@ -1079,26 +1083,6 @@ actions:
   #   - '127.0.0.1:11434'
   #   - '10.0.0.5:8080'
 
-# Custom endpoint baseURL exemption list
-# SECURITY: User-provided baseURLs (`baseURL: 'user_provided'`) are validated against
-# the same SSRF block as Actions and MCP, and so are addresses saved in the admin panel
-# (custom endpoints, Azure OpenAI groups, summarization). If your users or administrators
-# legitimately point at private services (self-hosted Ollama, internal LLM gateway, etc.),
-# list those hostname/IP + port pairs here so the validator allows them through. Public
-# destinations are unaffected, and so is every baseURL set in this file.
-# Set these exemptions in librechat.yaml. Tenant, role, and user overrides do not apply.
-#
-# Entries must include a port: `host:port`, `private.ip:port`, or `[ipv6]:port`.
-# Do not use URLs, paths, CIDR ranges, bare hosts/IPs, or public IP literals.
-# Hostname entries trust whatever IP they resolve to on the listed port — only
-# list names whose DNS you control.
-# endpoints:
-#   allowedAddresses:
-#     - 'localhost:11434'
-#     - '127.0.0.1:11434'
-#     - 'ollama:11434'
-#     - '10.0.0.5:8080'
-
 # MCP Server domain restrictions for remote transports (SSE, WebSocket, HTTP)
 # SECURITY: Private destinations are blocked even when a domain rule matches.
 # To permit an internal target, add its exact host:port to allowedAddresses.
@@ -1106,6 +1090,13 @@ actions:
 # Supports wildcards: '*.example.com' matches 'api.example.com', 'staging.example.com', etc.
 # Supports protocol/port restrictions: 'https://api.example.com:8443' restricts to specific protocol/port.
 # mcpSettings:
+#   # Runs MCP servers of `type: stdio` in the program service instead of in the LibreChat server. With
+#   # the default Compose files set MCP_PROGRAMS=1 in .env instead. See docs/mcp-programs.md.
+#   programs:
+#     url: http://mcp-programs:3082      # or unix: and the path of a socket
+#     tokenFile: /run/mcp-programs-token/token
+#     pingMs: 15000                      # how often each side says that it is there
+#     idleMs: 45000                      # a program ends after this long without the other side
 #   # New MCP Apps require explicit opt-in. If omitted, legacy inline HTML remains enabled;
 #   # false disables both MCP Apps and legacy inline HTML.
 #   apps: true
@@ -1300,6 +1291,24 @@ actions:
 
 # Definition of custom endpoints
 endpoints:
+  # Custom endpoint baseURL exemption list
+  # SECURITY: User-provided baseURLs (`baseURL: 'user_provided'`) are validated against
+  # the same SSRF block as Actions and MCP, and so are addresses saved in the admin panel
+  # (custom endpoints, Azure OpenAI groups, summarization). If your users or administrators
+  # legitimately point at private services (self-hosted Ollama, internal LLM gateway, etc.),
+  # list those hostname/IP + port pairs here so the validator allows them through. Public
+  # destinations are unaffected, and so is every baseURL set in this file.
+  # Set these exemptions in librechat.yaml. Tenant, role, and user overrides do not apply.
+  #
+  # Entries must include a port: `host:port`, `private.ip:port`, or `[ipv6]:port`.
+  # Do not use URLs, paths, CIDR ranges, bare hosts/IPs, or public IP literals.
+  # Hostname entries trust whatever IP they resolve to on the listed port; only
+  # list names whose DNS you control.
+  # allowedAddresses:
+  #   - 'localhost:11434'
+  #   - '127.0.0.1:11434'
+  #   - 'ollama:11434'
+  #   - '10.0.0.5:8080'
   # Per-run token count reuse. Set either limit to 0 to disable it.
   # agents: { tokenCountCache: { maxEntries: 512, maxCodeUnits: 4194304 } }
   # (optional) How long the admin config catalog reuses a scope's model lists while its endpoint
@@ -1477,7 +1486,7 @@ endpoints:
   #   # Header generation is a separate model call whose usage and cost are recorded.
   #   activityLabel: true
   #   activityEndpoint: openAI
-  #   activityModel: gpt-4.1-nano
+  #   activityModel: gpt-6-luna
   #   # Model settings for labels; same names as titleModelParameters. Without a length setting
   #   # a label is limited to 256 tokens, unless `thinking` is on. A block set lower than the
   #   # place that picks the label's model or endpoint is ignored. This also holds for the
@@ -1494,7 +1503,7 @@ endpoints:
   #   # With Langfuse tracing enabled, that snapshot is also recorded as generation input
   #   # unless the active redaction policy suppresses the label call.
   #   # reasoningLabel: true
-  #   # reasoningLabelModel: gpt-4.1-nano # falls back to activity/title/run model
+  #   # reasoningLabelModel: gpt-6-luna # falls back to activity/title/run model
   #   # reasoningLabelEndpoint: openAI    # falls back to activity/run endpoint
   #   # reasoningLabelModelParameters:    # falls back to activityModelParameters, unless
   #   #   reasoning_effort: none          # reasoning labels name their own model or endpoint
@@ -1595,8 +1604,10 @@ endpoints:
   #   # the limits under `interface.schedules` apply on top.
   #   # Creating a schedule asks the person first, even where `toolApproval` is off. Add
   #   # `create_schedule` to `toolApproval.allow` to skip that, or to `toolApproval.deny` to
-  #   # refuse it. Where nobody can be asked (an API call, or a chat app that does not know who
-  #   # wrote), agents can create schedules only with it in `toolApproval.allow`.
+  #   # refuse it. A background response of the Responses API asks the owner of its API key, in
+  #   # the browser and each time, unless the key is limited to its own chats or to approved MCP
+  #   # servers. Where nobody can be asked (any other API call, or a chat app that does not know
+  #   # who wrote), agents can create schedules only with it in `toolApproval.allow`.
   #   schedule:
   #     maxPerChat: 5           # Unfinished schedules per chat (default: 5)
   #     minIntervalMinutes: 60  # Shortest time between two runs (default: none)
@@ -1633,8 +1644,9 @@ endpoints:
   #     # create and update refuse a provider or model that the agent panel does not offer
   #     # the user.
   #     # Each write asks the user for approval, whether the tool came from the agent or a
-  #     # skill. Where no approval card can be shown (scheduled runs, the Agents API) or
-  #     # toolApproval turns approval off, write tools are not offered. To skip the question,
+  #     # skill. In a background response of the Responses API that is the owner of the API key,
+  #     # as for schedules above. Where no approval card can be shown (scheduled runs, other API
+  #     # calls) or toolApproval turns approval off, write tools are not offered. To skip the question,
   #     # name the tool in toolApproval.allow, for example
   #     # allow: ["create_agent", "update_agent"]. allow also offers the tool in scheduled
   #     # runs, the Agents API and with approval turned off, so those runs can write agents
@@ -1797,6 +1809,11 @@ endpoints:
   #     completionReceiptBatching: true
   #     # Allow owners to cooperatively cancel ordinary background tools, including BYOM Bash.
   #     ordinaryToolCancellation: false
+  #     # A run started through the agents API (also from Slack or A2A) waits this long in all for
+  #     # the commands it started in the background, then finishes its answer with their results.
+  #     # What still runs then is cancelled. An approval starts the time again. Default 600000
+  #     # (10 minutes), up to 1800000; 0 cancels at once.
+  #     runEndWaitMs: 600000
   #   # (optional) Rates whether each tool call delivered what its label says, and shows it in the
   #   # chat. Off by default. Needs the `tool_intents` capability, because the label is the intent.
   #   # Turning it on sends the input and output of tool calls to the service named here.
@@ -2073,7 +2090,7 @@ endpoints:
   #   # `vision` on the endpoint itself covers every model without its own entry.
   #   models:
   #     - 'gpt-4o'
-  #     - name: 'gpt-3.5-turbo'
+  #     - name: 'gpt-6-luna'
   #       vision: false
   #   # (optional) Prompt caching on first-party OpenAI. The same four options are
   #   # available under `azureOpenAI` and, as a global default, under `endpoints.all`.
@@ -2129,7 +2146,7 @@ endpoints:
   #   # smoothing. (The legacy Ollama path sleeps this long per chunk instead.)
   #   streamRate: 20
   #   # (optional) Title model for conversation titles
-  #   titleModel: claude-3.5-haiku  # Use the visible model name (key from models config)
+  #   titleModel: claude-haiku-4.5  # Use the visible model name (key from models config)
   #   # (optional) Custom request headers, same placeholder resolution as above.
   #   # Useful for correlating reverse-proxied requests by conversation, since an
   #   # unknown header is simply ignored by the native Anthropic API.
@@ -2173,9 +2190,8 @@ endpoints:
   #     #   - "claude-opus-5"
   #     #   - "claude-opus-4-8"
   #     #   - "claude-sonnet-4-6"
-  #     #   - "claude-3-7-sonnet-20250219"
-  #     #   - "claude-3-5-sonnet-v2@20241022"
-  #     #   - "claude-3-5-haiku@20241022"
+  #     #   - "claude-haiku-5-5"
+  #     #   - "claude-haiku-4-5@20251001"
   #
   #     # Option 2: Object format with custom visible names (RECOMMENDED)
   #     # The key is the visible model name shown in the UI (can be any name you want)
@@ -2200,22 +2216,20 @@ endpoints:
   #         deploymentName: claude-opus-4-8
   #       claude-opus-4.5:
   #         deploymentName: claude-opus-4-5@20251101
-  #       claude-sonnet-4:
+  #       claude-sonnet-4.6:
   #         deploymentName: claude-sonnet-4-6
-  #       claude-3.7-sonnet:
-  #         deploymentName: claude-3-7-sonnet-20250219
-  #       claude-3.5-sonnet:
-  #         deploymentName: claude-3-5-sonnet-v2@20241022
-  #       claude-3.5-haiku:
-  #         deploymentName: claude-3-5-haiku@20241022
+  #       claude-haiku-5.5:
+  #         deploymentName: claude-haiku-5-5
+  #       claude-haiku-4.5:
+  #         deploymentName: claude-haiku-4-5@20251001
   #
   #     # Option 3: Mixed format with default deploymentName
   #     # Set a default deploymentName and use boolean values for models
   #     # deploymentName: claude-sonnet-4-6
   #     # models:
-  #     #   claude-sonnet-4: true  # Will use the default deploymentName
-  #     #   claude-3.5-haiku:
-  #     #     deploymentName: claude-3-5-haiku@20241022  # Override for this model
+  #     #   claude-sonnet-4.6: true  # Will use the default deploymentName
+  #     #   claude-haiku-4.5:
+  #     #     deploymentName: claude-haiku-4-5@20251001  # Override for this model
 
   custom:
     # xAI: Grok 4.7 uses the existing OpenAI-compatible chat and agent paths.
@@ -2253,17 +2267,17 @@ endpoints:
         anthropic-version: '2023-06-01'
       models:
         default:
-          - 'claude-sonnet-4-5'
+          - 'claude-sonnet-5-6'
           - 'claude-opus-4-5'
         fetch: false
       titleConvo: true
-      titleModel: 'claude-sonnet-4-5'
+      titleModel: 'claude-sonnet-5-6'
       # titleModelParameters:           # model settings for title calls
       #   temperature: 0.2
       # Agent activity groups: collapse each block of reasoning + tool calls
       # under a generated one-line header. Same shape as the title options.
       activityLabel: true
-      activityModel: 'claude-3-5-haiku'
+      activityModel: 'claude-haiku-5-5'
       # activityEndpoint: 'anthropic'   # run labels on another endpoint's credentials
       # Model settings for labels. Labels that run on `titleModel` because no `activityModel`
       # is set use `titleModelParameters` when they have no settings of their own.
@@ -2276,7 +2290,7 @@ endpoints:
       # Parent phase summaries are an independent opt-in. They collapse 2+
       # logical activities before the answer into one run-level summary.
       # activityPhaseLabel: true
-      # activityPhaseModel: 'claude-3-5-haiku' # falls back to activity/title/run model
+      # activityPhaseModel: 'claude-haiku-5-5' # falls back to activity/title/run model
       # activityPhaseEndpoint: 'anthropic'     # falls back to activity/run endpoint
       # activityPhaseModelParameters:          # falls back to activityModelParameters, unless
       #   temperature: 0.2                     # phase summaries name their own model or endpoint
@@ -2289,7 +2303,7 @@ endpoints:
       # With Langfuse tracing enabled, that snapshot is also recorded as generation input
       # unless the active redaction policy suppresses the label call.
       # reasoningLabel: true
-      # reasoningLabelModel: 'claude-3-5-haiku' # falls back to activity/title/run model
+      # reasoningLabelModel: 'claude-haiku-5-5' # falls back to activity/title/run model
       # reasoningLabelEndpoint: 'anthropic'     # falls back to activity/run endpoint
       # reasoningLabelModelParameters:          # falls back to activityModelParameters, unless
       #   temperature: 0.2                      # reasoning labels name their own model or endpoint
@@ -2355,12 +2369,6 @@ endpoints:
       # Title Model: Specify the model to use for titles.
       titleModel: 'mistral-tiny' # Defaults to "gpt-3.5-turbo" if omitted.
 
-      # Summarize setting: Set to true to enable summarization.
-      # summarize: false
-
-      # Summary Model: Specify the model to use if summarization is enabled.
-      # summaryModel: "mistral-tiny"  # Defaults to "gpt-3.5-turbo" if omitted.
-
       # The label displayed for the AI model in messages.
       modelDisplayLabel: 'Mistral' # Default is "AI" when not set.
 
@@ -2375,7 +2383,7 @@ endpoints:
 
       # Add additional parameters to the request. Default params will be overwritten.
       # addParams:
-      # safe_prompt: true # This field is specific to Mistral AI: https://docs.mistral.ai/api/
+      #   safe_prompt: true # This field is specific to Mistral AI: https://docs.mistral.ai/api/
 
       # Drop Default params parameters from the request. See default params in guide linked below.
       # NOTE: For Mistral, it is necessary to drop the following parameters or you will encounter a 422 Error:
@@ -2404,8 +2412,8 @@ endpoints:
   #   # Models Configuration
   #   # Specify which models are available (equivalent to BEDROCK_AWS_MODELS env variable)
   #   models:
-  #     - "anthropic.claude-3-7-sonnet-20250219-v1:0"
-  #     - "anthropic.claude-3-5-sonnet-20241022-v2:0"
+  #     - "global.anthropic.claude-sonnet-5-6"
+  #     - "global.anthropic.claude-opus-5-6"
   #
   #   # Inference Profiles Configuration
   #   # Maps model IDs to their inference profile ARNs
@@ -2414,7 +2422,7 @@ endpoints:
   #   # Both the model ID and ARN are sent to AWS - the model ID for validation/metadata, the ARN for routing
   #   inferenceProfiles:
   #     "us.anthropic.claude-sonnet-4-6": "${BEDROCK_INFERENCE_PROFILE_CLAUDE_SONNET}"
-  #     "anthropic.claude-3-7-sonnet-20250219-v1:0": "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc123"
+  #     "global.anthropic.claude-sonnet-5-6": "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc123"
   #
   #   # Guardrail Configuration
   #   guardrailConfig:
@@ -2491,7 +2499,7 @@ endpoints:
 #       # No need to set groupIcon again - the first spec's icon is used
 #       preset:
 #         endpoint: "anthropic"
-#         model: "claude-sonnet-4"
+#         model: "claude-sonnet-5-6"
 #         instructions: "You are a creative writing expert..."
 #
 #     # Example 4: Custom group using built-in icon key

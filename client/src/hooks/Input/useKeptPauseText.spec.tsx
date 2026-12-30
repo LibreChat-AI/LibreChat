@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { RecoilRoot } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { MemoryRouter } from 'react-router-dom';
+import { AskUserQuestions } from '@librechat/chat/components';
 import { atom, createStore, Provider, useAtomValue } from 'jotai';
 import { render, act, fireEvent, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -171,26 +172,30 @@ describe('useKeptPauseText', () => {
     expect(composer).toHaveValue('my own draft\n\na ripe mango');
   });
 
-  it('keeps the unsent answer when storage has no room to move it to the chat', async () => {
+  it('keeps the latest edit through expiry when storage fills up', async () => {
     setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe mango' });
+    const { composer } = mount();
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'old' } }));
     const realSetItem = Storage.prototype.setItem;
     const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
       this: Storage,
       key: string,
       value: string,
     ) {
-      if (key === `${LocalStorageKeys.TEXT_DRAFT}chat-1`) {
+      if (key.startsWith(LocalStorageKeys.TEXT_DRAFT)) {
         throw new Error('quota exceeded');
       }
       realSetItem.call(this, key, value);
     });
-    mount();
-
-    await expire();
-
-    expect(getDraft('chat-1')).toBe('a ripe mango');
-    setDraft({ id: 'chat-1', value: '' });
-    setItem.mockRestore();
+    try {
+      act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'latest edit' } }));
+      await expire();
+      expect(composer).toHaveValue('a ripe mango\n\nlatest edit');
+      expect(getDraft('chat-1')).toBe('a ripe mango\n\nlatest edit');
+    } finally {
+      setDraft({ id: 'chat-1', value: '' });
+      setItem.mockRestore();
+    }
   });
 
   it('reads the pause off the reply where none is kept beside the list, as in a side chat', async () => {
@@ -290,6 +295,134 @@ describe('useKeptPauseText', () => {
     await settle(() => other.set(pendingApprovalActionFamily('chat-1'), null));
 
     expect(second.composer).toHaveValue('wrong folder');
+  });
+
+  it('restores typed batch answers in the same account only, without sending', () => {
+    const open = () => {
+      const own = createStore();
+      own.set(pendingApprovalActionFamily('chat-1'), action);
+      const tab = mount({ own });
+      const card = render(
+        <Provider store={own}>
+          <AskUserQuestions
+            actionId="a1"
+            questions={[
+              { id: 'where', question: 'Where?' },
+              { id: 'when', question: 'When?' },
+            ]}
+          />
+        </Provider>,
+      );
+      return {
+        answer: within(card.container).getByRole('textbox'),
+        close: () => {
+          card.unmount();
+          tab.unmount();
+        },
+      };
+    };
+    const first = open();
+    fireEvent.change(first.answer, { target: { value: 'São Paulo' } });
+    first.close();
+    localStorage.setItem('librechat-storage-owner', 'another');
+    const other = open();
+    expect(other.answer).toHaveValue('');
+    other.close();
+    localStorage.removeItem('librechat-storage-owner');
+    expect(open().answer).toHaveValue('São Paulo');
+  });
+
+  it('does not resurrect a note erased by the last tab to edit it', async () => {
+    const tab = mount();
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } }));
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': 'x' } }));
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': '' } }));
+    second.unmount();
+    tab.unmount();
+    store = createStore();
+    store.set(pendingApprovalActionFamily('chat-1'), action);
+    const { composer } = mount();
+    expect(store.get(approvalTextAtom)).toEqual({});
+    await expire();
+    expect(composer).toHaveValue('');
+  });
+
+  it('keeps text already typed when saving drafts becomes enabled', () => {
+    const off = mount({ saveDrafts: false });
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'already typed' } }));
+    off.unmount();
+    mount().unmount();
+    store = createStore();
+    store.set(pendingApprovalActionFamily('chat-1'), action);
+    mount();
+    expect(store.get(approvalTextAtom).a1?.['call:reason']).toBe('already typed');
+  });
+
+  it('returns the saved note to both open tabs when the first consumes it on expiry', async () => {
+    const first = mount();
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } }));
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    await expire();
+    await settle(() => other.set(pendingApprovalActionFamily('chat-1'), null));
+    expect(first.composer).toHaveValue('wrong folder');
+    expect(second.composer).toHaveValue('wrong folder');
+  });
+
+  it('saves edits made after another tab typed without losing unrelated fields', () => {
+    const first = mount();
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'x', 'next:reason': 'keep' } }));
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } }));
+    first.unmount();
+    second.unmount();
+    store = createStore();
+    store.set(pendingApprovalActionFamily('chat-1'), action);
+    mount();
+    expect(store.get(approvalTextAtom).a1).toEqual({
+      'call:reason': 'wrong folder',
+      'next:reason': 'keep',
+    });
+  });
+
+  it.each([
+    ['a', 'b', 'a\n\nb'],
+    ['longer', 'long', 'longer'],
+    ['long', 'longer', 'longer'],
+  ])('keeps distinct words on expiry of %s and %s', async (local, shared, expected) => {
+    const first = mount();
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': local } }));
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': shared } }));
+    second.unmount();
+    await expire();
+    expect(first.composer).toHaveValue(expected);
+    expect(getDraft('chat-1')).toBe(expected);
+  });
+
+  it('leaves the other tab’s edit alone when returning to the pause', () => {
+    const first = mount();
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'a' } }));
+    first.unmount();
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': 'b' } }));
+    second.unmount();
+    mount().unmount();
+    expect(store.get(approvalTextAtom).a1?.['call:reason']).toBe('a');
+    const fresh = createStore();
+    fresh.set(pendingApprovalActionFamily('chat-1'), action);
+    mount({ own: fresh });
+    expect(fresh.get(approvalTextAtom).a1?.['call:reason']).toBe('b');
   });
 
   it('hands over the notes typed into approval cards', async () => {

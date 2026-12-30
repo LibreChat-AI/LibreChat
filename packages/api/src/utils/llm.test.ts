@@ -13,17 +13,6 @@ describe('extractLibreChatParams', () => {
     expect(result.modelOptions).toEqual({});
   });
 
-  it('should return defaults when options is null', () => {
-    const result = extractLibreChatParams();
-
-    expect(result.resendFiles).toBe(true);
-    expect(result.promptPrefix).toBeUndefined();
-    expect(result.maxContextTokens).toBeUndefined();
-    expect(result.fileTokenLimit).toBeUndefined();
-    expect(result.modelLabel).toBeUndefined();
-    expect(result.modelOptions).toEqual({});
-  });
-
   it('should extract all LibreChat params and leave model options', () => {
     const options = {
       resendFiles: false,

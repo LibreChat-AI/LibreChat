@@ -106,12 +106,15 @@ export function buildGenerationStartedResponse(input: {
   return { ...input, status: 'started' };
 }
 
+/** What a reply that ended early says about its end. `stopped`: a person stopped the run. */
 export function partialAssistantFields(
   job: Pick<SerializableJobData, 'assistantBatch'> | null | undefined,
+  stopped = false,
 ): { finish_reason?: string } {
-  return job?.assistantBatch === true
-    ? { finish_reason: String(Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON) }
-    : {};
+  if (job?.assistantBatch === true) {
+    return { finish_reason: String(Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON) };
+  }
+  return stopped ? { finish_reason: String(Constants.CANCELLED_FINISH_REASON) } : {};
 }
 
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {

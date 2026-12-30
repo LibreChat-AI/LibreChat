@@ -9,7 +9,8 @@ import { revealedQueuedTurnFamily } from '../steer/atoms';
 import { useSteerHost } from '../steer/host';
 
 export interface QueuedRecovery {
-  discardQueued: (item: QueuedMessage) => Promise<boolean>;
+  /** `resend` when the row is let go of to be sent at once. */
+  discardQueued: (item: QueuedMessage, opts?: { resend?: boolean }) => Promise<boolean>;
   dismissRecovery: (item: QueuedMessage) => void;
 }
 
@@ -43,7 +44,7 @@ export default function useQueuedRecovery({
    * The cancel deliberately omits the active epoch: the receipt belongs to the
    * terminal source generation, not whichever run now occupies the chat. */
   const discardQueued = useCallback(
-    async (item: QueuedMessage): Promise<boolean> => {
+    async (item: QueuedMessage, opts?: { resend?: boolean }): Promise<boolean> => {
       if (item.server != null) {
         if (item.server.status === 'rejected' && item.server.id == null) {
           return downgradeServerQueuedTurn(item.id);
@@ -59,6 +60,7 @@ export default function useQueuedRecovery({
           const receipt = await cancelAgentQueuedTurn({
             conversationId,
             queuedTurnId: item.server.id,
+            ...(opts?.resend === true && { resend: true }),
           });
           if (receipt.status !== 'cancelled') {
             notify({

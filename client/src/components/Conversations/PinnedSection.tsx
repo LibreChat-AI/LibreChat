@@ -505,7 +505,7 @@ const PinnedSection = ({
   /* Every drag end runs the commit, including drags that only filed a chat
    * into a project and drags that were abandoned without passing a row. Only a
    * drag that actually reordered something is worth a write. */
-  const hasReorderedRef = useRef(false);
+  const reorderRef = useRef<'idle' | 'preview' | 'pending'>('idle');
   /* Bumped by every move. A write that settles after the user has already
    * arranged the list again must not clear the snapshot showing that newer
    * arrangement, or the rows would snap back to the older order while the drag
@@ -526,7 +526,7 @@ const PinnedSection = ({
     list.splice(to, 0, moved);
     dragEntriesRef.current = list;
     heldRef.current = true;
-    hasReorderedRef.current = true;
+    reorderRef.current = 'preview';
     arrangementRef.current += 1;
     setLiveEntries(list);
   }, []);
@@ -551,7 +551,7 @@ const PinnedSection = ({
       list.splice(to, 0, moved);
       dragEntriesRef.current = list;
       heldRef.current = true;
-      hasReorderedRef.current = true;
+      reorderRef.current = 'pending';
       arrangementRef.current += 1;
       setLiveEntries(list);
       const group = list.filter((entry) => entry.kind === kind);
@@ -566,7 +566,7 @@ const PinnedSection = ({
 
   const commitOrder = useCallback(
     (handledElsewhere = false) => {
-      if (!hasReorderedRef.current) {
+      if (reorderRef.current === 'idle') {
         return;
       }
       /* A reconciling refetch is in flight. `canDrag` only disconnects the
@@ -575,9 +575,10 @@ const PinnedSection = ({
        * the order that refetch is about to replace. The arrangement is kept
        * and written once the fresh order arrives, below. */
       if (!handledElsewhere && !orderLoadedRef.current) {
+        reorderRef.current = 'pending';
         return;
       }
-      hasReorderedRef.current = false;
+      reorderRef.current = 'idle';
       const arrangement = arrangementRef.current;
       if (handledElsewhere) {
         /* The drop filed the chat into a project or back into Chats. The rows
@@ -658,11 +659,9 @@ const PinnedSection = ({
   const commitOrderRef = useRef(commitOrder);
   commitOrderRef.current = commitOrder;
 
-  /* Flushes an arrangement that arrived while the order was reconciling. The
-   * query settling is the external event being waited on, and `commitOrder`
-   * returns immediately unless one is actually held. */
+  /* A refresh can finish while the pointer is still crossing rows on its way to a project. */
   useEffect(() => {
-    if (orderLoaded) {
+    if (orderLoaded && reorderRef.current === 'pending') {
       commitOrderRef.current();
     }
   }, [orderLoaded]);

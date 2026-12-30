@@ -79,7 +79,6 @@ describe('Agent Context Utilities', () => {
       const result = extractMCPServers(agent);
 
       expect(result).toEqual(['server1']);
-      expect(result).toHaveLength(1);
     });
 
     it('should ignore tools without MCP delimiter', () => {
@@ -101,7 +100,6 @@ describe('Agent Context Utilities', () => {
       const result = extractMCPServers(agent);
 
       expect(result).toEqual(['server1']);
-      expect(result).toHaveLength(1);
     });
 
     it('should handle mixed tool types (string and DynamicStructuredTool)', () => {
@@ -574,8 +572,6 @@ describe('Agent Context Utilities', () => {
         tools: [],
       };
 
-      mockMCPManager.formatInstructionsForContext.mockResolvedValue('');
-
       await applyContextToAgent({
         agent,
         runContext: { rag: 'Context' },
@@ -657,8 +653,6 @@ describe('Agent Context Utilities', () => {
         tools: null as any, // Invalid tools - should not crash
       };
 
-      mockMCPManager.formatInstructionsForContext.mockResolvedValue('');
-
       await applyContextToAgent({
         agent,
         runContext: { rag: 'Context' },
@@ -707,8 +701,6 @@ describe('Agent Context Utilities', () => {
         tools: [],
       };
 
-      mockMCPManager.formatInstructionsForContext.mockResolvedValue('');
-
       await applyContextToAgent({
         agent,
         runContext: { rag: 'Context' },
@@ -727,8 +719,6 @@ describe('Agent Context Utilities', () => {
         tools: [],
       };
 
-      mockMCPManager.formatInstructionsForContext.mockResolvedValue('');
-
       await applyContextToAgent({
         agent,
         runContext: { rag: 'Context' },
@@ -746,8 +736,6 @@ describe('Agent Context Utilities', () => {
         additional_instructions: 'Authored tail',
         tools: [],
       };
-
-      mockMCPManager.formatInstructionsForContext.mockResolvedValue('');
 
       await applyContextToAgent({
         agent,

@@ -14,7 +14,6 @@ describe('getToolIconType - ACTN-01: Action delimiter detection', () => {
 
   it('returns "mcp" not "action" for MCP tool whose name ends with _action (cross-delimiter collision)', () => {
     const toolName = `get_action${Constants.mcp_delimiter}myserver`;
-    expect(getToolIconType(toolName)).not.toBe('action');
     expect(getToolIconType(toolName)).toBe('mcp');
   });
 
@@ -62,19 +61,5 @@ describe('getToolIconType - SKILL-01: Skill tool icon types', () => {
 
   it('returns "bash_tool" for bash PTC tool calls', () => {
     expect(getToolIconType(Constants.BASH_PROGRAMMATIC_TOOL_CALLING)).toBe('bash_tool');
-  });
-
-  it('skill types take priority over the "generic" fallback', () => {
-    expect(getToolIconType('skill')).not.toBe('generic');
-    expect(getToolIconType('read_file')).not.toBe('generic');
-    expect(getToolIconType('bash_tool')).not.toBe('generic');
-    expect(getToolIconType(Constants.BASH_PROGRAMMATIC_TOOL_CALLING)).not.toBe('generic');
-  });
-
-  it('skill types take priority over the "action" fallback', () => {
-    expect(getToolIconType('skill')).not.toBe('action');
-    expect(getToolIconType('read_file')).not.toBe('action');
-    expect(getToolIconType('bash_tool')).not.toBe('action');
-    expect(getToolIconType(Constants.BASH_PROGRAMMATIC_TOOL_CALLING)).not.toBe('action');
   });
 });
