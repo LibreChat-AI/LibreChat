@@ -6,7 +6,7 @@ const {
   updateAgent,
   refreshAgentS3AvatarUrl,
   persistAgentWithCopiedAvatar,
-  keepCurrentAvatar,
+  createVersionRestore,
   avatarForm,
   createAgentSaver,
   toCreatedAgent,
@@ -80,6 +80,7 @@ const {
 } = require('~/server/services/PermissionService');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
+const agentPictures = require('~/server/services/Files/pictures');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { filterFile, deleteAgentWithFiles } = require('~/server/services/Files/process');
 const { getCachedTools, getAppConfig } = require('~/server/services/Config');
@@ -278,9 +279,11 @@ const avatarStorage = {
   getStrategyFunctions,
   resizeAvatar,
   getLogStores,
+  pictures: agentPictures,
   getAgent: (id) => db.getAgent({ id }, { avatar: 1, 'versions.avatar': 1 }, { primary: true }),
 };
 const saveAgent = createAgentSaver(avatarStorage);
+const restoreVersion = createVersionRestore({ db, pictures: agentPictures });
 
 /**
  * Runs the shared creation service with this request's user, config and CJS collaborators.
@@ -1176,10 +1179,12 @@ const revertAgentVersionHandler = async (req, res) => {
         }),
     });
 
-    let updatedAgent = await db.revertAgentVersion({ id }, version_index, {
-      ...revertOptions,
-      keepAvatar: await keepCurrentAvatar(req, id, revertVersion.avatar, existingAgent.avatar),
-      updatingUserId: req.user.id,
+    let updatedAgent = await restoreVersion(req, {
+      agentId: id,
+      current: existingAgent.avatar,
+      version: revertVersion,
+      versionIndex: version_index,
+      options: revertOptions,
     });
     const revertUpdates = {};
     if (hasLegacyEdgeSource) {

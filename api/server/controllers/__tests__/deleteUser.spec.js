@@ -73,7 +73,6 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
   deleteStoredAvatar: jest.fn(),
-  cleanAgentPictures: () => jest.fn(),
   getAvatarFileStrategy: jest.fn(() => 'local'),
   purgeDeletedUserDeliveries: jest.requireActual('../../../../packages/api/src/user/erasure.ts')
     .purgeDeletedUserDeliveries,
@@ -117,6 +116,8 @@ jest.mock('@librechat/api', () => ({
     acknowledge: jest.fn(),
   })),
 }));
+
+jest.mock('~/server/services/Files/pictures', () => ({ clean: () => jest.fn() }));
 
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(),

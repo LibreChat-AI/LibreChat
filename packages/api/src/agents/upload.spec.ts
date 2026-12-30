@@ -1,5 +1,7 @@
 import sharp from 'sharp';
 import { Readable } from 'node:stream';
+import type { AgentPictureStorage } from '~/storage/replaced';
+import { createAgentPictures } from '~/storage/replaced';
 import { persistAgentWithCopiedAvatar } from './upload';
 
 const svg = Buffer.from(
@@ -27,6 +29,7 @@ function storage(read: () => Promise<Readable>) {
     }),
     getAgent: async () => null,
     getLogStores: () => ({ delete: async () => true }),
+    pictures: createAgentPictures({} as AgentPictureStorage),
     resizeAvatar: ({ input }: { input: Buffer }) => sharp(input).png().toBuffer(),
   };
   return { uploads, deleteFile, deps };

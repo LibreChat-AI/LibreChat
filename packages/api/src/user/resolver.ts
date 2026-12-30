@@ -9,8 +9,9 @@ import type {
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
 import type { FinalizedDeletion } from '../files/finalize';
 import type { MCPServerLookupOptions } from '~/mcp/types';
-import { cleanAgentPictures, deleteStoredAvatar } from '~/storage/replaced';
+import type { AgentPictures } from '~/storage/replaced';
 import { getAvatarFileStrategy } from '~/storage/avatar';
+import { deleteStoredAvatar } from '~/storage/replaced';
 
 type ErasureBaseDeps = Omit<
   UserErasureDeps,
@@ -74,6 +75,7 @@ export interface ErasureResolverDeps {
   fallbackFileStrategy?: string;
   /** The delete operation of a storage strategy, by source. */
   getFileDeleter: Parameters<typeof deleteStoredAvatar>[0]['getDeleter'];
+  pictures: Pick<AgentPictures, 'clean'>;
   getMCPManager: () =>
     | { disconnectUserConnection: (userId: string, serverName: string) => Promise<unknown> }
     | null
@@ -153,7 +155,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () =>
             deps.db.deleteUserAgents(
               userId,
-              cleanAgentPictures(appConfig as AppConfig | undefined, deps.getFileDeleter),
+              deps.pictures.clean(appConfig as AppConfig | undefined),
             ),
           ),
         deleteUserSkillUploadIntents: (userId) =>

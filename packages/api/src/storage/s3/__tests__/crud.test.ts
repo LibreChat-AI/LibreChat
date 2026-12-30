@@ -19,6 +19,7 @@ import {
   DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import type { TFile } from 'librechat-data-provider';
+import type { AgentPictureStorage } from '~/storage/replaced';
 import type { S3FileRef } from '~/storage/types';
 import type { ServerRequest } from '~/types';
 
@@ -1802,6 +1803,12 @@ describe('S3 CRUD', () => {
       ['another bucket', url.replace('test-bucket', 'other-bucket'), 'original', 'tenant-1'],
     ])('never reads a picture of %s', async (_, filepath, sourceAgentId, tenantId) => {
       const { persistAgentWithCopiedAvatar } = await import('~/agents/upload');
+      const { createAgentPictures } = await import('~/storage/replaced');
+      const { getAgentS3AvatarKey } = await import('../crud');
+      const pictures = createAgentPictures({
+        s3: { AWS_BUCKET_NAME: 'test-bucket', AWS_REGION: 'us-east-1' },
+        getS3AvatarKey: getAgentS3AvatarKey,
+      } as unknown as AgentPictureStorage);
       const avatar = { source: FileSources.s3, filepath };
       const getDownloadStream = jest.fn();
 
@@ -1809,7 +1816,7 @@ describe('S3 CRUD', () => {
         persistAgentWithCopiedAvatar(
           { user: { id: 'new-owner', tenantId } } as never,
           { avatar, sourceAgentId, agentId: 'copy' },
-          { getStrategyFunctions: () => ({ getDownloadStream }) } as never,
+          { pictures, getStrategyFunctions: () => ({ getDownloadStream }) } as never,
           async (saved) => saved,
         ),
       ).resolves.toEqual(avatar);

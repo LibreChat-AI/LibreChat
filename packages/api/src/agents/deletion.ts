@@ -9,6 +9,7 @@ import type { AppConfig, IAgent, IRole, IUser, SystemCapability } from '@librech
 import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import type { AgentManagementProjectionSource } from './management';
+import type { AgentPictures } from '../storage/replaced';
 import type { UnusedFileDeps } from '../files/trash';
 import {
   mapAgentManagementError,
@@ -17,7 +18,6 @@ import {
   agentManagementDeleteResponseSchema,
 } from './management';
 import { checkAccessWithRequestCache } from '../middleware/access';
-import { cleanAgentPictures } from '../storage/replaced';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { collectToolResourceFileIds } from './orphans';
 import { trashUnusedFiles } from '../files/trash';
@@ -31,7 +31,7 @@ type DeletionRequest = Request & {
 type AgentSearch = { id: string; tenantId?: string };
 
 export type AgentFileDeletionDeps = UnusedFileDeps & {
-  getFileDeleter: Parameters<typeof cleanAgentPictures>[1];
+  pictures: Pick<AgentPictures, 'clean'>;
   deleteAgent: (search: AgentSearch) => Promise<IAgent | null>;
   /** The ids among these that this user uploaded for an agent. */
   getAgentUploadIds: (fileIds: string[], userId: string) => Promise<string[]>;
@@ -79,7 +79,7 @@ export async function deleteAgentWithFiles(
   );
   await Promise.all([
     trashAgentUploads(req, [...new Set(listed)], deps),
-    agent && cleanAgentPictures(req.config, deps.getFileDeleter)([agent]),
+    agent && deps.pictures.clean(req.config)([agent]),
   ]);
   return agent;
 }

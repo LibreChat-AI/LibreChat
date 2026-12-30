@@ -5,7 +5,7 @@ import type { Request, Response, RequestHandler } from 'express';
 import type { AgentAvatar } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
-import type { StoredAgentAvatar } from '~/storage/replaced';
+import type { AgentPictures, StoredAgentAvatar } from '~/storage/replaced';
 import {
   hasActiveFileFieldPolicy,
   contentFilterUninspectableResponse,
@@ -13,8 +13,8 @@ import {
 } from '~/protection/files';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { extractFileContent } from '~/protection/adapters/submissions';
-import { agentPicture, replaceAgentAvatar } from '~/storage/replaced';
 import { getAgentListAvatarRefreshKey } from './listingAvatars';
+import { replaceAgentAvatar } from '~/storage/replaced';
 import { isMissingStorageError } from '~/files/storage';
 import { inspectContent } from '~/protection/runtime';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -195,10 +195,13 @@ export async function persistAgentWithCopiedAvatar<T>(
     sourceAgentId,
     agentId,
   }: { avatar?: AgentAvatar | null; sourceAgentId: string; agentId: string },
-  deps: Storage & { resizeAvatar: Parameters<typeof avatarForm>[2] },
+  deps: Storage & {
+    pictures: Pick<AgentPictures, 'find'>;
+    resizeAvatar: Parameters<typeof avatarForm>[2];
+  },
   persist: (avatar: AgentAvatar | null | undefined) => Promise<T>,
 ): Promise<T> {
-  const file = await agentPicture(sourceAgentId, avatar, req.user.tenantId);
+  const file = await deps.pictures.find(sourceAgentId, avatar, req.user.tenantId);
   if (!file) return persist(avatar);
   /* Bounds memory only: a limit lowered since the upload must not cost the copy its picture. */
   const limit = Math.max(

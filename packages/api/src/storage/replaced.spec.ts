@@ -1,8 +1,9 @@
 import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
+import type { AgentPictureStorage } from './replaced';
 import {
-  cleanAgentPictures,
+  createAgentPictures,
   deleteReplacedAvatar,
   deleteStoredAvatar,
   replaceAgentAvatar,
@@ -12,6 +13,12 @@ import { createLocalFileDeleter } from './local';
 import { avatarFileName } from './avatar';
 
 const userId = 'user-1';
+
+/** Local pictures need nothing from storage but a way to delete them. */
+const cleanup = (removed: string[]) =>
+  createAgentPictures({
+    getDeleter: () => async (_: unknown, file: { filepath: string }) => removed.push(file.filepath),
+  } as unknown as AgentPictureStorage).clean();
 
 describe('deleteReplacedAvatar', () => {
   let root: string;
@@ -220,10 +227,7 @@ describe('replaceAgentAvatar', () => {
     const name = avatarFileName('spring', 'png');
     expect(name).toMatch(/^agent-spring-avatar-\d{22}\.png$/);
     const current = picture(name);
-    await cleanAgentPictures(
-      undefined,
-      () => async (_, file) => removed.push(file.filepath),
-    )([
+    await cleanup(removed)([
       {
         id: 'spring',
         ...current,
@@ -245,10 +249,7 @@ describe('replaceAgentAvatar', () => {
       avatar: { source: 'local', filepath: `/images/editor/${avatarFileName(agent, 'png')}` },
     });
     const own = picture(id);
-    await cleanAgentPictures(
-      undefined,
-      () => async (_, file) => removed.push(file.filepath),
-    )([{ id, ...own, versions: [picture(id.replace('.', 'x'))] }]);
+    await cleanup(removed)([{ id, ...own, versions: [picture(id.replace('.', 'x'))] }]);
     expect(removed).toEqual([own.avatar.filepath]);
   });
 
