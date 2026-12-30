@@ -1076,6 +1076,98 @@ describe('the plugins of an agent', () => {
     }
   });
 
+  it('are looked up for many authors with few reads, and by name only for those who fit', async () => {
+    const reader = await makeUser();
+    const access = { running: 0, most: 0 };
+    const deps: Partial<Deps> = {
+      findAccessibleResources: async (params) => {
+        access.running += 1;
+        access.most = Math.max(access.most, access.running);
+        try {
+          return await findAccessibleResources(params);
+        } finally {
+          access.running -= 1;
+        }
+      },
+    };
+    const addAgents = async (from: number, to: number) => {
+      for (let number = from; number < to; number++) {
+        const author = await makeUser();
+        const named = { ...files, 'plugin.json': manifest(`kit${number}`) };
+        await saveAgent(author, await add(author, named), [reader]);
+      }
+    };
+    const queries: string[] = [];
+    const count = async (name?: string) => {
+      const { findServers } = start(deps);
+      queries.length = 0;
+      const names = Object.keys(await findServers({ ...userOf(reader), name }));
+      const reads: Record<string, number> = {};
+      queries.forEach((query) => (reads[query] = (reads[query] ?? 0) + 1));
+      return { names, reads };
+    };
+    mongoose.set('debug', (model: string, method: string) => {
+      if (method !== 'createIndex') {
+        queries.push(`${model}.${method}`);
+      }
+    });
+    try {
+      await addAgents(0, 2);
+      const [name] = (await count()).names.filter((found) => found.startsWith('kit1-'));
+      const few = await count(name);
+      await addAgents(2, 14);
+      access.most = 0;
+      const all = await count();
+      expect(all.names).toHaveLength(14);
+      /** The person, and each author, a few at a time. Everything else is read once for all. */
+      expect(all.reads).toEqual({
+        'plugininstalls.find': 1,
+        'agents.find': 1,
+        'users.find': 1,
+        'plugins.find': 1,
+        'pluginversions.find': 1,
+        'groups.find': 15,
+        'aclentries.distinct': 15,
+      });
+      expect(access.most).toBeLessThanOrEqual(4);
+      expect(await count(name)).toEqual(few);
+      expect(few).toEqual({
+        names: [name],
+        reads: {
+          'plugininstalls.find': 1,
+          'agents.find': 1,
+          'users.find': 1,
+          /** Once to see whose name fits. */
+          'plugins.find': 2,
+          'pluginversions.find': 1,
+          'groups.find': 2,
+          'aclentries.distinct': 2,
+        },
+      });
+    } finally {
+      mongoose.set('debug', false);
+    }
+  });
+
+  it('go by the access of each author, also where several have the same plugin', async () => {
+    const [owner, first, second, reader] = [
+      await makeUser(),
+      await makeUser(),
+      await makeUser(),
+      await makeUser(),
+    ];
+    const pluginId = await add(owner, files);
+    await share(pluginId, first);
+    const [agentId] = [
+      await saveAgent(first, pluginId, [reader]),
+      await saveAgent(second, pluginId, [reader]),
+    ];
+    const { findServers } = start();
+    expect(Object.values(await findServers(userOf(reader)))).toEqual([
+      expect.objectContaining({ conveyedBy: [agentId] }),
+    ]);
+  });
+
   it('cost a run the same few reads for one plugin and for ten', async () => {
     const [author, reader] = [await makeUser(), await makeUser()];
     const wanted = [{ id: await add(author, files), version: 1 }];
@@ -1098,8 +1190,9 @@ describe('the plugins of an agent', () => {
         'groups.find',
         'plugins.find',
         'pluginversions.find',
-        /** The author, and the switches of the person, who has no skill of their own. */
-        'users.findOne',
+        /** The author. */
+        'users.find',
+        /** The switches of the person, who has no skill of their own. */
         'users.findOne',
       ]);
       for (let number = 1; number < 10; number++) {

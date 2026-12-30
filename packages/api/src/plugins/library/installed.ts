@@ -4,10 +4,12 @@ import {
   PermissionBits,
   PermissionTypes,
 } from 'librechat-data-provider';
-import type { PluginMethods, AllMethods } from '@librechat/data-schemas';
+import type { PluginMethods, AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { AgentPlugin } from 'librechat-data-provider';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { StoredPackage } from './packages';
+import { getLookupConcurrency } from '~/utils/concurrency';
+import { mapWithConcurrency } from '~/utils/promise';
 import { checkAccess } from '~/middleware/access';
 import { hasCode } from './packages';
 
@@ -23,7 +25,9 @@ export interface InstalledPluginsDeps {
     PluginMethods,
     'listPluginInstalls' | 'getPlugins' | 'getCurrentPluginVersions' | 'getAgreedPluginVersion'
   > &
-    Pick<AllMethods, 'getUserById'>;
+    Pick<AllMethods, 'getUserById' | 'findUsers'>;
+  /** Holds how many people's access is looked up at the same time. */
+  loadConfig: () => Promise<AppConfig | undefined>;
   getRoleByName: CheckAccessParams['getRoleByName'];
   findAccessibleResources: (
     params: PluginUser & { resourceType: ResourceType; requiredPermissions: number },
@@ -49,13 +53,21 @@ export interface PluginFinder {
   /** Whether the person's role allows plugins and all of `uses`. */
   mayUse: (user: PluginUser, ...uses: PermissionTypes[]) => Promise<boolean>;
   /**
-   * Each of these in the version its number stands for, by `pluginKey`. One that this person
-   * may not have, or that is gone, is missing.
+   * What each of these people, by id, has of the plugins behind it: each in the version its
+   * number stands for, by `pluginKey`. One that the person may not have, or that is gone, is
+   * missing.
    */
-  findAgreed: (userId: string, plugins: readonly AgentPlugin[]) => Promise<AgreedPlugins>;
+  findAgreed: (
+    wanted: ReadonlyMap<string, readonly AgentPlugin[]>,
+  ) => Promise<ReadonlyMap<string, AgreedPlugins>>;
 }
 
 export type AgreedPlugins = ReadonlyMap<string, StoredPackage>;
+
+interface PluginRequest {
+  user: PluginUser;
+  wanted: readonly AgentPlugin[];
+}
 
 export const pluginKey = ({ id, version }: AgentPlugin): string => `${id}:${version}`;
 
@@ -79,49 +91,74 @@ export function createPluginFinder(deps: InstalledPluginsDeps): PluginFinder {
     const installs = (await db.listPluginInstalls(user.userId))
       .filter(({ enabled }) => enabled || withOff)
       .map(({ pluginId, version }) => ({ id: pluginId, version }));
-    return [...(await resolve(user, installs)).values()];
+    const [versions] = await resolveAll([{ user, wanted: installs }]);
+    return [...versions.values()];
   }
 
-  async function resolve(
-    user: PluginUser,
-    wanted: readonly AgentPlugin[],
-  ): Promise<Map<string, StoredPackage>> {
-    if (wanted.length === 0) {
-      return new Map();
+  /**
+   * What each of these people gets of the plugins they want. Plugins and versions are read once
+   * for all of them. Only the access is looked up for each, a few at a time.
+   */
+  async function resolveAll(requests: readonly PluginRequest[]): Promise<AgreedPlugins[]> {
+    const ids = new Set(requests.flatMap(({ wanted }) => wanted.map(({ id }) => id)));
+    if (ids.size === 0) {
+      return requests.map(() => new Map());
     }
+    const lookups =
+      requests.length > 1
+        ? getLookupConcurrency(await deps.loadConfig(), 'permissionPrincipalLookups')
+        : 1;
     const [found, viewable] = await Promise.all([
-      db.getPlugins([...new Set(wanted.map(({ id }) => id))]),
-      deps.findAccessibleResources({
-        ...user,
-        resourceType: ResourceType.PLUGIN,
-        requiredPermissions: PermissionBits.VIEW,
+      db.getPlugins([...ids]),
+      mapWithConcurrency(requests, lookups, async ({ user }) => {
+        const visible = await deps.findAccessibleResources({
+          ...user,
+          resourceType: ResourceType.PLUGIN,
+          requiredPermissions: PermissionBits.VIEW,
+        });
+        return new Set(visible.map(String));
       }),
     ]);
-    const visible = new Set(viewable.map(String));
-    const plugins = found.filter(({ pluginId }) => visible.has(pluginId));
+    const allowed = requests.map(({ wanted }, index) =>
+      wanted.filter(({ id }) => viewable[index].has(id)),
+    );
+    const agreed = new Map(allowed.flat().map((plugin) => [pluginKey(plugin), plugin]));
+    const numbers = new Map<string, number[]>();
+    for (const { id, version } of agreed.values()) {
+      numbers.set(id, [...(numbers.get(id) ?? []), version]);
+    }
+    const plugins = found.filter(({ pluginId }) => numbers.has(pluginId));
     const current = await db.getCurrentPluginVersions(plugins);
     const versions = await Promise.all(
-      plugins.flatMap((plugin) => {
-        const latest = current.get(plugin.pluginId);
-        const { owner, name, displayName } = plugin;
-        const numbers = wanted.flatMap(({ id, version }) =>
-          id === plugin.pluginId ? [version] : [],
-        );
-        return [...new Set(numbers)].map(async (agreed): Promise<[string, StoredPackage][]> => {
-          const key = pluginKey({ id: plugin.pluginId, version: agreed });
-          if (latest && latest.since <= agreed) {
-            return [[key, { ...latest, owner, name, displayName }]];
-          }
-          const earlier = await db.getAgreedPluginVersion(plugin, agreed);
-          if (!earlier) {
-            return [];
-          }
-          const { contents: _contents, grants: _grants, ...version } = earlier;
-          return [[key, { ...version, owner, name, displayName }]];
-        });
-      }),
+      plugins.flatMap((plugin) =>
+        (numbers.get(plugin.pluginId) ?? []).map(
+          async (number): Promise<[string, StoredPackage][]> => {
+            const { pluginId, owner, name, displayName } = plugin;
+            const key = pluginKey({ id: pluginId, version: number });
+            const latest = current.get(pluginId);
+            if (latest && latest.since <= number) {
+              return [[key, { ...latest, owner, name, displayName }]];
+            }
+            const earlier = await db.getAgreedPluginVersion(plugin, number);
+            if (!earlier) {
+              return [];
+            }
+            const { contents: _contents, grants: _grants, ...version } = earlier;
+            return [[key, { ...version, owner, name, displayName }]];
+          },
+        ),
+      ),
     );
-    return new Map(versions.flat());
+    const packages = new Map(versions.flat());
+    return allowed.map(
+      (theirs) =>
+        new Map(
+          theirs.flatMap((plugin): [string, StoredPackage][] => {
+            const stored = packages.get(pluginKey(plugin));
+            return stored ? [[pluginKey(plugin), stored]] : [];
+          }),
+        ),
+    );
   }
 
   const pending = new Map<string, Promise<StoredPackage[]>>();
@@ -174,16 +211,31 @@ export function createPluginFinder(deps: InstalledPluginsDeps): PluginFinder {
   }
 
   async function findAgreed(
-    userId: string,
-    plugins: readonly AgentPlugin[],
-  ): Promise<AgreedPlugins> {
-    const stored = await db.getUserById(userId, 'role idOnTheSource');
-    if (!stored) {
+    wanted: ReadonlyMap<string, readonly AgentPlugin[]>,
+  ): Promise<ReadonlyMap<string, AgreedPlugins>> {
+    if (wanted.size === 0) {
       return new Map();
     }
-    const { role = null, idOnTheSource = null } = stored;
-    const user = { userId, role, idOnTheSource };
-    return (await mayUse(user)) ? orNone(new Map(), () => resolve(user, plugins)) : new Map();
+    const users = (
+      await db.findUsers({ _id: { $in: [...wanted.keys()] } }, 'role idOnTheSource')
+    ).map(({ _id, role = null, idOnTheSource = null }): PluginUser & { role: string | null } => ({
+      userId: _id.toString(),
+      role,
+      idOnTheSource,
+    }));
+    const roles = new Map(users.map((user) => [user.role, user]));
+    const allowed = new Set(
+      (
+        await Promise.all(
+          [...roles.values()].map(async (user) => ((await mayUse(user)) ? [user.role] : [])),
+        )
+      ).flat(),
+    );
+    const requests = users
+      .filter(({ role }) => allowed.has(role))
+      .map((user) => ({ user, wanted: wanted.get(user.userId) ?? [] }));
+    const agreed = await orNone([], () => resolveAll(requests));
+    return new Map(agreed.map((plugins, index) => [requests[index].user.userId, plugins]));
   }
 
   return {

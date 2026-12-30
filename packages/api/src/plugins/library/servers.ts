@@ -97,17 +97,20 @@ export async function readServers(root: string, stored: StoredPackage): Promise<
 }
 
 /** Whether a server with this name can be one of the plugin, without reading its package. */
-const mayHaveServer = (plugin: string, server: string): boolean => {
+export const mayHaveServer = (plugin: string, server: string): boolean => {
   const start = cut(plugin);
-  return start === '' || server.startsWith(start);
+  return start === '' || server.startsWith(`${start}-`);
 };
 
 /** What a name of `namePluginServer` looks like. */
 const isPluginServerName = (name: string): boolean => /-_[0-9a-f]{16}$/.test(name);
 
 export interface PluginServersDeps extends Pick<PluginFinder, 'findInstalled' | 'mayUse'> {
-  /** The agents with plugins that this person may use, each with its plugins. */
-  findAgents: (user: PluginUser) => Promise<{ id: string; versions: StoredPackage[] }[]>;
+  /** The agents with plugins that this person may use, or only those that can have this server. */
+  findAgents: (
+    user: PluginUser,
+    server?: string,
+  ) => Promise<{ id: string; versions: StoredPackage[] }[]>;
   packages: PackageCache<{ servers: readonly PluginServer[] }>;
   logger: { error: (...args: unknown[]) => void };
 }
@@ -176,7 +179,7 @@ export function createPluginServers({
       return {};
     }
     const agents = await Promise.all(
-      (await findAgents(user)).map(async ({ id, versions }) => ({
+      (await findAgents(user, only)).map(async ({ id, versions }) => ({
         id,
         servers: await listServers(versions, only),
       })),
