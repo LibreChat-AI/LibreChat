@@ -38,6 +38,34 @@ import store from '~/store';
 /** Shared by the trigger and the clear dialog's focus fallback. */
 const PRESET_MENU_ID = 'preset-options-button';
 
+const action = (
+  <Button id={PRESET_MENU_ID} variant="quiet" size="icon-sm" shape="theme" className="shrink-0" />
+);
+
+function PresetOptions({ items }: { items: MenuItemProps[] }) {
+  const localize = useLocalize();
+  const [isOpen, setIsOpen] = useState(false);
+
+  return (
+    <DropdownPopup
+      portal
+      menuId="preset-options-menu"
+      focusLoop
+      /** Only the default dark palette shares its menu border with the panel underneath. */
+      className="z-[125] [.dark:not([data-theme])_&]:[--border-menu:var(--border-medium)]"
+      unmountOnHide
+      isOpen={isOpen}
+      setIsOpen={setIsOpen}
+      trigger={
+        <Ariakit.MenuButton render={action} aria-label={localize('com_ui_more_options')}>
+          <Ellipsis className="size-4" aria-hidden="true" />
+        </Ariakit.MenuButton>
+      }
+      items={items}
+    />
+  );
+}
+
 const PresetItems: FC<{
   presets?: Array<TPreset | undefined>;
   onSetDefaultPreset: (preset: TPreset, remove?: boolean) => void;
@@ -62,7 +90,6 @@ const PresetItems: FC<{
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const hasPresets = (presets?.length ?? 0) > 0;
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isClearDialogOpen, setIsClearDialogOpen] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
   /** Radix restores focus to whatever held it when the dialog mounted, which by
@@ -88,10 +115,12 @@ const PresetItems: FC<{
     reader.readAsText(file);
   };
 
+  const importLabel = localize('com_ui_import');
+  const openPicker = () => importInputRef.current?.click();
   const menuItems: MenuItemProps[] = [
     {
-      label: localize('com_ui_import'),
-      onClick: () => importInputRef.current?.click(),
+      label: importLabel,
+      onClick: openPicker,
       icon: <FileUp className="icon-sm text-text-primary" aria-hidden="true" />,
     },
     {
@@ -103,7 +132,6 @@ const PresetItems: FC<{
       },
       icon: <FileX2 className="icon-sm" aria-hidden="true" />,
       className: 'text-text-destructive',
-      show: hasPresets,
       ariaHasPopup: 'dialog' as const,
       hideOnClick: false,
     },
@@ -111,9 +139,9 @@ const PresetItems: FC<{
 
   return (
     <>
-      <div className="border-border-light bg-surface-secondary flex min-w-[min(18.75rem,90vw)] items-center gap-3 border-b px-3 py-2 md:min-w-[min(25rem,90vw)]">
+      <div className="border-border-light bg-surface-secondary flex min-w-[min(18.75rem,90vw)] items-center gap-2 border-b px-3 py-2 md:min-w-[min(25rem,90vw)] md:gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-text-primary text-sm font-medium">
+          <p className="text-text-primary text-sm font-medium wrap-anywhere">
             {localize('com_endpoint_examples')}
           </p>
           {hasPresets && (
@@ -125,33 +153,28 @@ const PresetItems: FC<{
           )}
         </div>
         {onSaveAsPreset && (
-          <Button variant="outline" size="sm" type="button" onClick={onSaveAsPreset}>
-            {localize('com_endpoint_save_as_preset')}
+          <Button
+            variant="outline"
+            size="sm"
+            type="button"
+            className="h-auto min-h-9 max-w-[calc(50%-1rem)] wrap-anywhere whitespace-normal"
+            onClick={onSaveAsPreset}
+          >
+            <span className="py-1">{localize('com_endpoint_save_as_preset')}</span>
           </Button>
         )}
-        <DropdownPopup
-          portal={true}
-          menuId="preset-options-menu"
-          focusLoop={true}
-          className="z-[125]"
-          unmountOnHide={true}
-          isOpen={isMenuOpen}
-          setIsOpen={setIsMenuOpen}
-          trigger={
-            <Ariakit.MenuButton
-              id={PRESET_MENU_ID}
-              aria-label={localize('com_ui_more_options')}
-              aria-expanded={isMenuOpen}
-              className={cn(
-                'rounded-theme-control hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary inline-flex size-8 shrink-0 items-center justify-center transition-colors focus-visible:ring-2 focus-visible:outline-hidden',
-                isMenuOpen ? 'bg-surface-hover text-text-primary' : 'text-text-secondary',
-              )}
-            >
-              <Ellipsis className="size-4" aria-hidden="true" />
-            </Ariakit.MenuButton>
-          }
-          items={menuItems}
-        />
+        {hasPresets ? (
+          <PresetOptions items={menuItems} />
+        ) : (
+          <TooltipAnchor
+            description={importLabel}
+            aria-label={importLabel}
+            render={action}
+            onClick={openPicker}
+          >
+            <FileUp className="size-4" aria-hidden="true" />
+          </TooltipAnchor>
+        )}
       </div>
 
       <input
@@ -170,8 +193,7 @@ const PresetItems: FC<{
           onCloseAutoFocus={(event) => {
             const saved = clearInvokerRef.current;
             clearInvokerRef.current = null;
-            /** Confirming removes the item itself, since it only shows while
-             *  presets exist, so fall back to the trigger that opened the menu. */
+            /** Confirming replaces the menu and its trigger with the Import button. */
             const invoker =
               saved?.isConnected === true ? saved : document.getElementById(PRESET_MENU_ID);
             if (invoker == null) {
