@@ -252,6 +252,14 @@ export function buildAppHomeView(snapshot: SlackHomeSnapshot, appTitle = 'LibreC
   return { type: 'home', blocks };
 }
 
+function pickerMessage(text: string): ReturnType<typeof buildAgentPickerResponse> {
+  return {
+    response_type: 'ephemeral',
+    text,
+    blocks: [{ type: 'section', text: plain(text) }],
+  };
+}
+
 /** Builds an actor-private ephemeral message for `/agent` and inline DM/Assistant switching. */
 export function buildAgentPickerResponse(
   result: SlackAgentSwitchResult,
@@ -261,20 +269,12 @@ export function buildAgentPickerResponse(
   if (!result.ok) {
     if (result.error === 'unlinked') {
       const text = `Link your ${appTitle} account before switching agents. Send a direct message to this app to receive a link card.`;
-      return {
-        response_type: 'ephemeral',
-        text,
-        blocks: [{ type: 'section', text: plain(text) }],
-      };
+      return pickerMessage(text);
     }
     if (result.error === 'single_agent') {
       const name = opts?.singleAgentName || 'this agent';
       const text = `This Slack app is bound directly to ${name}.`;
-      return {
-        response_type: 'ephemeral',
-        text,
-        blocks: [{ type: 'section', text: plain(text) }],
-      };
+      return pickerMessage(text);
     }
     const agents = result.agents ?? [];
     let heading: string;
@@ -307,11 +307,7 @@ export function buildAgentPickerResponse(
   const agents = result.agents;
   if (!agents.length) {
     const text = 'No authorized agents are currently connected to this Slack workspace.';
-    return {
-      response_type: 'ephemeral',
-      text,
-      blocks: [{ type: 'section', text: plain(text) }],
-    };
+    return pickerMessage(text);
   }
 
   let summary: string;
