@@ -141,14 +141,12 @@ const Columns = memo(function Columns() {
   ];
 
   return (
-    <>
-      <div className="relative min-w-0 flex-1">
-        <ResizablePanelGroup orientation="horizontal" dir="ltr" onLayoutChanged={settle}>
-          {direction === 'rtl' ? panels.reverse() : panels}
-        </ResizablePanelGroup>
-      </div>
+    <div className="relative min-w-0 flex-1">
+      <ResizablePanelGroup orientation="horizontal" dir="ltr" onLayoutChanged={settle}>
+        {direction === 'rtl' ? panels.reverse() : panels}
+      </ResizablePanelGroup>
       <div ref={setSheetSlot} className="contents" data-testid="session-rail-sheet-slot" />
-    </>
+    </div>
   );
 });
 
