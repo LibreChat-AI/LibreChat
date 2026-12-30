@@ -106,8 +106,9 @@
 #       - MONGO_URI=${MONGO_URI}
 #   mongodb:
 #     image: docker.io/tianon/true
-#     command: ""
-#     entrypoint: ""
+#     entrypoint: ["/true"]
+#     command: []
+#     restart: "no"
 
 # # EXPOSE MONGODB PORTS - USE CAREFULLY, THIS MAKES YOUR DATABASE VULNERABLE TO ATTACKS
 #   mongodb:
