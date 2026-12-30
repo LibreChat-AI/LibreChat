@@ -411,7 +411,7 @@ describe('expired file sweep resolved owner config', () => {
       role: 'USER',
     });
     const fileId = await seedExpiredFile(failingUser._id, {
-      expiredAt: new Date(Date.now() - 2 * HOUR),
+      expiredAt: new Date(Date.now() - 6 * HOUR),
       metadata: {
         codeEnvRef: {
           kind: 'user',
@@ -457,27 +457,44 @@ describe('expired file sweep resolved owner config', () => {
 
     const t0 = Date.now();
     expect(await runPass(new Date(t0), 1)).toEqual({ scanned: 1, deleted: 0, failed: 1 });
+    // Delay grows with overdue age (6h overdue -> ~6h deferral, longer than 2 * 1h interval).
+    const afterFirst = await models.File.findOne({ file_id: fileId }).lean();
+    expect(afterFirst?.deletionRetryAt).toBeInstanceOf(Date);
+    expect(afterFirst!.deletionRetryAt!.getTime() - t0).toBeGreaterThan(5 * HOUR);
+    expect(afterFirst!.deletionRetryAt!.getTime() - t0).toBeLessThan(7 * HOUR);
+
     // An intervening pass is not blocked by the older failing file and deletes the other owner's file.
     expect(await runPass(new Date(t0 + HOUR), 1)).toEqual({ scanned: 1, deleted: 1, failed: 0 });
     expect(await models.File.findOne({ file_id: otherFileId }).lean()).toBeNull();
 
-    // Repeated config failures past maxAttempts=2 keep the file on a short retry, never parked for a month.
-    expect(await runPass(new Date(t0 + 3 * HOUR), 1)).toEqual({
-      scanned: 1,
-      deleted: 0,
-      failed: 1,
-    });
-    expect(await runPass(new Date(t0 + 6 * HOUR), 1)).toEqual({
-      scanned: 1,
-      deleted: 0,
-      failed: 1,
-    });
+    // Long overdue files cap at 24h under a sub-24h interval, without incrementing deletionAttempts.
+    await models.File.updateOne(
+      { file_id: fileId },
+      { $set: { expiredAt: new Date(Date.now() - 72 * HOUR), deletionRetryAt: null } },
+    );
+    const tCap = Date.now();
+    expect(await runPass(new Date(tCap), 1)).toEqual({ scanned: 1, deleted: 0, failed: 1 });
+    const afterCap = await models.File.findOne({ file_id: fileId }).lean();
+    expect(afterCap!.deletionRetryAt!.getTime() - tCap).toBeGreaterThan(23 * HOUR);
+    expect(afterCap!.deletionRetryAt!.getTime() - tCap).toBeLessThanOrEqual(DAY + 60_000);
+
+    // With a 24h+ sweep interval, deferral exceeds the interval so the next pass still reaches other owners.
+    process.env.FILE_RETENTION_SWEEP_INTERVAL_MS = String(DAY);
+    let tDaily = 0;
+    try {
+      await models.File.updateOne({ file_id: fileId }, { $set: { deletionRetryAt: null } });
+      tDaily = Date.now();
+      expect(await runPass(new Date(tDaily), 1)).toEqual({ scanned: 1, deleted: 0, failed: 1 });
+    } finally {
+      delete process.env.FILE_RETENTION_SWEEP_INTERVAL_MS;
+    }
 
     const kept = await models.File.findOne({ file_id: fileId }).lean();
     expect(kept).not.toBeNull();
     expect(kept?.deletionAttempts).toBeUndefined();
     expect(kept?.deletionRetryAt).toBeInstanceOf(Date);
-    expect(kept!.deletionRetryAt!.getTime()).toBeLessThan(Date.now() + DAY);
+    expect(kept!.deletionRetryAt!.getTime() - tDaily).toBeGreaterThan(DAY);
+    expect(kept!.deletionRetryAt!.getTime() - tDaily).toBeLessThanOrEqual(2 * DAY + 60_000);
     expect(codeCopies.has(fileId)).toBe(true);
 
     outage = false;

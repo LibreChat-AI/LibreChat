@@ -13,6 +13,7 @@ type ExpiredFile = {
   source?: string;
   user?: string | { toString?: () => string };
   tenantId?: string;
+  expiredAt?: Date | null;
 };
 
 type SweepRequest = {
@@ -172,13 +173,21 @@ export function runInOwnerTenant<T>(
   );
 }
 
-function getConfigRetryDelay(): number {
+function getConfigRetryDelay(now: number, expiredAt?: Date | string | null): number {
   const interval = getFileRetentionSweepInterval();
   const base = Math.max(
     interval > 0 ? interval : DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS,
     MIN_FILE_RETENTION_RETRY_BASE_MS,
   );
-  return Math.min(base * 2, FILE_RETENTION_RETRY_MAX_MS);
+  let expiredMs = Number.NaN;
+  if (expiredAt instanceof Date) {
+    expiredMs = expiredAt.getTime();
+  } else if (typeof expiredAt === 'string') {
+    expiredMs = Date.parse(expiredAt);
+  }
+  const overdue = Number.isFinite(expiredMs) ? Math.max(0, now - expiredMs) : 0;
+  const maxDelay = base >= FILE_RETENTION_RETRY_MAX_MS ? base * 2 : FILE_RETENTION_RETRY_MAX_MS;
+  return Math.min(Math.max(base * 2, overdue), maxDelay);
 }
 
 export function createExpiredFileSweepRequest({
@@ -201,7 +210,7 @@ export function createExpiredFileSweepRequest({
     config: appConfig,
     user: {
       id: userId,
-      tenantId: normalizeTenantId(file.tenantId),
+      tenantId: file.tenantId,
     },
   };
 }
@@ -350,7 +359,10 @@ export async function sweepExpiredFiles(
         getSafeErrorMetadata(error),
       );
       try {
-        await deferExpiredFile(file.file_id, new Date(sweepStartedAt + getConfigRetryDelay()));
+        await deferExpiredFile(
+          file.file_id,
+          new Date(sweepStartedAt + getConfigRetryDelay(sweepStartedAt, file.expiredAt)),
+        );
       } catch (deferError) {
         logger.error(
           `[sweepExpiredFiles] Error deferring expired file ${file.file_id}:`,
