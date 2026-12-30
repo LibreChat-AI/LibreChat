@@ -48,6 +48,15 @@ function defaultCookieConfig(overrides: object = {}) {
   };
 }
 
+function mockSignedCookies(overrides: object = {}) {
+  mockGetCloudFrontConfig.mockReturnValue(defaultCookieConfig(overrides));
+  mockGetSignedCookies.mockReturnValue({
+    'CloudFront-Policy': 'policy-value',
+    'CloudFront-Signature': 'signature-value',
+    'CloudFront-Key-Pair-Id': 'K123ABC',
+  });
+}
+
 describe('setCloudFrontCookies', () => {
   let mockRes: Partial<Response>;
   let cookieArgs: Array<[string, string, object]>;
@@ -148,34 +157,6 @@ describe('setCloudFrontCookies', () => {
     expect(isNaN((options as { expires: Date }).expires.getTime())).toBe(false);
   });
 
-  it('sets separate CloudFront cookie sets for private images and avatars when enabled', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
-
-    const result = setCloudFrontCookies(mockRes as Response, defaultScope);
-
-    expect(result).toBe(true);
-    expect(mockRes.cookie).toHaveBeenCalledTimes(7);
-    expect(mockRes.clearCookie).toHaveBeenCalledTimes(18);
-
-    const cookieNames = cookieArgs.map(([name]) => name);
-    expect(cookieNames).toContain('CloudFront-Policy');
-    expect(cookieNames).toContain('CloudFront-Signature');
-    expect(cookieNames).toContain('CloudFront-Key-Pair-Id');
-  });
-
   it('sets a non-HttpOnly scope cookie with issuedAt and expiresAt timing', () => {
     jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
     mockGetCloudFrontConfig.mockReturnValue(defaultCookieConfig({ cookieExpiry: 1800 }));
@@ -204,22 +185,17 @@ describe('setCloudFrontCookies', () => {
   });
 
   it('uses cookieDomain from config with path-scoped cookies', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-    });
+    mockSignedCookies();
 
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    const result = setCloudFrontCookies(mockRes as Response, defaultScope);
 
-    setCloudFrontCookies(mockRes as Response, defaultScope);
+    expect(result).toBe(true);
+    expect(mockRes.cookie).toHaveBeenCalledTimes(7);
+
+    const cookieNames = cookieArgs.map(([name]) => name);
+    expect(cookieNames).toContain('CloudFront-Policy');
+    expect(cookieNames).toContain('CloudFront-Signature');
+    expect(cookieNames).toContain('CloudFront-Key-Pair-Id');
 
     const [, , options] = cookieArgs[0];
     expect(options).toMatchObject({
@@ -233,20 +209,7 @@ describe('setCloudFrontCookies', () => {
   });
 
   it('clears legacy image-wide and avatar cookie paths before setting scoped cookies', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    mockSignedCookies();
 
     setCloudFrontCookies(mockRes as Response, defaultScope);
 
@@ -278,20 +241,7 @@ describe('setCloudFrontCookies', () => {
   });
 
   it('clears the previously issued scoped cookie paths before setting new cookies', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    mockSignedCookies();
 
     setCloudFrontCookies(
       mockRes as Response,
@@ -352,20 +302,7 @@ describe('setCloudFrontCookies', () => {
   });
 
   it('builds user-scoped custom policies for private images and avatars', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    mockSignedCookies();
 
     setCloudFrontCookies(mockRes as Response, defaultScope);
 
@@ -387,20 +324,7 @@ describe('setCloudFrontCookies', () => {
   });
 
   it('builds a tenant-scoped custom policy and cookie path', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    mockSignedCookies();
 
     const result = setCloudFrontCookies(mockRes as Response, {
       userId: 'user123',
@@ -423,22 +347,7 @@ describe('setCloudFrontCookies', () => {
   });
 
   it('builds disjoint region-wildcard image and avatar policies', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-      storageRegion: 'us-east-2',
-      includeRegionInPath: true,
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    mockSignedCookies({ storageRegion: 'us-east-2', includeRegionInPath: true });
 
     const result = setCloudFrontCookies(mockRes as Response, {
       userId: 'user123',
@@ -476,21 +385,7 @@ describe('setCloudFrontCookies', () => {
   it('does not require a concrete storageRegion for wildcard region policies', () => {
     const originalRegion = process.env.AWS_REGION;
     delete process.env.AWS_REGION;
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-      includeRegionInPath: true,
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    mockSignedCookies({ includeRegionInPath: true });
 
     try {
       const result = setCloudFrontCookies(mockRes as Response, {
@@ -525,22 +420,7 @@ describe('setCloudFrontCookies', () => {
   });
 
   it('builds a user-bounded region-wildcard policy for non-tenant installs', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-      storageRegion: 'us-east-2',
-      includeRegionInPath: true,
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    mockSignedCookies({ storageRegion: 'us-east-2', includeRegionInPath: true });
 
     const result = setCloudFrontCookies(mockRes as Response, { userId: 'user123' });
 
@@ -559,20 +439,7 @@ describe('setCloudFrontCookies', () => {
   });
 
   it('handles multiple trailing slashes in domain', () => {
-    mockGetCloudFrontConfig.mockReturnValue({
-      domain: 'https://cdn.example.com///',
-      imageSigning: 'cookies',
-      cookieExpiry: 1800,
-      cookieDomain: '.example.com',
-      privateKey: '-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----',
-      keyPairId: 'K123ABC',
-    });
-
-    mockGetSignedCookies.mockReturnValue({
-      'CloudFront-Policy': 'policy-value',
-      'CloudFront-Signature': 'signature-value',
-      'CloudFront-Key-Pair-Id': 'K123ABC',
-    });
+    mockSignedCookies({ domain: 'https://cdn.example.com///' });
 
     setCloudFrontCookies(mockRes as Response, defaultScope);
 

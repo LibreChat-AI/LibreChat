@@ -149,18 +149,10 @@ describe('getFileStream with a read budget', () => {
     const getDownloadStream = jest.fn().mockResolvedValue(Readable.from(Buffer.from('image')));
     const budget = outboundRequestBudget(1_000, 'imageFetchMs');
 
-    await getFileStream(req, stored, {}, strategy(getDownloadStream), budget);
+    const result = await getFileStream(req, stored, {}, strategy(getDownloadStream), budget);
 
     expect(getDownloadStream).toHaveBeenCalledWith(req, key, { signal: budget.signal });
-  });
-
-  it('keeps a read that finishes inside the budget', async () => {
-    const getDownloadStream = jest.fn().mockResolvedValue(Readable.from(Buffer.from('image')));
-    const budget = outboundRequestBudget(1_000, 'imageFetchMs');
-
-    await expect(
-      getFileStream(req, stored, {}, strategy(getDownloadStream), budget),
-    ).resolves.toMatchObject({ content: Buffer.from('image').toString('base64') });
+    expect(result).toMatchObject({ content: Buffer.from('image').toString('base64') });
   });
 
   it('destroys a stream that stalls past the deadline and names the budget to raise', async () => {

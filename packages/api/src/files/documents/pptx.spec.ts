@@ -260,10 +260,6 @@ describe('pptxToText', () => {
   it('returns no text for a deck whose slides hold none', async () => {
     expect(await pptxToText(await pptx({ 1: paragraph(), 2: '' }))).toBe('');
   });
-
-  it('reads slide parts only, not speaker notes', async () => {
-    expect(await pptxToText(await pptx({ 1: paragraph('Visible') }))).not.toContain('Speaker note');
-  });
 });
 
 describe('readSlides', () => {
