@@ -99,6 +99,12 @@ export class Identity {
     this.access.clear();
   }
 
+  /** Ends every sign-in there is, as when the person is switched off. */
+  endAll(): void {
+    this.endAccess();
+    this.refresh.clear();
+  }
+
   /** A signed token of the person, as an API caller sends it. */
   sign(audience: string, claims: Json = {}): Promise<string> {
     if (!this.keys) throw new Error('The provider has not started');

@@ -24,8 +24,8 @@ const ACTING = [EXCHANGED, 'echo_mcp_bearing', 'echo_mcp_named'];
 let session = '';
 let key = '';
 
-/** An agent with `tools` that calls the plain one, if it ever gets to run. */
-async function prepare(tools: string[], provider = PROVIDER): Promise<string> {
+/** An agent with `tools` that calls one of them, if it ever gets to run. */
+async function prepare(tools: string[], provider = PROVIDER, call = PLAIN): Promise<string> {
   harness.provider.clear();
   harness.mcp.clear();
   const own = new Case(harness);
@@ -33,7 +33,7 @@ async function prepare(tools: string[], provider = PROVIDER): Promise<string> {
     token: session,
     body: { name: 'Needed', provider, model: MODELS.main, model_parameters: {}, tools },
   });
-  own.script('main', { tools: [{ name: PLAIN, args: { value: 'one' } }] }, { text: ['Done'] });
+  own.script('main', { tools: [{ name: call, args: { value: 'one' } }] }, { text: ['Done'] });
   return text(await made.json(), 'id');
 }
 const called = () => harness.mcp.toolCalls().map(({ tool }) => tool);
@@ -191,4 +191,26 @@ test('a schedule does what it could not once the person has signed in', async ()
   await browser.agree(text(await begun.json(), 'url'));
   const { last } = await schedule('signed-in', [PLAIN, EXCHANGED], true);
   assert.equal(at(last, 'status'), 'success', JSON.stringify(last));
+});
+
+test('a run whose sign-in ends on the way tells the agent that a new one is needed', async () => {
+  const run = async () => {
+    const agent = await prepare([EXCHANGED], PROVIDER, EXCHANGED);
+    return remote.post('responses', ask('responses', agent, 'Hi'), key);
+  };
+  await run();
+  assert.deepEqual(called(), ['echo']);
+  const held = [...harness.mcp.bearers];
+  const begin = harness.mcp.clear.bind(harness.mcp);
+  /* The provider ends the sign-in, and the server what was made from it. */
+  harness.identity.endAll();
+  harness.mcp.clear = () => {
+    begin();
+    for (const bearer of held) harness.mcp.refused.add(bearer);
+  };
+  const reply = await run();
+  harness.mcp.clear = begin;
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  assert.match(JSON.stringify(harness.provider.attempts.at(-1)), /Sign in again to let this run/);
+  assert.deepEqual(called(), []);
 });

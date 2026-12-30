@@ -570,7 +570,11 @@ export async function resolveOboToken(
     };
   } catch (error) {
     if (isAbortError(error)) throw error;
-    if (error instanceof OboTokenResolutionError) {
+    /** The latter from a renewal, when the stored sign-in has ended too. */
+    if (
+      error instanceof OboTokenResolutionError ||
+      error instanceof BackgroundSignInRequiredError
+    ) {
       throw error;
     }
 
