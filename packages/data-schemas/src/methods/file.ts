@@ -583,7 +583,11 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   ) => Promise<AvailableProjectFilesResult>;
   getExpiredFiles: (limit?: number, options?: ExpiredFileQueryOptions) => Promise<IMongoFile[]>;
   incrementFileDeletionAttempts: (file_id: string) => Promise<number>;
-  deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
+  deferExpiredFile: (
+    file_id: string,
+    deletionRetryAt: Date,
+    options?: { refusedAt?: Date | null },
+  ) => Promise<void>;
   holdFiles: (
     fileIds: string[],
     scope: { user: string; tenantId?: string | null },
@@ -1091,7 +1095,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
         pipeline.push(
           { $sort: { _sortName: direction, _id: direction } },
           { $limit: limit + 1 },
-          { $project: { text: 0 } },
+          { $project: { text: 0, cleanupRefusedAt: 0, cleanupGraceUntil: 0 } },
         );
         return File.aggregate<CatalogRecord & { _sortName?: string | null }>(pipeline);
       })();
@@ -1348,6 +1352,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       expiredAt: { $ne: null, $lte: now },
       $or: [{ deletionRetryAt: null }, { deletionRetryAt: { $lte: now } }],
     })
+      .select('+cleanupRefusedAt')
       .sort({ expiredAt: 1 })
       .limit(limit)
       .lean<IMongoFile[]>();
@@ -1388,9 +1393,21 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
    * computed a shorter backoff from a lower attempt count cannot pull the
    * file forward past a longer one another node already committed.
    */
-  async function deferExpiredFile(file_id: string, deletionRetryAt: Date): Promise<void> {
+  async function deferExpiredFile(
+    file_id: string,
+    deletionRetryAt: Date,
+    options?: { refusedAt?: Date | null },
+  ): Promise<void> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    await File.updateOne({ file_id }, { $max: { deletionRetryAt } }, { timestamps: false }).exec();
+    const mark =
+      options?.refusedAt === undefined
+        ? {}
+        : { $set: { cleanupRefusedAt: options.refusedAt }, $unset: { cleanupGraceUntil: 1 } };
+    await File.updateOne(
+      { file_id },
+      { $max: { deletionRetryAt }, ...mark },
+      { timestamps: false },
+    ).exec();
   }
 
   /** The ids among these that this user uploaded for an agent. */

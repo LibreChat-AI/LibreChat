@@ -325,6 +325,8 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    * failure; absent until the first one.
    */
   deletionRetryAt?: Date;
+  cleanupRefusedAt?: Date | null;
+  cleanupGraceUntil?: Date;
   /**
    * Set while a permanent holder keeps a file that had a retention deadline:
    * the file has no `expiredAt`, and this is the latest of the deadline it

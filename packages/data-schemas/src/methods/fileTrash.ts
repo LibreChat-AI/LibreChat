@@ -60,6 +60,8 @@ type TrashRecord = {
   purgeStartedAt: Date;
   purgeIntact?: boolean;
   purgeIntactAt?: Date;
+  /** True when a prior sweep refused this file due to cleanup settings (modern or legacy). */
+  cleanupRefused?: true;
   purgeClaim?: FileStorageDeleteClaim['purgeClaim'];
   /** The Trash deadline to give back if this attempt removes nothing. Absent when an earlier
    *  attempt may have removed something, or when the deadline had already passed. */
@@ -96,6 +98,7 @@ const LIST_VERIFY_CONCURRENCY = 4;
 /** Fixed UI responsiveness cap for GET /api/files/trash; rows unanswered in time emit
  *  `unverified: true` so manual Restore runs the full check under configured provider timeouts. */
 const LIST_VERIFY_BUDGET_MS = 3_000;
+const STARTUP_GRACE_SUMMARY_MAX_TIME_MS = 10_000;
 
 function getLeaseEnd(now: Date, leaseHours = DEFAULT_LEASE_HOURS): Date {
   return new Date(now.getTime() - leaseHours * 3_600_000);
@@ -130,6 +133,8 @@ export type ListTrashedFilesOptions = Scope &
     verifyIntact?: TrashIntactVerifier;
   };
 
+type CleanupGraceSummary = { count: number; earliestAt?: Date; latestAt?: Date };
+
 interface FileTrashMethods {
   listAgentFiles(ids: string[], scope: Scope): Promise<AgentFileEntry[]>;
   isTrashedFilePath(userId: string, paths: string[]): Promise<boolean>;
@@ -142,7 +147,17 @@ interface FileTrashMethods {
   /** Keeps files whose deletion started, so a failed one can be tried again. */
   listTrashedFiles(scope: ListTrashedFilesOptions, now?: Date): Promise<TrashPage>;
   /** `untouched` says the attempt removed nothing, which returns the file to plain Trash. */
-  retryTrashedFile(record: TrashRecord, untouched?: boolean): Promise<void>;
+  retryTrashedFile(
+    record: TrashRecord,
+    untouched?: boolean,
+    refusedAt?: Date | null,
+  ): Promise<void>;
+  postponeExpiredFileForGrace(
+    file: { _id?: unknown; file_id: string },
+    graceUntil: Date,
+  ): Promise<boolean>;
+  postponeTrashedFileForGrace(record: TrashRecord, graceUntil: Date): Promise<boolean>;
+  getCleanupGraceSummary(now: Date): Promise<CleanupGraceSummary>;
   failTrashedFiles(targets: Target[]): Promise<void>;
   claimTrashedFile(
     now: Date,
@@ -279,6 +294,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           trashUsageAt: now,
         },
         $rename: { expiresAt: 'trashUploadExpiry' },
+        $unset: { cleanupGraceUntil: 1 },
       },
       { timestamps: false },
     );
@@ -307,6 +323,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     'storageOperations.deletionReceipt': null,
   };
 
+  const hasActiveStorage = (ops?: IMongoFile['storageOperations']) =>
+    Boolean(ops?.deleting || ops?.deletionPending || ops?.deletionComplete || ops?.deletionReceipt);
+
   async function verifyLegacyIntact(
     file: Pick<
       IMongoFile,
@@ -326,15 +345,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     verifyIntact?: TrashIntactVerifier,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const ops = file.storageOperations;
-    if (
-      ops?.deleting != null ||
-      ops?.deletionPending ||
-      ops?.deletionComplete ||
-      ops?.deletionReceipt != null
-    ) {
-      return false;
-    }
+    if (hasActiveStorage(file.storageOperations)) return false;
     if (file.source === FileSources.text) {
       return (await files().exists({ _id: file._id, text: { $type: 'string' } })) != null;
     }
@@ -372,10 +383,15 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           },
         ],
       })
-      .select('-text +retentionHold')
+      .select('-text +retentionHold +cleanupRefusedAt')
       .lean();
     if (!file) return false;
     const isLegacy = file.purgeStartedAt != null;
+    const preserveLegacyRefusal =
+      isLegacy &&
+      file.cleanupRefusedAt === undefined &&
+      !isPurgeIntact(file) &&
+      !hasActiveStorage(file.storageOperations);
     const candidate = {
       file_id: target.fileId,
       user: target.userId,
@@ -412,12 +428,14 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         ...(isLegacy
           ? { ...idleStorage, purgeStartedAt: file.purgeStartedAt }
           : { purgeAfter: { $gt: now }, purgeStartedAt: null }),
+        ...(preserveLegacyRefusal && { cleanupRefusedAt: { $exists: false } }),
         _id: file._id,
         trashedAt: file.trashedAt,
         expiredAt: file.expiredAt ?? null,
         usage: file.usage ?? null,
       },
       {
+        ...(preserveLegacyRefusal && { $set: { cleanupRefusedAt: now } }),
         ...(!reused && !isLegacy && { $rename: { trashUploadExpiry: 'expiresAt' } }),
         ...(hold && { $max: { retentionHold: hold } }),
         $unset: {
@@ -425,6 +443,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           purgeAfter: 1,
           trashUsage: 1,
           trashUsageAt: 1,
+          cleanupGraceUntil: 1,
           ...(isLegacy && {
             purgeStartedAt: 1,
             purgeRetryable: 1,
@@ -778,15 +797,21 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         },
         { returnDocument: 'before', timestamps: false, sort: { purgeAfter: 1 } },
       )
-      .select('-text +retentionHold')
+      .select('-text +retentionHold +cleanupRefusedAt')
       .lean();
     if (!record) return null;
     const { purgeStartedAt, purgeAfter } = record;
     const untried = purgeStartedAt == null && purgeAfter != null && purgeAfter > now;
+    const idle = !hasActiveStorage(record.storageOperations);
+    const legacyRefused =
+      record.cleanupRefusedAt === undefined && purgeStartedAt != null && !isPurgeIntact(record);
+    const cleanupRefused = idle && (record.cleanupRefusedAt instanceof Date || legacyRefused);
     return {
       ...record,
       purgeIntact: preserveIntact,
       ...(preserveIntact && { purgeIntactAt: now }),
+      ...(cleanupRefused && { cleanupRefused: true as const }),
+      ...(idle && legacyRefused && { legacyCleanupRefused: true as const }),
       ...(!target && {
         purgeClaim: { startedAt: now, usage: record.usage ?? null, retentionMs },
       }),
@@ -935,6 +960,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             trashedAt: file.trashedAt,
             expiredAt: file.expiredAt ?? null,
             purgeStartedAt: now,
+            ...(file.legacyCleanupRefused && { cleanupRefusedAt: { $exists: false } }),
             // Reclassify instead of extending Trash if an older server bumped usage mid-sweep.
             ...(!certain && { usage: file.usage ?? null }),
             ...(file.purgeIntact && { purgeIntact: true, purgeIntactAt: now }),
@@ -944,6 +970,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             guard,
             certain
               ? {
+                  ...(file.legacyCleanupRefused && { $set: { cleanupRefusedAt: now } }),
                   ...(hold && { $max: { retentionHold: hold } }),
                   $unset: {
                     ...(hold && { expiredAt: 1 }),
@@ -956,15 +983,20 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
                     trashUploadExpiry: 1,
                     trashUsage: 1,
                     trashUsageAt: 1,
+                    cleanupGraceUntil: 1,
                   },
                 }
               : {
-                  $set: { purgeAfter: extended! },
+                  $set: {
+                    purgeAfter: extended!,
+                    ...(file.legacyCleanupRefused && { cleanupRefusedAt: now }),
+                  },
                   $unset: {
                     purgeStartedAt: 1,
                     purgeRetryable: 1,
                     purgeIntact: 1,
                     purgeIntactAt: 1,
+                    cleanupGraceUntil: 1,
                   },
                 },
             { timestamps: false },
@@ -980,33 +1012,126 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     return pending;
   }
 
-  async function retryTrashedFile(record: TrashRecord, untouched?: boolean) {
+  async function retryTrashedFile(
+    record: TrashRecord,
+    untouched?: boolean,
+    refusedAt?: Date | null,
+  ) {
     const claim = {
       file_id: record.file_id,
       user: record.user,
       tenantId: record.tenantId ?? null,
       purgeStartedAt: record.purgeStartedAt,
     };
+    const mark = refusedAt === undefined ? {} : { cleanupRefusedAt: refusedAt };
     if (untouched && record.restorableUntil && record.restorableUntil > new Date()) {
       const released = await files().updateOne(
         { ...claim, 'storageOperations.deletionPending': { $ne: true } },
         {
-          $set: { purgeAfter: record.restorableUntil },
+          $set: { purgeAfter: record.restorableUntil, ...mark },
           $unset: { purgeStartedAt: 1, purgeRetryable: 1, purgeIntact: 1, purgeIntactAt: 1 },
         },
         { timestamps: false },
       );
       if (released.modifiedCount === 1) return;
     }
+    const unset = {
+      ...(!untouched && { purgeIntact: 1, purgeIntactAt: 1 }),
+      ...(refusedAt !== undefined && { cleanupGraceUntil: 1 }),
+    };
     await files().updateOne(
       claim,
       {
         // An overlapping storage claim can clear the proof. A retry must never recreate it.
-        $set: { purgeRetryable: true },
-        ...(!untouched && { $unset: { purgeIntact: 1, purgeIntactAt: 1 } }),
+        $set: { purgeRetryable: true, ...mark },
+        ...(Object.keys(unset).length > 0 && { $unset: unset }),
       },
       { timestamps: false },
     );
+  }
+
+  async function postponeExpiredFileForGrace(
+    file: { _id?: unknown; file_id: string },
+    graceUntil: Date,
+  ): Promise<boolean> {
+    const res = await files().updateOne(
+      {
+        ...(file._id != null ? { _id: file._id } : { file_id: file.file_id }),
+        trashedAt: null,
+        retentionHold: null,
+        ...idleStorage,
+        $or: [
+          { cleanupRefusedAt: { $type: 'date' } },
+          { cleanupRefusedAt: { $exists: false }, deletionAttempts: { $gte: 1 } },
+        ],
+      },
+      {
+        $max: { deletionRetryAt: graceUntil },
+        $set: { cleanupRefusedAt: null, cleanupGraceUntil: graceUntil },
+        $unset: { deletionAttempts: 1 },
+      },
+      { timestamps: false },
+    );
+    return res.modifiedCount === 1;
+  }
+
+  async function postponeTrashedFileForGrace(
+    record: TrashRecord,
+    graceUntil: Date,
+  ): Promise<boolean> {
+    const clear = record.purgeIntact === true;
+    const res = await files().updateOne(
+      {
+        ...owner({ userId: record.user, tenantId: record.tenantId }),
+        file_id: record.file_id,
+        purgeStartedAt: record.purgeStartedAt,
+        ...idleStorage,
+      },
+      {
+        $max: { purgeAfter: graceUntil, deletionRetryAt: graceUntil },
+        $set: {
+          cleanupRefusedAt: null,
+          cleanupGraceUntil: graceUntil,
+          ...(!clear && { purgeRetryable: true }),
+        },
+        ...(clear && {
+          $unset: { purgeStartedAt: 1, purgeRetryable: 1, purgeIntact: 1, purgeIntactAt: 1 },
+        }),
+      },
+      { timestamps: false },
+    );
+    return res.modifiedCount === 1;
+  }
+
+  async function getCleanupGraceSummary(now: Date): Promise<CleanupGraceSummary> {
+    const [row] = await files()
+      .aggregate<CleanupGraceSummary>([
+        {
+          $match: {
+            cleanupGraceUntil: { $gt: now },
+            $or: [
+              {
+                trashedAt: null,
+                retentionHold: null,
+                expiredAt: { $lte: now },
+                deletionRetryAt: { $gt: now },
+              },
+              { trashedAt: { $ne: null }, purgeAfter: { $gt: now } },
+            ],
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            count: { $sum: 1 },
+            earliestAt: { $min: '$cleanupGraceUntil' },
+            latestAt: { $max: '$cleanupGraceUntil' },
+          },
+        },
+        { $project: { _id: 0 } },
+      ])
+      .option({ maxTimeMS: STARTUP_GRACE_SUMMARY_MAX_TIME_MS });
+    return row ?? { count: 0 };
   }
 
   /**
@@ -1022,7 +1147,10 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         trashedAt: { $ne: null },
         purgeStartedAt: null,
       },
-      { $set: { purgeStartedAt: new Date(), purgeRetryable: true } },
+      {
+        $set: { purgeStartedAt: new Date(), purgeRetryable: true, cleanupRefusedAt: null },
+        $unset: { cleanupGraceUntil: 1 },
+      },
       { timestamps: false },
     );
   }
@@ -1038,5 +1166,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     listTrashedFiles,
     claimTrashedFile,
     retryTrashedFile,
+    postponeExpiredFileForGrace,
+    postponeTrashedFileForGrace,
+    getCleanupGraceSummary,
   };
 }
