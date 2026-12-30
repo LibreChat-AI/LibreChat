@@ -150,7 +150,7 @@
           {
             "call_id": "call_golden_103_1",
             "id": "<item:5>",
-            "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer in this run. The tool did not finish. Do not call it again in this run. Tell the user what is needed.\"}",
+            "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer a call in the background. The tool did not finish. If you still need it, call it again without `run_in_background`, so that the user can be asked.\"}",
             "status": "completed",
             "type": "function_call_output"
           },
@@ -371,7 +371,7 @@
           ]
         },
         {
-          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer in this run. The tool did not finish. Do not call it again in this run. Tell the user what is needed.\"}",
+          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer a call in the background. The tool did not finish. If you still need it, call it again without `run_in_background`, so that the user can be asked.\"}",
           "name": "check_background_task",
           "role": "tool",
           "tool_call_id": "call_golden_103_1"
@@ -479,7 +479,7 @@
               "args": "{\"background_task_id\":\"<id:1>\"}",
               "id": "call_golden_103_1",
               "name": "check_background_task",
-              "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer in this run. The tool did not finish. Do not call it again in this run. Tell the user what is needed.\"}",
+              "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"ask_mcp_asking\",\"status\":\"error\",\"progress\":1,\"started_at\":\"<time>\",\"settled_at\":\"<time>\",\"elapsed_ms\":\"<duration>\",\"error\":\"The server \\\"asking\\\" needs an answer from the user to finish `ask`, and nobody can answer a call in the background. The tool did not finish. If you still need it, call it again without `run_in_background`, so that the user can be asked.\"}",
               "roundId": "<step:2>",
               "runStepStatus": "completed"
             },
