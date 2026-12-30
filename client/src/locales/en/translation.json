@@ -4466,6 +4466,7 @@
   "com_ui_project_owner_no_projects": "{{name}} can't use projects.",
   "com_ui_project_owner_not_member": "{{name}} is no longer a member of this project.",
   "com_ui_project_owner_save_first": "Save your changes first",
+  "com_ui_project_owner_shared_around": "You also have access through a group or everyone, so you can't leave. Stay as Editor, or remove that access first.",
   "com_ui_project_owner_stay": "Stay as Editor",
   "com_ui_project_owner_stay_desc": "You can still change instructions and files. Your chats stay where they are.",
   "com_ui_project_owner_title": "Make {{name}} the owner?",

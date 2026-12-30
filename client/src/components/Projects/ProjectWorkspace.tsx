@@ -17,6 +17,7 @@ import {
   labelVariants,
 } from '@librechat/client';
 import type { ConversationListResponse, TPrincipal } from 'librechat-data-provider';
+import type { RefObject } from 'react';
 import {
   projectRights,
   useConversationsInfiniteQuery,
@@ -147,7 +148,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   const sortMenuId = useId();
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
   /** Who the owner is about to make the owner. */
-  const [nextOwner, setNextOwner] = useState<TPrincipal | null>(null);
+  const [nextOwner, setNextOwner] = useState<{
+    member: TPrincipal;
+    triggerRef: RefObject<HTMLElement>;
+  } | null>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const descriptionButtonRef = useRef<HTMLButtonElement>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -442,7 +446,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
           resourceType={ResourceType.PROJECT}
           sharedWith={project.sharedWith}
           onGrantAccess={() => queryClient.invalidateQueries([QueryKeys.project, project._id])}
-          onMakeOwner={setNextOwner}
+          onMakeOwner={(member, triggerRef) => setNextOwner({ member, triggerRef })}
           notice={
             <p className="text-text-secondary text-sm">{localize('com_ui_project_share_notice')}</p>
           }
@@ -511,7 +515,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
       {canShare && (
         <HandOverDialog
           project={project}
-          member={nextOwner}
+          member={nextOwner?.member ?? null}
+          triggerRef={nextOwner?.triggerRef}
           onClose={() => setNextOwner(null)}
           onDone={(left) => {
             setNextOwner(null);

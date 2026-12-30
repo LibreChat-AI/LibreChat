@@ -15,6 +15,7 @@ import {
   OGDialogDescription,
 } from '@librechat/client';
 import type { HandOverErrorCode, TChatProject, TPrincipal } from 'librechat-data-provider';
+import type { RefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useHandOverProjectMutation, useProjectFilesQuery } from '~/data-provider';
 import { getResponseErrorCode } from '~/utils/errors';
@@ -29,6 +30,7 @@ const ERROR_KEYS: Record<HandOverErrorCode, TranslationKeys> = {
   not_member: 'com_ui_project_owner_not_member',
   self: 'com_ui_project_owner_error',
   no_projects: 'com_ui_project_owner_no_projects',
+  shared_around: 'com_ui_project_owner_shared_around',
   limit: 'com_ui_project_owner_limit',
   busy: 'com_ui_project_owner_busy',
 };
@@ -37,6 +39,8 @@ interface HandOverDialogProps {
   project: TChatProject;
   /** Who becomes the owner; the dialog is open while there is one. */
   member: TPrincipal | null;
+  /** What opened it and gets focus back. */
+  triggerRef?: RefObject<HTMLElement>;
   onClose: () => void;
   onDone: (left: boolean) => void;
 }
@@ -159,9 +163,13 @@ function HandOverForm({
 
 /** Asks before a member becomes the owner of a project, and what the old owner does then. */
 export default function HandOverDialog(props: HandOverDialogProps) {
-  const { member, onClose } = props;
+  const { member, triggerRef, onClose } = props;
   return (
-    <OGDialog open={member != null} onOpenChange={(open) => !open && onClose()}>
+    <OGDialog
+      open={member != null}
+      triggerRef={triggerRef}
+      onOpenChange={(open) => !open && onClose()}
+    >
       {member && <HandOverForm key={member.id} {...props} member={member} />}
     </OGDialog>
   );

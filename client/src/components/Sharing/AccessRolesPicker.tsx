@@ -19,11 +19,12 @@ const rankOf = ({ accessRoleId }: AccessRole): number => {
 /** Who may do more comes later. The server lists a role that is new to a deployment last. */
 const byRank = (a: AccessRole, b: AccessRole): number => rankOf(a) - rankOf(b);
 
-/** Something else to do with the member, below the roles; it acts at once and not on saving. */
+/** Something else to do with the member, below the roles: it opens a dialog and is not saved. */
 export interface RoleAction {
   label: string;
   description: string;
-  onClick: () => void;
+  /** The item stays, so the dialog can give focus back to it. */
+  onClick: (triggerRef: React.RefObject<HTMLElement>) => void;
   disabled?: boolean;
 }
 
@@ -53,6 +54,7 @@ export default function AccessRolesPicker({
   const menuContainer = useContext(MenuContainerContext);
   const menuId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
+  const actionRef = React.useRef<HTMLButtonElement>(null);
   const { data: config } = useGetStartupConfig();
   const { data: accessRoles, isLoading: rolesLoading } = useGetAccessRolesQuery(resourceType);
 
@@ -113,10 +115,10 @@ export default function AccessRolesPicker({
         id: 'action',
         label: action.label,
         disabled: action.disabled,
-        onClick: () => {
-          action.onClick();
-          setIsOpen(false);
-        },
+        ref: actionRef,
+        hideOnClick: false,
+        ariaHasPopup: 'dialog',
+        onClick: () => action.onClick(actionRef),
         render: (props) => (
           <button {...props}>
             <div className="flex flex-col items-start gap-0.5 text-start">

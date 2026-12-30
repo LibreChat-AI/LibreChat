@@ -95,7 +95,7 @@ export default function GenericGrantAccessDialog({
    *  loaded when the dialog opens, and not for the button. */
   sharedWith?: number;
   /** Offered for each person it is already shared with, where a resource has a single owner. */
-  onMakeOwner?: (member: TPrincipal) => void;
+  onMakeOwner?: (member: TPrincipal, triggerRef: React.RefObject<HTMLElement>) => void;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -394,7 +394,7 @@ export default function GenericGrantAccessDialog({
               : 'com_ui_project_role_owner_desc',
           ),
           disabled: submitButtonActive,
-          onClick: () => onMakeOwner(share),
+          onClick: (triggerRef: React.RefObject<HTMLElement>) => onMakeOwner(share, triggerRef),
         }
       : undefined;
   let searchPlaceholder = localize('com_ui_search_people_or_groups');

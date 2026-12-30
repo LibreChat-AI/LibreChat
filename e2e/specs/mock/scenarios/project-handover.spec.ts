@@ -46,6 +46,12 @@ async function prepareOwner(page: Page, project: string, member: Member, choice:
   await page.getByRole('menuitem', { name: /Make owner/ }).click();
   const confirm = page.getByRole('dialog', { name: `Make ${member.user.name} the owner?` });
   await confirm.getByText(choice, { exact: true }).click();
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toHaveCount(0);
+  const again = page.getByRole('menuitem', { name: /Make owner/ });
+  await expect(again).toBeFocused();
+  await page.keyboard.press('Enter');
+  await confirm.getByText(choice, { exact: true }).click();
   return async () => {
     await confirm.getByRole('button', { name: 'Make owner' }).click();
     await expect(page.getByText(`${member.user.name} is now the owner`).first()).toBeVisible();

@@ -84,7 +84,7 @@ jest.mock('../PeoplePicker', () => ({
               <button
                 disabled={action.disabled}
                 title={action.description}
-                onClick={action.onClick}
+                onClick={() => action.onClick({ current: null })}
               >{`${action.label} ${principal.name}`}</button>
             )}
             <button onClick={() => onRemoveHandler(principal.id ?? '')}>
@@ -565,7 +565,9 @@ describe('GenericGrantAccessDialog - another owner', () => {
       'com_ui_project_make_owner Milo',
     ]);
     fireEvent.click(offers()[0]);
-    expect(onMakeOwner).toHaveBeenCalledWith(expect.objectContaining({ id: 'milo' }));
+    expect(onMakeOwner).toHaveBeenCalledWith(expect.objectContaining({ id: 'milo' }), {
+      current: null,
+    });
   });
 
   it('waits until other changes are saved', () => {

@@ -35,6 +35,12 @@ const roleOf = async (user: string) => {
   return entry ? { 1: 'viewer', 3: 'editor' }[entry.permBits] : undefined;
 };
 
+const grantOf = (user: string) =>
+  grants()
+    .findOne({ principalId: new mongoose.Types.ObjectId(user), resourceType: ResourceType.PROJECT })
+    .select({ _id: 0, permBits: 1, expiredAt: 1 })
+    .lean<{ permBits: number; expiredAt?: Date }>();
+
 const grantPermission: ProjectHandOverDeps['grantPermission'] = async ({
   accessRoleId,
   principalType,
@@ -319,6 +325,17 @@ describe('who may not', () => {
     await kept();
   });
 
+  it('refuses to let an owner leave who would still get in through everyone', async () => {
+    await methods.grantPermission(PrincipalType.PUBLIC, null, ResourceType.PROJECT, projectId, 1);
+    expect(await handOver({ leave: true })).toMatchObject({
+      status: 409,
+      body: { code: 'shared_around' },
+    });
+    expect((await stored()).user).toBe(olga);
+    expect(audit).toEqual([]);
+    expect((await handOver()).status).toBe(200);
+  });
+
   it('refuses somebody whose account is gone', async () => {
     await mongoose.models.User.deleteOne({ _id: milo });
     expect(await handOver()).toMatchObject({ body: { code: 'not_member' } });
@@ -443,6 +460,19 @@ describe('when it stops halfway', () => {
     expect(await accessOf(milo)).toMatchObject({ ok: false });
   });
 
+  it('right after the write: the old owner is still in, for a while', async () => {
+    const moveChatProject: typeof methods.moveChatProject = async (move) => {
+      await methods.moveChatProject(move);
+      return stop();
+    };
+    /** The server is gone, so nothing is tidied up either. */
+    await handOver({ deps: { moveChatProject, dropChatProjectHold: stop } });
+    expect((await stored()).user).toBe(milo);
+    expect(await accessOf(olga)).toMatchObject({ ok: true });
+    const { expiredAt } = (await grantOf(olga)) ?? {};
+    expect(expiredAt?.getTime()).toBeGreaterThan(Date.now());
+  });
+
   it('after the write of somebody who leaves: their next project list moves the chats out', async () => {
     await addChat(olga, 'Mine');
     await handOver({ leave: true, deps: { releaseLostChats: stop } });
@@ -530,6 +560,40 @@ describe('an account that is being deleted', () => {
     expect(audit.map(({ outcome }) => outcome)).toEqual(['pending', 'failure']);
   });
 
+  it('gives the project back when nobody can tell, also at the second try', async () => {
+    let reads = 0;
+    let moves = 0;
+    const getUserById: ProjectHandOverDeps['getUserById'] = async (...args) => {
+      if (reads++ > 0) {
+        throw new Error('database gone');
+      }
+      return methods.getUserById(...args);
+    };
+    const moveChatProject: typeof methods.moveChatProject = async (move) => {
+      if (moves++ === 1) {
+        throw new Error('database gone');
+      }
+      return methods.moveChatProject(move);
+    };
+    const answer = await handOver({ deps: { getUserById, moveChatProject } });
+    expect(answer).toMatchObject({ status: 409, body: { code: 'busy' } });
+    expect((await stored()).user).toBe(olga);
+    expect(await grantOf(olga)).toBeNull();
+    expect(audit.map(({ outcome }) => outcome)).toEqual(['pending', 'failure']);
+  });
+
+  it('hands it over when the account is found at the second try', async () => {
+    let reads = 0;
+    const getUserById: ProjectHandOverDeps['getUserById'] = async (...args) => {
+      if (reads++ === 1) {
+        throw new Error('database busy');
+      }
+      return methods.getUserById(...args);
+    };
+    expect((await handOver({ deps: { getUserById } })).status).toBe(200);
+    expect(await grantOf(olga)).toEqual({ permBits: 3 });
+  });
+
   it('says that the project is gone when it went with the account', async () => {
     const moveChatProject: typeof methods.moveChatProject = async (move) => {
       const moved = await methods.moveChatProject(move);
@@ -559,6 +623,44 @@ describe('projects others would lose', () => {
 });
 
 describe('at the same moment', () => {
+  /** Runs `other` once a hand-over has passed its checks, right before it changes anything. */
+  const overtakenBy = (other: () => Promise<{ status: number }>): Partial<ProjectHandOverDeps> => {
+    let ran = false;
+    return {
+      recordAuditEntry: async () => {
+        if (!ran) {
+          ran = true;
+          expect((await other()).status).toBe(200);
+        }
+      },
+    };
+  };
+
+  it('does not let the old owner back in when they left through another one', async () => {
+    const deps = overtakenBy(() => handOver({ to: eva, leave: true }));
+    expect(await handOver({ deps })).toMatchObject({ status: 404 });
+    expect((await stored()).user).toBe(eva);
+    expect(await accessOf(olga)).toMatchObject({ ok: false });
+  });
+
+  it.each([true, false])(
+    'does not lock the old owner out when they stay through another one (leave: %s)',
+    async (leave) => {
+      const deps = overtakenBy(() => handOver({ to: eva }));
+      expect(await handOver({ leave, deps })).toMatchObject({ status: 404 });
+      expect(await grantOf(olga)).toEqual({ permBits: 3 });
+    },
+  );
+
+  it('keeps the old owner in when a slower request takes its own hold back', async () => {
+    const holdChatProject: typeof methods.holdChatProject = async (hold) => {
+      await methods.holdChatProject(hold);
+      expect((await handOver({ to: eva })).status).toBe(200);
+    };
+    expect(await handOver({ deps: { holdChatProject } })).toMatchObject({ status: 404 });
+    expect(await grantOf(olga)).toEqual({ permBits: 3 });
+  });
+
   it('two hand-overs leave one owner, and the old one keeps the place they were given', async () => {
     const results = await Promise.all([handOver({ to: milo }), handOver({ to: eva })]);
     expect(results.map(({ status }) => status).sort()).toEqual([200, expect.any(Number)]);

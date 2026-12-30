@@ -512,6 +512,8 @@ export type HandOverErrorCode =
   | 'not_member'
   | 'self'
   | 'no_projects'
+  /** They cannot leave: a group, their role or everyone would still let them in. */
+  | 'shared_around'
   | 'limit'
   | 'busy';
 

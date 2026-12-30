@@ -112,6 +112,7 @@ describe('HandOverDialog', () => {
     [409, 'limit', 'Milo Member already has as many projects as allowed.'],
     [409, 'no_projects', "Milo Member can't use projects."],
     [400, 'not_member', 'Milo Member is no longer a member of this project.'],
+    [409, 'shared_around', /You also have access through a group or everyone/],
     [409, 'busy', 'The project was changed at the same time. Try again.'],
     [500, 'something', 'The project was not handed over. Try again.'],
   ])('explains a refusal (%s %s) and stays open', async (status, code, text) => {
