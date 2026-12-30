@@ -44,6 +44,8 @@ export interface SlackRouteStorage {
     routes: Array<Pick<SlackRouteRecord, 'externalChannelId' | 'channelId' | 'revision'>>;
     next?: string;
   }>;
+  /** Which of these workspaces have a route that messages follow. */
+  routedWorkspaces(workspaceIds: string[]): Promise<string[]>;
   read(workspaceId: string, externalChannelId?: string): Promise<SlackRouteRecord | null>;
   resolve(workspaceId: string, externalChannelId: string): Promise<SlackRouteRecord | null>;
   assign(input: {
@@ -155,6 +157,17 @@ export function createSlackRouteStorage(
         }),
         ...(records.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
       };
+    },
+    async routedWorkspaces(workspaceIds) {
+      if (!workspaceIds.length) return [];
+      return routes
+        .distinct('workspaceId', {
+          tenantId: tenant() ?? null,
+          workspaceId: { $in: workspaceIds },
+          /* A new route that is not checked yet counts only if it replaced one: see `liveRoute`. */
+          $or: [{ unchecked: { $ne: true } }, { replaced: { $ne: null } }],
+        })
+        .read('primary');
     },
     read,
     async resolve(workspaceId, externalChannelId) {

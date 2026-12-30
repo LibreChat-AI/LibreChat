@@ -216,6 +216,11 @@ export interface SlackWorkspace {
   missingScopes?: string[];
   /** Only present in browser metadata: when the gateway last delivered an event from this team. */
   lastEventAt?: string;
+  /**
+   * Only present in the list, for an active workspace the caller manages: it has no route at all,
+   * so no agent answers in it.
+   */
+  unrouted?: boolean;
 }
 
 export interface SlackWorkspaceStatus {
