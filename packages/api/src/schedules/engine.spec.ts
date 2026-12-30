@@ -1006,6 +1006,42 @@ describe('reconciliation preserves the intended outcome', () => {
     );
   });
 
+  it('waits for a confirmed stop when only the paused job carries a policy denial', async () => {
+    const methods = makeMethods();
+    (methods.getRunsForReconciliation as jest.Mock).mockResolvedValue([unsettledRun()]);
+    const failure = {
+      server: '',
+      agentId: 'child',
+      reason: 'tool_policy_denied',
+      status: 'mcp_permission_denied',
+      recovery: 'configure',
+      automaticReplay: false,
+    } as const;
+    let confirmed = false;
+    const clearReconciledJob = jest.fn(async () => undefined);
+    const deps = makeDeps(methods, {
+      getJobStatus: retainedComplete({
+        status: 'requires_action',
+        createdAt: 123,
+        scheduleMCPFailure: failure,
+      }),
+      abortScheduledJob: async (id, identity, options) =>
+        confirmed && id === 'c1' && identity.createdAt === 123 && options?.preserve === true,
+      clearReconciledJob,
+    });
+
+    await reconcileOnce(deps);
+    expect(methods.recordRunOutcome).not.toHaveBeenCalled();
+    expect(clearReconciledJob).not.toHaveBeenCalled();
+
+    confirmed = true;
+    await reconcileOnce(deps);
+    expect(methods.recordRunOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'error', mcp: [failure] }),
+    );
+    expect(clearReconciledJob).toHaveBeenCalled();
+  });
+
   it('recovers a balance refusal as skipped_balance, not success', async () => {
     const methods = makeMethods(makeClaimedSchedule());
     (methods.getRunsForReconciliation as jest.Mock).mockResolvedValue([unsettledRun()]);
