@@ -138,7 +138,9 @@ export const describeSchedule = (
   if (endsAt != null) {
     text = localize('com_ui_schedule_until', { cadence: text, date: day(endsAt) });
   }
-  return [text, describeRuns(runs, localize)].filter(Boolean).join(' · ');
+  /** Kept on one line: a list wraps this text. */
+  const count = describeRuns(runs, localize)?.replaceAll(' ', '\u00a0');
+  return count == null ? text : `${text} · ${count}`;
 };
 
 /** Whether a schedule waits for its first day. */
