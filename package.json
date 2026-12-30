@@ -344,8 +344,8 @@
     "typed-rest-client": {
       "qs": "^6.16.1"
     },
-    "js-yaml": "^4.3.2",
-    "ws": "^8.23.0",
+    "js-yaml": "^4.3.3",
+    "ws": "^8.23.4",
     "@opentelemetry/core": "^2.9.0",
     "@opentelemetry/propagator-jaeger": "^2.10.0",
     "protobufjs": "^7.6.6",
