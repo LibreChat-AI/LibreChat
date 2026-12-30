@@ -180,6 +180,7 @@ services:
       - TTS_API_KEY=
       - UNIFY_API_KEY=
       - XAI_API_KEY=
+      # Removed from .env.example; kept blank so older .env files do not pass it to rag_api.
       - ZAPIER_NLA_API_KEY=
     restart: always
     depends_on:
