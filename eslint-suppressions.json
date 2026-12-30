@@ -418,19 +418,9 @@
       "count": 1
     }
   },
-  "client/src/components/SidePanel/Agents/Tools/CategoryFilter.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/SidePanel/Agents/Tools/ItemDialog/sections/ToolSection.tsx": {
     "shadcn/no-restyle": {
       "count": 3
-    }
-  },
-  "client/src/components/SidePanel/Agents/Tools/SkillsDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
     }
   },
   "client/src/components/SidePanel/Agents/Tools/SkillsSection.tsx": {

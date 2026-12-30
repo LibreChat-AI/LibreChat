@@ -5126,6 +5126,7 @@
   "com_ui_skills_manual_invoked": "Manually invoked skills",
   "com_ui_skills_mode_all": "All",
   "com_ui_skills_mode_off": "Off",
+  "com_ui_skills_off": "Skills are off",
   "com_ui_skills_mode_selected": "Selected",
   "com_ui_skills_remove": "Remove {{name}}",
   "com_ui_skip": "Skip",

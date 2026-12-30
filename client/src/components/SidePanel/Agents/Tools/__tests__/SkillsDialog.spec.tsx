@@ -1,257 +1,212 @@
-import React from 'react';
+import React, { useState } from 'react';
 import '@testing-library/jest-dom/extend-expect';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { useForm, FormProvider } from 'react-hook-form';
+import { SkillsScope, dataService } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TSkillSummary } from 'librechat-data-provider';
+import type { AgentForm } from '~/common';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
+import { installSentinelObserver, reachListEnd } from 'test/sentinel';
+import { makeSkill } from 'test/itemFactories';
 import SkillsDialog from '../SkillsDialog';
 
-const mockFetchNextPage = jest.fn();
-const mockRefetch = jest.fn();
-const mockUseSkillsInfiniteQuery = jest.fn();
+const first = makeSkill({ _id: 'first', name: 'first-skill' });
+const last = makeSkill({ _id: 'last', name: 'last-skill' });
 
-let mockInfiniteResult: {
-  data?: { pages: Array<{ skills: TSkillSummary[] }> };
-  isLoading: boolean;
-  isError: boolean;
-  fetchNextPage: jest.Mock;
-  refetch: jest.Mock;
-  hasNextPage: boolean;
-  isFetchingNextPage: boolean;
-};
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: { ...actual.dataService, listSkills: jest.fn() },
+  };
+});
 
-jest.mock('react-hook-form', () => ({
-  useFormContext: () => ({
-    control: {},
-    getValues: (name: string) => (name === 'skills' ? [] : false),
-    setValue: jest.fn(),
-  }),
-  useWatch: () => [],
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({}),
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => {
-    const values: Record<string, string> = {
-      com_ui_skills: 'Skills',
-      com_ui_search_skills: 'Search skills...',
-      com_ui_skills_dialog_description: 'Browse and add skills to your agent.',
-      com_ui_skills_list_load_error: "Couldn't load your skills",
-      com_ui_retry: 'Retry',
-    };
-    return values[key] ?? key;
-  },
+  useLocalize: () => (key: string) => key,
+  useSkillActiveState: () => ({ isActive: (skill: TSkillSummary) => skill._id !== 'last' }),
   useHasAccess: () => true,
   useAuthContext: () => ({ user: { id: 'user-1' } }),
-  useToolFavorites: () => ({
-    favoriteKeys: new Set<string>(),
-    toggle: jest.fn(),
-  }),
+  useToolFavorites: () => ({ favoriteKeys: new Set<string>(), toggle: jest.fn() }),
 }));
 
-jest.mock('~/data-provider', () => ({
-  useSkillsInfiniteQuery: (...args: unknown[]) => mockUseSkillsInfiniteQuery(...args),
-}));
+jest.mock('~/components/Prompts', () => ({ CategoryIcon: () => <span aria-hidden="true" /> }));
+jest.mock('~/components/Skills/dialogs', () => ({ CreateSkillDialog: () => null }));
+jest.mock('../CategoryFilter', () => ({ __esModule: true, default: () => null }));
+jest.mock('../ItemDialog/ItemDialog', () => ({ __esModule: true, default: () => null }));
 
-jest.mock('~/components/Prompts', () => ({
-  CategoryIcon: () => <span aria-hidden="true" />,
-}));
+const listSkills = jest.mocked(dataService.listSkills);
 
-jest.mock('~/components/Skills/dialogs', () => ({
-  CreateSkillDialog: () => null,
-}));
-
-jest.mock('../CategoryFilter', () => ({
-  __esModule: true,
-  default: () => null,
-}));
-
-jest.mock('../ItemDialog/ItemDialog', () => ({
-  __esModule: true,
-  default: () => null,
-}));
-
-jest.mock('../MarketplaceCatalog', () => ({
-  __esModule: true,
-  default: ({
-    items,
-    ariaLabel,
-  }: {
-    items: Array<{ id: string; name: string }>;
-    ariaLabel: string;
-  }) => (
-    <ul aria-label={ariaLabel}>
-      {items.map((item) => (
-        <li key={item.id}>{item.name}</li>
-      ))}
-    </ul>
-  ),
-}));
-
-jest.mock('@librechat/client', () => ({
-  RetryableError: jest.requireActual('@librechat/client').RetryableError,
-  Alert: jest.requireActual('@librechat/client').Alert,
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button type="button" {...props}>
-      {children}
-    </button>
-  ),
-  FilterInput: ({
-    label,
-    inputId,
-    surface: _surface,
-    ...props
-  }: React.ComponentProps<'input'> & { label: string; inputId: string; surface?: string }) => (
-    <input id={inputId} aria-label={label} {...props} />
-  ),
-  Label: ({ children, ...props }: React.ComponentProps<'label'>) => (
-    <label {...props}>{children}</label>
-  ),
-  Radio: () => null,
-  OGDialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  OGDialogContent: ({ children }: { children: React.ReactNode }) => (
-    <div role="dialog">{children}</div>
-  ),
-  OGDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
-  OGDialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
-  /** The header renders one DOM order per breakpoint; these cases are about
-   *  pagination, so they run as the desktop one. */
-  useMediaQuery: () => true,
-}));
-
-function makeSkill(id: string, name: string): TSkillSummary {
-  return {
-    _id: id,
-    name,
-    description: `${name} description`,
-    author: 'user-1',
-    authorName: 'E2E User',
-    version: 1,
-    source: 'inline',
-    fileCount: 0,
-    createdAt: '2026-07-24T00:00:00.000Z',
-    updatedAt: '2026-07-24T00:00:00.000Z',
-  };
+function Library({
+  picked = [],
+  authoring = true,
+  save = () => {},
+}: {
+  picked?: string[];
+  authoring?: boolean;
+  save?: (value: AgentForm) => void;
+}) {
+  const [open, setOpen] = useState(true);
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+        logger: { log: () => {}, warn: () => {}, error: () => {} },
+      }),
+  );
+  const form = useForm<AgentForm>({
+    defaultValues: {
+      skills: picked,
+      skills_scope: SkillsScope.selected,
+      skills_enabled: true,
+      skill_authoring_enabled: authoring,
+    },
+  });
+  return (
+    <QueryClientProvider client={client}>
+      <WorkspaceContext.Provider value>
+        <FormProvider {...form}>
+          <form onSubmit={form.handleSubmit(save)}>
+            {open && <SkillsDialog open onOpenChange={setOpen} agentId="agent-1" />}
+            <input type="submit" value="Save" />
+          </form>
+        </FormProvider>
+      </WorkspaceContext.Provider>
+    </QueryClientProvider>
+  );
 }
 
 beforeEach(() => {
-  mockInfiniteResult = {
-    data: { pages: [{ skills: [makeSkill('first', 'first-skill')] }] },
-    isLoading: false,
-    isError: false,
-    fetchNextPage: mockFetchNextPage,
-    refetch: mockRefetch,
-    hasNextPage: true,
-    isFetchingNextPage: false,
-  };
-  mockFetchNextPage.mockReset();
-  mockRefetch.mockReset();
-  mockUseSkillsInfiniteQuery.mockReset();
-  mockUseSkillsInfiniteQuery.mockImplementation(() => mockInfiniteResult);
+  installSentinelObserver();
+  listSkills
+    .mockReset()
+    .mockImplementation(({ cursor } = {}) =>
+      Promise.resolve(
+        cursor === 'p2'
+          ? { skills: [first, last], has_more: false, after: null }
+          : { skills: [first], has_more: true, after: 'p2' },
+      ),
+    );
 });
 
-describe('SkillsDialog pagination', () => {
-  test('auto-fetches every page and stops after the final page', () => {
-    const { rerender } = render(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
+test('appends a page in order and ignores the repeated boundary skill', async () => {
+  render(<Library />);
+  expect(await screen.findByText('first-skill')).toBeVisible();
+  expect(screen.queryByText('last-skill')).not.toBeInTheDocument();
+  await reachListEnd();
+  expect(await screen.findByText('last-skill')).toBeVisible();
+  expect(screen.getAllByText(/^(first|last)-skill$/).map((el) => el.textContent)).toEqual([
+    'first-skill',
+    'last-skill',
+  ]);
+  expect(listSkills.mock.calls.map(([params]) => params?.cursor)).toEqual([undefined, 'p2']);
+});
 
-    expect(mockUseSkillsInfiniteQuery).toHaveBeenCalledWith({ limit: 100 }, { enabled: true });
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+test('a failed next page stays recoverable and Retry asks only for that page', async () => {
+  listSkills
+    .mockResolvedValueOnce({ skills: [first], has_more: true, after: 'p2' })
+    .mockRejectedValueOnce(new Error('Unavailable'));
 
-    mockInfiniteResult = {
-      ...mockInfiniteResult,
-      isFetchingNextPage: true,
-    };
-    rerender(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
+  render(<Library />);
+  await screen.findByText('first-skill');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'last' } });
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_skills_list_load_error');
+  expect(screen.queryByText('com_ui_no_results_found')).not.toBeInTheDocument();
 
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+  listSkills.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(await screen.findByText('last-skill')).toBeVisible();
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(listSkills.mock.calls.map(([params]) => params?.cursor)).toEqual(['p2']);
+});
 
-    mockInfiniteResult = {
-      ...mockInfiniteResult,
-      data: {
-        pages: [
-          { skills: [makeSkill('first', 'first-skill')] },
-          { skills: [makeSkill('second', 'second-skill')] },
-        ],
-      },
-      hasNextPage: true,
-      isFetchingNextPage: false,
-    };
-    rerender(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
+test('retains a choice on an unloaded page in the draft when saving', async () => {
+  let saved: AgentForm | undefined;
+  render(
+    <Library
+      picked={['last']}
+      save={(value) => {
+        saved = value;
+      }}
+    />,
+  );
+  fireEvent.click(await screen.findByText('first-skill'));
+  expect(screen.queryByText('last-skill')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(saved?.skills).toEqual(['last', 'first']));
+});
 
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('second-skill')).toBeInTheDocument();
+test.each([true, false])(
+  'the first pick from Off keeps the authoring choice (%s)',
+  async (authoring) => {
+    let saved: AgentForm | undefined;
+    render(
+      <Library
+        authoring={authoring}
+        picked={['first', 'last']}
+        save={(value) => {
+          saved = value;
+        }}
+      />,
+    );
+    await screen.findByText('first-skill');
+    const off = screen.getByRole('radio', { name: 'com_ui_skills_mode_off' });
+    fireEvent.click(off);
+    expect(off).toBeChecked();
+    fireEvent.click(screen.getByText('first-skill'));
+    expect(screen.getByRole('radio', { name: 'com_ui_skills_mode_selected' })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saved).toMatchObject({
+        skills: ['first'],
+        skills_scope: SkillsScope.selected,
+        skills_enabled: true,
+        skill_authoring_enabled: authoring,
+      }),
+    );
+  },
+);
 
-    mockInfiniteResult = {
-      ...mockInfiniteResult,
-      isFetchingNextPage: true,
-    };
-    rerender(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
-
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(2);
-
-    mockInfiniteResult = {
-      ...mockInfiniteResult,
-      data: {
-        pages: [
-          { skills: [makeSkill('first', 'first-skill')] },
-          { skills: [makeSkill('second', 'second-skill')] },
-          { skills: [makeSkill('third', 'third-skill')] },
-        ],
-      },
-      hasNextPage: false,
-      isFetchingNextPage: false,
-    };
-    rerender(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
-
-    expect(screen.getByText('third-skill')).toBeInTheDocument();
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(2);
-  });
-
-  test('flattens and de-duplicates every loaded page for discovery', () => {
-    mockInfiniteResult = {
-      ...mockInfiniteResult,
-      data: {
-        pages: [
-          { skills: [makeSkill('first', 'first-skill')] },
-          {
-            skills: [makeSkill('first', 'first-skill'), makeSkill('off-page', 'off-page-skill')],
-          },
-        ],
-      },
-      hasNextPage: false,
-    };
-
-    render(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
-
-    expect(screen.getAllByText('first-skill')).toHaveLength(1);
-    expect(screen.getByText('off-page-skill')).toBeInTheDocument();
-  });
-
-  test('shows a recoverable pagination error and retries on request', () => {
-    mockInfiniteResult = {
-      ...mockInfiniteResult,
-      isError: true,
-    };
-    render(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
-    expect(mockFetchNextPage).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your skills");
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(mockRefetch).toHaveBeenCalledTimes(1);
-  });
-
-  test('resumes pagination after an external refetch clears the error', () => {
-    mockInfiniteResult = {
-      ...mockInfiniteResult,
-      isError: true,
-    };
-    const { rerender } = render(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
-    expect(mockFetchNextPage).not.toHaveBeenCalled();
-
-    mockInfiniteResult = {
-      ...mockInfiniteResult,
-      isError: false,
-    };
-    rerender(<SkillsDialog open onOpenChange={jest.fn()} agentId="agent-1" />);
-
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
+test('Off clears authoring and re-enabling restores it without dropping choices', async () => {
+  let saved: AgentForm | undefined;
+  render(
+    <Library
+      picked={['first']}
+      save={(value) => {
+        saved = value;
+      }}
+    />,
+  );
+  await screen.findByText('first-skill');
+  fireEvent.click(screen.getByRole('radio', { name: 'com_ui_skills_mode_off' }));
+  expect(screen.getByText('first-skill')).toBeVisible();
+  fireEvent.click(screen.getByRole('radio', { name: 'com_ui_skills_mode_all' }));
+  await reachListEnd();
+  await waitFor(() =>
+    expect(listSkills).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'p2' })),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole('list', { name: 'com_ui_skills' })).toHaveAttribute(
+      'aria-busy',
+      'false',
+    ),
+  );
+  expect(screen.queryByText('last-skill')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(saved).toMatchObject({
+      skills: ['first'],
+      skills_scope: SkillsScope.all,
+      skills_enabled: true,
+      skill_authoring_enabled: true,
+    }),
+  );
 });

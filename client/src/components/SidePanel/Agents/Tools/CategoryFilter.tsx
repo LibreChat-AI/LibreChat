@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useMemo } from 'react';
 import * as Ariakit from '@ariakit/react/menu';
 import { ChevronDown, Filter } from 'lucide-react';
 import { Button, DropdownPopup } from '@librechat/client';
@@ -14,13 +14,22 @@ export interface CategoryOption {
 
 interface Props {
   options: CategoryOption[];
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  hasMore?: boolean;
   value: string | 'all';
   onChange: (next: string | 'all') => void;
 }
 
-export default function CategoryFilter({ options, value, onChange }: Props) {
+export default function CategoryFilter({
+  options,
+  value,
+  onChange,
+  open,
+  setOpen,
+  hasMore,
+}: Props) {
   const localize = useLocalize();
-  const [open, setOpen] = useState(false);
 
   const items = useMemo(
     () => [
@@ -38,7 +47,7 @@ export default function CategoryFilter({ options, value, onChange }: Props) {
     [localize, options, onChange],
   );
 
-  if (options.length === 0) {
+  if (!open && !hasMore && options.length === 0) {
     return null;
   }
 
@@ -58,10 +67,11 @@ export default function CategoryFilter({ options, value, onChange }: Props) {
         <Ariakit.MenuButton
           render={
             <Button
-              variant="outline"
-              size="dense"
-              className="h-10 gap-1.5 font-normal"
+              variant="outline-toggle"
+              size="sm-touch"
+              className="shrink-0 scroll-mx-1"
               aria-label={localize('com_ui_category')}
+              aria-description={label}
             >
               <Filter
                 className={cn('size-4', isFiltered ? 'text-accent-primary' : 'text-text-tertiary')}
