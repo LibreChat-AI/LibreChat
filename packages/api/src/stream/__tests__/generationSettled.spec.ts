@@ -53,6 +53,7 @@ describe('generation settled notifications', () => {
   it('records the outgoing generation when a new message replaces it', async () => {
     const manager = await configureManager();
     const ends = new Map<number, number>();
+    const now = jest.spyOn(Date, 'now');
     manager.setGenerationEndHandler((_stream, createdAt, at = Date.now()) => {
       ends.set(createdAt, at);
     });
@@ -61,8 +62,15 @@ describe('generation settled notifications', () => {
       const next = await manager.createJob('chat', 'user-1');
       await manager.completeJob('chat', undefined, next.createdAt);
       expect(ends.get(first.createdAt)).toBe(next.createdAt);
-      expect(ends.get(next.createdAt)).toBeGreaterThanOrEqual(next.createdAt);
+      const completedAt = (await manager.getGenerationSettlementState('chat'))?.completedAt;
+      expect(completedAt).toEqual(expect.any(Number));
+      expect(ends.get(next.createdAt)).toBe(completedAt);
+      ends.clear();
+      now.mockReturnValue(Date.now() + 5000);
+      await manager.createJob('chat', 'user-1');
+      expect(ends.get(next.createdAt)).toBe(completedAt);
     } finally {
+      now.mockRestore();
       manager.setGenerationEndHandler(undefined);
       await manager.destroy();
     }

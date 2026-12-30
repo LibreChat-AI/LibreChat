@@ -361,6 +361,9 @@ describe('a chat turn, which is answered before it has ended', () => {
       completedAt: Date.now(),
     });
     await expect(ask()).resolves.toEqual(stored);
+  });
+
+  it('uses the time of an earlier stop', async () => {
     job.mockResolvedValue({ ...owner, status: 'aborted', createdAt: 5000, completedAt: long });
     await expect(ask()).rejects.toMatchObject(refused);
   });
@@ -379,6 +382,7 @@ describe('a chat turn, which is answered before it has ended', () => {
     const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
     try {
       await expect(request()).rejects.toMatchObject(refused);
+      await expect(ask()).rejects.toMatchObject(refused);
     } finally {
       now.mockRestore();
     }

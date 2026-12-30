@@ -2604,7 +2604,8 @@ class GenerationJobManagerClass {
         receipt.status === 'running' &&
         receipt.providerAbortReady !== false &&
         receipt.providerLeaseExpired !== true;
-      this.generationEndHandler?.(streamId, receipt.createdAt, job.createdAt);
+      const endedAt = receipt.completedAt ?? job.createdAt;
+      this.generationEndHandler?.(streamId, receipt.createdAt, endedAt);
       let delivered = await this.notifyReplacedGeneration(
         streamId,
         receipt.createdAt,

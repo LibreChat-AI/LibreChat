@@ -156,7 +156,13 @@ export type RunAnswers = <T extends RunQuestion>(
  * The web side of every question. Whose run it is and whether it may still ask is read from the
  * ticket and from what this process noted, never from the question.
  */
-export function createRunAnswers(graceMs: () => number, deps: RunQuestionDependencies) {
+export function createRunAnswers(
+  graceMs: () => number,
+  deps: RunQuestionDependencies,
+): {
+  admit: (question: RunQuestion, afterEnd?: boolean) => Promise<Admitted>;
+  answer: RunAnswers;
+} {
   /** When the run ended, or nothing while it goes on. A response that is gone ended long ago. */
   async function endOf(run: RunTicket, named?: TurnGeneration): Promise<number | undefined> {
     const { ticketId } = run;
@@ -185,11 +191,12 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
     if (current?.status === 'running' || current?.status === 'requires_action') return undefined;
 
     // Remember the first end even if the next message is itself replaced or cleaned up.
-    const recorded = await deps.tickets.read(generationKey(entry.streamId, entry.createdAt));
+    const key = generationKey(entry.streamId, entry.createdAt);
+    const recorded = await deps.tickets.read(key);
     if (typeof recorded === 'number') return recorded;
     const endedAt = current ? current.completedAt : job?.createdAt;
-    await deps.tickets.end(ticketId, endedAt);
-    const end = await deps.tickets.read(ticketId);
+    await deps.tickets.end(key, endedAt);
+    const end = await deps.tickets.read(key);
     return typeof end === 'number' ? end : 0;
   }
 
@@ -198,15 +205,14 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
     const run = readRunTicket(ticket, deps.signingSecret());
     if (!run) throw new RunRefusal('invalid_run_ticket');
     const { userId, tenantId } = run;
-    const [endedAt, found, isActive, banned] = await tenantStorage.run(
-      { tenantId, userId },
-      async () =>
-        Promise.all([
-          afterEnd ? undefined : endOf(run, turn),
-          deps.db.findUser({ _id: userId }),
-          deps.db.isAgentTriggerPrincipalActive(userId),
-          deps.isBanned(userId),
-        ]),
+    const scope = { tenantId, userId };
+    const [endedAt, found, isActive, banned] = await tenantStorage.run(scope, async () =>
+      Promise.all([
+        afterEnd ? undefined : endOf(run, turn),
+        deps.db.findUser({ _id: userId }),
+        deps.db.isAgentTriggerPrincipalActive(userId),
+        deps.isBanned(userId),
+      ]),
     );
     if (endedAt != null && endedAt + graceMs() <= Date.now()) {
       throw new RunRefusal('run_ended', run.runId);
