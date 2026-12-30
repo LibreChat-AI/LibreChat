@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Setup } from './server.mts';
-import { AUDIENCE, EXCHANGE_SCOPES } from './idp.mts';
+import { AUDIENCE, EXCHANGE_SCOPES, TRADED } from './idp.mts';
 
 /** The model endpoint; its provider is scripted (`provider.mts`). */
 export const PROVIDER = 'Golden';
@@ -276,6 +276,7 @@ export function createConfig(
       }),
       ...(urls.identity && {
         exchanged: { ...server('exchanged'), obo: { scopes: EXCHANGE_SCOPES } },
+        traded: { ...server('traded'), obo: { grant_type: 'token-exchange', audience: TRADED } },
       }),
       /* Both get the person's own token: as the bearer, and in a header of their own. */
       ...(needed && {

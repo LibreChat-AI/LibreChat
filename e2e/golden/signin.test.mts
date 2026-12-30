@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MODELS, PROVIDER } from './config.mts';
-import { AUDIENCE, exchangedFor, EXCHANGE_SCOPES } from './idp.mts';
+import { AUDIENCE, exchangedFor, EXCHANGE_SCOPES, TRADED, tradedFor } from './idp.mts';
 import { ask, Remote, ROUTES } from './remote.mts';
 import type { ToolUse } from './provider.mts';
 import { Case, setup } from './harness.mts';
@@ -22,6 +22,7 @@ const harness = setup({ signIn: true, exhibits: true, linked: HOSTED });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
 const TOOL = 'echo_mcp_exchanged';
+const TRADE = 'echo_mcp_traded';
 
 const browser = new Browser(harness);
 let session = '';
@@ -60,13 +61,22 @@ async function watch<T>(
   };
 }
 
-function run(route: (typeof ROUTES)[number], credential: string, background = false) {
-  return watch(async (agent) => {
-    const question = ask(route, agent, 'Hi', background ? { background } : undefined);
-    const reply = await remote.post(route, question, credential);
-    if (!background) return reply;
-    return remote.poll(text(reply.body, 'id'), undefined, credential);
-  });
+function run(
+  route: (typeof ROUTES)[number],
+  credential: string,
+  background = false,
+  tools = [TOOL],
+) {
+  return watch(
+    async (agent) => {
+      const question = ask(route, agent, 'Hi', background ? { background } : undefined);
+      const reply = await remote.post(route, question, credential);
+      if (!background) return reply;
+      return remote.poll(text(reply.body, 'id'), undefined, credential);
+    },
+    tools,
+    tools.map((name) => ({ name, args: { value: 'one' } })),
+  );
 }
 
 /** Asks for `path` until it says what `done` wants to hear. */
@@ -116,6 +126,21 @@ for (const route of ROUTES) {
   });
 }
 
+test('a server with an audience gets a token from the standard exchange', async () => {
+  const token = await harness.identity.sign(AUDIENCE);
+  const { reply, tools, bearers, grants } = await run('responses', token, false, [TRADE]);
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  assert.deepEqual(tools, ['echo']);
+  assert.deepEqual(bearers, [`Bearer ${tradedFor(token)}`]);
+  assert.deepEqual(grants, [
+    { type: 'trade', assertion: token, scope: undefined, audience: TRADED },
+  ]);
+
+  const stored = await run('responses', key, false, [TRADE]);
+  assert.equal(stored.reply.status, 200, JSON.stringify(stored.reply.body));
+  assert.match(stored.bearers[0], /^Bearer traded\(golden-access-/);
+});
+
 test('a queued response uses it after it was answered', async () => {
   const { reply, tools, bearers } = await run('responses', key, true);
   assert.equal(at(reply.body, 'status'), 'completed', JSON.stringify(reply.body));
@@ -145,31 +170,39 @@ test('a chat uses the token of the browser session it was sent from', async () =
 });
 
 test('a token the provider ended early is renewed once for calls made together', async () => {
-  const { bearers: before } = await watch(say);
-  assert.equal(before.length, 1);
+  const both = [TOOL, TRADE];
+  const { bearers: before } = await watch(
+    say,
+    both,
+    both.map((name) => ({ name, args: { value: 'one' } })),
+  );
+  assert.equal(before.length, 2);
 
   const { reply, tools, bearers, grants } = await watch(
     (agent) => {
-      /* The provider ends the token of the sign-in, and the server what was made from it. */
+      /* The provider ends the token of the sign-in, and each server what was made from it. */
       harness.identity.endAccess();
-      harness.mcp.refused.add(before[0]);
-      harness.mcp.together = 2;
+      for (const bearer of before) harness.mcp.refused.add(bearer);
+      harness.mcp.together = 3;
       return say(agent);
     },
-    [TOOL],
+    both,
     [
       { name: TOOL, args: { value: 'one' } },
       { name: TOOL, args: { value: 'two' } },
+      /* The provider answers the standard exchange with another code for the same thing. */
+      { name: TRADE, args: { value: 'three' } },
     ],
   );
   assert.equal(reply.status, 200, JSON.stringify(reply.answer));
-  assert.deepEqual(tools, ['echo', 'echo']);
+  assert.deepEqual(tools, ['echo', 'echo', 'echo']);
   assert.equal(grants.filter(({ type }) => type === 'refresh_token').length, 1);
-  assert.equal(bearers.length, 1);
-  assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
-  assert.notEqual(bearers[0], before[0]);
+  assert.equal(bearers.length, 2);
+  const [exchanged, traded] = bearers.sort();
+  assert.match(exchanged, /^Bearer exchanged\(golden-access-/);
+  assert.equal(traded, exchanged.replace('exchanged', 'traded'));
+  assert.ok(!before.includes(exchanged));
 });
-
 test('a chat keeps it when the answer that says it has begun is lost', async (t) => {
   if (!HOSTED) return t.skip('one process answers the browser itself');
   const hold = new Gate();
@@ -213,30 +246,44 @@ test('an artifact with live data is published, whose server needs the sign-in', 
   assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
 });
 
+async function scheduled(tool: string) {
+  return watch(
+    async (agent) => {
+      const made = await browser.open('/api/schedules', {
+        token: session,
+        body: {
+          name: 'Golden schedule',
+          prompt: 'What is new?',
+          agent_id: agent,
+          cadence: DAILY,
+          timezone: 'America/New_York',
+          target: 'new',
+          enabled: true,
+          clientRequestId: `golden-signed-in-${tool}`,
+        },
+      });
+      const id = text(await made.json(), 'id');
+      await browser.open(`/api/schedules/${id}/run`, { token: session, body: {} });
+      await wait(`/api/schedules/${id}`, (body) => {
+        const status = at(body, 'lastRun', 'status');
+        return status !== undefined && status !== 'started';
+      });
+    },
+    [tool],
+    [{ name: tool, args: { value: 'one' } }],
+  );
+}
+
 test('a schedule uses the sign-in its owner left', async () => {
-  const { tools, bearers } = await watch(async (agent) => {
-    const made = await browser.open('/api/schedules', {
-      token: session,
-      body: {
-        name: 'Golden schedule',
-        prompt: 'What is new?',
-        agent_id: agent,
-        cadence: DAILY,
-        timezone: 'America/New_York',
-        target: 'new',
-        enabled: true,
-        clientRequestId: 'golden-signed-in',
-      },
-    });
-    const id = text(await made.json(), 'id');
-    await browser.open(`/api/schedules/${id}/run`, { token: session, body: {} });
-    await wait(`/api/schedules/${id}`, (body) => {
-      const status = at(body, 'lastRun', 'status');
-      return status !== undefined && status !== 'started';
-    });
-  });
+  const { tools, bearers } = await scheduled(TOOL);
   assert.deepEqual(tools, ['echo']);
   assert.match(bearers[0], /^Bearer exchanged\(golden-access-/);
+});
+
+test('a schedule uses it for the standard exchange too', async () => {
+  const { tools, bearers } = await scheduled(TRADE);
+  assert.deepEqual(tools, ['echo']);
+  assert.match(bearers[0], /^Bearer traded\(golden-access-/);
 });
 
 test('without that sign-in the run is refused with a code that says why', async () => {

@@ -1,5 +1,6 @@
 import type { IUser } from '@librechat/data-schemas';
 import type { UpstreamTokenProvider, UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
+import type { ExchangeTarget } from '~/mcp/oauth/request';
 import type { AuthIdentityContext } from './identity';
 import {
   resolveOboToken,
@@ -45,7 +46,7 @@ export interface GraphTokenResolver {
   (
     user: IUser,
     accessToken: string,
-    scopes: string,
+    scopes: ExchangeTarget,
     fromCache?: boolean,
   ): Promise<GraphTokenResponse>;
   /** The token, for a caller that has it already. Then nothing is read from the person. */
@@ -239,7 +240,7 @@ async function getGraphToken(options: GraphTokenOptions): Promise<string | undef
     const { access_token } = await awaitOboOperation(
       resolveOboToken(
         user,
-        { scopes },
+        { target: scopes },
         graphTokenResolver,
         getProvider(options, scopes),
         oboIdentityContext,

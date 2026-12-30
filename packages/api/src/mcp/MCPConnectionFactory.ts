@@ -77,6 +77,7 @@ import {
 } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { isPersonal, isStdioOptions, readProgramValues } from './program';
+import { describeTarget, getExchangeTarget } from '~/mcp/oauth/request';
 import { getServerSecrets } from '~/agents/credentials/server';
 import { IssuerError, getIssuerPolicy } from './oauth/issuer';
 import { createRedactor } from '~/agents/credentials/redact';
@@ -890,12 +891,13 @@ export class MCPConnectionFactory {
     if (!oboConfig || !this.oboTokenResolver || !this.user) {
       return null;
     }
+    const target = getExchangeTarget(oboConfig);
 
     if (!this.upstreamTokenProvider && this.upstreamTokenProviderResolver) {
       this.upstreamTokenProvider = createLazyOboUpstreamTokenProvider(
         this.upstreamTokenProviderResolver,
         this.signal,
-        { mcpServer: this.serverName, scopes: oboConfig.scopes },
+        { mcpServer: this.serverName, scopes: target },
       );
     }
     if (!this.upstreamTokenProvider) {
@@ -923,11 +925,11 @@ export class MCPConnectionFactory {
       }
     }
 
-    logger.info(`${this.logPrefix} Resolving OBO token for scopes: ${oboConfig.scopes}`);
+    logger.info(`${this.logPrefix} Resolving OBO token for ${describeTarget(target)}`);
     return awaitOboOperation(
       resolveOboToken(
         this.user,
-        { mcpServer: this.serverName, scopes: oboConfig.scopes },
+        { mcpServer: this.serverName, target },
         this.oboTokenResolver,
         this.upstreamTokenProvider,
         this.oboIdentityContext,

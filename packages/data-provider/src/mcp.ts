@@ -220,10 +220,26 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
   })
   .superRefine(validateOAuthClientCredentials);
 
-const OboOptionsSchema = z.object({
+/** Entra's on-behalf-of request, where the scopes name the server. The only form people may use. */
+const OboScopesSchema = z.object({
   /** Scopes to request for the downstream MCP server (e.g., "api://<client-id>/Mcp.Tools.ReadWrite") */
   scopes: z.string().min(1),
+  grant_type: z.undefined().optional(),
+  audience: z.undefined().optional(),
+  resource: z.undefined().optional(),
 });
+
+/** The standard token exchange (RFC 8693), for Keycloak, Okta and others. */
+const OboAudienceSchema = z.object({
+  grant_type: z.literal('token-exchange'),
+  /** Who the token is for: what the provider knows the MCP server as. */
+  audience: z.string().min(1),
+  /** The address of the MCP server, for a provider that asks for it as well. */
+  resource: z.string().url().optional(),
+  scopes: z.string().min(1).optional(),
+});
+
+const OboOptionsSchema = z.union([OboScopesSchema, OboAudienceSchema]);
 
 export const MCP_SERVER_TITLE_PATTERN = new RegExp(
   "^[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}'’ -]*$",
@@ -659,7 +675,8 @@ export const SSEOptionsSchema = BaseOptionsSchema.extend({
   /**
    * On-Behalf-Of (OBO) token exchange configuration.
    * When configured, LibreChat exchanges the logged-in user's federated access token
-   * for a token scoped to this MCP server via the OAuth 2.0 OBO flow (jwt-bearer grant).
+   * for a token made for this MCP server: with `scopes` via the OAuth 2.0 OBO flow (jwt-bearer
+   * grant), with `grant_type: token-exchange` via the standard token exchange (RFC 8693).
    * The exchanged token is injected as a Bearer Authorization header automatically.
    * Requires the user to be authenticated via OpenID Connect (e.g., Entra ID).
    */
@@ -694,7 +711,8 @@ export const StreamableHTTPOptionsSchema = BaseOptionsSchema.extend({
   /**
    * On-Behalf-Of (OBO) token exchange configuration.
    * When configured, LibreChat exchanges the logged-in user's federated access token
-   * for a token scoped to this MCP server via the OAuth 2.0 OBO flow (jwt-bearer grant).
+   * for a token made for this MCP server: with `scopes` via the OAuth 2.0 OBO flow (jwt-bearer
+   * grant), with `grant_type: token-exchange` via the standard token exchange (RFC 8693).
    * The exchanged token is injected as a Bearer Authorization header automatically.
    * Requires the user to be authenticated via OpenID Connect (e.g., Entra ID).
    */
@@ -759,6 +777,10 @@ const userManagedServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     oauth: UserOAuthOptionsSchema.optional(),
   });
 
+/** Whoever picks the audience picks which service a person's token is made for. */
+const userRemoteServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>
+  userManagedServerFields(schema).extend({ obo: OboScopesSchema.optional() });
+
 const isWsProtocol = (val: string): boolean => /^wss?:/i.test(val);
 const isHttpProtocol = (val: string): boolean => /^https?:/i.test(val);
 
@@ -796,11 +818,11 @@ export const MCPServerUserInputSchema = z.union([
   userManagedServerFields(WebSocketOptionsSchema).extend({
     url: userUrlSchema(isWsProtocol, 'WebSocket URL must use ws:// or wss://'),
   }),
-  userManagedServerFields(SSEOptionsSchema).extend({
+  userRemoteServerFields(SSEOptionsSchema).extend({
     proxy: z.never().optional(),
     url: userUrlSchema(isHttpProtocol, 'SSE URL must use http:// or https://'),
   }),
-  userManagedServerFields(StreamableHTTPOptionsSchema).extend({
+  userRemoteServerFields(StreamableHTTPOptionsSchema).extend({
     proxy: z.never().optional(),
     url: userUrlSchema(isHttpProtocol, 'Streamable HTTP URL must use http:// or https://'),
   }),

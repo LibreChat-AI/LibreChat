@@ -1387,7 +1387,7 @@ async function startProvider() {
       Object.assign(error, { retryable, oboFailureReason: 'exchange_failed' });
     const res = await fetch(`http://127.0.0.1:${port}/token`, {
       method: 'POST',
-      body: new URLSearchParams({ assertion: signIn, scope }),
+      body: new URLSearchParams({ assertion: signIn, scope: String(scope) }),
     }).catch((error) => {
       throw tag(error, false);
     });
