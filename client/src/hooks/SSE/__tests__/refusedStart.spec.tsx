@@ -863,17 +863,24 @@ describe('pre-start refusal recovery in main chat', () => {
       </JotaiProvider>,
     );
     const queued = buildSubmission(convoId, {
-      queuedMessageOrigin: { item: middle, beforeIds: ['q-before'], afterIds: ['q-after'] },
+      queuedMessageOrigin: {
+        item: { ...middle, heldByUser: true },
+        beforeIds: ['q-before'],
+        afterIds: ['q-after'],
+      },
     });
     act(() => steers.restoreQueued(queued, undefined, undefined, { needsExplicitSend: true }));
     expect(store.get(queuedMessagesByConvoId(convoId))).toEqual([
       before,
-      { ...middle, needsExplicitSend: true },
+      { ...middle, needsExplicitSend: true, deliveryUncertain: true, sentMessageIds: ['u-1'] },
       after,
     ]);
 
     store.set(queuedMessagesByConvoId(convoId), [before, after]);
-    act(() => steers.restoreQueued(queued));
+    const plainQueued = buildSubmission(convoId, {
+      queuedMessageOrigin: { item: middle, beforeIds: ['q-before'], afterIds: ['q-after'] },
+    });
+    act(() => steers.restoreQueued(plainQueued));
     expect(store.get(queuedMessagesByConvoId(convoId))).toEqual([before, middle, after]);
   });
 });

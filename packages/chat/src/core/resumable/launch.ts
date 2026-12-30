@@ -43,6 +43,32 @@ export async function startGeneration(
   const draft = isDraftSubmission(currentSubmission)
     ? host.trackDraft?.(currentSubmission)
     : undefined;
+  const trackQueued =
+    currentSubmission.queuedMessageOrigin != null && getRecoverySteerId(currentSubmission) == null;
+  const queued = { active: trackQueued, restored: false };
+  // Reloading or leaving the page while a queued start POST is in flight aborts the fetch
+  // without proving whether the server took it: park the row for manual send before unload.
+  const unsubscribePageHide = trackQueued
+    ? host.visibility.onPageHide?.(() => {
+        if (!queued.active) return;
+        queued.active = false;
+        queued.restored = true;
+        host.steers.restoreQueued(currentSubmission, undefined, undefined, {
+          needsExplicitSend: true,
+        });
+        if (!signal?.aborted) {
+          host.events.showStartFailure(
+            currentSubmission,
+            undefined,
+            undefined,
+            Object.assign(new Error('Page hidden'), { code: 'ERR_NETWORK' }),
+          );
+          host.pane.setShowStopButton(false);
+          host.pane.setIsSubmitting(false);
+          host.pane.setSubmission(null);
+        }
+      })
+    : undefined;
   try {
     return await requestGeneration(
       run,
@@ -51,8 +77,11 @@ export async function startGeneration(
       signal,
       transportSignal,
       draft?.current,
+      queued,
     );
   } finally {
+    queued.active = false;
+    unsubscribePageHide?.();
     draft?.release();
     /** A pane that left took its queued rows along. A reply that named no chat hands them back. */
     if (signal?.aborted) {
@@ -79,7 +108,8 @@ async function requestGeneration(
   currentSubmission: TSubmission,
   signal: AbortSignal | undefined,
   transportSignal: AbortSignal | undefined,
-  recover?: () => boolean,
+  recover: (() => boolean) | undefined,
+  queued: { active: boolean; restored: boolean },
 ): Promise<StartGenerationResult | null> {
   const payloadData = createPayload(currentSubmission);
   let { payload } = payloadData;
@@ -93,6 +123,30 @@ async function requestGeneration(
   let requestAttempts = 0;
   let networkAttempts = 0;
   let mayHaveReachedServer = false;
+  const restoreInterruptedQueued = (error: unknown) => {
+    if (!queued.active) return;
+    queued.active = false;
+    queued.restored = true;
+    const predecessorMismatch = getPredecessorMismatchStartResponse(error);
+    const startError = toStartGenerationError(error);
+    if (predecessorMismatch != null) {
+      host.steers.restoreQueued(currentSubmission, predecessorMismatch.generationCreatedAt);
+    } else {
+      restoreRefusedStart(host.steers, currentSubmission, startError, {
+        uncertain: mayHaveReachedServer,
+      });
+    }
+    host.events.showStartFailure(
+      currentSubmission,
+      startError?.response?.data,
+      undefined,
+      startError,
+      {
+        interrupted: true,
+        hadNetworkRetry: mayHaveReachedServer,
+      },
+    );
+  };
   const interrupted = (error: unknown) => {
     if (!recover?.()) return;
     const startError = toStartGenerationError(error);
@@ -170,6 +224,7 @@ async function requestGeneration(
       if (signal?.aborted) {
         const owner = getStartGenerationConversationId(data) ?? getStartGenerationStreamId(data);
         if (owner && !transportSignal?.aborted && !isUnnegotiatedV2StartControl(data)) {
+          queued.active = false;
           const original = !isReplacedStartResponse(data);
           const responseMessageId =
             original &&
@@ -185,15 +240,23 @@ async function requestGeneration(
             original ? (getStartGenerationCreatedAt(data) ?? undefined) : undefined,
             responseMessageId,
           );
+          if (queued.restored && original) {
+            const streamId = getStartGenerationStreamId(data);
+            if (streamId && !isSettledStartResponse(data)) host.cache.addActiveJob(streamId);
+            host.cache.invalidateStreamStatus(owner);
+            void host.cache.invalidateMessages(owner, 'all');
+          }
         }
-        if (recover && !owner && !transportSignal?.aborted) {
-          interrupted({ response: { status: 200, data } });
+        if (!owner && !transportSignal?.aborted) {
+          if (recover) interrupted({ response: { status: 200, data } });
+          if (queued.active) restoreInterruptedQueued({ response: { status: 200, data } });
         }
         return null;
       }
       if (isSettledStartResponse(data)) {
         const conversationId = getStartGenerationConversationId(data);
         if (conversationId) {
+          queued.active = false;
           host.logger.log('ResumableSSE', 'Generation already settled:', { conversationId });
           return {
             status: 'settled',
@@ -209,6 +272,7 @@ async function requestGeneration(
         const conversationId = getStartGenerationConversationId(data);
         const generationCreatedAt = getStartGenerationCreatedAt(data);
         if (streamId && conversationId && generationCreatedAt != null) {
+          queued.active = false;
           return {
             status: 'replaced',
             streamId,
@@ -228,6 +292,7 @@ async function requestGeneration(
       }
       const streamId = getStartGenerationStreamId(data);
       if (streamId) {
+        queued.active = false;
         const resumed = isResumedStartResponse(data);
         const generationCreatedAt = getStartGenerationCreatedAt(data);
         const generationProtocolVersion = getGenerationProtocolVersion(data);
@@ -260,16 +325,18 @@ async function requestGeneration(
       break;
     } catch (error) {
       if (signal?.aborted) {
-        if (recover && !transportSignal?.aborted) {
+        if ((recover || queued.active) && !transportSignal?.aborted) {
           mayHaveReachedServer ||=
             online && (isRetryableNetworkError(error) || error instanceof TypeError);
-          interrupted(error);
+          if (recover) interrupted(error);
+          if (queued.active) restoreInterruptedQueued(error);
         }
         return null;
       }
 
       const predecessorMismatch = getPredecessorMismatchStartResponse(error);
       if (predecessorMismatch != null) {
+        queued.active = false;
         /** Admission was atomically rejected before this queued turn
          * created anything. Put the exact row back immediately and let
          * the caller reconcile or hand off to the generation that won. */
@@ -322,6 +389,7 @@ async function requestGeneration(
         const shouldContinue = await waitForRetryDelay(retryDelay, signal);
         if (!shouldContinue) {
           if (mayHaveReachedServer) interrupted(error);
+          if (queued.active) restoreInterruptedQueued(error);
           return null;
         }
         continue;
@@ -349,10 +417,11 @@ async function requestGeneration(
   }
   const startError = toStartGenerationError(lastError);
   const errorData = startError?.response?.data;
-  // The server rejected admission before exposing a generation. Restore
-  // the exact queue row/position; after an uncertain retry a plain row
-  // waits for manual send while recovery steers reconcile durable state.
+  // Restore the exact queue row/position; for an ambiguous failure or a refusal
+  // after an uncertain retry, a plain row waits for manual send while recovery
+  // steers reconcile durable state.
   if (
+    !queued.restored &&
     !restoreRefusedStart(host.steers, currentSubmission, startError, {
       uncertain: mayHaveReachedServer,
     })

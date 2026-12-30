@@ -8,8 +8,13 @@ import {
   parkDetachedRunEnd,
   isDetachedRunManual,
   detachedRunByConvoId,
+  queuedMessagesByConvoId,
 } from '../../steer/queue';
-import { settleFinishedSteers, isQueuedTurnSuccessorOwed } from '../../../core';
+import {
+  settleFinishedSteers,
+  isQueuedTurnSuccessorOwed,
+  pruneConfirmedQueuedMessages,
+} from '../../../core';
 import { revealedQueuedTurnFamily } from '../../steer/atoms';
 
 /** The steer chips a finished run settles. */
@@ -146,6 +151,14 @@ export function settleFinishedRun({
   // Legacy or expired outcomes can only be inferred from rows returned by a fresh server read.
   const detachedFamily = detachedRunByConvoId(conversationId);
   const terminal = streamStatus.terminalOutcome;
+  const confirmedTerminal = terminal?.status === 'complete' ? terminal : undefined;
+  jotaiStore.set(queuedMessagesByConvoId(conversationId), (prev) =>
+    pruneConfirmedQueuedMessages(prev, {
+      messages: getMessages(),
+      userMessageIds: [confirmedTerminal?.userMessageId],
+      clientRequestIds: [confirmedTerminal?.clientRequestId],
+    }),
+  );
   if (
     terminal?.clientRequestId &&
     settleFirstQueue(jotaiStore, terminal.clientRequestId, conversationId)

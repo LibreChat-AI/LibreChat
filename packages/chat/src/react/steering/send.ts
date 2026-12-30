@@ -88,8 +88,16 @@ export default function useQueuedSend({
       }
       /** In answer mode (and any other submission-owned non-steerable state)
        * there is no immediate path. Refuse before touching queue state so a
-       * stale/direct caller cannot perform the old remove-and-restore no-op. */
-      if (isSubmitting && (!duringRunActive || !canSteer || item.recoverySteerId != null)) {
+       * stale/direct caller cannot perform the old remove-and-restore no-op.
+       * Uncertain rows also require a new generation so their `clientRequestId`
+       * rides the start POST and the server can deduplicate an earlier take. */
+      if (
+        isSubmitting &&
+        (!duringRunActive ||
+          !canSteer ||
+          item.recoverySteerId != null ||
+          item.deliveryUncertain === true)
+      ) {
         return;
       }
       /** Keep request-scoped reasoning on a new generation; injecting this

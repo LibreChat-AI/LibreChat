@@ -1906,6 +1906,9 @@ export const clearAllComposerContextDrafts = (keep?: ReadonlySet<string>): void 
 
 const PARKED_DRAFT_ID_PREFIX = 'returned-';
 
+export const isParkedDraftRow = (row: Pick<QueuedMessage, 'id' | 'deliveryUncertain'>): boolean =>
+  row.id.startsWith(PARKED_DRAFT_ID_PREFIX) || row.deliveryUncertain === true;
+
 export const getParkedDrafts = (id: string): QueuedMessage[] => {
   try {
     const key = `${PARKED_DRAFTS_PREFIX}${id}`;
@@ -1927,7 +1930,7 @@ export const getParkedDrafts = (id: string): QueuedMessage[] => {
 export const setParkedDrafts = (id: string, rows: QueuedMessage[]): void => {
   try {
     const key = `${PARKED_DRAFTS_PREFIX}${id}`;
-    const parked = rows.filter((row) => row.id.startsWith(PARKED_DRAFT_ID_PREFIX));
+    const parked = rows.filter(isParkedDraftRow);
     if (parked.length === 0) {
       sessionStorage.removeItem(key);
     } else if (canWriteAccountStorage()) {
@@ -1943,6 +1946,12 @@ export const setParkedDrafts = (id: string, rows: QueuedMessage[]): void => {
 
 export const persistParkedDraft = (id: string, row: QueuedMessage): void => {
   const existing = getParkedDrafts(id);
-  if (existing.some((item) => item.id === row.id)) return;
+  const index = existing.findIndex((item) => item.id === row.id);
+  if (index >= 0) {
+    const next = existing.slice();
+    next[index] = row;
+    setParkedDrafts(id, next);
+    return;
+  }
   setParkedDrafts(id, [...existing, row]);
 };
