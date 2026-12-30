@@ -11695,8 +11695,11 @@ class GenerationJobManagerClass {
 
     // Also check runStepBuffers for any orphaned entries.
     if (this.runStepBuffers) {
-      for (const streamId of this.runStepBuffers.keys()) {
-        if (!(await this.jobStore.hasJob(streamId))) {
+      for (const [streamId, buffer] of this.runStepBuffers) {
+        if (
+          !(await this.jobStore.hasJob(streamId)) &&
+          this.runStepBuffers.get(streamId) === buffer
+        ) {
           this.runStepBuffers.delete(streamId);
         }
       }
