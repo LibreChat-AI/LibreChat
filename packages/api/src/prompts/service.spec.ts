@@ -53,6 +53,31 @@ let production: PromptRecord;
 const author = new Types.ObjectId().toString();
 const missingId = () => new Types.ObjectId().toString();
 
+function makeLangfuseGroup(overrides: Partial<PromptGroupRecord> = {}): PromptGroupRecord {
+  return {
+    _id: missingId(),
+    name: 'Langfuse group',
+    author,
+    authorName: 'Author',
+    source: 'langfuse',
+    sourcePromptName: 'langfuse-prompt',
+    ...overrides,
+  };
+}
+
+function routedService(
+  langfuse: Parameters<typeof createPromptServiceFromAdapters>[0]['sources']['langfuse'],
+) {
+  const store = createPromptStore(db);
+  return createPromptServiceFromAdapters({
+    store,
+    sources: { native: createNativePromptAdapter(store), langfuse },
+    grantCreatorOwnership: jest.fn(),
+    grantPublicViewer: jest.fn(),
+    logger: { warn: jest.fn(), error: jest.fn() },
+  });
+}
+
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
@@ -140,16 +165,6 @@ describe('createPromptService', () => {
     it('returns an unavailable result for a missing selection', async () => {
       await expect(
         service.resolvePrompt({
-          groupId: group._id,
-          source: 'native',
-          selection: { type: 'exact', promptId: missingId() },
-        }),
-      ).resolves.toEqual({
-        ok: false,
-        error: { type: 'unavailable_selection', reason: 'revision' },
-      });
-      await expect(
-        service.resolvePrompt({
           groupId: missingId(),
           source: 'native',
           selection: { type: 'production' },
@@ -162,6 +177,7 @@ describe('createPromptService', () => {
 
     it('reads the group once when none is loaded', async () => {
       const read = jest.spyOn(db, 'getPromptGroup');
+      const revisionRead = jest.spyOn(db, 'getPrompt');
 
       await expect(
         service.resolvePrompt({
@@ -171,6 +187,7 @@ describe('createPromptService', () => {
         }),
       ).resolves.toMatchObject({ ok: true, value: { promptId: production._id } });
       expect(read).toHaveBeenCalledTimes(1);
+      expect(revisionRead).not.toHaveBeenCalled();
     });
 
     it('reads when the loaded group differs', async () => {
@@ -186,19 +203,6 @@ describe('createPromptService', () => {
         }),
       ).resolves.toMatchObject({ ok: true, value: { promptId: production._id } });
       expect(read).toHaveBeenCalledTimes(1);
-    });
-
-    it('does not prefetch a revision for a production selection', async () => {
-      const revisionRead = jest.spyOn(db, 'getPrompt');
-
-      await expect(
-        service.resolvePrompt({
-          groupId: group._id,
-          source: 'native',
-          selection: { type: 'production' },
-        }),
-      ).resolves.toMatchObject({ ok: true, value: { promptId: production._id } });
-      expect(revisionRead).not.toHaveBeenCalled();
     });
 
     it('reads a missing exact revision exactly once', async () => {
@@ -1162,18 +1166,6 @@ describe('createPromptService', () => {
   });
 
   describe('listRevisions', () => {
-    function makeLangfuseGroup(overrides: Partial<PromptGroupRecord> = {}): PromptGroupRecord {
-      return {
-        _id: missingId(),
-        name: 'Langfuse group',
-        author,
-        authorName: 'Author',
-        source: 'langfuse',
-        sourcePromptName: 'langfuse-prompt',
-        ...overrides,
-      };
-    }
-
     it('lists the native revisions for a loaded group', async () => {
       await expect(
         service.listRevisions({ groupId: group._id, loadedGroup: group }),
@@ -1221,17 +1213,7 @@ describe('createPromptService', () => {
         revisions: [{ source: 'langfuse' as const, version: 2 }],
       };
       const listRevisions = jest.fn().mockResolvedValue({ ok: true, value: listed });
-      const store = createPromptStore(db);
-      const routed = createPromptServiceFromAdapters({
-        store,
-        sources: {
-          native: createNativePromptAdapter(store),
-          langfuse: { resolvePrompt: jest.fn(), listRevisions },
-        },
-        grantCreatorOwnership: jest.fn(),
-        grantPublicViewer: jest.fn(),
-        logger: { warn: jest.fn(), error: jest.fn() },
-      });
+      const routed = routedService({ resolvePrompt: jest.fn(), listRevisions });
 
       await expect(
         routed.listRevisions({ groupId: langfuseGroup._id, loadedGroup: langfuseGroup }),
@@ -1241,18 +1223,6 @@ describe('createPromptService', () => {
   });
 
   describe('routing by source', () => {
-    function makeLangfuseGroup(overrides: Partial<PromptGroupRecord> = {}): PromptGroupRecord {
-      return {
-        _id: missingId(),
-        name: 'Langfuse group',
-        author,
-        authorName: 'Author',
-        source: 'langfuse',
-        sourcePromptName: 'langfuse-prompt',
-        ...overrides,
-      };
-    }
-
     function makeLangfuseResolved(
       overrides: Partial<LangfuseResolvedPrompt> & { readonly groupId: string },
     ): LangfuseResolvedPrompt {
@@ -1297,17 +1267,7 @@ describe('createPromptService', () => {
       const langfuseGroup = makeLangfuseGroup();
       const resolved = makeLangfuseResolved({ groupId: langfuseGroup._id });
       const resolvePrompt = jest.fn().mockResolvedValue({ ok: true, value: resolved });
-      const store = createPromptStore(db);
-      const routed = createPromptServiceFromAdapters({
-        store,
-        sources: {
-          native: createNativePromptAdapter(store),
-          langfuse: { resolvePrompt, listRevisions: jest.fn() },
-        },
-        grantCreatorOwnership: jest.fn(),
-        grantPublicViewer: jest.fn(),
-        logger: { warn: jest.fn(), error: jest.fn() },
-      });
+      const routed = routedService({ resolvePrompt, listRevisions: jest.fn() });
 
       await expect(
         routed.resolvePrompt({
@@ -1327,17 +1287,7 @@ describe('createPromptService', () => {
     it('rejects a native reference against a Langfuse group before calling the adapter', async () => {
       const langfuseGroup = makeLangfuseGroup();
       const resolvePrompt = jest.fn();
-      const store = createPromptStore(db);
-      const routed = createPromptServiceFromAdapters({
-        store,
-        sources: {
-          native: createNativePromptAdapter(store),
-          langfuse: { resolvePrompt, listRevisions: jest.fn() },
-        },
-        grantCreatorOwnership: jest.fn(),
-        grantPublicViewer: jest.fn(),
-        logger: { warn: jest.fn(), error: jest.fn() },
-      });
+      const routed = routedService({ resolvePrompt, listRevisions: jest.fn() });
 
       await expect(
         routed.resolvePrompt({
@@ -1355,17 +1305,7 @@ describe('createPromptService', () => {
 
     it('rejects a Langfuse reference against a native group before calling the adapter', async () => {
       const resolvePrompt = jest.fn();
-      const store = createPromptStore(db);
-      const routed = createPromptServiceFromAdapters({
-        store,
-        sources: {
-          native: createNativePromptAdapter(store),
-          langfuse: { resolvePrompt, listRevisions: jest.fn() },
-        },
-        grantCreatorOwnership: jest.fn(),
-        grantPublicViewer: jest.fn(),
-        logger: { warn: jest.fn(), error: jest.fn() },
-      });
+      const routed = routedService({ resolvePrompt, listRevisions: jest.fn() });
 
       await expect(
         routed.resolvePrompt({
@@ -1614,18 +1554,6 @@ describe('createPromptService', () => {
         process.env.LANGFUSE_PROMPT_SYNC_AVAILABLE = originalPromptSyncFlag;
       }
     });
-
-    function makeLangfuseGroup(overrides: Partial<PromptGroupRecord> = {}): PromptGroupRecord {
-      return {
-        _id: missingId(),
-        name: 'Langfuse group',
-        author,
-        authorName: 'Author',
-        source: 'langfuse',
-        sourcePromptName: 'langfuse-prompt',
-        ...overrides,
-      };
-    }
 
     it('routes a Langfuse group to the Langfuse adapter, whose resolver reads the base config by role', async () => {
       process.env.LANGFUSE_PROMPT_SYNC_AVAILABLE = 'true';

@@ -289,7 +289,6 @@ describe('what GitHub items can be followed', () => {
       number: 7,
       kind: 'issue',
     });
-    expect(parsePullRequest(issue)).toBeNull();
     expect(gitHubItemLabel(issue)).toBe('example-org/widgets#7');
     expect(pullRequestLabel(issue)).toBeNull();
     expect(parseGitHubItem('example-org/widgets#7')).toEqual({

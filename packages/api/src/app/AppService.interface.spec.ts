@@ -66,6 +66,7 @@ describe('AppService interface configuration', () => {
     // Verify that prompts and bookmarks are undefined when not provided
     expect(result.interfaceConfig?.prompts).toBeUndefined();
     expect(result.interfaceConfig?.bookmarks).toBeUndefined();
+    expect(result.interfaceConfig?.peoplePicker).toBeUndefined();
   });
 
   it('should set prompts and bookmarks to different values when specified differently in config', async () => {
@@ -138,20 +139,5 @@ describe('AppService interface configuration', () => {
         }),
       }),
     );
-  });
-
-  it('should not set peoplePicker when not provided in config', async () => {
-    const config = {};
-
-    const result = await AppService({ config });
-
-    expect(result).toEqual(
-      expect.objectContaining({
-        interfaceConfig: expect.anything(),
-      }),
-    );
-
-    // Verify that peoplePicker is undefined when not provided
-    expect(result.interfaceConfig?.peoplePicker).toBeUndefined();
   });
 });
