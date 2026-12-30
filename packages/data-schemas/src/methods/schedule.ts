@@ -2820,8 +2820,6 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       params.scheduledFor,
       revisionFilter,
     );
-    // Counted where the balance ran out only after the hand-over; a skipped run is none of them.
-    await returnRun(params.scheduleId, params.scheduledFor);
     await finishSettled(params.scheduleId);
     if (params.balanceSkipDisableThreshold == null) {
       return;
@@ -3048,6 +3046,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // structurally cannot forget a token — which is exactly how the reconcile and
     // balance-skip paths previously shipped unfenced.
     if (settled.status === 'skipped_balance') {
+      // Counted by the hand-over, and a skipped run is none of the schedule's.
+      await returnRun(params.scheduleId, params.scheduledFor);
       await applyBalanceSkipBookkeeping({
         scheduleId: params.scheduleId,
         scheduledFor: params.scheduledFor,
@@ -3223,6 +3223,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .lean<IScheduleRun>();
     const firedAt = run?.firedAt ?? new Date();
     if (params.status === 'skipped_balance') {
+      await returnRun(params.scheduleId, params.scheduledFor);
       await applyBalanceSkipBookkeeping({
         scheduleId: params.scheduleId,
         scheduledFor: params.scheduledFor,

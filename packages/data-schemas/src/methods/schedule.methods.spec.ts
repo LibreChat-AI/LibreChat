@@ -4546,6 +4546,15 @@ describe('schedules with a number of runs', () => {
     expect(await used(id)).toEqual({ runsUsed: 1, runsUsedFor: [soon] });
   });
 
+  it('give back a run skipped for the balance when its bookkeeping is repeated after a crash', async () => {
+    const schedule = await limited({ runsUsed: 2, runsUsedFor: [due], nextRunAt: undefined });
+    const row = { scheduledFor: due, status: 'skipped_balance' as const, bookkept: false };
+    await ScheduleRun.create(runData(schedule, row));
+    const outcome = { scheduleId: schedule.id, scheduledFor: due, status: row.status };
+    await methods.finalizeBookkeeping({ ...outcome, autoDisableAfterFailures: 5 });
+    expect(await getSchedule(schedule.id)).toMatchObject({ enabled: true, runsUsed: 1 });
+  });
+
   it('are finished by the outcome of their last run, and not while it is going', async () => {
     const schedule = await limited({ runsUsed: 2, runsUsedFor: [due], nextRunAt: undefined });
     const { id } = schedule;
