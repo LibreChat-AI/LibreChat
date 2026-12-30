@@ -20,6 +20,17 @@ it('says when a run ended, or which generation says so', async () => {
   expect(await ledger.read('ticket')).toEqual(expect.any(Number));
 });
 
+it('keeps the first end through concurrent reports and a delayed first reply', async () => {
+  const { ledger } = setup();
+  const first = Date.now() - HOUR_MS;
+  await Promise.all([
+    ledger.end('ticket', first),
+    ledger.end('ticket'),
+    ledger.follow('ticket', { streamId: 'chat', createdAt: 7 }),
+  ]);
+  expect(await ledger.read('ticket')).toBe(first);
+});
+
 it('remembers an ended run for as long as its ticket is still signed', async () => {
   jest.useFakeTimers();
   const { ledger } = setup();

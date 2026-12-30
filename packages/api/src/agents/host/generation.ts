@@ -1,8 +1,10 @@
+import { logger } from '@librechat/data-schemas';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Response } from 'express';
 import type { TurnGeneration } from './context';
-import { getRunTicket, nameRunTurn } from './context';
+import { getRunTicketId, nameRunTurn } from './context';
 import { updateChatTurnState } from '../chat/state';
+import { createTicketLedger } from './ledger';
 
 /** Between the two processes only: the web process keeps it from the browser. */
 export const TURN_GENERATION_HEADER = 'x-lc-turn-generation';
@@ -19,7 +21,15 @@ export function announceTurn(
 ): void {
   updateChatTurnState(req, { streamId });
   nameRunTurn({ streamId, createdAt });
-  if (!getRunTicket() || res.headersSent) return;
+  const id = getRunTicketId();
+  if (!id) return;
+  // Keep the generation through a lost first reply, even after a subsequent resume.
+  void createTicketLedger()
+    .follow(id, { streamId, createdAt })
+    .catch(() => {
+      logger.warn('[agent host] The generation of a turn was not recorded');
+    });
+  if (res.headersSent) return;
   res.setHeader(
     TURN_GENERATION_HEADER,
     `${createdAt}:${Buffer.from(streamId).toString('base64url')}`,

@@ -1,8 +1,11 @@
 import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Keyv } from 'keyv';
 import type { TurnGeneration } from './context';
+import { ioredisClient, standardCache } from '~/cache';
 import { RUN_TICKET_LIFETIME_MS } from './ticket';
-import { standardCache } from '~/cache';
+import { withKeyLock } from '~/utils/keylock';
 
 const NAMESPACE = 'AGENT_HOST_TICKETS';
 /** Forced renewals of one user's tokens are at least this far apart, whatever their runs ask for. */
@@ -15,7 +18,7 @@ export const turnSchema: z.ZodType<TurnGeneration> = z.object({
 
 /** What became of the run a ticket was issued for, known to every web process. */
 export interface TicketLedger {
-  end: (ticketId: string) => Promise<void>;
+  end: (ticketId: string, at?: number) => Promise<void>;
   /** Names the generation of a chat turn, whose end its job says. */
   follow: (ticketId: string, turn: TurnGeneration) => Promise<void>;
   /** When the run ended, or the generation that says so. Nothing while neither is known. */
@@ -34,15 +37,34 @@ export function createTicketLedger(
   open: () => Pick<Keyv, 'get' | 'set'> = () =>
     standardCache(NAMESPACE, RUN_TICKET_LIFETIME_MS, undefined, { throwOnErrors: true }),
 ): TicketLedger {
+  // The end has its own key so a delayed generation report cannot replace it.
+  const endKey = (id: string) => `${NAMESPACE}:end:${id}`;
+  const record = (id: string, value: number | TurnGeneration) =>
+    withKeyLock(endKey(id), async () => {
+      const store = open();
+      if (typeof (await store.get(id)) === 'number') return;
+      if (ioredisClient && typeof value === 'number') {
+        const first = await ioredisClient.set(
+          endKey(id),
+          value,
+          'PX',
+          RUN_TICKET_LIFETIME_MS,
+          'NX',
+        );
+        if (!first) return;
+      }
+      // Keep the entry readable by earlier web processes too.
+      await store.set(id, value, RUN_TICKET_LIFETIME_MS);
+    });
   return {
-    end: async (ticketId) => {
-      await open().set(ticketId, Date.now(), RUN_TICKET_LIFETIME_MS);
-    },
-    follow: async (ticketId, turn) => {
-      await open().set(ticketId, turn, RUN_TICKET_LIFETIME_MS);
-    },
+    end: (id, at = Date.now()) => record(id, at),
+    follow: record,
     read: async (ticketId) => {
-      const entry: unknown = await open().get(ticketId);
+      const [entry, end] = await Promise.all([
+        open().get<unknown>(ticketId),
+        ioredisClient?.get(endKey(ticketId)),
+      ]);
+      if (end != null) return Number(end);
       return typeof entry === 'number' ? entry : turnSchema.safeParse(entry).data;
     },
     claimRenewal: async (userId) => {
@@ -52,5 +74,22 @@ export function createTicketLedger(
       await store.set(key, Date.now(), RENEWAL_INTERVAL_MS);
       return true;
     },
+  };
+}
+
+/** A resume changes the handover ID but keeps this generation and its end. */
+export function generationKey(streamId: string, createdAt: number): string {
+  return `generation:${createdAt}:${streamId}`;
+}
+
+export function createRunSettlementHandler(
+  config: Pick<AppConfig, 'endpoints'>,
+  tickets: Pick<TicketLedger, 'end'> = createTicketLedger(),
+): ((streamId: string, createdAt: number, at?: number) => void) | undefined {
+  if (!config.endpoints?.agents?.host) return;
+  return (streamId, createdAt, at) => {
+    void tickets.end(generationKey(streamId, createdAt), at).catch(() => {
+      logger.warn('[agent host] The end of a generation was not recorded');
+    });
   };
 }

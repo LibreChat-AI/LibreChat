@@ -4,6 +4,7 @@ export { startRunHost } from './start';
 export { createRunSignInClient, createRunSignInSwitch } from './signin';
 export { bindHostWait, readRunHostSettings } from './settings';
 export { createRunIntake, onlyQueued } from './intake';
+export { createRunSettlementHandler } from './ledger';
 export { announceTurn } from './generation';
 export { createPersonTokens, createTurnSignInReader } from './person';
 export { createEventRowReader } from './answer';

@@ -1203,6 +1203,7 @@ class GenerationJobManagerClass {
   private approvalExpiredHandler: ApprovalExpiredHandler | undefined;
   private expiryReasonWriter: ExpiryReasonWriter | undefined;
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
+  private generationEndHandler?: (streamId: string, createdAt: number, at?: number) => void;
   private lostRunHandler: LostRunHandler | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
   /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
@@ -1504,6 +1505,12 @@ class GenerationJobManagerClass {
     this.jobStore.setCompactionRetirement?.(handler);
   }
 
+  setGenerationEndHandler(
+    handler?: (streamId: string, createdAt: number, at?: number) => void,
+  ): void {
+    this.generationEndHandler = handler;
+  }
+
   setLostRunHandler(handler?: LostRunHandler): void {
     this.lostRunHandler = handler;
   }
@@ -1661,6 +1668,11 @@ class GenerationJobManagerClass {
       return;
     }
 
+    this.generationEndHandler?.(
+      streamId,
+      createdAt,
+      job?.createdAt === createdAt ? job.completedAt : undefined,
+    );
     if (runtime) {
       runtime.pausePersistenceTimeoutRetired = true;
     }
@@ -2592,6 +2604,7 @@ class GenerationJobManagerClass {
         receipt.status === 'running' &&
         receipt.providerAbortReady !== false &&
         receipt.providerLeaseExpired !== true;
+      this.generationEndHandler?.(streamId, receipt.createdAt, job.createdAt);
       let delivered = await this.notifyReplacedGeneration(
         streamId,
         receipt.createdAt,
@@ -2988,6 +3001,7 @@ class GenerationJobManagerClass {
               expectCreatedAt: job.createdAt,
             })
           ) {
+            this.generationEndHandler?.(streamId, job.createdAt);
             /** A direct terminal transition builds no claim, so it announces itself. */
             this.notifyGenerationSettled({
               streamId,
@@ -3006,6 +3020,7 @@ class GenerationJobManagerClass {
         try {
           const current = await this.jobStore.getJob(streamId);
           if (current?.createdAt === job.createdAt && current.status === 'error') {
+            this.generationEndHandler?.(streamId, current.createdAt, current.completedAt);
             this.notifyGenerationSettled({
               streamId,
               conversationId: current.conversationId,
@@ -3468,6 +3483,7 @@ class GenerationJobManagerClass {
       replacementEpochs.set(localPredecessor.createdAt, observedPredecessorJob?.conversationId);
     }
     for (const [predecessorCreatedAt, predecessorConversationId] of replacementEpochs) {
+      this.generationEndHandler?.(streamId, predecessorCreatedAt, jobData.createdAt);
       await this.notifyReplacedGeneration(
         streamId,
         predecessorCreatedAt,
@@ -4890,6 +4906,7 @@ class GenerationJobManagerClass {
       return null;
     }
 
+    this.generationEndHandler?.(streamId, createdAt, completedAt);
     const claim: TerminalJobClaim = Object.freeze({
       streamId,
       createdAt,
@@ -5814,6 +5831,7 @@ class GenerationJobManagerClass {
     // Use the snapshot that selected the winning source status so host-side
     // content transforms see metadata committed by that transition.
     jobData = currentAfterConflict ?? jobData;
+    this.generationEndHandler?.(streamId, jobData.createdAt, terminalPersistenceStartedAt);
     const terminalClaim: TerminalJobClaim = Object.freeze({
       streamId,
       createdAt: jobData.createdAt,
@@ -11103,6 +11121,7 @@ class GenerationJobManagerClass {
       return false;
     }
 
+    this.generationEndHandler?.(streamId, expiredJob.createdAt, expiredJob.completedAt);
     await this.runApprovalExpiredHandler(streamId, expiredJob);
     await this.notifyApprovalExpiredRuntime(streamId, expiredJob.createdAt, observedRuntime);
     /** Expiry is a direct `requires_action -> aborted` transition that never builds a
@@ -11338,6 +11357,7 @@ class GenerationJobManagerClass {
       // The `errorEvent` flag (set by emitError) keeps this idempotent vs the win path.
       const runtime = this.runtimeState.get(streamId);
       if (job?.status === 'aborted' && job.error === APPROVAL_EXPIRED_ERROR) {
+        this.generationEndHandler?.(streamId, job.createdAt, job.completedAt);
         // Retry the durable host hook ONLY while its marker is unacknowledged, so a
         // successful ack prevents duplicate work. The terminal SSE relay below is
         // separately idempotent (emitError's errorEvent flag) and always runs so a
@@ -11564,6 +11584,7 @@ class GenerationJobManagerClass {
       if (this.runtimeState.get(streamId) !== observedRuntime) {
         continue;
       }
+      this.generationEndHandler?.(streamId, observedRuntime.createdAt);
       observedRuntime.startupTelemetry?.end('error', new Error(REAPED_JOB_ERROR));
       observedRuntime.startupTelemetry = undefined;
       this.releaseAbortSubscription(observedRuntime);

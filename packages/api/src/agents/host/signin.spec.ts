@@ -17,6 +17,7 @@ import { createRunSignInClient, createRunSignInSwitch } from './signin';
 import { nameRunTurn, withRunTicket } from './context';
 import { limitExchanges } from '~/mcp/oauth/exchange';
 import { digestToken, mintRunTicket } from './ticket';
+import { createRunSettlementHandler } from './ledger';
 import { createRunQueueRouter } from './queue';
 import { RunQuestionError } from './question';
 
@@ -90,7 +91,7 @@ const deps = {
   env: { GRAPH_API_SCOPES: ' ' },
 };
 const read = jest.fn(async (id: string) => ended.get(id));
-const end = jest.fn(async (id: string) => void ended.set(id, Date.now()));
+const end = jest.fn(async (id: string, at = Date.now()) => void ended.set(id, at));
 const follow = jest.fn(async (id: string, turn: TurnGeneration) => void ended.set(id, turn));
 const claimRenewal = jest.fn(async () => true);
 const forwarding = {
@@ -369,11 +370,52 @@ describe('a chat turn, which is answered before it has ended', () => {
     await expect(ask()).rejects.toMatchObject(refused);
   });
 
-  it('ends when its job is gone or has no recorded completion time', async () => {
+  it('keeps one grace period after cleanup', async () => {
+    const { ticket, ticketId } = mintRunTicket(turn, secret);
+    ended.set(ticketId, generation);
+    job.mockResolvedValue(undefined);
+    const request = () => withRunTicket(ticket, () => client.token({}));
+    await expect(request()).resolves.toEqual(stored);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      await expect(request()).rejects.toMatchObject(refused);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('counts grace from the start of the next message', async () => {
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: Date.now() });
+    await expect(ask()).resolves.toEqual(stored);
+  });
+
+  it('keeps earlier work on the same generation through an approval', async () => {
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: 5000, runTicketId: 'resumed' });
+    await expect(ask()).resolves.toEqual(stored);
+  });
+
+  it('uses the recorded end for earlier work after the resumed job is removed', async () => {
+    const host = {
+      ...settings,
+      url: settings.host.url,
+      webUrl: settings.web.url,
+      tokenFile: 'local',
+      startWithinMinutes: 0,
+    };
+    const record = createRunSettlementHandler({ endpoints: { agents: { host } } }, { end });
+    record?.(generation.streamId, generation.createdAt, long);
     job.mockResolvedValue(undefined);
     await expect(ask()).rejects.toMatchObject(refused);
-    job.mockResolvedValue({ ...owner, status: 'complete', createdAt: 5000 });
-    await expect(ask()).rejects.toMatchObject(refused);
+  });
+
+  it('recognizes the first reply of a job started before handover IDs were recorded', async () => {
+    job.mockResolvedValue({ ...owner, status: 'running', createdAt: 5000 });
+    await expect(
+      run(() => {
+        nameRunTurn(generation);
+        return client.token({});
+      }, turn),
+    ).resolves.toEqual(stored);
   });
 
   it.each([

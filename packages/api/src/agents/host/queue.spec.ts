@@ -12,7 +12,7 @@ import {
 } from '../triggers/service';
 import { createRunQueueClient, createRunQueueRouter } from './queue';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
-import { nameRunTurn, withRunTicket } from './context';
+import { withRunTicket } from './context';
 import { mintRunTicket } from './ticket';
 
 const token = 'service-token-'.repeat(4);
@@ -45,9 +45,9 @@ const receipt = {
   replayed: false,
 };
 
-const getGenerationSettlementState = jest.fn();
 const read = jest.fn<Promise<number | undefined>, [string]>();
 const findUser = jest.fn<Promise<IUser | null>, []>();
+const isActive = jest.fn(async () => true);
 const isBanned = jest.fn(async () => false);
 const enqueue = jest.fn();
 const expediteCompletionWakeups = jest.fn();
@@ -76,8 +76,8 @@ beforeAll(async () => {
         resolveServers: jest.fn(),
         isTrusted: jest.fn(),
         env: { GRAPH_API_SCOPES: undefined },
-        db: { findUser, isAgentTriggerPrincipalActive: async () => true },
-        jobs: { getGenerationSettlementState },
+        db: { findUser, isAgentTriggerPrincipalActive: isActive },
+        jobs: { getGenerationSettlementState: jest.fn() },
         responses: { readState: jest.fn() },
       },
     }),
@@ -137,7 +137,7 @@ describe('work a run queues from another process', () => {
   });
 
   it.each([
-    ['ended run', () => read.mockResolvedValueOnce(Date.now() - 2000)],
+    ['inactive account', () => isActive.mockResolvedValueOnce(false)],
     ['missing account', () => findUser.mockResolvedValueOnce(null)],
     ['account ban', () => isBanned.mockResolvedValueOnce(true)],
   ])('declines work for this state (%s)', async (_name, prepare) => {
@@ -145,25 +145,9 @@ describe('work a run queues from another process', () => {
     await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).rejects.toThrow('403');
   });
 
-  it('queues work for a long turn whose first reply was lost', async () => {
-    const userId = user;
-    const tenantId = 'tenant-1';
-    const createdAt = Date.now() - 11 * 60_000;
-    const now = jest.spyOn(Date, 'now').mockReturnValue(createdAt);
-    const issued = mintRunTicket({ userId, tenantId, runId: 'run-1', turn: true }, secret);
-    now.mockRestore();
-    getGenerationSettlementState.mockResolvedValueOnce({
-      userId,
-      tenantId,
-      createdAt,
-      status: 'running',
-      runTicketId: issued.ticketId,
-    });
-    const answer = await withRunTicket(issued.ticket, () => {
-      nameRunTurn({ streamId: 'chat-1', createdAt });
-      return client.enqueue(envelope);
-    });
-    expect(answer).toEqual(receipt);
+  it('queues a detached completion after the original run’s grace period', async () => {
+    read.mockResolvedValueOnce(Date.now() - 2000);
+    await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).resolves.toEqual(receipt);
   });
 
   it('is refused without a run', async () => {

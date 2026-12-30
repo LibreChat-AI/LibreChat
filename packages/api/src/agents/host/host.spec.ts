@@ -34,6 +34,7 @@ import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
 import { setPluginHookSource } from '../hooks/source';
 import { createTurnSignInReader } from './person';
+import { createTicketLedger } from './ledger';
 import { createRunIngress } from './ingress';
 import { announceTurn } from './generation';
 import { deriveRunKeys } from './keys';
@@ -401,10 +402,15 @@ describe('a chat turn on a host', () => {
       );
     });
 
-    it('goes on when the answer is lost, since the turn may have begun', async () => {
-      const { noted, response } = await send(typed, (_req, res) => void res.destroy());
+    it('keeps the generation when the first reply is lost', async () => {
+      const begun = { streamId: 'chat', createdAt: 1234 };
+      const { noted, response, ticket } = await send(typed, (req, res) => {
+        announceTurn(req, res, begun);
+        res.destroy();
+      });
       expect(response.status).toBe(502);
       expect(noted).toEqual([]);
+      expect(await createTicketLedger().read(ticket!.ticketId)).toEqual(begun);
     });
 
     it('ends with the answer of a turn that began none', async () => {

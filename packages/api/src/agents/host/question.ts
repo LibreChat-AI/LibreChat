@@ -20,9 +20,9 @@ import {
 import { getOboFailureReason, isRetryableOboExchangeError } from '~/mcp/oauth/obo';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunTicket, getRunTurn } from './context';
+import { generationKey, turnSchema } from './ledger';
 import { withSourceIdentity } from '~/app/service';
 import { readRunTicket } from './ticket';
-import { turnSchema } from './ledger';
 
 const reasons = [
   'missing',
@@ -160,7 +160,7 @@ export function createRunAnswers(
   graceMs: () => number,
   deps: RunQuestionDependencies,
 ): {
-  admit: (question: RunQuestion) => Promise<Admitted>;
+  admit: (question: RunQuestion, afterEnd?: boolean) => Promise<Admitted>;
   answer: RunAnswers;
 } {
   /** When the run ended, or nothing while it goes on. A response that is gone ended long ago. */
@@ -177,19 +177,34 @@ export function createRunAnswers(
     const entry = noted ?? named;
     if (!entry) return run.issuedAt + TURN_START_MS;
     const job = await deps.jobs.getGenerationSettlementState(entry.streamId);
-    // A turn whose first reply was lost must identify the job this handover started or resumed.
-    if (
-      !job ||
-      job.createdAt !== entry.createdAt ||
-      job.userId !== run.userId ||
-      job.tenantId !== run.tenantId ||
-      ((!noted || job.runTicketId != null) && job.runTicketId !== ticketId)
-    ) {
+    if (job && (job.userId !== run.userId || job.tenantId !== run.tenantId)) {
       throw new RunRefusal('run_ended', run.runId);
     }
-    if (!noted) await deps.tickets.follow(ticketId, entry);
-    if (job.status === 'running' || job.status === 'requires_action') return undefined;
-    return job.completedAt ?? 0;
+    // A recorded turn survives a resume. Only its first report needs to match the handover.
+    if (!noted) {
+      if (
+        !job ||
+        job.createdAt !== entry.createdAt ||
+        (job.runTicketId != null && job.runTicketId !== ticketId)
+      ) {
+        throw new RunRefusal('run_ended', run.runId);
+      }
+      await deps.tickets.follow(ticketId, entry);
+    }
+    if (
+      job?.createdAt === entry.createdAt &&
+      (job.status === 'running' || job.status === 'requires_action')
+    ) {
+      return undefined;
+    }
+
+    // Remember the first end even if the next message is itself replaced or cleaned up.
+    const recorded = await deps.tickets.read(generationKey(entry.streamId, entry.createdAt));
+    if (typeof recorded === 'number') return recorded;
+    const endedAt = job?.createdAt === entry.createdAt ? job.completedAt : job?.createdAt;
+    await deps.tickets.end(ticketId, endedAt);
+    const end = await deps.tickets.read(ticketId);
+    return typeof end === 'number' ? end : 0;
   }
 
   /** The run and its user, while the run may still ask. */
