@@ -8,7 +8,7 @@ import type { FlowStateManager } from '~/flow/manager';
 import type { MCPOAuthTargetDeps } from './target';
 import type { ServerRequest } from '~/types/http';
 import type { MCPOAuthHandler } from './handler';
-import { getSafeOAuthErrorCode, normalizeOAuthErrorCode } from './errors';
+import { getSignInFailure, getSafeOAuthErrorCode, normalizeOAuthErrorCode } from './errors';
 import { PENDING_STALE_MS, isFlowCancelled } from '~/flow/manager';
 import { IssuerError, getIssuerPolicy } from './issuer';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -326,7 +326,7 @@ export function createMCPOAuthCallbackHandler(
           'mcp_oauth',
           attempt.createdAt,
           attempt.state,
-          getSafeOAuthErrorCode(error) ?? 'OAuth callback failed',
+          getSignInFailure(error),
         );
         throw error;
       }

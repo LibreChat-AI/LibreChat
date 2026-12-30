@@ -92,6 +92,8 @@ describe('/api/agent-plugins', () => {
     mongo = await MongoMemoryServer.create();
     await mongoose.connect(mongo.getUri());
     createModels(mongoose);
+    /** Sharing takes a lock, which gives up when its indexes are not built in two seconds. */
+    await mongoose.models.ResourceLock.createIndexes();
     await db.initializeRoles();
     await db.seedDefaultRoles();
     app = express();

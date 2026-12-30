@@ -806,6 +806,39 @@ describe('OAuth polling ownership across managers', () => {
     }
   });
 
+  it.each([
+    ['issuer_mismatch', 'com_ui_oauth_error_issuer_mismatch'],
+    ['access_denied', 'com_ui_mcp_sign_in_declined'],
+    ['User cancelled OAuth flow', 'com_ui_mcp_sign_in_cancelled'],
+    ['mcp_oauth flow timed out', 'com_ui_mcp_oauth_timeout'],
+    ['OAuth callback failed', 'com_ui_mcp_error_connect'],
+    ['Server "expired" cannot be reached', 'com_ui_mcp_error_connect'],
+    ['Server "cancelled" cannot be reached', 'com_ui_mcp_error_connect'],
+  ])('says why a sign-in failed that ended with "%s"', async (error, message) => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockShowToast.mockClear();
+    mockGetOAuthStatus.mockResolvedValue({
+      status: 'FAILED',
+      completed: false,
+      failed: true,
+      error,
+    });
+    const hook = setup();
+    try {
+      await act(async () => {
+        await hook.result.current.card.initializeServer(name, false);
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(5000);
+      });
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+      expect(mockShowToast).toHaveBeenCalledWith({ message, status: 'error' });
+      expect(hook.result.current.card.isInitializing(name)).toBe(false);
+    } finally {
+      hook.cleanup();
+    }
+  });
+
   it('does not let an older cancellation stop a newer attempt', async () => {
     let finishCancel = () => undefined;
     mockCancelOAuth.mockImplementation((_name, callbacks) => {

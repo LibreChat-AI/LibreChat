@@ -1,8 +1,8 @@
 import { useRef } from 'react';
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
-import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
+import { Button, ToastProvider } from '@librechat/client';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -22,10 +22,13 @@ import {
   useSaveShortcut,
 } from '~/components/Workspace/Page/guard';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
+import List from '~/components/SidePanel/Agents/Tools/List';
 import SchedulePanelEditor from '../SchedulePanelEditor';
 import Back from '~/components/Workspace/Page/Back';
+import { useAgentEditor } from '../useAgentEditor';
 import { AuthContext } from '~/hooks/AuthContext';
 import AgentEditor from '../AgentEditor';
+import CreateMenu from '../CreateMenu';
 
 const mockNavigate = jest.fn();
 
@@ -242,6 +245,74 @@ describe('SchedulePanelEditor', () => {
     }));
     service.runScheduleNow.mockResolvedValue({ started: true } as never);
     service.deleteSchedule.mockResolvedValue(undefined as never);
+  });
+
+  it('keeps focus on a surviving row or Add when the agent list refreshes after deletion', async () => {
+    function Page({ names }: { names: string[] }) {
+      const editor = useAgentEditor('agent-1', {
+        canSchedules: true,
+        canCreateSchedules: true,
+        canEvents: false,
+        canCreateEvents: false,
+      });
+      return (
+        <WorkspaceContext.Provider value={true}>
+          <section ref={editor.section}>
+            <CreateMenu
+              triggerRef={editor.add}
+              compact
+              addLabel="Add automation"
+              canSchedule
+              atScheduleLimit={names.length > 0}
+              canEvents={false}
+              canSetup={false}
+              connections={[]}
+              onPick={() => {}}
+              onConnect={() => {}}
+            />
+            <List
+              items={names}
+              minRows={1}
+              getKey={(name) => name}
+              renderItem={(name) => (
+                <Button
+                  onClick={(event) =>
+                    editor.open(
+                      { kind: 'schedule', schedule: { ...sampleSchedule, name } },
+                      event.currentTarget,
+                    )
+                  }
+                >
+                  {name}
+                </Button>
+              )}
+            />
+          </section>
+          {editor.selection && (
+            <AgentEditor selection={editor.selection} columns={null} onClose={editor.close} />
+          )}
+        </WorkspaceContext.Provider>
+      );
+    }
+    const { rerender } = renderEditor();
+    let names = ['Morning', 'Noon', 'Evening'];
+    rerender(<Page names={names} />);
+    for (const [name, next] of [
+      ['Morning', 'Noon'],
+      ['Evening', 'Noon'],
+      ['Noon', 'Add automation'],
+    ]) {
+      fireEvent.click(screen.getByText(name));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      const dialog = await screen.findByRole('alertdialog');
+      names = names.filter((item) => item !== name);
+      // The last row disappears before focus returns. The other refreshes arrive later.
+      if (name === 'Evening') rerender(<Page names={names} />);
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: next })).toHaveFocus());
+      rerender(<Page names={names} />);
+      await waitFor(() => expect(screen.getByRole('button', { name: next })).toHaveFocus());
+    }
   });
 
   it('creates a schedule on the agent page without submitting the agent draft', async () => {

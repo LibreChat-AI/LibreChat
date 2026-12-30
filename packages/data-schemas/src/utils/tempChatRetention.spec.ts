@@ -13,7 +13,6 @@ describe('tempChatRetention', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
-    jest.resetModules();
     process.env = { ...originalEnv };
     delete process.env.TEMP_CHAT_RETENTION_HOURS;
   });
@@ -138,6 +137,9 @@ describe('tempChatRetention', () => {
       const result = createTempChatExpirationDate();
       const afterCall = Date.now();
 
+      expect(result).toBeInstanceOf(Date);
+      expect(result.getTime()).toBeGreaterThan(beforeCall);
+
       const expectedMin = beforeCall + DEFAULT_RETENTION_HOURS * 60 * 60 * 1000;
       const expectedMax = afterCall + DEFAULT_RETENTION_HOURS * 60 * 60 * 1000;
 
@@ -163,17 +165,6 @@ describe('tempChatRetention', () => {
       // Result should be between expectedMin and expectedMax
       expect(result.getTime()).toBeGreaterThanOrEqual(expectedMin);
       expect(result.getTime()).toBeLessThanOrEqual(expectedMax);
-    });
-
-    it('should return a Date object', () => {
-      const result = createTempChatExpirationDate();
-      expect(result).toBeInstanceOf(Date);
-    });
-
-    it('should return a future date', () => {
-      const now = new Date();
-      const result = createTempChatExpirationDate();
-      expect(result.getTime()).toBeGreaterThan(now.getTime());
     });
   });
 });

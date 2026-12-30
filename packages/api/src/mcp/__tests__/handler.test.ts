@@ -259,7 +259,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         'mcp_oauth',
         123,
         'flow-state',
-        failure,
+        'OAuth callback failed',
       );
       expect(logger.error).toHaveBeenCalledWith('[MCPOAuth] Failed to complete OAuth flow', {
         error: { type: 'Error', status: 401 },
@@ -3773,7 +3773,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         expect.any(String),
         123,
         'abc',
-        expect.any(Error),
+        'OAuth callback failed',
       );
     });
 

@@ -1042,6 +1042,7 @@ describe('Insights methods', () => {
       });
 
       type AggregationStage = {
+        $addFields?: Record<string, unknown>;
         $count?: string;
         $facet?: Record<string, unknown>;
         $limit?: number;
@@ -1080,36 +1081,8 @@ describe('Insights methods', () => {
         }),
       ).toBe(true);
       expect(searchedPipelines).toHaveLength(2);
-      expect(searchedPipelines.some((pipeline) => pipeline.some((stage) => stage.$count))).toBe(
-        true,
-      );
-      expect(searchedPipelines.some((pipeline) => pipeline.some((stage) => stage.$limit))).toBe(
-        true,
-      );
-      expect(unfilteredRecentPipelines).toHaveLength(0);
-    } finally {
-      conversationAggregateSpy.mockRestore();
-      messageAggregateSpy.mockRestore();
-    }
-  });
 
-  it('keeps identity matches in a DocumentDB-compatible conversation aggregation', async () => {
-    const aggregateSpy = jest.spyOn(mongoose.models.Conversation, 'aggregate');
-
-    try {
-      await createScopedInsightsMethods().getInsightsConversations({
-        tenantId: 'tenant-a',
-        range: '7d',
-        search: 'alice@example.com',
-      });
-
-      type SearchStage = {
-        $addFields?: Record<string, unknown>;
-        $lookup?: Record<string, unknown>;
-      };
-      const searchedPipeline = aggregateSpy.mock.calls
-        .map(([pipeline]) => pipeline as SearchStage[])
-        .find((pipeline) => pipeline.some((stage) => stage.$lookup));
+      const searchedPipeline = searchedPipelines[0];
       const identityLookup = searchedPipeline?.find((stage) => stage.$lookup)?.$lookup;
       const ownerConversion = searchedPipeline?.find(
         (stage) => stage.$addFields?.insightsUserId,
@@ -1128,8 +1101,16 @@ describe('Insights methods', () => {
           $convert: { input: '$user', to: 'objectId', onError: null, onNull: null },
         },
       });
+      expect(searchedPipelines.some((pipeline) => pipeline.some((stage) => stage.$count))).toBe(
+        true,
+      );
+      expect(searchedPipelines.some((pipeline) => pipeline.some((stage) => stage.$limit))).toBe(
+        true,
+      );
+      expect(unfilteredRecentPipelines).toHaveLength(0);
     } finally {
-      aggregateSpy.mockRestore();
+      conversationAggregateSpy.mockRestore();
+      messageAggregateSpy.mockRestore();
     }
   });
 

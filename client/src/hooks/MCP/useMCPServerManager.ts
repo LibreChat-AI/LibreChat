@@ -48,6 +48,13 @@ import {
   useMCPConnectionStatus,
 } from '~/hooks';
 import {
+  getFlowFailure,
+  getMCPFailure,
+  mcpFailureKeys,
+  isSignInFailure,
+  getMCPReinitializeErrorMessage,
+} from './errors';
+import {
   getServerInitState,
   mcpDialogServerAtom,
   mcpConnectResultsAtom,
@@ -60,7 +67,6 @@ import {
   reconcileMCPConnectResult,
 } from './connection';
 import { useGetStartupConfig, useMCPServersQuery, useMCPToolsQuery } from '~/data-provider';
-import { getMCPReinitializeErrorMessage, getMCPFailure, isSignInFailure } from './errors';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import useLoadFailure, { useStaleFailure } from '../useLoadFailure';
 import { openInNewTab } from '~/utils';
@@ -578,17 +584,12 @@ export function useMCPServerManager({
             flowOutcome === 'failed' ||
             shouldFailMCPOAuthFallback(terminalFlowError, serverStatus)
           ) {
-            const error = flowStatus?.error ?? '';
-            if (/access_denied/i.test(error)) {
-              fail(serverName, 'declined', localize('com_ui_mcp_sign_in_declined'));
-            } else if (/cancell?ed/i.test(error)) {
-              fail(serverName, 'cancelled', localize('com_ui_mcp_sign_in_cancelled'));
-            } else if (/timed? ?out|expired/i.test(error) || elapsedTime >= oauthTimeoutMs) {
+            const failure = getFlowFailure(flowStatus?.error);
+            if (failure === 'timeout' || (failure === 'connect' && elapsedTime >= oauthTimeoutMs)) {
               stopForOAuthTimeout(elapsedTime);
               return;
-            } else {
-              fail(serverName, 'connect', localize('com_ui_mcp_error_connect'));
             }
+            fail(serverName, failure, localize(mcpFailureKeys[failure]));
             cleanupServerState(serverName);
             return;
           }

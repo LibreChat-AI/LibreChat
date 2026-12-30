@@ -9,6 +9,28 @@ const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
 const PRIMARY_FOCUS_SELECTOR = 'button:not(:disabled)';
 const FALLBACK_FOCUS_SELECTOR = '[href], [tabindex="0"]';
 
+function rowTarget(rows: HTMLLIElement[], from: number) {
+  const row = rows[Math.min(from, rows.length - 1)];
+  return (
+    row?.querySelector<HTMLElement>(PRIMARY_FOCUS_SELECTOR) ??
+    row?.querySelector<HTMLElement>(FALLBACK_FOCUS_SELECTOR)
+  );
+}
+
+/** An editor can outlive its opener or close before the list refreshes. */
+export function afterRemoval(trigger: HTMLElement | null) {
+  const row = trigger?.closest<HTMLLIElement>('li[data-list-index]');
+  if (!row) return;
+  const { listKey, listIndex } = row.dataset;
+  return (section: HTMLElement | null) => {
+    if (!section) return;
+    const rows = Array.from(section.querySelectorAll<HTMLLIElement>('li[data-list-index]'));
+    const index = rows.findIndex((item) => item.dataset.listKey === listKey);
+    if (index >= 0) rows.splice(index, 1);
+    return rowTarget(rows, index >= 0 ? index : Number(listIndex));
+  };
+}
+
 export interface EmptyConfig {
   icon: LucideIcon | ComponentType<{ className?: string }>;
   title: string;
@@ -123,9 +145,7 @@ export default function List<T>({
       index = next === -1 ? removes.findLastIndex((button) => button != null) : next;
       target = removes[index];
     } else {
-      target =
-        rows[index]?.querySelector<HTMLElement>(PRIMARY_FOCUS_SELECTOR) ??
-        rows[index]?.querySelector<HTMLElement>(FALLBACK_FOCUS_SELECTOR);
+      target = rowTarget(rows, from);
     }
     if (!target) {
       rootRef.current
@@ -273,7 +293,12 @@ export default function List<T>({
         )}
       >
         {items.map((item, index) => (
-          <li key={keys[index]} data-list-index={index} className="min-w-0">
+          <li
+            key={keys[index]}
+            data-list-index={index}
+            data-list-key={keys[index]}
+            className="min-w-0"
+          >
             {renderItem(item)}
           </li>
         ))}

@@ -82,6 +82,21 @@ describe('servers a person has beside the stored ones', () => {
     expect(inspect).toHaveBeenCalledTimes(2);
   });
 
+  it('share one inspection, whoever has them through an agent', async () => {
+    const conveyed = { consumeOnly: true, conveyedBy: ['agent_1'] };
+    await registry.getServerConfig(NAME, 'ann');
+    findAdded.mockImplementation(
+      async ({ userId }): ReturnType<t.FindAddedServers> => ({
+        [NAME]: userId === 'ann' ? docs : { ...docs, ...conveyed },
+      }),
+    );
+    expect(await registry.getServerConfig(NAME, 'bob')).toMatchObject(conveyed);
+    expect((await registry.getAllServerConfigs('bob'))[NAME]).toMatchObject(conveyed);
+    expect(await registry.getServerConfig(NAME, 'ann')).not.toHaveProperty('consumeOnly');
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(inspect.mock.calls[0][1]).not.toHaveProperty('consumeOnly');
+  });
+
   it('are judged by the new addresses at once after these changed', async () => {
     await registry.getServerConfig(NAME, 'ann');
     resolver.mockResolvedValue({ allowedDomains: [], mcpApps: { enabled: false } });

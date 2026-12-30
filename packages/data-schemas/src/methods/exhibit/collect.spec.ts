@@ -702,8 +702,6 @@ describe('a creation that recorded no owner', () => {
       reserve,
     );
 
-  beforeEach(() => Promise.all([Artifact.createIndexes(), ArtifactVersion.createIndexes()]));
-
   it('is deleted, but only after the time a creation can take', async () => {
     await create('one');
     expect(await unchecked()).toHaveLength(0);

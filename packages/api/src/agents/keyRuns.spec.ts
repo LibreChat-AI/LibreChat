@@ -505,7 +505,7 @@ describe('runs of a server that is gone', () => {
     await methods.claimPausedKeyRun(owner, 'resp_paused', 'gone');
     responses.resp_paused = { status: 'failed' };
     expect(await end('gone')).toBe(false);
-    expect((await states()).resp_paused).toEqual(['failed', 'run_process_lost', undefined]);
+    expect((await states()).resp_paused).toStrictEqual(['failed', 'run_process_lost', undefined]);
   });
 });
 

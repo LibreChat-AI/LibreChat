@@ -2616,7 +2616,7 @@ describe('RedisEventTransport', () => {
     }
 
     expect(received).toHaveLength(3);
-    expect(received.map(readChunkEmission)).toEqual([undefined, undefined, undefined]);
+    expect(received.map(readChunkEmission)).toStrictEqual([undefined, undefined, undefined]);
     transport.destroy();
   });
 });

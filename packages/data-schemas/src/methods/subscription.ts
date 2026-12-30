@@ -331,7 +331,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       madeBy: 'agent' as const,
     };
     const held = async (): Promise<Subscription | null> => {
-      const row = await Model.findOne(made).lean<SubscriptionRecord>();
+      const row = await Model.findOne(made).read('primary').lean<SubscriptionRecord>();
       if (row == null) return null;
       const wanted = draft.cap?.perHour;
       const current = row.cap?.perHour;
@@ -352,7 +352,8 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     const existing = await held();
     if (existing != null) return existing;
     try {
-      return await createWithSlot(owner, { ...draft, madeBy: 'agent' }, max);
+      const result = await createWithSlot(owner, { ...draft, madeBy: 'agent' }, max);
+      return result === 'limit' ? ((await held()) ?? 'limit') : result;
     } catch (error) {
       if ((error as DuplicateKeyError)?.code !== DUPLICATE_KEY) throw error;
       // Another call made it first.

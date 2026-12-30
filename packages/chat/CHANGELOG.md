@@ -7,11 +7,14 @@
 - `ChatPanel` shows a question of the `ask_user_question` tool once. It drew the question a second time above the card that takes the answer.
 - A question of a tool that a subagent runs shows below the row of the subagent and in its opened conversation, and names the subagent. The tool was told that nobody can answer.
 - The header of a tool group shows how many calls were stopped, also when the names of its tools are long. The count was cut off.
+- The header of a titled group of steps still shows how many calls were stopped once the work ends. The count disappeared then.
 - A queued message stays in the queue when nobody can tell whether its start reached the server, and says "May already have been sent". It was lost.
 - A tool call that the rules refuse inside a running program shows as not run, with the reason, while the program still runs.
 - A finished answer names the PDFs with more than 150 pages, from which OpenAI reads only the text after page 150. It needs a LibreChat server that counts the pages.
 - The form for a tool's input refuses times that do not exist, and treats a number field with only spaces as empty. It sent the spaces as 0.
 - Disabled entries of a menu are dimmed in the default theme too.
+- The card of a question ends before the message jump list. It ran below the list.
+- In Safari, closing an artifact that was opened with the mouse leads back to its link. The focus was lost.
 
 ## 0.1.0-next.25
 

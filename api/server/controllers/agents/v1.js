@@ -91,6 +91,7 @@ const {
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { attachOwnerContacts } = require('~/server/services/Agents/ownerContact');
 const { instructionsPromptAccess } = require('~/server/services/Agents/instructionsPrompt');
+const pluginLibrary = require('~/server/services/pluginLibrary');
 const { domainParser } = require('~/server/services/ActionService');
 const { getMCPServersRegistry } = require('~/config');
 const { getLogStores } = require('~/cache');
@@ -305,6 +306,7 @@ const createAgentForRequest = (req, input, fixed, avatar) =>
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
+      checkPlugins: pluginLibrary.agents.check,
       ...getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
       grantPermission: (grant) => grantPermission(grant),
     },
@@ -500,6 +502,7 @@ const updateAgentForRequest = (req, authorized, input, editorSave = false, avata
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
+      checkPlugins: pluginLibrary.agents.check,
       ...getAgentToolFilterDeps(req, mcpPermissionContext),
       canUseMCPServers: () => mcpPermissionContext.canUseServers(req.user),
       attachOwnerContacts,

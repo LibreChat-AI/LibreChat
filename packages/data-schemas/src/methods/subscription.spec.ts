@@ -973,6 +973,20 @@ describe('adopt', () => {
     return value;
   };
 
+  it('reuses a matching follow that took the last slot after the initial lookup', async () => {
+    const collection = Rows.collection;
+    const find = collection.findOne.bind(collection);
+    let winner: Subscription | undefined;
+    jest.spyOn(collection, 'findOne').mockImplementationOnce(async (...args) => {
+      const row = await find(...args);
+      winner = await adopted();
+      return row;
+    });
+    const result = await adopt({}, 1);
+    expect(result).toEqual(winner);
+    expect(await stored()).toHaveLength(1);
+  });
+
   it('makes one for an owner, an agent and a connection, also when asked at once', async () => {
     const all = await Promise.all([adopted(), adopted(), adopted()]);
     expect(new Set(all.map(({ id }) => id)).size).toBe(1);

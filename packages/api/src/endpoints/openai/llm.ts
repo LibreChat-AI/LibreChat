@@ -269,7 +269,10 @@ const cacheModels = new Set([
 ]);
 
 /** Match the SDK's URL precedence, including an implicit LangSmith gateway. */
-function usesOpenAIHost(baseURL?: string | null, canonical = isCanonicalOpenAIBaseURL): boolean {
+export function usesOpenAIHost(
+  baseURL?: string | null,
+  canonical: typeof isCanonicalOpenAIBaseURL = isCanonicalOpenAIBaseURL,
+): boolean {
   const url = baseURL || process.env.OPENAI_API_BASE || process.env.OPENAI_BASE_URL;
   if (url) {
     return canonical(url);

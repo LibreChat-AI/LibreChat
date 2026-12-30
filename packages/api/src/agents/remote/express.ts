@@ -88,6 +88,7 @@ type AppInitialization = Pick<
   | 'loadCodeApiKey'
   | 'getAccessibleMcpServerNames'
   | 'getAccessibleMCPServers'
+  | 'addAgentPlugins'
 >;
 
 type FileAccessFilter = NonNullable<RemoteAgentDeps['initializerDb']['filterFilesByAgentAccess']>;
@@ -522,6 +523,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getMessages: db.getMessages,
       getAccessibleMcpServerNames: wiring.getAccessibleMcpServerNames,
       getAccessibleMCPServers: wiring.getAccessibleMCPServers,
+      addAgentPlugins: wiring.addAgentPlugins,
       recordFilesUsage: db.recordFilesUsage,
       getUserKeyValues: db.getUserKeyValues,
       getUserCodeFiles: db.getUserCodeFiles,

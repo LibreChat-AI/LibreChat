@@ -84,7 +84,7 @@ const sets = [
   'code_environment_ids',
   'code_additional_workspace_ids',
 ] as const;
-const lists = ['conversation_starters', 'tool_kwargs', 'agent_ids'] as const;
+const lists = ['conversation_starters', 'tool_kwargs', 'agent_ids', 'plugins'] as const;
 const objects = ['model_parameters', 'support_contact', 'tool_options', 'subagents'];
 export const agentVersionLists = ['tools', 'capabilities', 'edges', ...sets, ...lists] as const;
 

@@ -17,7 +17,12 @@ const { filterFilesByAgentAccess } = require('~/server/services/Files/permission
 const { getMCPServerTools } = require('~/server/services/Config');
 const { getAccessibleMcpServerNames, getAccessibleMCPServers } = require('~/server/services/MCP');
 const { isFatalAgentInitializationError } = require('~/server/services/ToolService');
-const { getSkillDbMethods, canAuthorSkillFiles, getSkillToolDeps } = require('./skillDeps');
+const {
+  addAgentPlugins,
+  getSkillToolDeps,
+  getSkillDbMethods,
+  canAuthorSkillFiles,
+} = require('./skillDeps');
 const db = require('~/models');
 
 const loadAddedAgent = (params) =>
@@ -257,6 +262,7 @@ const processAddedConvo = async ({
         listSkillsByAccess: skillDbMethods.listSkillsByAccess,
         listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
         getSkillByName: skillDbMethods.getSkillByName,
+        addAgentPlugins,
         getRoleByName: db.getRoleByName,
       },
     );

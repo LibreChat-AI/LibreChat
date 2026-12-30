@@ -416,6 +416,7 @@ export function createRoleMethods(
 
       if (!role && systemRoleValues.has(roleName)) {
         await ensureRoleIndexes();
+        let duplicate: unknown;
         try {
           const newRole = await new Role(
             roleDefaults[roleName as keyof typeof roleDefaults],
@@ -423,26 +424,19 @@ export function createRoleMethods(
           if (cache) {
             await cache.set(scopedCacheKey(roleName), newRole.toObject());
           }
-          return newRole.toObject() as IRole;
+          if (whole) return newRole.toObject() as IRole;
         } catch (createError) {
-          if (!isDuplicateKeyError(createError)) {
-            throw createError;
-          }
-          let retryQuery = Role.findOne(roleDocumentFilter(roleName, 'getRoleByName')).read(
-            'primary',
-          );
-          if (fieldsToSelect) {
-            retryQuery = retryQuery.select(fieldsToSelect);
-          }
-          const existing = await retryQuery.lean().exec();
-          if (!existing) {
-            throw createError;
-          }
-          if (cache && whole) {
-            await cache.set(scopedCacheKey(roleName), existing);
-          }
-          return existing as unknown as IRole;
+          if (!isDuplicateKeyError(createError)) throw createError;
+          duplicate = createError;
         }
+        let retryQuery = Role.findOne(roleDocumentFilter(roleName, 'getRoleByName')).read(
+          'primary',
+        );
+        if (fieldsToSelect) retryQuery = retryQuery.select(fieldsToSelect);
+        const existing = await retryQuery.lean().exec();
+        if (!existing) throw duplicate ?? new Error('Created role no longer exists');
+        if (cache && whole) await cache.set(scopedCacheKey(roleName), existing);
+        return existing as unknown as IRole;
       }
       if (cache && whole) {
         await cache.set(scopedCacheKey(roleName), role);

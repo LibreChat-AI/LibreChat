@@ -1,6 +1,7 @@
 import { OAuthError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isInvalidClientMessage } from '~/mcp/utils';
+import { IssuerError } from './issuer';
 
 export const OAUTH_ERROR_CODES = [
   'invalid_client',
@@ -59,6 +60,15 @@ export function getSafeOAuthErrorCode(error: unknown): OAuthErrorCode | undefine
       : normalizeOAuthErrorCode(error.errorCode);
   }
   return undefined;
+}
+
+/**
+ * Why a sign-in failed, as its flow keeps it: a code or this one sentence, never the text of the
+ * error, which may name the server.
+ */
+export function getSignInFailure(error: unknown): string {
+  if (error instanceof IssuerError) return error.code;
+  return getSafeOAuthErrorCode(error) ?? 'OAuth callback failed';
 }
 
 /**
