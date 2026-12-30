@@ -1224,6 +1224,22 @@ describe('removing', () => {
       expect(await signIns()).toEqual([`${reader.user.id} mcp:${second}`]);
     });
 
+    it('are looked at again when an update comes while others are cleared', async () => {
+      const owner = caller();
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('one', 'two')));
+      const remove = disk.deleteFile.getMockImplementation();
+      disk.deleteFile.mockImplementationOnce(async (...file) => {
+        value(await update(owner, pluginId, at('one', 'three')));
+        await remove?.(...file);
+      });
+      await pass(2);
+      expect(await numbers(pluginId)).toEqual([2, 3]);
+      await pass(4);
+      expect(await numbers(pluginId)).toEqual([3]);
+      expect(await stored()).toHaveLength(1);
+    });
+
     it('are tried again later when one cannot be cleared', async () => {
       const owner = caller();
       const { id: pluginId } = await add(owner, at('one'));

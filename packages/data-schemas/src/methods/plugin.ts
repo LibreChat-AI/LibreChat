@@ -328,11 +328,12 @@ export function createPluginMethods(
   }
 
   async function setPluginPruning(
-    { pluginId, pruneAt }: PluginToPrune,
+    { pluginId, currentVersion, pruneAt }: PluginToPrune,
     next: Date | null,
   ): Promise<void> {
+    /** An update keeps an earlier time that is set, so only the version tells that there was one. */
     await plugins().updateOne(
-      { pluginId, pruneAt },
+      { pluginId, currentVersion, pruneAt },
       next ? { $set: { pruneAt: next } } : { $unset: { pruneAt: 1 } },
       { timestamps: false },
     );
