@@ -228,9 +228,21 @@ export function withRunRecovery<T>(id: string | undefined, work: () => T): T {
 
 export function getRecoveryTicket(): string | undefined {
   const id = recoveries.getStore();
-  // Earlier releases recorded a UUID. Keep using the request for those jobs and for
-  // its own cleanup during a rolling update, when either web version may answer.
-  if (!id?.includes('.') || id === getRunTicketId()) return getRunTicket();
+  const ticket = getRunTicket();
+  if (!id?.includes('.')) return ticket; // Earlier releases recorded a UUID.
+  if (!ticket) return id;
+  // A later turn can outlive the recorded handover. Prefer its request for the same
+  // owner, including during a rolling update. The web process verifies the selection.
+  const current = jwt.decode(ticket, { json: true });
+  const owner = jwt.decode(id, { json: true });
+  if (
+    current?.exp &&
+    current.exp * 1000 > Date.now() &&
+    current.userId === owner?.userId &&
+    current.tenantId === owner?.tenantId
+  ) {
+    return ticket;
+  }
   return id;
 }
 

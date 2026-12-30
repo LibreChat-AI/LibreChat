@@ -14,7 +14,7 @@ import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createRunQueueClient, createRunQueueRouter } from './queue';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
 import { withRunTicket } from './context';
-import { mintRunTicket } from './ticket';
+import { mintRunTicket, RUN_TICKET_LIFETIME_MS } from './ticket';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -147,21 +147,25 @@ describe('work a run queues from another process', () => {
   });
 
   it.each([
-    ['after a restart', true],
-    ['during a handover from an earlier release', false],
-  ] as const)('schedules a parked steer %s', async (_name, restarted) => {
-    const { ticketId, ticket: current } = mintRunTicket(
-      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: restarted || undefined },
+    ['after a restart', 'restart'],
+    ['during a handover from an earlier release', 'legacy'],
+    ['during a later turn after the first handover expires', 'later'],
+  ] as const)('schedules a parked steer %s', async (_name, phase) => {
+    const clock = jest.spyOn(Date, 'now');
+    if (phase === 'later') clock.mockReturnValue(Date.now() - RUN_TICKET_LIFETIME_MS);
+    const { ticketId } = mintRunTicket(
+      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: phase !== 'legacy' || undefined },
       secret,
     );
+    clock.mockRestore();
     const jobs = new GenerationJobManagerClass();
     let delivery: string | undefined;
     jobs.setInterruptedGenerationHandler(async () => {
       delivery = (await client.enqueue(envelope)).deliveryKey;
     });
     await jobs.createJob('chat', user, 'chat', { initialMetadata: { runTicketId: ticketId } });
-    if (restarted) await jobs.destroy();
-    else await withRunTicket(current, () => jobs.destroy());
+    if (phase === 'restart') await jobs.destroy();
+    else await withRunTicket(ticket(), () => jobs.destroy());
     expect(delivery).toBe(receipt.deliveryKey);
   });
 
