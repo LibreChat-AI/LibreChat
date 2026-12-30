@@ -1,0 +1,14 @@
+version: 1.3.20
+mcpServers:
+  company:
+    type: streamable-http
+    url: https://mcp.example.com/company
+    obo:
+      scopes: api://company/.default
+    oauth:
+      client_id: unused
+  personal:
+    type: streamable-http
+    url: https://mcp.example.com/personal
+    oauth:
+      client_id: used

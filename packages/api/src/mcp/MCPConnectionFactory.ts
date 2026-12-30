@@ -34,6 +34,7 @@ import {
   MCPOAuthHandler,
   getMCPServerGeneration,
   getMCPOAuthLeaseId,
+  OBO_SETUP_HINT,
   OboTokenResolutionError,
   ReauthenticationRequiredError,
   resolveOboToken,
@@ -468,12 +469,11 @@ export class MCPConnectionFactory {
         if (!(error instanceof OboTokenResolutionError)) {
           throw error;
         }
-        oauthRequired = true;
-        shouldAttemptAuthenticatedDiscovery = false;
         logger.debug(
-          `${this.logPrefix} [Discovery] OBO token resolution failed, attempting unauthenticated tool listing`,
+          `${this.logPrefix} [Discovery] OBO token resolution failed; listing no tools`,
           error,
         );
+        return { tools: null, connection: null, oauthRequired: false, oauthUrl: null };
       }
     } else if (this.useOAuth) {
       /** The token flow is shared, and a refresh inside it may already be redeemed at the provider
@@ -575,6 +575,13 @@ export class MCPConnectionFactory {
       await this.waitForDiscoveryRejection(rejectionRecorded);
       connection = null;
       oauthHandler = null;
+    }
+
+    /** Such a server is used only with the person's token. A list it gives to anybody is not theirs,
+     *  and there is no sign-in to the server itself that could be asked for instead. */
+    if (this.usesObo) {
+      logger.debug(`${this.logPrefix} [Discovery] No tools listed with the person's OBO token`);
+      return { tools: null, connection: null, oauthRequired: false, oauthUrl };
     }
 
     if (this.isDiscoveryCancelled()) {
@@ -942,6 +949,8 @@ export class MCPConnectionFactory {
       recoveryHint = 'Please retry.';
     } else if (error.reason === 'exchange_failed') {
       recoveryHint = 'Re-authenticate the user or verify the configured OBO scopes and retry.';
+    } else if (error.reason === 'setup_required') {
+      recoveryHint = OBO_SETUP_HINT;
     } else if (error.reason === 'missing_upstream_provider') {
       recoveryHint = 'Configure a renewable upstream credential provider before retrying.';
     }

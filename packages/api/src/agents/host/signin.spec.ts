@@ -610,6 +610,13 @@ describe('a token exchanged for an MCP server', () => {
     expect(failure).toMatchObject({ code: 'invalid_grant', retryable: false });
     expect(String(failure)).not.toContain('quotes');
 
+    const step = { error: 'interaction_required', status: 400 };
+    deps.exchange.mockRejectedValueOnce(Object.assign(new Error('quotes'), step));
+    await expect(run(() => client.exchange({ server: 's' }))).rejects.toMatchObject({
+      code: 'interaction_required',
+      retryable: false,
+    });
+
     deps.exchange.mockRejectedValueOnce(Object.assign(new Error('no'), { error: 'invalid_scope' }));
     const other = await run(() => client.exchange({ server: 's' })).catch((error) => error);
     expect(isRefusedGrant(other)).toBe(false);
