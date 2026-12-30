@@ -19,6 +19,7 @@ async function createExampleRun(input, { complex = true, stepDelayMs = 0 } = {})
     throw new Error('Invalid example delay');
   const inspect = createExampleTool();
   const live = process.env.SDK_EXAMPLE_LIVE_MODEL === 'true';
+  const model = input.agent.model?.name ?? (process.env.SDK_EXAMPLE_MODEL || 'gpt-6-luna');
   const run = await Run.create({
     ...input.config,
     returnContent: true,
@@ -42,7 +43,8 @@ async function createExampleRun(input, { complex = true, stepDelayMs = 0 } = {})
             ? input.agent.instructions
             : `${input.agent.instructions ?? ''}\nInspect the request using inspect_example, then explain the findings.`,
           clientOptions: {
-            model: input.agent.model?.name ?? (process.env.SDK_EXAMPLE_MODEL || 'gpt-4.1-mini'),
+            model,
+            ...(model === 'gpt-6-luna' && { modelKwargs: { reasoning_effort: 'none' } }),
             apiKey: process.env.OPENAI_API_KEY,
             streaming: input.agent.model?.streaming ?? live,
           },

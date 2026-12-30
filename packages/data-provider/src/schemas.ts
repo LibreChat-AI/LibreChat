@@ -558,7 +558,7 @@ export const isImageVisionTool = (tool: { type?: string; function?: { name?: str
 
 export const openAISettings = {
   model: {
-    default: 'gpt-4o-mini' as const,
+    default: 'gpt-6-luna' as const,
   },
   temperature: {
     min: 0 as const,
@@ -615,7 +615,7 @@ const getGoogleDefaultOutputTokens = (modelName: string): number => {
   }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {
-      return GOOGLE_IMAGE_MAX_OUTPUT;
+      return /gemini-3\.1-flash-lite-image/i.test(modelName) ? 4096 : GOOGLE_IMAGE_MAX_OUTPUT;
     }
     return GEMINI_STANDARD_MAX_OUTPUT_TOKENS;
   }
