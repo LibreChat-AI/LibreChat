@@ -152,6 +152,7 @@ jest.mock('~/utils', () => ({
   getApiErrorAgentIds: jest.requireActual('~/utils/errors').getApiErrorAgentIds,
   getApiErrorMessage: jest.requireActual('~/utils/errors').getApiErrorMessage,
   getResponseStatus: jest.requireActual('~/utils/errors').getResponseStatus,
+  getPictureErrorKey: jest.requireActual('~/utils/errors').getPictureErrorKey,
   validateEmail: jest.requireActual('~/utils/email').validateEmail,
   getDefaultAgentFormValues: jest.fn(() => ({
     id: '',

@@ -256,7 +256,7 @@ Setup:
 ## Reading uploaded documents
 
 From chart 3.3.0 on, the pod has a second container, `extraction`, that reads uploaded documents and
-renders their previews. It opens every file in a process of its own. It gets none of LibreChat's
+renders their previews. It also processes pictures. It opens every file in a process of its own. It gets none of LibreChat's
 variables, Secrets or volumes, and an empty directory in place of the service account's token. The two
 talk over the pod's loopback address, with a token that an init container makes when the pod starts,
 so there is nothing to create. With `agentHost.enabled` the agent host's pod has the same container.
@@ -267,22 +267,25 @@ extraction:
   image:
     registry: ghcr.io
     repository: librechat-ai/code-interpreter-extraction
-    tag: "1.382" # keep the quotes
+    tag: "1.387" # keep the quotes
   concurrency: 1
   resources:
     requests: { cpu: 50m, memory: 256Mi }
-    limits: { memory: 2560Mi }
+    limits: { memory: 3Gi }
 ```
 
 - These are the defaults, also for an upgrade with `--reuse-values`. Set only what you change: without
   a `tag` of your own you get the version that belongs to the chart.
-- One document may use up to 2 GiB, and Kubernetes ends the container at its limit. Add 2Gi to the
-  limit for every further document that `concurrency` allows at the same time.
+- One document may use up to 2 GiB. As many pictures as documents are processed beside them; most need
+  less than 200 MB, one of 48 megapixels up to 1 GB. Kubernetes ends the container, with every file in
+  work, at its limit. Add 3Gi to the limit for every further file that `concurrency` allows.
+- Where the cluster allows less, set the limit to 2560Mi. That is enough unless one of the heaviest
+  documents and a very large picture are in work at the same time.
 - The extraction container has no readiness probe. While it is stopped or restarting, the whole pod
   is unready and the Service stops sending it traffic.
 - `port` (8000) is on the loopback address. Change it if a container you added listens there.
 - A cluster that cannot pull the image needs a copy of it in `image`, or `enabled: false`. LibreChat
-  then reads documents itself, as before.
+  then reads documents and processes pictures itself.
 - `EXTRACTION_URL` and `EXTRACTION_TOKEN_FILE` in `librechat.configEnv` win over the chart's own
   values. For a service outside the pod, set `enabled: false` and `fileConfig.extractionService`.
 

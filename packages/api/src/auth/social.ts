@@ -213,13 +213,13 @@ export async function importSocialAvatar({
 }: {
   userId: string;
   avatarUrl: string;
-  resizeAvatar: (params: { userId: string; input: string }) => Promise<Buffer>;
+  resizeAvatar: (params: { userId: string; input: string; wait: boolean }) => Promise<Buffer>;
   processAvatar: (params: { buffer: Buffer; userId: string; manual: string }) => Promise<string>;
   save?: (avatar: string) => Promise<unknown>;
 }): Promise<string | undefined> {
   let avatar: string;
   try {
-    const buffer = await resizeAvatar({ userId, input: avatarUrl });
+    const buffer = await resizeAvatar({ userId, input: avatarUrl, wait: false });
     avatar = await processAvatar({ buffer, userId, manual: 'false' });
   } catch (error) {
     logger.warn('[importSocialAvatar] Avatar was not updated', getSafeErrorMetadata(error));

@@ -477,7 +477,7 @@ describe('the choice of the service', () => {
   it('is not told to browsers', () => {
     const fileConfig = {
       serverFileSizeLimit: 5,
-      extractionService: { url, tokenFile, deadlineMs: 95_000 },
+      extractionService: { url, tokenFile, deadlineMs: 95_000, pictures: true },
     };
     expect(getClientFileConfig(fileConfig)).toEqual({ serverFileSizeLimit: 5 });
   });

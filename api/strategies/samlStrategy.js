@@ -120,7 +120,7 @@ const resizeIdentityProviderAvatar = async (url, userId) => {
   }
 
   try {
-    return await resizeAvatar({ userId, input: url });
+    return await resizeAvatar({ userId, input: url, wait: false });
   } catch (error) {
     logger.error('[samlStrategy] Failed to process identity-provider avatar', error);
     return null;

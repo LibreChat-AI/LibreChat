@@ -7,8 +7,10 @@ import { logger } from '@librechat/data-schemas';
 import { request as secureRequest } from 'node:https';
 import { excelMimeTypes, megabyte } from 'librechat-data-provider';
 import type { TExtractionServiceConfig, TPptxMetafileConfig } from 'librechat-data-provider';
-import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeaders } from 'node:http';
 import type { LookupFunction } from 'node:net';
+import type { PictureJob } from '../pictures/worker';
+import type { Picture } from '../pictures/steps';
 import type { OfficeHtmlBucket } from './html';
 import type { DocumentText } from './pages';
 import { joinPdfPages } from './pages';
@@ -22,6 +24,8 @@ const OPERATIONS = {
   pages: { path: '/v1/pdf-page-count', name: 'document.pdf-page-count' },
 } as const;
 type Operation = keyof typeof OPERATIONS;
+/** Offered since a later version of the service, so it may be missing. */
+export const PICTURE_OPERATION = 'picture.process';
 
 const answer = z.object({
   version: z.literal(1),
@@ -36,16 +40,34 @@ const textAnswer = z.union([
 ]);
 const previewAnswer = answer.extend({ html: z.string().min(1) });
 const pagesAnswer = answer.extend({ pages: z.number().int().positive() });
+const pictureSize = {
+  width: z.number().int().nonnegative(),
+  height: z.number().int().nonnegative(),
+};
+const pictureAnswer = answer.extend({
+  facts: z.object({
+    ...pictureSize,
+    format: z.string().optional(),
+    compression: z.string().optional(),
+    upright: z.object(pictureSize),
+    orientation: z.number().int(),
+    pages: z.number().int().positive(),
+  }),
+  changed: z.boolean(),
+});
 const errorAnswer = z.object({ error: z.object({ code: z.string() }) });
 const capabilitiesAnswer = z.object({
   version: z.literal(1),
-  operations: z.record(z.string(), z.object({ path: z.string() })),
+  operations: z.record(
+    z.string(),
+    z.object({ path: z.string(), inputBytes: z.number().int().positive().optional() }),
+  ),
   limits: z.object({ concurrency: z.number(), deadlineMs: z.number() }),
   isolation: z.object({ landlock: z.number() }),
 });
 export type ExtractionCapabilities = z.infer<typeof capabilitiesAnswer>;
 
-/** What the service answers about the document itself. Anything else is about the service. */
+/** What the service answers about the file itself. Anything else is about the service. */
 const DOCUMENT_CODES: ReadonlySet<string> = new Set([
   'INPUT_LIMIT',
   'OUTPUT_LIMIT',
@@ -57,14 +79,29 @@ const DOCUMENT_CODES: ReadonlySet<string> = new Set([
   'ENCRYPTED_DOCUMENT',
   'UNSUPPORTED_FORMAT',
   'INVALID_DOCUMENT',
+  'INVALID_PICTURE',
 ]);
 
-/** `UNAVAILABLE`, `BUSY`, or one of the codes that describe a document. */
+/** The service was not reached at all, or it is only starting. */
+const AWAY_REASONS: ReadonlySet<string> = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'status 503',
+]);
+/** The connection ended before the answer was there. */
+const CUT_REASONS: ReadonlySet<string> = new Set(['ECONNRESET', 'EPIPE']);
+
+/** `UNAVAILABLE`, `BUSY`, or one of the codes that describe a file. */
 export class ExtractionError extends Error {
   constructor(
     readonly code: string,
     /** What went wrong with the service, for the log. Never anything from a document. */
     readonly reason?: string,
+    /** Whether asking again can help: `away` until the service is back, `cut` once. */
+    readonly outage?: 'away' | 'cut',
   ) {
     super(`Document extraction failed (${reason ?? code})`);
     this.name = 'ExtractionError';
@@ -80,6 +117,8 @@ export interface ExtractionClient {
     signal?: AbortSignal,
   ): Promise<string>;
   pages(input: Buffer, signal?: AbortSignal): Promise<number>;
+  /** Runs one job on a picture. `buffer` is `input` itself when the picture did not change. */
+  picture(input: Buffer, job: PictureJob, overlay?: Buffer, signal?: AbortSignal): Promise<Picture>;
   capabilities(signal?: AbortSignal): Promise<ExtractionCapabilities>;
 }
 
@@ -106,10 +145,13 @@ const resolveHost: LookupFunction = (host, options, done) =>
 
 /** Why a request failed, without any content: a code of Node, or nothing more than its name. */
 function reasonOf(error: unknown): string {
-  if (!(error instanceof Error)) {
+  if (typeof error !== 'object' || error === null) {
     return 'unknown';
   }
-  return 'code' in error && typeof error.code === 'string' ? error.code : error.name;
+  if ('code' in error && typeof error.code === 'string') {
+    return error.code;
+  }
+  return 'name' in error && typeof error.name === 'string' ? error.name : 'unknown';
 }
 
 function read(res: IncomingMessage): Promise<Buffer> {
@@ -129,9 +171,24 @@ function read(res: IncomingMessage): Promise<Buffer> {
   });
 }
 
+/** A line in the log when the service is what failed, and not the file. */
+export function logOutage(error: unknown): void {
+  if (error instanceof ExtractionError && error.reason) {
+    logger.error(`[extraction] The document service did not answer, ${error.reason}`);
+  }
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Talks to the extraction service. It never tries a second time, never reads the document itself,
- * and reads the token for every request, so a new token needs no restart.
+ * Talks to the extraction service. It never tries a second time, never opens a file itself, and
+ * reads the token for every request, so a new token needs no restart.
  */
 export function createExtractionClient({
   url,
@@ -142,22 +199,28 @@ export function createExtractionClient({
   /* Not `fetch`, which a configured proxy would carry out of the private network. */
   const open = endpoint.protocol === 'https:' ? secureRequest : request;
 
-  const unavailable = (reason: string): ExtractionError =>
-    new ExtractionError('UNAVAILABLE', `${endpoint.origin}: ${reason}`);
+  const unavailable = (reason: string): ExtractionError => {
+    const cut = CUT_REASONS.has(reason) ? 'cut' : undefined;
+    return new ExtractionError(
+      'UNAVAILABLE',
+      `${endpoint.origin}: ${reason}`,
+      AWAY_REASONS.has(reason) ? 'away' : cut,
+    );
+  };
 
-  async function send(
+  /** Sends the parts of `input` one after the other and returns the answer to a request that worked. */
+  async function exchange(
     path: string,
     signal?: AbortSignal,
-    input?: Buffer,
+    input?: readonly Buffer[],
     headers?: OutgoingHttpHeaders,
-  ): Promise<unknown> {
+  ): Promise<{ bytes: Buffer; headers: IncomingHttpHeaders }> {
     const deadline = AbortSignal.timeout(deadlineMs);
     const either = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    let status: number | undefined;
-    let body: unknown;
+    let res: { status?: number; bytes: Buffer; headers: IncomingHttpHeaders };
     try {
       const token = (await readFile(tokenFile, { encoding: 'utf8', signal: either })).trim();
-      const res = await new Promise<{ status?: number; bytes: Buffer }>((resolve, reject) => {
+      res = await new Promise((resolve, reject) => {
         const req = open(
           new URL(path, endpoint),
           {
@@ -169,21 +232,25 @@ export function createExtractionClient({
               Authorization: `Bearer ${token}`,
               ...(input && {
                 'Content-Type': 'application/octet-stream',
-                'Content-Length': input.length,
+                'Content-Length': input.reduce((size, part) => size + part.length, 0),
                 'X-Extraction-Version': '1',
               }),
               ...headers,
             },
           },
           (message) => {
-            read(message).then((bytes) => resolve({ status: message.statusCode, bytes }), reject);
+            read(message).then(
+              (bytes) => resolve({ status: message.statusCode, bytes, headers: message.headers }),
+              reject,
+            );
           },
         );
         req.once('error', reject);
-        req.end(input);
+        for (const part of input ?? []) {
+          req.write(part);
+        }
+        req.end();
       });
-      status = res.status;
-      body = JSON.parse(res.bytes.toString('utf8'));
     } catch (error) {
       /* The caller gave up, or its own time limit passed. That says nothing about the service. */
       if (signal?.aborted) {
@@ -191,14 +258,18 @@ export function createExtractionClient({
       }
       throw unavailable(deadline.aborted ? 'time limit' : reasonOf(error));
     }
-    if (status === 200) {
-      return body;
+    if (res.status === 200) {
+      return res;
     }
-    const code = errorAnswer.safeParse(body).data?.error.code;
+    const code = errorAnswer.safeParse(parseJson(res.bytes.toString('utf8'))).data?.error.code;
     if (code === 'BUSY' || (code && DOCUMENT_CODES.has(code))) {
       throw new ExtractionError(code);
     }
-    throw unavailable(`status ${status}`);
+    throw unavailable(`status ${res.status}`);
+  }
+
+  async function send(...params: Parameters<typeof exchange>): Promise<unknown> {
+    return parseJson((await exchange(...params)).bytes.toString('utf8'));
   }
 
   async function ask<T extends z.infer<typeof answer>>(
@@ -212,7 +283,7 @@ export function createExtractionClient({
       throw new ExtractionError('EMPTY_OUTPUT');
     }
     const { path, name } = OPERATIONS[operation];
-    const parsed = schema.safeParse(await send(path, signal, input, headers));
+    const parsed = schema.safeParse(await send(path, signal, [input], headers));
     if (
       !parsed.success ||
       parsed.data.operation !== name ||
@@ -230,9 +301,7 @@ export function createExtractionClient({
     try {
       return await ask(...params);
     } catch (error) {
-      if (error instanceof ExtractionError && error.reason) {
-        logger.error(`[extraction] The document service did not answer, ${error.reason}`);
-      }
+      logOutage(error);
       throw error;
     }
   }
@@ -265,6 +334,25 @@ export function createExtractionClient({
     async pages(input, signal) {
       const headers = { 'X-Extraction-Format': 'pdf' };
       return (await run('pages', pagesAnswer, input, headers, signal)).pages;
+    },
+    async picture(input, job, overlay, signal) {
+      const parts = overlay ? [input, overlay] : [input];
+      const { bytes, headers } = await exchange('/v1/picture', signal, parts, {
+        'X-Extraction-Picture': JSON.stringify({ ...job, overlayBytes: overlay?.length ?? 0 }),
+      });
+      const result = pictureAnswer.safeParse(parseJson(String(headers['x-extraction-result'])));
+      const hash = createHash('sha256');
+      parts.forEach((part) => hash.update(part));
+      if (
+        !result.success ||
+        result.data.operation !== PICTURE_OPERATION ||
+        result.data.inputSha256 !== hash.digest('hex') ||
+        result.data.changed !== bytes.length > 0
+      ) {
+        throw unavailable('unexpected answer');
+      }
+      const { facts, changed } = result.data;
+      return { buffer: changed ? bytes : input, facts };
     },
     async capabilities(signal) {
       const parsed = capabilitiesAnswer.safeParse(await send('/v1/capabilities', signal));

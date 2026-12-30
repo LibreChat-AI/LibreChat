@@ -89,6 +89,8 @@ try {
 
   const standard = render(base);
   checkPod(podOf(standard, web), web);
+  const jobs = named(podOf(standard, web).volumes, 'extraction-jobs');
+  assert.equal(jobs.emptyDir.sizeLimit, '512Mi', 'room for the pictures of one moment');
   const settings = find(standard, 'ConfigMap', `${web}-configenv`).data;
   assert.equal(settings.EXTRACTION_URL, 'http://127.0.0.1:8000');
   assert.equal(settings.EXTRACTION_TOKEN_FILE, TOKEN);

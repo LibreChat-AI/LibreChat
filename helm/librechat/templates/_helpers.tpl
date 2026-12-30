@@ -321,7 +321,7 @@ enabled: true
 image:
   registry: ghcr.io
   repository: librechat-ai/code-interpreter-extraction
-  tag: "1.382"
+  tag: "1.387"
   pullPolicy: IfNotPresent
 port: 8000
 concurrency: 1
@@ -331,7 +331,7 @@ resources:
     cpu: 50m
     memory: 256Mi
   limits:
-    memory: 2560Mi
+    memory: 3Gi
 {{- end }}
 
 {{- define "librechat.extraction.settings" -}}
@@ -501,7 +501,7 @@ seccompProfile:
 - name: extraction-jobs
   emptyDir:
     medium: Memory
-    sizeLimit: 256Mi
+    sizeLimit: 512Mi
 - name: extraction-empty
   emptyDir:
     sizeLimit: 1Mi

@@ -2640,14 +2640,16 @@ endpoints:
 #     maxStartupMs: 10000
 #     maxIdleWorkers: 1
 #     idleWorkerMs: 30000
-#   # Operator-only: read uploaded documents (PDF, Office, OpenDocument, spreadsheets) and render their
-#   # previews in the extraction service instead of in the LibreChat server. The default Compose files
-#   # start that service and select it through EXTRACTION_URL, so they need nothing here. Values here
-#   # win over the environment. LibreChat never reads a document itself once a service is selected.
+#   # Operator-only: read uploaded documents (PDF, Office, OpenDocument, spreadsheets), render their
+#   # previews and process pictures in the extraction service instead of in the LibreChat server. The
+#   # default Compose files start that service and select it through EXTRACTION_URL, so they need
+#   # nothing here. Values here win over the environment. LibreChat never opens such a file itself once
+#   # a service is selected.
 #   extractionService:
 #     url: http://extraction:8000
 #     tokenFile: /run/extraction/token   # the file with the token of the service
-#     deadlineMs: 95000                  # longest wait for one document, 1000–600000
+#     deadlineMs: 95000                  # longest wait for one file, 1000–600000
+#     pictures: true                     # false: process pictures in the LibreChat server
 #   # Operator-only limits for counting PDF pages before forwarding to Anthropic.
 #   # Linux checks child RSS and Node limits its V8 heap to half this memory limit.
 #   pdfPageCount:

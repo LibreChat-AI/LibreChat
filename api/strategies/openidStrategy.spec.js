@@ -1550,6 +1550,7 @@ describe('setupOpenId', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'newUserId',
       input: 'https://example.com/avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(saveParams).toEqual(
@@ -1570,6 +1571,7 @@ describe('setupOpenId', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'newUserId',
       input: 'https://example.com/avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -1582,6 +1584,7 @@ describe('setupOpenId', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'newUserId',
       input: 'https://example.com/avatar.png',
+      wait: false,
       fetchOptions: {
         headers: {
           Authorization: 'Bearer fake_access_token',
@@ -1639,6 +1642,7 @@ describe('setupOpenId', () => {
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'newUserId',
       input: 'https://example.com/avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(saveParams).toEqual(

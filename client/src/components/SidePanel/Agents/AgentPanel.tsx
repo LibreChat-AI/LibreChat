@@ -34,6 +34,7 @@ import {
   getInitialAgentSelection,
   getApiErrorAgentIds,
   getApiErrorMessage,
+  getPictureErrorKey,
 } from '~/utils';
 import {
   useCreateAgentMutation,
@@ -111,6 +112,10 @@ function getSaveErrorToastMessage(
   const bodyErrorKey = getBodyParserErrorKey(err);
   if (bodyErrorKey) {
     return localize(bodyErrorKey);
+  }
+  const pictureErrorKey = getPictureErrorKey(err);
+  if (pictureErrorKey) {
+    return localize(pictureErrorKey);
   }
   const fallback =
     err != null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
@@ -882,8 +887,11 @@ function AgentPanelBody({
         setValue('agent', savedOption(agentOption, updatedAgent), { shouldDirty: false });
       }
     },
-    onError: () => {
-      showToast({ message: localize('com_ui_upload_error'), status: 'error' });
+    onError: (error) => {
+      showToast({
+        message: localize(getPictureErrorKey(error) ?? 'com_ui_upload_error'),
+        status: 'error',
+      });
     },
   });
 
@@ -1207,7 +1215,7 @@ function AgentPanelBody({
           } catch (error) {
             console.error('[AgentPanel] Avatar upload failed for avatar-only submission', error);
             showToast({
-              message: localize('com_agents_avatar_upload_error'),
+              message: localize(getPictureErrorKey(error) ?? 'com_agents_avatar_upload_error'),
               status: 'error',
             });
           }

@@ -5,6 +5,7 @@ const {
   inspectContent,
   toClientImageURL,
   removeStagedUpload,
+  pictureServiceFailure,
   deleteReplacedAvatar,
   extractFileContent,
   hasActiveFileFieldPolicy,
@@ -74,7 +75,8 @@ router.post('/', async (req, res) => {
   } catch (error) {
     const message = 'An error occurred while uploading the profile picture';
     logger.error(message, error);
-    res.status(500).json({ message });
+    const { status, body } = pictureServiceFailure(error) ?? { status: 500, body: { message } };
+    res.status(status).json(body);
   } finally {
     try {
       await removeStagedUpload(req.file.path);

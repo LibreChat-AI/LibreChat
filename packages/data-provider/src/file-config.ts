@@ -817,7 +817,7 @@ const isOrigin = (value: string): boolean => {
   }
 };
 
-/** Where uploaded documents are read instead of in the LibreChat server. */
+/** Where uploaded documents and pictures are opened instead of in the LibreChat server. */
 export const extractionServiceSchema = z
   .object({
     url: z
@@ -828,6 +828,8 @@ export const extractionServiceSchema = z
     tokenFile: z.string().min(1).default('/run/extraction/token'),
     /** The longest wait for an answer, with the up to 30 s in which a document waits its turn. */
     deadlineMs: z.number().int().min(1_000).max(600_000).default(95_000),
+    /** Whether the service also works on pictures. With `false` the LibreChat server does. */
+    pictures: z.boolean().default(true),
   })
   .strict();
 

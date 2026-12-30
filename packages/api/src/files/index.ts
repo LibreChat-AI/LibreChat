@@ -67,9 +67,11 @@ export {
   DocumentReadError,
   EmptyExtractedTextError,
   InvalidImageError,
+  PictureServiceError,
   SpreadsheetBusyError,
   UnsupportedTextEncodingError,
   UploadRefusalError,
+  pictureServiceFailure,
 } from './upload/errors';
 export { decodeTextBuffer, tryDecodeTextBuffer } from './decode';
 export { SpreadsheetLimitError } from './documents/workbook';

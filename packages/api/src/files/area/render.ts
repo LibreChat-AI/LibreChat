@@ -1,6 +1,7 @@
 import { ImageEditErrorCode } from 'librechat-data-provider';
 import { MAX_AREA_SOURCE_BYTES, MAX_AREA_SOURCE_PIXELS, MAX_AREA_SOURCE_SIDE } from './turn';
 import { changePicture, inspectPicture } from '../pictures';
+import { PictureServiceError } from '../upload/errors';
 
 const FORMATS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp']);
 
@@ -22,7 +23,10 @@ export type AreaImageResult =
 export async function readAreaImage(buffer: Buffer): Promise<AreaImageResult> {
   try {
     return await decodeAreaImage(buffer);
-  } catch {
+  } catch (error) {
+    if (error instanceof PictureServiceError) {
+      throw error;
+    }
     return { ok: false, code: ImageEditErrorCode.unsupportedImage };
   }
 }

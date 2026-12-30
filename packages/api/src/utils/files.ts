@@ -14,6 +14,7 @@ import {
   DocumentServiceError,
   InvalidImageError,
   UploadRefusalError,
+  PictureServiceError,
 } from '~/files/upload/errors';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
@@ -134,6 +135,7 @@ export function resolveUploadErrorMessage(
     error instanceof DocumentReadError ||
     error instanceof DocumentServiceError ||
     error instanceof InvalidImageError ||
+    error instanceof PictureServiceError ||
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;

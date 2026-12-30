@@ -203,3 +203,9 @@ export const getApiErrorAgentIds = (error: unknown): string[] | undefined => {
   }
   return cleaned;
 };
+
+const PICTURES_UNAVAILABLE = 'com_error_files_pictures_unavailable';
+
+/** What to say when the server could not process a picture right now, or nothing. */
+export const getPictureErrorKey = (error: unknown): typeof PICTURES_UNAVAILABLE | undefined =>
+  getApiErrorMessage(error, '') === PICTURES_UNAVAILABLE ? PICTURES_UNAVAILABLE : undefined;

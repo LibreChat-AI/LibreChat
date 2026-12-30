@@ -799,6 +799,7 @@ u7wlOSk+oFzDIO/UILIA
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'mock-user-id',
       input: 'https://example.com/avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(saveParams).toEqual(
@@ -901,6 +902,7 @@ u7wlOSk+oFzDIO/UILIA
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'mock-user-id',
       input: 'https://idp.example.com/custom-avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -1020,6 +1022,7 @@ u7wlOSk+oFzDIO/UILIA
     expect(resizeAvatar).toHaveBeenCalledWith({
       userId: 'mock-user-id',
       input: 'https://example.com/avatar.png',
+      wait: false,
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(saveParams).toEqual(
