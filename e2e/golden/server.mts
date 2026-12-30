@@ -99,6 +99,8 @@ const UNSET = new Set<string>([
   'setting OPENID_SESSION_SECRET',
   /* Read as the service that renews a session is loaded. Its use would read OPENID_REUSE_TOKENS. */
   'setting OPENID_REFRESH_BRIDGE_GRACE_MS',
+  /* Read as the sign-in of the agent API is loaded. Only the web process checks tokens with it. */
+  'setting OPENID_CLIENT_ID',
 ]);
 
 const secret = (bytes: number) => randomBytes(bytes).toString('hex');
