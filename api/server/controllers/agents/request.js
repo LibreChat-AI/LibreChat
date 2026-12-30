@@ -3868,9 +3868,8 @@ async function continueRequest({
       disposeClient(client);
     }
     await dispatch.finishInitialization(scheduleOwner(), occurrence, disconnectSnapshots, logger);
-    await releaseEventChildLease?.();
   } finally {
-    await dispatch.releaseForeground();
+    await dispatch.releaseForeground(releaseEventChildLease);
   }
 }
 

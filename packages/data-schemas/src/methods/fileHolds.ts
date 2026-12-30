@@ -160,23 +160,31 @@ export async function holdFiles(
           { retentionHold: { $ne: null, $lt: new Date(now + RECHECK_MS / 2) } },
         ],
       })
-        .select('file_id expiredAt +retentionHold')
+        .select('file_id expiredAt +retentionHold +queuedUploadHold')
         .session(session ?? null)
-        .lean<Pick<IMongoFile, '_id' | 'expiredAt' | 'retentionHold'>[]>();
+        .lean<Pick<IMongoFile, '_id' | 'expiredAt' | 'retentionHold' | 'queuedUploadHold'>[]>();
       if (files.length === 0) return changed;
       const result = await tenantSafeBulkWrite(
         File,
-        files.map(({ _id, expiredAt, retentionHold }) => ({
+        files.map(({ _id, expiredAt, retentionHold, queuedUploadHold }) => ({
           updateOne: {
             filter: {
               ...owned,
               _id,
               expiredAt: expiredAt ?? null,
               retentionHold: retentionHold ?? null,
+              queuedUploadHold: queuedUploadHold ?? null,
             },
             update: {
               $unset: { expiredAt: 1 },
               $set: {
+                // A late retry can renew its own provisional hold. A conversion or
+                // a longer dated hold supersedes the upload marker.
+                ...(queuedUploadHold != null &&
+                  expiredAt == null &&
+                  queuedUploadHold.getTime() === retentionHold?.getTime() && {
+                    queuedUploadHold: new Date(now + RECHECK_MS),
+                  }),
                 retentionHold: new Date(
                   Math.max(
                     expiredAt?.getTime() ?? 0,

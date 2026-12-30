@@ -62,12 +62,17 @@ export async function keepMarkup(
     if (!mongoose.isObjectIdOrHexString(user)) {
       continue;
     }
+    const now = new Date();
     const filter: QueryFilter<IArtifactMarkup> = {
+      $and: [
+        { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] },
+        { $or: [{ endsAt: null }, { endsAt: { $gt: now } }] },
+      ],
       markupId: { $in: ids },
       user: String(user),
       [`chats.${MAX_CHATS - 1}`]: { $exists: false },
     };
-    const next = Date.now() + RECHECK_MS;
+    const next = now.getTime() + RECHECK_MS;
     const ends = expiredAt instanceof Date ? expiredAt.getTime() : NaN;
     const Markup: Model<IArtifactMarkup> | undefined = mongoose.models.ArtifactMarkup;
     await Markup?.updateMany(

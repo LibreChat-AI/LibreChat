@@ -17,6 +17,7 @@ export default function useQueuedSave<T extends FieldValues>(
   // Mutation observers can receive new callbacks during a save. Associate each
   // request with the selection that started it, including a return to the same id.
   const generation = useRef(0);
+  const busy = useRef(false);
   const requests = useRef(new WeakMap<object, number>());
   const edited = useRef(false);
 
@@ -59,6 +60,7 @@ export default function useQueuedSave<T extends FieldValues>(
 
   const invalidate = useCallback(() => {
     generation.current++;
+    busy.current = false;
     drop();
   }, [drop]);
 
@@ -71,6 +73,22 @@ export default function useQueuedSave<T extends FieldValues>(
     created.current = undefined;
     owner.current = selection;
   }, [selection, invalidate]);
+
+  // Acquire before form validation. A late completion cannot release a newer selection.
+  const acquire = useCallback(() => {
+    if (busy.current) return;
+    busy.current = true;
+    const owner = generation.current;
+    const active = () => generation.current === owner;
+    return {
+      active,
+      release() {
+        if (!active()) return;
+        busy.current = false;
+        drop();
+      },
+    };
+  }, [drop]);
 
   const begin = useCallback((request: object) => {
     requests.current.set(request, generation.current);
@@ -113,6 +131,7 @@ export default function useQueuedSave<T extends FieldValues>(
 
   return useMemo(
     () => ({
+      acquire,
       queue,
       land,
       quietly,
@@ -122,6 +141,6 @@ export default function useQueuedSave<T extends FieldValues>(
       current,
       pending: () => action.current != null,
     }),
-    [queue, land, quietly, drop, run, begin, current],
+    [acquire, queue, land, quietly, drop, run, begin, current],
   );
 }

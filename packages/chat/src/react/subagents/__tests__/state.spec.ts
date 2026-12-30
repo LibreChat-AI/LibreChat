@@ -390,19 +390,23 @@ describe('reduceSubagentProgress', () => {
     ).toBeLessThanOrEqual(64 * 1024);
   });
 
-  it('keeps the calls one batch evicts so their files keep an owner', () => {
-    const toolEvents = Array.from({ length: 120 }, (_, index) =>
+  function toolBatch(prefix = '') {
+    return Array.from({ length: 120 }, (_, index) =>
       update({
-        activityEventId: `evicting-tool-${index}`,
+        activityEventId: `${prefix}tool-${index}`,
         phase: 'run_step',
         data: {
           stepDetails: {
             type: 'tool_calls',
-            tool_calls: [{ id: `evicting-call-${index}`, name: 'search', args: { index } }],
+            tool_calls: [{ id: `${prefix}call-${index}`, name: 'search', args: { index } }],
           },
         },
       }),
     );
+  }
+
+  it('keeps the calls one batch evicts so their files keep an owner', () => {
+    const toolEvents = toolBatch('evicting-');
     const bounded = reduceSubagentProgress(null, toolEvents);
     expect(bounded?.contentParts).toHaveLength(100);
     expect(bounded?.aggregatorState.evictedToolCalls?.map((call) => call.id)).toEqual(
@@ -446,18 +450,7 @@ describe('reduceSubagentProgress', () => {
   });
 
   it('keeps only the newest bounded activity and continues folding afterward', () => {
-    const toolEvents = Array.from({ length: 120 }, (_, index) =>
-      update({
-        activityEventId: `tool-${index}`,
-        phase: 'run_step',
-        data: {
-          stepDetails: {
-            type: 'tool_calls',
-            tool_calls: [{ id: `call-${index}`, name: 'search', args: { index } }],
-          },
-        },
-      }),
-    );
+    const toolEvents = toolBatch();
     const bounded = reduceSubagentProgress(null, toolEvents);
     const continued = reduceSubagentProgress(bounded, [
       update({

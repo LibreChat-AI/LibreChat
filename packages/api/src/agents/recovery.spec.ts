@@ -111,6 +111,27 @@ describe('durable agent idle recovery', () => {
     await loop.stop();
   });
 
+  it('wakes for the last distinct retry of a full reconciliation batch', async () => {
+    const start = Date.now();
+    let lastScan = start;
+    const loop = createIdleRecoveryLoop({
+      intervalMs: 30_000,
+      maxIdleIntervalMs: 120_000,
+      scan: async () => {
+        lastScan = Date.now();
+        return true;
+      },
+      onError: jest.fn(),
+    });
+    await loop.start();
+    for (let i = 1; i <= 100; i++) {
+      loop.noteEligibleAt(new Date(start + i * 100));
+    }
+    await jest.advanceTimersByTimeAsync(10_000);
+    await loop.stop();
+    expect(lastScan).toBe(start + 10_000);
+  });
+
   it('discovers work written by another replica without a process-local wake', async () => {
     let hasWork = false;
     const scan = jest.fn(async () => !hasWork);

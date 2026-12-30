@@ -36,21 +36,13 @@ describe('ChangeEmail', () => {
     return { user, view };
   }
 
-  it('keeps the cancel control usable while the request is pending', async () => {
-    const { view } = await openDialog();
-
-    mockIsLoading = true;
-    view.rerender(<ChangeEmail />);
-
-    expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toBeEnabled();
-  });
-
-  it('still dismisses on Escape while the request is pending', async () => {
+  it('keeps Cancel and Escape usable while the request is pending', async () => {
     const { user, view } = await openDialog();
 
     mockIsLoading = true;
     view.rerender(<ChangeEmail />);
 
+    expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toBeEnabled();
     await user.keyboard('{Escape}');
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

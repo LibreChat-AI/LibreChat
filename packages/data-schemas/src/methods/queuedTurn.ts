@@ -22,9 +22,11 @@ import type {
   IAgentQueuedTurnSequenceDocument,
 } from '~/types/queuedTurn';
 import type { IConversation, IMongoFile } from '~/types';
+import { holdFiles, NOT_DELETING_FILTER, RECHECK_MS } from './fileHolds';
 import { keepMarkup, mentionedMarkup } from './exhibit/markup';
-import { holdFiles, NOT_DELETING_FILTER } from './fileHolds';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { fileUsageUpdate } from './file';
+import logger from '~/config/winston';
 
 const DUPLICATE_KEY = 11000;
 const MAX_FILES = 20;
@@ -93,8 +95,12 @@ export class AgentQueuedTurnLaneRetiredError extends Error {
 }
 
 export class AgentQueuedTurnFilesUnavailableError extends Error {
-  constructor() {
-    super('One or more attached files are no longer available');
+  constructor(readonly retryable = false) {
+    super(
+      retryable
+        ? 'Could not retain attachments'
+        : 'One or more attached files are no longer available',
+    );
     this.name = 'AgentQueuedTurnFilesUnavailableError';
   }
 }
@@ -1328,9 +1334,6 @@ export function createAgentQueuedTurnMethods(
         return { turn: toRecord(existing), replayed: true };
       }
     }
-    const { user, conversationId } = scope;
-    const ids = mentionedMarkup(normalized);
-    await keepMarkup(mongoose, [{ user, conversationId, ids }]);
 
     return serializeLocalLane(input, async () => {
       const writer = await acquireLaneWriter(input);
@@ -1351,47 +1354,6 @@ export function createAgentQueuedTurnMethods(
           };
         }
 
-        const uniqueFileIds =
-          normalized.files && normalized.files.length > 0
-            ? [...new Set(normalized.files.map((file) => file.file_id))]
-            : [];
-        const holdOwner = { user: String(input.user), tenantId: input.tenantId ?? null };
-        const countLiveFiles = async (): Promise<number> => {
-          const File = mongoose.models.File as Model<IMongoFile> | undefined;
-          return File
-            ? File.countDocuments({
-                file_id: { $in: uniqueFileIds },
-                user: holdOwner.user,
-                tenantId: holdOwner.tenantId,
-                trashedAt: null,
-                ...NOT_DELETING_FILTER,
-              })
-            : 0;
-        };
-        if (uniqueFileIds.length > 0) {
-          const Conversation = mongoose.models.Conversation as Model<IConversation> | undefined;
-          const conversation = Conversation
-            ? await Conversation.findOne({
-                user: holdOwner.user,
-                conversationId: input.conversationId,
-                tenantId: holdOwner.tenantId,
-              })
-                .select('expiredAt')
-                .lean<Pick<IConversation, 'expiredAt'>>()
-            : null;
-          /** Hold attached files before writing the queued turn so an expiry sweep cannot delete
-           *  them while the turn waits. A temporary chat holds only until its own deadline. */
-          await holdFiles(mongoose, uniqueFileIds, holdOwner, {
-            expiredAt: conversation?.expiredAt ?? undefined,
-          });
-          if (
-            input.requireLiveFiles === true &&
-            (await countLiveFiles()) !== uniqueFileIds.length
-          ) {
-            throw new AgentQueuedTurnFilesUnavailableError();
-          }
-        }
-
         const firstSlot =
           createHash('sha256').update(normalized.clientRequestId).digest().readUInt32BE(0) %
           MAX_ACTIVE_AGENT_QUEUED_TURNS;
@@ -1401,6 +1363,75 @@ export function createAgentQueuedTurnMethods(
             activeSlot: { $exists: true },
           })) as number[],
         );
+        if (usedSlots.size >= MAX_ACTIVE_AGENT_QUEUED_TURNS) {
+          throw new AgentQueuedTurnCapacityError();
+        }
+
+        const ids = [...new Set(normalized.files?.map((file) => file.file_id))];
+        const owner = { user: String(input.user), tenantId: input.tenantId ?? null };
+        const File = mongoose.models.File as Model<IMongoFile> | undefined;
+        const live = { ...owner, file_id: { $in: ids }, trashedAt: null, ...NOT_DELETING_FILTER };
+        const uploads = input.requireLiveFiles && ids.length > 0;
+        const use = uploads
+          ? createHash('sha256')
+              .update(laneKey(input))
+              .update(normalized.clientRequestId)
+              .digest('base64url')
+          : undefined;
+        if (ids.length > 0) {
+          const Conversation = mongoose.models.Conversation as Model<IConversation> | undefined;
+          try {
+            const conversation = await Conversation?.findOne({
+              ...owner,
+              conversationId: input.conversationId,
+            })
+              .select('expiredAt')
+              .lean<Pick<IConversation, 'expiredAt'>>();
+            await holdFiles(mongoose, ids, owner, { expiredAt: conversation?.expiredAt });
+            if (uploads && File) {
+              if ((await File.countDocuments(live)) !== ids.length) {
+                throw new AgentQueuedTurnFilesUnavailableError();
+              }
+              // Replace the upload TTL with a provisional hold. If only part of the batch
+              // succeeds or insertion fails, releaseHeldFiles rechecks every real reference
+              // before dating the unused uploads. Never restore a TTL on a concurrent send.
+              const hold = new Date(Date.now() + RECHECK_MS);
+              await File.updateMany(
+                { ...live, expiresAt: { $ne: null }, expiredAt: null, retentionHold: null },
+                { $unset: { expiresAt: 1 }, $set: { retentionHold: hold, queuedUploadHold: hold } },
+                { timestamps: false },
+              );
+              // A batch can stop between two files. Keep each increment with the receipt
+              // key until the durable turn itself can answer every replay.
+              const used = await File.updateMany(
+                { ...live, queuedUses: { $ne: use } },
+                { ...fileUsageUpdate(1), $addToSet: { queuedUses: use } },
+                { timestamps: false },
+              );
+              if (
+                used.matchedCount !== ids.length &&
+                (await File.countDocuments({ ...live, queuedUses: use })) !== ids.length
+              ) {
+                throw new AgentQueuedTurnFilesUnavailableError();
+              }
+            }
+          } catch (error) {
+            if (error instanceof AgentQueuedTurnFilesUnavailableError) {
+              throw error;
+            }
+            throw new AgentQueuedTurnFilesUnavailableError(true);
+          }
+          if (uploads && File == null) {
+            throw new AgentQueuedTurnFilesUnavailableError();
+          }
+        }
+        await keepMarkup(mongoose, [
+          {
+            user: input.user,
+            conversationId: input.conversationId,
+            ids: mentionedMarkup(normalized),
+          },
+        ]);
         for (let offset = 0; offset < MAX_ACTIVE_AGENT_QUEUED_TURNS; offset++) {
           const activeSlot = (firstSlot + offset) % MAX_ACTIVE_AGENT_QUEUED_TURNS;
           if (usedSlots.has(activeSlot)) {
@@ -1428,13 +1459,38 @@ export function createAgentQueuedTurnMethods(
               }),
               reservationWriterId: writer.writerId,
             });
-            if (
-              input.requireLiveFiles === true &&
-              uniqueFileIds.length > 0 &&
-              (await countLiveFiles()) !== uniqueFileIds.length
-            ) {
-              await Turn().deleteOne({ _id: created._id, status: 'reserving' });
-              throw new AgentQueuedTurnFilesUnavailableError();
+            if (uploads && File) {
+              if ((await File.countDocuments(live)) !== ids.length) {
+                const refused = await Turn().deleteOne({
+                  _id: created._id,
+                  status: 'reserving',
+                  reservationWriterId: writer.writerId,
+                });
+                if (refused.deletedCount === 1) {
+                  throw new AgentQueuedTurnFilesUnavailableError();
+                }
+              }
+              await File.updateMany(
+                { ...live, queuedUses: use },
+                { $pull: { queuedUses: use } },
+                { timestamps: false },
+              ).catch(() => {
+                logger.warn('[queuedTurns] Deferred file usage receipt cleanup');
+              });
+              // Preserve any hold that a dated chat or another writer has placed.
+              await File.updateMany(
+                {
+                  ...live,
+                  queuedUploadHold: { $ne: null },
+                  expiredAt: null,
+                  $expr: { $eq: ['$retentionHold', '$queuedUploadHold'] },
+                },
+                { $unset: { retentionHold: 1, queuedUploadHold: 1 } },
+                { timestamps: false },
+              ).catch(() => {
+                // The reservation itself keeps this hold alive until settlement.
+                logger.warn('[queuedTurns] Deferred provisional file hold cleanup');
+              });
             }
             return {
               turn: await finalizeVisibleReservation(created.toObject(), writer),
@@ -1609,13 +1665,29 @@ export function createAgentQueuedTurnMethods(
   async function getAgentQueuedTurnByClientRequestId(
     input: AgentQueuedTurnConversationScope & { clientRequestId: string },
   ): Promise<AgentQueuedTurnRecord | null> {
-    const turn = await Turn()
-      .findOne({
-        ...conversationScope(input),
-        clientRequestId: requireBoundedString(input.clientRequestId, 128),
-      })
-      .lean<IAgentQueuedTurn>();
-    return turn == null ? null : toRecord(await ensureEffectiveAdmissionBoundary(turn));
+    const filter = {
+      ...conversationScope(input),
+      clientRequestId: requireBoundedString(input.clientRequestId, 128),
+    };
+    const turn = await Turn().findOne(filter).lean<IAgentQueuedTurn>();
+    if (turn?.status !== 'reserving') {
+      return turn == null ? null : toRecord(await ensureEffectiveAdmissionBoundary(turn));
+    }
+    // Wait for the original writer, then recover an interrupted reservation just as enqueue does.
+    return serializeLocalLane(input, async () => {
+      const writer = await acquireLaneWriter(input, false);
+      try {
+        const current = await Turn().findOne(filter).lean<IAgentQueuedTurn>();
+        if (current == null) {
+          return null;
+        }
+        return current.status === 'reserving'
+          ? await finalizeVisibleReservation(current, writer)
+          : toRecord(await ensureEffectiveAdmissionBoundary(current));
+      } finally {
+        await releaseLaneWriter(input, writer.writerId);
+      }
+    });
   }
 
   async function cancelAgentQueuedTurn(

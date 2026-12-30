@@ -359,8 +359,21 @@ describe('a host', () => {
     await screen.findByText(prompt.text);
   };
 
-  it('shows the unfinished notice on a stopped blank reply in the panel', async () => {
-    await opened({ ...stopped, text: '', content: [] });
+  it.each([
+    ['no parts', { text: '', content: [] }],
+    ['plain text', { text: '', content: undefined }],
+  ] satisfies [string, Partial<TMessage>][])(
+    'keeps the row of a reply stopped before its first word, saved with %s',
+    async (_label, body) => {
+      await opened({ ...stopped, ...body });
+      expect(await screen.findByText('com_ui_stopped')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_ui_regenerate' })).toBeInTheDocument();
+    },
+  );
+
+  it('shows the unfinished notice on a blank reply that nobody is known to have stopped', async () => {
+    await opened({ ...stopped, text: '', content: [], finish_reason: undefined });
     const alerts = await screen.findAllByRole('alert');
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toHaveTextContent('com_ui_response_incomplete');

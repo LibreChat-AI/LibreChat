@@ -21,7 +21,10 @@ export type Reach = {
   after: Date;
   exclude?: { user: string; conversationId: string };
 };
-type Due = Pick<IMongoFile, '_id' | 'file_id' | 'tenantId' | 'expiredAt' | 'retentionHold'>;
+type Due = Pick<
+  IMongoFile,
+  '_id' | 'file_id' | 'tenantId' | 'expiredAt' | 'retentionHold' | 'queuedUploadHold'
+>;
 
 /** Most file IDs one holder lookup carries, which bounds the size of Mongo's `$in` predicate. */
 export const BATCH = 256;
@@ -259,6 +262,13 @@ export async function retainConversationFiles(
       deadline,
     );
     const options = { timestamps: false as const, session };
+    // Conversion takes ownership of a provisional upload hold. If enqueue already
+    // cleared it, the ordinary date or hold write below still applies.
+    await File.updateMany(
+      { ...eligible, file_id: { $in: ids }, queuedUploadHold: { $ne: null } },
+      { $unset: { queuedUploadHold: 1 } },
+      options,
+    );
     for (const [time, group] of dated) {
       const date = new Date(time);
       /** A marked file is not dated here: a holder can have taken it since the scan above, and the
@@ -391,18 +401,33 @@ export async function releaseHeldFiles(
       file.expiredAt?.getTime() ?? file.retentionHold?.getTime() ?? 0,
       dated.get(file.file_id) ?? 0,
     );
+  const keep = async (files: Due[]) => {
+    if (!files.length) return;
+    // A real reference may have landed after an interrupted enqueue. Finish
+    // promotion instead of putting this upload on a recurring removal timer.
+    if (files.some((file) => file.queuedUploadHold != null)) {
+      await File.updateMany(
+        {
+          ...marked(files),
+          queuedUploadHold: { $ne: null },
+          $expr: { $eq: ['$retentionHold', '$queuedUploadHold'] },
+        },
+        { $unset: { expiredAt: 1, retentionHold: 1, queuedUploadHold: 1 } },
+        options,
+      );
+    }
+    await File.updateMany(
+      marked(files),
+      { $unset: { expiredAt: 1 }, $set: { retentionHold: waiting } },
+      options,
+    );
+  };
   const settle = async (batch: Due[], tenantId: string | null): Promise<number> => {
     const reach = { tenantId, after: now };
     const first = await survey(mongoose, ids(batch), reach);
     const free = batch.filter((file) => !first.kept.has(file.file_id));
     const kept = batch.filter((file) => first.kept.has(file.file_id));
-    if (kept.length) {
-      await File.updateMany(
-        marked(kept),
-        { $unset: { expiredAt: 1 }, $set: { retentionHold: waiting } },
-        options,
-      );
-    }
+    await keep(kept);
     for (const [time, group] of bucket(free, (file) => until(file, first.until))) {
       await File.updateMany(
         {
@@ -419,13 +444,7 @@ export async function releaseHeldFiles(
     // extends its deadline.
     const second = await survey(mongoose, ids(free), reach);
     const back = free.filter((file) => second.kept.has(file.file_id));
-    if (back.length) {
-      await File.updateMany(
-        marked(back),
-        { $unset: { expiredAt: 1 }, $set: { retentionHold: waiting } },
-        options,
-      );
-    }
+    await keep(back);
     const done = free.filter((file) => !second.kept.has(file.file_id));
     const extended = done.filter((file) => until(file, second.until) > until(file, first.until));
     for (const [time, group] of bucket(extended, (file) => until(file, second.until))) {
@@ -438,7 +457,7 @@ export async function releaseHeldFiles(
     const result = done.length
       ? await File.updateMany(
           { ...marked(done), expiredAt: { $ne: null } },
-          { $unset: { retentionHold: 1 } },
+          { $unset: { retentionHold: 1, queuedUploadHold: 1 } },
           options,
         )
       : { modifiedCount: 0 };
@@ -446,7 +465,7 @@ export async function releaseHeldFiles(
   };
 
   const due = await File.find({ retentionHold: { $lte: now }, trashedAt: null })
-    .select('+retentionHold file_id tenantId expiredAt')
+    .select('+retentionHold +queuedUploadHold file_id tenantId expiredAt')
     .sort({ retentionHold: 1 })
     .limit(Math.max(1, limit))
     .lean<Due[]>();

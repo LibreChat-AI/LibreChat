@@ -28,6 +28,16 @@ describe('Agent inference input', () => {
     applyAgentInferenceInput(patch, { provider: 'openAI', model: 'permitted' });
     expect(Object.keys(patch)).toEqual([]);
   });
+  it('checks retained settings on a model selection and leaves unrelated edits alone', () => {
+    const saved = { provider: 'openAI', model: 'gpt-4o', model_parameters: { temperature: 1.8 } };
+    const selection = { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022' };
+    expect(() => applyAgentInferenceInput(selection, saved)).toThrow(z.ZodError);
+    expect(() => applyAgentInferenceInput({}, { ...saved, ...selection })).not.toThrow();
+    expect(() =>
+      applyAgentInferenceInput({ ...selection, model_parameters: {} }, saved),
+    ).not.toThrow();
+  });
+
   it('preserves omission and numeric normalization', () => {
     expect(parseAgentInferenceInput({ provider: 'openAI' })).toBeUndefined();
     expect(input({ temperature: '0.7', max_tokens: '', top_p: 0 })).toEqual({

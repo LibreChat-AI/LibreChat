@@ -49,9 +49,14 @@ describe('useQueuedSave', () => {
     );
     const moves: string[] = [];
     result.current.queue((id) => moves.push(id));
+    const abandoned = result.current.acquire();
     const request = { agent_id: 'first' };
     result.current.begin(request);
     rerender('second');
+    const next = result.current.acquire();
+    expect(next?.active()).toBe(true);
+    abandoned?.release();
+    expect(result.current.acquire()).toBeUndefined();
     expect(result.current.current(request)).toBe(false);
     rerender('first');
     expect(result.current.current(request)).toBe(false);

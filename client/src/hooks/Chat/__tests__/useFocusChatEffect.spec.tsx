@@ -53,16 +53,6 @@ describe('useFocusChatEffect', () => {
     });
   });
 
-  test('focuses the textarea when a chat focus was requested before navigation', () => {
-    requestChatFocus();
-
-    renderHook(() => useFocusChatEffect(mockTextAreaRef as any));
-
-    expect(mockTextAreaRef.current.focus).toHaveBeenCalled();
-    expect(mockNavigate).not.toHaveBeenCalled();
-    expect(mockLog).toHaveBeenCalled();
-  });
-
   test('leaves the request for the routed composer when it is not that one', () => {
     requestChatFocus();
 
@@ -106,6 +96,8 @@ describe('useFocusChatEffect', () => {
 
     const { rerender } = renderHook(() => useFocusChatEffect(mockTextAreaRef as any));
     expect(mockTextAreaRef.current.focus).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalled();
 
     (useLocation as jest.Mock).mockReturnValue({
       key: 'entry-2',

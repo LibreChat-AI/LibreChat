@@ -1,6 +1,5 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
-import '@testing-library/jest-dom';
 import type { SearchResultData } from 'librechat-data-provider';
 import { Citation, CompositeCitation, HighlightedText } from '~/components/Web/Citation';
 import { MessagesViewContext, SearchContext } from '~/Providers';
@@ -18,20 +17,8 @@ jest.mock('~/hooks', () => ({
       if (key === 'com_sources_number') {
         return `Référence ${values?.number}`;
       }
-      if (key === 'com_citation_source') {
-        return 'Source';
-      }
       if (key === 'com_citation_more_details') {
         return `More details about ${values?.label ?? ''}`;
-      }
-      if (key === 'com_ui_relevance') {
-        return 'Relevance';
-      }
-      if (key === 'com_file_pages') {
-        return `Pages: ${values?.pages ?? ''}`;
-      }
-      if (key === 'com_file_source') {
-        return 'File source';
       }
       return key;
     },
@@ -143,7 +130,6 @@ describe('Citation', () => {
 
     const fileButton = screen.getByRole('button', { name: 'Tutorial Imazing.pdf' });
 
-    expect(fileButton).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Tutorial Imazing.pdf' })).not.toBeInTheDocument();
 
     fireEvent.click(fileButton);

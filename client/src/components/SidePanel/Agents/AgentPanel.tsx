@@ -58,6 +58,7 @@ import { resolveCapabilityTools } from './Tools/items/capabilities';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
+import { agentAfterSave } from '~/data-provider/Agents/mutations';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import AgentEditor from '~/components/Automations/AgentEditor';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
@@ -66,6 +67,7 @@ import BackButton from '~/components/SidePanel/BackButton';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
+import { sameField } from './Version/isActiveVersion';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import SecretsPage from '~/components/Secrets/Page';
 import useQueuedSave from './Page/queue';
@@ -116,14 +118,9 @@ function getSaveErrorToastMessage(
 
 function getUpdateToastMessage(
   noVersionChange: boolean,
-  avatarActionState: AgentForm['avatar_action'],
   name: string | null | undefined,
   localize: (key: TranslationKeys, vars?: Record<string, unknown>) => string,
-): string | null {
-  // If only avatar upload is pending (separate endpoint), suppress the no-changes toast.
-  if (noVersionChange && avatarActionState === 'upload') {
-    return null;
-  }
+): string {
   if (noVersionChange) {
     return localize('com_ui_no_changes');
   }
@@ -182,10 +179,18 @@ export function isSavedAgentOption(
 }
 
 function savedOption(option: NonNullable<AgentForm['agent']>, saved: Agent) {
-  const next = { ...option, ...saved };
-  // The response omits a cleared limit, so spreading it alone keeps the old value.
-  if (saved.recursion_limit == null) delete next.recursion_limit;
-  return next;
+  // The response omits cleared fields. Only keep presentation data from the old option.
+  const { value, icon, knowledge_files, context_files, code_files, isEditable } = option;
+  return {
+    value,
+    icon,
+    knowledge_files,
+    context_files,
+    code_files,
+    isEditable,
+    ...agentAfterSave(saved, option),
+    label: saved.name ?? '',
+  };
 }
 
 /**
@@ -396,6 +401,32 @@ export function computeInstructionsPromptChanged(
     lastLoadedPrompt ?? null,
   );
   return !isEqual(current, stored);
+}
+
+/** PATCH only edits. A form reset fills defaults that older records never stored.
+ * Sending a whole form also undoes unrelated edits made in another tab. */
+function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdateParams {
+  if (!stored) return payload;
+  const changes = { ...payload };
+  for (const key of Object.keys(payload) as Array<keyof AgentUpdateParams & keyof Agent>) {
+    if (payload[key] === undefined || sameField(key, payload, stored)) {
+      delete changes[key];
+    }
+  }
+  // Pin the choice shown for legacy picks on the first save, even when it was left alone.
+  const legacyPicks = stored.skills_scope === undefined && stored.skills?.length;
+  const skills = ['skills', 'skills_scope', 'skills_enabled'];
+  if (legacyPicks || skills.some((key) => key in changes)) {
+    changes.skills_scope = payload.skills_scope;
+    changes.skills_enabled = payload.skills_enabled;
+  }
+  // A second tab may have changed the other parts of this selection.
+  if ('provider' in changes || 'model' in changes || 'model_parameters' in changes) {
+    changes.provider = payload.provider;
+    changes.model = payload.model;
+    changes.model_parameters = payload.model_parameters;
+  }
+  return changes;
 }
 
 type UploadAvatarFn = (variables: { agent_id: string; formData: FormData }) => Promise<Agent>;
@@ -826,6 +857,13 @@ function AgentPanelBody({
     },
   });
 
+  const syncAvatar = (file: File | undefined, saved: Agent) => {
+    if (!file || file !== getValues('avatar_file')) return;
+    setValue('avatar_preview', saved.avatar?.filepath ?? '', { shouldDirty: false });
+    setValue('avatar_file', null, { shouldDirty: false });
+    setValue('avatar_action', null, { shouldDirty: false });
+  };
+
   const handleAvatarUpload = useCallback(
     async (agentId?: string | null) => {
       const avatarActionState = getValues('avatar_action');
@@ -967,7 +1005,7 @@ function AgentPanelBody({
       submittedDirtyRef.current = hasPersistedDirtyFields(dirtyFields, getValues('avatar_action'));
       submittedRef.current = { payload: variables.data, previous: expandedAgentQuery.data };
     },
-    onSuccess: async (data, variables) => {
+    onSuccess: (data, variables) => {
       if (!afterSave.current(variables)) return;
       afterSave.land();
       const avatarActionState = getValues('avatar_action');
@@ -982,15 +1020,10 @@ function AgentPanelBody({
         !persistedEdit &&
         previousVersionRef.current !== undefined &&
         data.version === previousVersionRef.current;
-      const toastMessage = getUpdateToastMessage(
-        noVersionChange,
-        avatarActionState,
-        data.name,
-        localize,
-      );
-      if (toastMessage) {
-        showToast({ message: toastMessage, status: noVersionChange ? 'info' : undefined });
-      }
+      showToast({
+        message: getUpdateToastMessage(noVersionChange, data.name, localize),
+        status: noVersionChange ? 'info' : undefined,
+      });
 
       syncSavedInstructions(data);
       syncSavedStarters(data);
@@ -1001,21 +1034,8 @@ function AgentPanelBody({
         setValue('agent', savedOption(agentOption, data), { shouldDirty: false });
       }
 
-      /* A failed upload leaves its file pending, so a queued leave or chat waits for a retry. */
-      let avatarFailed = false;
-      try {
-        await handleAvatarUpload(data.id ?? agent_id);
-      } catch (error) {
-        avatarFailed = true;
-        console.error('[AgentPanel] Avatar upload failed after update', error);
-        showToast({
-          message: localize('com_agents_avatar_upload_error'),
-          status: 'error',
-        });
-      }
-
-      if (!afterSave.current(variables)) return;
-      if (avatarActionState === 'reset') {
+      syncAvatar(variables.data.avatar_file, data);
+      if (variables.data.avatar === null && avatarActionState === 'reset') {
         afterSave.quietly();
         setValue('avatar_action', null, { shouldDirty: false });
         setValue('avatar_file', null, { shouldDirty: false });
@@ -1026,10 +1046,6 @@ function AgentPanelBody({
       previousVersionRef.current = undefined;
       submittedDirtyRef.current = false;
       submittedRef.current = {};
-      if (avatarFailed) {
-        afterSave.drop();
-        return;
-      }
       runAfterSave(data.id ?? agent_id);
     },
     onError: (err, variables) => {
@@ -1044,10 +1060,9 @@ function AgentPanelBody({
 
   const create = useCreateAgentMutation({
     onMutate: (variables) => afterSave.begin(variables),
-    onSuccess: async (data, variables) => {
+    onSuccess: (data, variables) => {
       if (!afterSave.current(variables)) return;
-      // Replacing "new" with the created ID would cancel a blocked Back while
-      // the avatar uploads. Adopt it only if the queued navigation falls through.
+      // Replacing "new" with the created ID would cancel a blocked Back.
       afterSave.land(data.id);
       const leaving = workspace && afterSave.pending();
       const adopt = () => setCurrentAgentId(data.id);
@@ -1060,23 +1075,7 @@ function AgentPanelBody({
         }`,
       });
 
-      let avatarFailed = false;
-      try {
-        await handleAvatarUpload(data.id);
-      } catch (error) {
-        avatarFailed = true;
-        console.error('[AgentPanel] Avatar upload failed after create', error);
-        showToast({
-          message: localize('com_agents_avatar_upload_error'),
-          status: 'error',
-        });
-      }
-      if (!afterSave.current(variables)) return;
-      if (avatarFailed) {
-        afterSave.drop();
-        if (leaving) adopt();
-        return;
-      }
+      syncAvatar(variables.avatar_file, data);
       runAfterSave(data.id, leaving ? adopt : undefined);
     },
     onError: (err, variables) => {
@@ -1089,7 +1088,7 @@ function AgentPanelBody({
     },
   });
 
-  const onSubmit = useCallback(
+  const save = useCallback(
     async (form: AgentForm): Promise<SubmitOutcome> => {
       if (!selectionReady || restoring) {
         return 'stopped';
@@ -1145,6 +1144,8 @@ function AgentPanelBody({
       );
       const basePayload = {
         ...composed.payload,
+        ...(data.avatar_action === 'upload' &&
+          data.avatar_file && { avatar_file: data.avatar_file }),
         ...composeRuntimePayload(data, remote, {
           model: composed.model,
           provider: composed.provider,
@@ -1154,7 +1155,16 @@ function AgentPanelBody({
       const { provider, model } = basePayload;
 
       if (agent_id) {
-        if (data.avatar_action === 'upload' && !starters && isAvatarUploadOnlyDirty(dirtyFields)) {
+        const changes = agentChanges(
+          basePayload,
+          isSavedAgentOption(data.agent, agent_id) ? data.agent : undefined,
+        );
+        if (
+          data.avatar_action === 'upload' &&
+          !starters &&
+          isAvatarUploadOnlyDirty(dirtyFields) &&
+          Object.keys(changes).every((key) => key === 'avatar_file')
+        ) {
           try {
             const uploaded = await handleAvatarUpload(agent_id);
             if (uploaded) {
@@ -1179,7 +1189,7 @@ function AgentPanelBody({
             : null;
         submittedStartersRef.current = { agentId: agent_id, starters: data.conversation_starters };
         promoteStarter();
-        update.mutate({ agent_id, data: basePayload });
+        await update.mutateAsync({ agent_id, data: changes }).catch(() => undefined);
         return 'pending';
       }
 
@@ -1222,12 +1232,14 @@ function AgentPanelBody({
       };
       submittedStartersRef.current = { agentId: '', starters: data.conversation_starters };
       promoteStarter();
-      create.mutate({
-        ...basePayload,
-        recursion_limit: basePayload.recursion_limit ?? undefined,
-        git_identity: basePayload.git_identity ?? undefined,
-        repositoryInstructions: basePayload.repositoryInstructions,
-      });
+      await create
+        .mutateAsync({
+          ...basePayload,
+          recursion_limit: basePayload.recursion_limit ?? undefined,
+          git_identity: basePayload.git_identity ?? undefined,
+          repositoryInstructions: basePayload.repositoryInstructions,
+        })
+        .catch(() => undefined);
       return 'pending';
     },
     [
@@ -1400,32 +1412,30 @@ function AgentPanelBody({
   /** Saves, then runs `action` with the stored agent's id once the save has landed. A chat
    *  only ever runs what is stored, so this is how unsaved edits reach one. */
   const saveThen = useCallback(
-    (action: (agentId: string) => void, cancel?: () => void) => {
-      /* A save is already running: another request would store a second agent, and this
-         action would replace the one queued with it. The running save settles first. */
-      if (isSaving) {
+    async (action?: (agentId: string) => void, cancel?: () => void) => {
+      const attempt = !isSaving && afterSave.acquire();
+      if (!attempt) {
         cancel?.();
         return;
       }
-      afterSave.queue(action, cancel);
-      void handleSubmit(
-        async (data) => {
-          const outcome = await onSubmit(data);
-          /* An avatar-only save uploads on its own and starts no agent write to wait for; a
-             save that never started keeps the editor open and forgets what was queued. */
-          if (outcome === 'saved') {
-            runAfterSave(agent_id);
-          } else if (outcome === 'stopped') {
-            afterSave.drop();
-          }
-        },
-        () => {
-          afterSave.drop();
-        },
-      )();
+      if (action) afterSave.queue(action, cancel);
+      try {
+        await handleSubmit(async (data) => {
+          if (!attempt.active()) return;
+          const outcome = await save(data);
+          // Picture-only saves finish here. Other writes run the action in onSuccess.
+          if (attempt.active() && outcome === 'saved') runAfterSave(agent_id);
+        })();
+      } finally {
+        attempt.release();
+      }
     },
-    [afterSave, agent_id, handleSubmit, isSaving, onSubmit, runAfterSave],
+    [afterSave, agent_id, handleSubmit, isSaving, save, runAfterSave],
   );
+  const onSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void saveThen();
+  };
   const startChat = () =>
     !restoring &&
     automation.ask(() => {
@@ -1547,7 +1557,7 @@ function AgentPanelBody({
                 /* Fields validate through the form and say so beside their label; the
                  browser's own bubble would cover that message. */
                 noValidate={true}
-                onSubmit={handleSubmit(onSubmit)}
+                onSubmit={onSubmit}
                 aria-label="Agent configuration form"
                 data-page-form=""
                 inert={covered ? '' : undefined}
@@ -1650,7 +1660,7 @@ function AgentPanelBody({
       )}
       <form
         id={formId}
-        onSubmit={handleSubmit(onSubmit)}
+        onSubmit={onSubmit}
         className={cn(
           'flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3',
           secretsOpen && 'hidden',

@@ -5254,6 +5254,7 @@
   "com_ui_steer_send": "Steer the current response",
   "com_ui_steer_sending": "Sending…",
   "com_ui_stop": "Stop",
+  "com_ui_stopped": "Stopped",
   "com_ui_storage": "Storage",
   "com_ui_subagent_back_to_parent": "Back to parent chat",
   "com_ui_subagent_go_to_parent": "Go to parent chat",
