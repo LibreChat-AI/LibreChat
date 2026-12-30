@@ -1,4 +1,4 @@
-/** Runs the built package next to the built server and expects the same results from both. */
+/** Runs the built programs next to the built server and expects the same results from both. */
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -8,9 +8,11 @@ import { strict as assert } from 'node:assert';
 import { createRequire } from 'node:module';
 import { cp, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import type { DocumentJob, DocumentResult } from '../src/files/documents/worker.ts';
+import type { PictureJob, PictureResult } from '../src/files/pictures/worker.ts';
 
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
+const sharp = require('sharp');
 const server = require('../dist/index.cjs');
 
 const FIXTURES = path.join(import.meta.dirname, '../src/files/documents');
@@ -240,4 +242,107 @@ test('names the licences of the libraries it carries', async () => {
   for (const name of ['pdfjs-dist', 'mammoth', 'xlsx', 'sanitize-html', 'yauzl', 'emf-converter']) {
     assert.match(text, new RegExp(`^${name} \\d`, 'm'));
   }
+});
+
+/** The program for pictures loads `sharp`, so it runs where `node_modules` is, and unrestricted. */
+async function runPicture(
+  input: Buffer,
+  job: PictureJob,
+  overlay?: Buffer,
+): Promise<{ result: PictureResult; output?: Buffer }> {
+  const cwd = await mkdtemp(path.join(scratch, 'picture-'));
+  await writeFile(path.join(cwd, 'input'), input);
+  await writeFile(path.join(cwd, 'job.json'), JSON.stringify(job));
+  if (overlay) await writeFile(path.join(cwd, 'overlay'), overlay);
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'dist/pictures.cjs')], {
+    cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  const code = await new Promise((resolve) => child.once('close', resolve));
+  assert.equal(code, 0, output);
+  const result: PictureResult = JSON.parse(await readFile(path.join(cwd, 'result.json'), 'utf8'));
+  const changed = result.ok && result.changed;
+  return { result, output: changed ? await readFile(path.join(cwd, 'output')) : undefined };
+}
+
+const photo = (): Promise<Buffer> =>
+  sharp({ create: { width: 1200, height: 900, channels: 3, background: '#48a' } })
+    .jpeg()
+    .withMetadata({ orientation: 6 })
+    .toBuffer();
+
+test('pictures: same bytes as an upload on the server', async () => {
+  const buffer = await photo();
+  const uploaded = await server.prepareImageUpload({
+    buffer,
+    fileName: 'photo.jpg',
+    outputType: 'webp',
+  });
+  const { result, output } = await runPicture(buffer, {
+    operation: 'change',
+    passes: [
+      { upright: true, fit: { to: 'high', longest: 2000 } },
+      { format: 'webp', unlessAlready: true },
+    ],
+  });
+  assert.ok(result.ok);
+  assert.deepEqual([result.facts.width, result.facts.height], [uploaded.width, uploaded.height]);
+  assert.ok(output?.equals(uploaded.buffer));
+});
+
+test('pictures: reads the header, checks, and puts an overlay on top', async () => {
+  const input = await photo();
+  const inspected = await runPicture(input, { operation: 'inspect' });
+  assert.ok(inspected.result.ok);
+  assert.deepEqual(inspected.result.facts.upright, { width: 900, height: 1200 });
+
+  const verified = await runPicture(input, { operation: 'verify' });
+  assert.ok(verified.result.ok && !verified.result.changed);
+
+  const overlay = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#f00' } })
+    .png()
+    .toBuffer();
+  const labelled = await runPicture(
+    input,
+    {
+      operation: 'change',
+      passes: [{ overlay: { left: 0, top: 0 }, format: 'png' }],
+      hasOverlay: true,
+    },
+    overlay,
+  );
+  const [red] = await sharp(labelled.output).raw().toBuffer();
+  assert.equal(red, 255);
+});
+
+test('pictures: refuses what is no picture', async () => {
+  const job: PictureJob[] = [
+    { operation: 'inspect' },
+    { operation: 'verify' },
+    { operation: 'change', passes: [{ upright: true }] },
+  ];
+  for (const { result } of await Promise.all(
+    job.map((entry) => runPicture(Buffer.from('no picture'), entry)),
+  )) {
+    assert.deepEqual(result, { ok: false, code: 'INVALID_PICTURE' });
+  }
+});
+
+test('pictures: needs only sharp, in the version of the server', async () => {
+  const code = await readFile(path.join(import.meta.dirname, 'dist/pictures.cjs'), 'utf8');
+  const needed = [...code.matchAll(/require\(\s*["'`]([^"'`]+)["'`]\s*\)/g)].map(
+    ([, name]) => name,
+  );
+  assert.deepEqual(
+    [...new Set(needed)].filter((name) => !name.startsWith('node:') && !name.startsWith('.')),
+    ['sharp'],
+  );
+  assert.equal(
+    require('./package.json').dependencies.sharp,
+    sharp.versions.sharp,
+    'Set the version of sharp in packages/api/documents/package.json to the installed one',
+  );
 });

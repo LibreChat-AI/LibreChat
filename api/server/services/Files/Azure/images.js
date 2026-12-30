@@ -1,9 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const sharp = require('sharp');
-const { convertImageBuffer, stripAzureAvatarURL } = require('@librechat/api');
+const { prepareImageUpload, sniffImageMimeType, stripAzureAvatarURL } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
-const { resizeImageBuffer } = require('../images/resize');
 const { updateUser, updateFile } = require('~/models');
 const { saveBufferToAzure } = require('./crud');
 
@@ -34,16 +32,16 @@ async function uploadImageToAzure({
     const appConfig = req.config;
     const inputFilePath = file.path;
     const inputBuffer = await fs.promises.readFile(inputFilePath);
+    const userId = req.user.id;
     const {
-      buffer: resizedBuffer,
+      buffer: webPBuffer,
+      fileName,
       width,
       height,
-      type,
-    } = await resizeImageBuffer(inputBuffer, resolution, endpoint);
-    const userId = req.user.id;
-    const { buffer: webPBuffer, fileName } = await convertImageBuffer({
-      buffer: resizedBuffer,
-      type,
+    } = await prepareImageUpload({
+      buffer: inputBuffer,
+      resolution,
+      endpoint,
       fileName: `${file_id}__${path.basename(inputFilePath)}`,
       outputType: appConfig.imageOutputType,
     });
@@ -100,8 +98,7 @@ async function processAzureAvatar({
   containerName,
 }) {
   try {
-    const metadata = await sharp(buffer).metadata();
-    const extension = metadata.format === 'gif' ? 'gif' : 'png';
+    const extension = sniffImageMimeType(buffer) === 'image/gif' ? 'gif' : 'png';
     const timestamp = new Date().getTime();
 
     /** Unique filename with timestamp and optional agent ID */

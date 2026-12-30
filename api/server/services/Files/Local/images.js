@@ -1,13 +1,12 @@
 const fs = require('fs');
 const path = require('path');
-const sharp = require('sharp');
 const {
   stripCacheBust,
   toLocalUrlPath,
   resolveLocalFile,
-  convertImageBuffer,
+  prepareImageUpload,
+  sniffImageMimeType,
 } = require('@librechat/api');
-const { resizeImageBuffer } = require('../images/resize');
 const { updateUser, updateFile } = require('~/models');
 
 /**
@@ -38,14 +37,14 @@ async function uploadLocalImage({ req, file, file_id, endpoint, resolution = 'hi
   const inputFilePath = file.path;
   const inputBuffer = await fs.promises.readFile(inputFilePath);
   const {
-    buffer: resizedBuffer,
+    buffer: outputBuffer,
+    fileName,
     width,
     height,
-    type,
-  } = await resizeImageBuffer(inputBuffer, resolution, endpoint);
-  const { buffer: outputBuffer, fileName } = await convertImageBuffer({
-    buffer: resizedBuffer,
-    type,
+  } = await prepareImageUpload({
+    buffer: inputBuffer,
+    resolution,
+    endpoint,
     fileName: `${file_id}__${path.basename(inputFilePath)}`,
     outputType: appConfig.imageOutputType,
   });
@@ -125,8 +124,7 @@ async function processLocalAvatar({ buffer, userId, manual, agentId }) {
     userId,
   );
 
-  const metadata = await sharp(buffer).metadata();
-  const extension = metadata.format === 'gif' ? 'gif' : 'png';
+  const extension = sniffImageMimeType(buffer) === 'image/gif' ? 'gif' : 'png';
 
   const timestamp = new Date().getTime();
   /** Unique filename with timestamp and optional agent ID */

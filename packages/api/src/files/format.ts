@@ -1,7 +1,8 @@
 import path from 'path';
-import sharp from 'sharp';
 import { createHash } from 'node:crypto';
-import type { FormatEnum } from 'sharp';
+import type { ImageGenerationResolution } from './resolution';
+import { changePicture, isKeepable } from './pictures';
+import { fitResolution } from './resolution';
 
 /** Keep the producer's filename separate from its unique storage key. */
 export function generatedImageNames(
@@ -16,30 +17,39 @@ export function generatedImageNames(
   return { filename, key: `${id}-${filename}` };
 }
 
-type ImageFormatInput = {
-  buffer: Buffer;
-  type?: string;
-  fileName: string;
-  outputType: string;
-};
-
-/** Normalizes resized bytes and their filename to the configured output format. */
-export async function convertImageBuffer({
+/**
+ * Turns an uploaded image upright, fits it into the size that `resolution` allows and writes it in
+ * the configured format, with a file name to match.
+ */
+export async function prepareImageUpload({
   buffer,
-  type,
   fileName,
-  outputType,
-}: ImageFormatInput): Promise<{ buffer: Buffer; fileName: string; sha256: string }> {
+  endpoint,
+  resolution = 'high',
+  outputType = 'webp',
+}: {
+  buffer: Buffer;
+  fileName: string;
+  endpoint?: string;
+  resolution?: ImageGenerationResolution;
+  outputType?: string;
+}): Promise<{ buffer: Buffer; fileName: string; width: number; height: number; sha256: string }> {
+  if (!isKeepable(outputType)) {
+    throw new Error(`Unsupported image output type: ${outputType}`);
+  }
+  const { buffer: output, facts } = await changePicture(buffer, [
+    { upright: true, fit: fitResolution(resolution, endpoint) },
+    { format: outputType, unlessAlready: true },
+  ]);
   const extension = path.extname(fileName);
-  const targetExtension = `.${outputType}`;
-  const output =
-    extension.toLowerCase() === targetExtension && type === `image/${outputType}`
-      ? { buffer, fileName }
-      : {
-          buffer: await sharp(buffer)
-            .toFormat(outputType as keyof FormatEnum)
-            .toBuffer(),
-          fileName: `${path.basename(fileName, extension)}${targetExtension}`,
-        };
-  return { ...output, sha256: createHash('sha256').update(output.buffer).digest('hex') };
+  return {
+    buffer: output,
+    fileName:
+      extension.toLowerCase() === `.${outputType}`
+        ? fileName
+        : `${path.basename(fileName, extension)}.${outputType}`,
+    width: facts.width,
+    height: facts.height,
+    sha256: createHash('sha256').update(output).digest('hex'),
+  };
 }

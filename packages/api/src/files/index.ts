@@ -45,6 +45,7 @@ export * from './rag/errors';
 export * from './rag/upload';
 export * from './regexEngine';
 export * from './resize';
+export * from './resolution';
 export * from './watermark';
 export * from './retention';
 export * from './serve';

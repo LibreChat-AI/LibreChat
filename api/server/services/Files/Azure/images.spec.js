@@ -1,6 +1,6 @@
 jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
 jest.mock('@librechat/api', () => ({
-  convertImageBuffer: jest.fn(),
+  sniffImageMimeType: jest.requireActual('@librechat/api').sniffImageMimeType,
   stripAzureAvatarURL: jest.requireActual('@librechat/api').stripAzureAvatarURL,
 }));
 jest.mock('~/models', () => ({ updateUser: jest.fn(), updateFile: jest.fn() }));

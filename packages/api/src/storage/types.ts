@@ -1,4 +1,5 @@
 import type { TFile } from 'librechat-data-provider';
+import type { ImageGenerationResolution } from '~/files/resolution';
 import type { TurnCaller } from '~/agents/scope';
 
 export interface SaveBufferParams {
@@ -67,7 +68,7 @@ export interface DownloadURLParams {
 
 export interface UploadImageParams extends UploadFileParams {
   endpoint: string;
-  resolution?: string;
+  resolution?: ImageGenerationResolution;
 }
 
 export interface UploadResult {
