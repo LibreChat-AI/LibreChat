@@ -254,6 +254,7 @@ import { cleanCodeToolOutput } from './cleanup';
 import { primeSkillFiles } from './skillFiles';
 import { instrumentPtcToolMap } from './ptc';
 import { markSandboxReady } from './prewarm';
+import { bindKeptCalls } from './hitl/kept';
 import { normalizeEditArgs } from './edits';
 import { dropKeptCall } from '~/mcp/kept';
 
@@ -8417,7 +8418,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           ),
                         );
                         toolCallConfig.toolDefs = toolDefs;
-                        if (data.codeRules) toolCallConfig.hookContext = data.codeRules;
+                        if (data.codeRules) toolCallConfig.hookContext = data.codeRules(tc.id);
                         toolCallConfig.disallowedToolDefs = disallowedToolDefs;
                         const eligibleNames = new Set(toolDefs.map((toolDef) => toolDef.name));
                         /* Instrument the ELIGIBLE map, never the raw one: the
@@ -8765,6 +8766,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
   };
   authoredSkills.bind(handler);
   bindCallTrack(handler, callTrack);
+  bindKeptCalls(handler, handlerOptions.keptCalls);
   bindCalculatorLoader(handler, loadTools, (call, req, content) =>
     content === undefined
       ? filteredToolArgumentsResult(call, req, call.args) != null

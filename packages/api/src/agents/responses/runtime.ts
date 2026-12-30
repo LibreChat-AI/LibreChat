@@ -6,13 +6,19 @@ import {
   responseReviewDecisionSchema,
 } from 'librechat-data-provider';
 import type {
+  ToolApprovalInterruptPayload,
+  HumanInterruptPayload,
+  EventHandler,
+  IState,
+  Run,
+} from '@librechat/agents';
+import type {
   Agents,
   TMessage,
   TAgentsEndpoint,
   ChannelRunFailureCode,
 } from 'librechat-data-provider';
 import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
-import type { EventHandler, Run, IState } from '@librechat/agents';
 import type { Request, Response as HttpResponse } from 'express';
 import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/host';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -174,6 +180,7 @@ export interface ResponseExecutionRuntime {
       | 'discoveredToolNames'
       | 'reviewedToolApprovals'
       | 'sessionStartSource'
+      | 'sdkResumeState'
       | 'checkpointNamespace'
       | 'toolApprovalStorage'
       | 'previewFollow'
@@ -275,6 +282,13 @@ export function backgroundFailure(error: unknown, message: string): ResponseErro
 }
 
 const UNEXPLAINED_FAILURE = 'The Agent could not complete this request.';
+
+/** What a person who answered a plain question of the agent has approved. */
+const NO_CALLS: ToolApprovalInterruptPayload = {
+  type: 'tool_approval',
+  action_requests: [],
+  review_configs: [],
+};
 
 /** What a failed run is stored with. It has to end whatever the error is like to read. */
 function storedFailure(error: unknown, describe: (error: unknown) => string): ResponseError {
@@ -937,7 +951,7 @@ export function createResponseExecutionRuntime(
           ...policy(),
         };
       }
-      const action: Agents.PendingAction = JSON.parse(
+      const action: Agents.PendingAction & { payload: HumanInterruptPayload } = JSON.parse(
         admission.record.review?.pendingActionJSON ?? 'null',
       );
       if (!action || !agents) throw new Error('Response resume graph is unavailable');
@@ -1046,6 +1060,12 @@ export function createResponseExecutionRuntime(
         ...choices,
         ...policy(),
         sessionStartSource: 'resume',
+        /** The output so far is kept with the response; a remote worker is held to the pause. */
+        sdkResumeState: {
+          content: [],
+          steps: [],
+          pause: action.payload.type === 'ask_user_question' ? NO_CALLS : action.payload,
+        },
         checkpointNamespace: admission.resume.checkpointNamespace,
         ...(Array.isArray(discovered) ? { discoveredToolNames: discovered } : {}),
         reviewedToolApprovals: {
