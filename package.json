@@ -312,7 +312,7 @@
     "test-exclude": {
       ".": "^8.0.0",
       "glob": "^14.0.6",
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "@jest/reporters@30": {
       "glob": "^14.0.6"
@@ -330,16 +330,16 @@
       "glob": "^14.0.6"
     },
     "eslint-plugin-sonarjs": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "@typescript-eslint/typescript-estree@8": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "nodemon": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "@stryker-mutator/core": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "typed-rest-client": {
       "qs": "^6.16.1"
@@ -349,7 +349,7 @@
     "@opentelemetry/core": "^2.9.0",
     "@opentelemetry/propagator-jaeger": "^2.10.0",
     "protobufjs": "^7.6.6",
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.6",
     "gaxios": {
       "uuid": "^11.1.1"
     }
