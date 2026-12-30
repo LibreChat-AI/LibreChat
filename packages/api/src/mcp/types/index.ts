@@ -501,6 +501,8 @@ export type UserMCPConnectionOptions = UserConnectionContext &
 export interface ToolDiscoveryOptions {
   serverName: string;
   user?: IUser;
+  /** Pre-resolved config (for example an agent-keyed config) preserved across discovery fallback. */
+  serverConfig?: ParsedServerConfig;
   flowManager?: FlowStateManager<o.MCPOAuthTokens | null>;
   tokenMethods?: TokenMethods;
   signal?: AbortSignal;

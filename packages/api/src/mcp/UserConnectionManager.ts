@@ -1262,9 +1262,10 @@ export abstract class UserConnectionManager {
         this.toolConfigGenerations.set(connection, configGeneration);
       }
 
-      /** The session for calls that may ask lists no tools: the other one does that for both. */
+      /** The session for calls that may ask lists no tools: the other one does that for both.
+       *  Keyed agent connections stay request-scoped and never publish into the user's shared cache queue. */
       const listsTools = !canAnswer(capabilityProfile);
-      if (listsTools)
+      if (listsTools && !declaredConfig.agentKey)
         connection.on('toolsChanged', (tools: t.MCPTool[], publicationRevision?: string) => {
           void notifyMCPToolsChanged({
             tools,
