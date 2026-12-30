@@ -5,11 +5,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   buildTree,
   isRetiredEndpoint,
+  getDefaultParamsEndpoint,
   Constants,
   dataService,
   QueryKeys,
 } from 'librechat-data-provider';
-import type { TConversation, TMessage, TPreset } from 'librechat-data-provider';
+import type { TConversation, TEndpointsConfig, TMessage, TPreset } from 'librechat-data-provider';
+import type { QueryClient } from '@tanstack/react-query';
 import {
   ScreenshotLimitError,
   ScreenshotTargetError,
@@ -30,12 +32,19 @@ type ExportValues = {
 type ExportEntries = ExportValues[];
 
 /** A historical export is a snapshot, not a runnable preset. */
-function exportOptions(conversation: TConversation | null): Record<string, unknown> {
+function exportOptions(
+  conversation: TConversation | null,
+  queryClient: QueryClient,
+): Record<string, unknown> {
   if (
     !conversation ||
     (!isRetiredEndpoint(conversation.endpoint) && !isRetiredEndpoint(conversation.endpointType))
   ) {
-    return cleanupPreset({ preset: conversation as TPreset });
+    const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
+    return cleanupPreset({
+      preset: conversation as TPreset,
+      defaultParamsEndpoint: getDefaultParamsEndpoint(endpointsConfig, conversation?.endpoint),
+    });
   }
 
   // Do not serialize the entire record: only include user-visible endpoint options.
@@ -261,7 +270,7 @@ export default function useExportConversation({
 
     if (includeOptions === true) {
       data += '\n## Options\n';
-      const options = exportOptions(conversation);
+      const options = exportOptions(conversation, queryClient);
 
       for (const key of Object.keys(options)) {
         data += `- ${key}: ${options[key]}\n`;
@@ -318,7 +327,7 @@ export default function useExportConversation({
 
     if (includeOptions === true) {
       data += '\nOptions\n########################\n';
-      const options = exportOptions(conversation);
+      const options = exportOptions(conversation, queryClient);
 
       for (const key of Object.keys(options)) {
         data += `${key}: ${options[key]}\n`;
@@ -375,7 +384,7 @@ export default function useExportConversation({
     };
 
     if (includeOptions === true) {
-      data['options'] = exportOptions(conversation);
+      data['options'] = exportOptions(conversation, queryClient);
     }
 
     const messages = await buildMessageTree({

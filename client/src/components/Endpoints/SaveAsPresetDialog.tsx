@@ -1,4 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { QueryKeys, getDefaultParamsEndpoint } from 'librechat-data-provider';
 import { useCreatePresetMutation } from 'librechat-data-provider/react-query';
 import {
   OGDialogTemplate,
@@ -8,6 +10,7 @@ import {
   Label,
   useToastContext,
 } from '@librechat/client';
+import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { TEditPresetProps } from '~/common';
 import { NotificationSeverity } from '~/common';
 import { cleanupPreset } from '~/utils';
@@ -20,6 +23,7 @@ const SaveAsPresetDialog = ({
   triggerRef,
 }: TEditPresetProps & { triggerRef?: React.RefObject<HTMLElement> }) => {
   const localize = useLocalize();
+  const queryClient = useQueryClient();
   const formId = useId();
   const inputId = `${formId}-name`;
   const [title, setTitle] = useState<string>(preset.title ?? localize('com_endpoint_my_preset'));
@@ -28,7 +32,9 @@ const SaveAsPresetDialog = ({
 
   const submitPreset = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
     const _preset = cleanupPreset({
+      defaultParamsEndpoint: getDefaultParamsEndpoint(endpointsConfig, preset.endpoint),
       preset: {
         ...preset,
         title,

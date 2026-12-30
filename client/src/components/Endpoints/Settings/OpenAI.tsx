@@ -30,14 +30,16 @@ export default function OpenAISettings({
       conversation?.endpointType ?? conversation?.endpoint ?? '',
       conversation?.model ?? '',
     );
-    const settings = presetSettings[combinedKey] ?? presetSettings[endpointKey];
-    if (!settings) {
-      return undefined;
-    }
-    /** A custom endpoint's own parameter set (e.g. OpenRouter's) decides its model-aware defaults. */
     const paramsKey =
       endpointsConfig?.[conversation?.endpoint ?? '']?.customParams?.defaultParamsEndpoint ??
       endpointKey;
+    // Bedrock model keys have columns but no matching custom preset schema.
+    const columns = paramsKey.startsWith('bedrock-') ? endpointKey : paramsKey;
+    const settings =
+      presetSettings[combinedKey] ?? presetSettings[columns] ?? presetSettings[endpointKey];
+    if (!settings) {
+      return undefined;
+    }
     return {
       col1: applyModelAwareDefaults(
         settings.col1,
