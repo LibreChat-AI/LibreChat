@@ -226,6 +226,13 @@ describe('callback', () => {
       'a refusal by the user',
       { state: 's', error: 'access_denied' },
       bound(),
+      'access_denied',
+      flowParam,
+    ],
+    [
+      'an error the sign-in page does not know',
+      { state: 's', error: 'Provider said <no>' },
+      bound(),
       'callback_failed',
       flowParam,
     ],
