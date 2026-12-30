@@ -532,6 +532,7 @@ describe('updateAgent service', () => {
     const kept = { id: 'kept', version: 1 };
     const saved = await saveAgent({ author, plugins: [kept] });
     const checkPlugins = jest.fn(async () => null);
+    const editor = { userId: ownerId, role: owner.role, idOnTheSource: undefined };
     const save = async (plugins: { id: string; version: number }[], config = {}) =>
       updateAgent(
         await authorize(saved.id),
@@ -546,9 +547,9 @@ describe('updateAgent service', () => {
       { id: 'added', version: 1 },
     ];
     expect(await save([kept, next[1]])).toMatchObject({ ok: true });
-    expect(checkPlugins).toHaveBeenLastCalledWith([next[1]], author.toString());
+    expect(checkPlugins).toHaveBeenLastCalledWith([next[1]], editor, author.toString());
     expect(await save(next)).toMatchObject({ ok: true, value: { plugins: next } });
-    expect(checkPlugins).toHaveBeenLastCalledWith([next[0]], author.toString());
+    expect(checkPlugins).toHaveBeenLastCalledWith([next[0]], editor, author.toString());
 
     const few = { config: { agentPlugins: { library: { maxPerUser: 2 } } } };
     const third = { id: 'third', version: 1 };

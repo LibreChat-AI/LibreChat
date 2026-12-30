@@ -1115,6 +1115,11 @@ describe('the plugins of an agent', () => {
     expect(await accepts(from, true)).toBe(true);
     /** In a chat without the agent. */
     expect(await accepts()).toBe(false);
+    /** The person who uses the agent loses the permission during the run. */
+    mayUse = false;
+    expect(await accepts(from)).toBe(false);
+    mayUse = true;
+    expect(await accepts(from)).toBe(true);
     await service().remove(author, pluginId);
     expect(await accepts(from)).toBe(false);
   });

@@ -278,11 +278,6 @@ const getAgentToolFilterDeps = (req, mcpPermissionContext) => ({
     }),
 });
 
-const checkPluginsFor =
-  ({ user: { id: userId, role, idOnTheSource } }) =>
-  (plugins, author) =>
-    pluginLibrary.agents.check(plugins, { userId, role, idOnTheSource }, author);
-
 /**
  * Runs the shared creation service with this request's user, config and CJS collaborators.
  * @param {ServerRequest} req
@@ -305,7 +300,7 @@ const createAgentForRequest = (req, input, fixed) =>
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
-      checkPlugins: checkPluginsFor(req),
+      checkPlugins: pluginLibrary.agents.check,
       ...getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
       grantPermission: (grant) => grantPermission(grant),
     },
@@ -490,7 +485,7 @@ const updateAgentForRequest = (req, authorized, input) => {
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
-      checkPlugins: checkPluginsFor(req),
+      checkPlugins: pluginLibrary.agents.check,
       ...getAgentToolFilterDeps(req, mcpPermissionContext),
       canUseMCPServers: () => mcpPermissionContext.canUseServers(req.user),
       attachOwnerContacts,

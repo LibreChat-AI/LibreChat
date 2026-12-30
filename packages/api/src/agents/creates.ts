@@ -410,6 +410,7 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
   }
 
   const pluginProblem = await findPluginProblem(agentRecord.plugins, {
+    user,
     config,
     author: user.id,
     check: deps.checkPlugins,

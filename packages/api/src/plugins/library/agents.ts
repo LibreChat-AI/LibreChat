@@ -34,8 +34,11 @@ export type AgentPluginProblem =
 export interface AgentPlugins<TId> {
   /** Puts the plugins of an agent into its run, as far as this person's role allows. */
   addParts: (agent: PluginAgent, user: PluginUser, own: OwnParts<TId>) => Promise<AgentParts<TId>>;
-  /** Read again at the moment of use: the author may have lost the plugin meanwhile. */
-  findAgentSkillIds: (agent: PluginAgent) => Promise<string[]>;
+  /**
+   * Read again at the moment of use: the author may have lost the plugin meanwhile, and the
+   * person who uses the agent the permission.
+   */
+  findAgentSkillIds: (agent: PluginAgent, user: PluginUser) => Promise<string[]>;
   /** Whether this person may give these plugins, in these versions, to an agent of the author. */
   check: (
     plugins: readonly AgentPlugin[],
@@ -134,8 +137,10 @@ export function createAgentPlugins<TId extends { toString(): string }>({
       };
     },
 
-    findAgentSkillIds: async ({ author, plugins }) =>
-      listSkillIds(wantedBy(await findAgreed(author, plugins), plugins)).map(String),
+    findAgentSkillIds: async ({ author, plugins }, user) =>
+      (await mayUse(user, PermissionTypes.SKILLS))
+        ? listSkillIds(wantedBy(await findAgreed(author, plugins), plugins)).map(String)
+        : [],
 
     async check(plugins, user, author) {
       if (plugins.length === 0) {

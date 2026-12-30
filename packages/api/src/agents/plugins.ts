@@ -1,24 +1,23 @@
 import { AgentCapabilities, EModelEndpoint } from 'librechat-data-provider';
 import type { Agent, AgentPlugin } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { Types } from 'mongoose';
 import type { AgentPluginProblem, AgentPlugins, PluginAgent, PluginUser } from '~/plugins';
 import type { SkillScope } from './skills';
 import { pluginLimits } from '~/plugins';
 
 /** What an agent gets in this run beside its own fields. */
-export interface AddedParts {
-  accessibleSkillIds?: Types.ObjectId[];
+export interface AddedParts<TId> {
+  accessibleSkillIds?: TId[];
   pluginServers?: readonly string[];
   skillStates?: Record<string, boolean>;
   /** Set when some of the skills are the agent's, for the checks at the moment of use. */
   source?: PluginAgent;
 }
 
-interface AddContext {
+interface AddContext<TId> {
   user?: { id?: string } & Omit<PluginUser, 'userId'>;
   appConfig?: AppConfig;
-  addParts?: AgentPlugins<Types.ObjectId>['addParts'];
+  addParts?: AgentPlugins<TId>['addParts'];
 }
 
 const toSource = ({ author, plugins }: Pick<Agent, 'author' | 'plugins'>): PluginAgent | null =>
@@ -33,11 +32,11 @@ const toSource = ({ author, plugins }: Pick<Agent, 'author' | 'plugins'>): Plugi
  * Adds the plugins of an agent to what the person who runs it has. Access is checked here, so at
  * the start of every run and for every agent in it.
  */
-export async function withAgentPlugins(
+export async function withAgentPlugins<TId>(
   agent: Pick<Agent, 'author' | 'plugins'>,
-  own: Omit<AddedParts, 'source'>,
-  { user, appConfig, addParts }: AddContext,
-): Promise<AddedParts> {
+  own: Omit<AddedParts<TId>, 'source'>,
+  { user, appConfig, addParts }: AddContext<TId>,
+): Promise<AddedParts<TId>> {
   const { accessibleSkillIds, pluginServers, skillStates } = own;
   const source = toSource(agent);
   if (!source || !user?.id || !addParts) {
@@ -66,10 +65,10 @@ export async function withAgentPlugins(
  * What the history of a chat may load again: the skills the person has, and those that belong to
  * an agent of this run.
  */
-export function joinSkillScopes(
-  own: Types.ObjectId[],
-  agents: readonly { accessibleSkillIds?: Types.ObjectId[]; skillScope?: SkillScope }[],
-): { accessibleSkillIds: Types.ObjectId[]; scopes?: SkillScope[] } {
+export function joinSkillScopes<TId extends { toString(): string }>(
+  own: TId[],
+  agents: readonly { accessibleSkillIds?: TId[]; skillScope?: SkillScope }[],
+): { accessibleSkillIds: TId[]; scopes?: SkillScope[] } {
   const withPlugins = agents.filter(({ skillScope }) => skillScope?.plugins);
   if (withPlugins.length === 0) {
     return { accessibleSkillIds: own };
@@ -84,10 +83,7 @@ export function joinSkillScopes(
   };
 }
 
-export type CheckAgentPlugins = (
-  plugins: AgentPlugin[],
-  author: string,
-) => Promise<AgentPluginProblem | null>;
+export type CheckAgentPlugins = AgentPlugins<never>['check'];
 
 /**
  * Why an agent cannot be saved with these plugins. What it had before is not asked about, so an
@@ -100,12 +96,23 @@ export async function findPluginProblem(
     author,
     config,
     check,
-  }: { previous?: AgentPlugin[]; author: string; config?: AppConfig; check: CheckAgentPlugins },
+    user,
+  }: {
+    previous?: AgentPlugin[];
+    author: string;
+    config?: AppConfig;
+    check: CheckAgentPlugins;
+    user: { id: string } & Omit<PluginUser, 'userId'>;
+  },
 ): Promise<AgentPluginProblem | 'plugin_limit' | null> {
   const agreed = new Map(previous?.map(({ id, version }) => [id, version]));
   const added = next?.filter(({ id, version }) => agreed.get(id) !== version) ?? [];
   if (!next || added.length === 0) {
     return null;
   }
-  return next.length > pluginLimits(config).maxPerUser ? 'plugin_limit' : check(added, author);
+  if (next.length > pluginLimits(config).maxPerUser) {
+    return 'plugin_limit';
+  }
+  const { id: userId, role, idOnTheSource } = user;
+  return check(added, { userId, role, idOnTheSource }, author);
 }

@@ -432,6 +432,7 @@ async function runUpdateAgent(
   }
 
   const pluginProblem = await findPluginProblem(updateData.plugins, {
+    user,
     config,
     check: deps.checkPlugins,
     previous: existingAgent.plugins,

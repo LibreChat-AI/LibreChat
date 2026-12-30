@@ -23,11 +23,13 @@ export interface SkillAccessParams extends Pick<LoadSkillStatesParams, 'appConfi
   idOnTheSource?: string | null;
 }
 
-export type FindPluginSkillIds<TId> = (user: {
+export interface SkillAccessUser {
   userId: string;
   role?: string | null;
   idOnTheSource?: string | null;
-}) => Promise<TId[]>;
+}
+
+export type FindPluginSkillIds<TId> = (user: SkillAccessUser) => Promise<TId[]>;
 
 /**
  * Adding a plugin is what turns its skills on, so they count as switched on by the user until
@@ -183,7 +185,10 @@ export interface SkillUseDeps<TPrincipal> {
   getRoleByName: CheckAccessParams['getRoleByName'];
   findPluginSkillIds: FindPluginSkillIds<{ toString(): string }>;
   /** The skills of the plugins that belong to an agent. */
-  findAgentSkillIds?: (agent: NonNullable<SkillScope['plugins']>) => Promise<string[]>;
+  findAgentSkillIds?: (
+    agent: NonNullable<SkillScope['plugins']>,
+    user: SkillAccessUser,
+  ) => Promise<string[]>;
   getUserPrincipals: (params: {
     userId: string;
     role?: string;
@@ -258,7 +263,9 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
       }
       conveyed ??= Promise.all(
         (scopes ?? []).map(async ({ plugins }) =>
-          plugins && deps.findAgentSkillIds ? deps.findAgentSkillIds(plugins) : [],
+          plugins && deps.findAgentSkillIds
+            ? deps.findAgentSkillIds(plugins, { userId: id, role, idOnTheSource })
+            : [],
         ),
       ).then((found) => new Set(found.flat()), unavailable);
       return (await conveyed).has(skillId);
