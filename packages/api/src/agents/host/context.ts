@@ -174,6 +174,7 @@ export type RunViolationReport = (violation: {
 interface RunContext {
   ticket: string;
   turn?: TurnGeneration;
+  onTurn?: (turn: TurnGeneration) => void;
   /** The project whose files the run uses. The web process checks it before it relies on it. */
   project?: string;
   secrets?: RunSecrets;
@@ -213,7 +214,7 @@ export function getMessageReaders(): MessageReaders | undefined {
 export function withRunTicket<T>(
   ticket: string,
   work: () => T,
-  lent: Pick<RunContext, 'secrets' | 'report' | 'grant' | 'readers'> = {},
+  lent: Pick<RunContext, 'secrets' | 'report' | 'grant' | 'readers' | 'onTurn'> = {},
 ): T {
   return runs.run({ ticket, ...lent }, work);
 }
@@ -231,7 +232,9 @@ export function getRunProject(): string | undefined {
 /** Keeps the generation this run's chat turn began or goes on with, for the run's own questions. */
 export function nameRunTurn(turn: TurnGeneration): void {
   const run = runs.getStore();
-  if (run) run.turn = turn;
+  if (!run) return;
+  run.turn = turn;
+  run.onTurn?.(turn);
 }
 
 export function getRunTurn(): TurnGeneration | undefined {

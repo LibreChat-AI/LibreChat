@@ -271,6 +271,7 @@ jest.mock('@librechat/api', () => ({
   readEventBinding: jest.requireActual('@librechat/api').readEventBinding,
   readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
   announceTurn: jest.requireActual('@librechat/api').announceTurn,
+  getRunTicketId: jest.requireActual('@librechat/api').getRunTicketId,
   admitChatTurn: jest.requireActual('@librechat/api').admitChatTurn,
   updateChatTurnState: jest.requireActual('@librechat/api').updateChatTurnState,
   isConcurrencyExempt: jest.requireActual('@librechat/api').isConcurrencyExempt,

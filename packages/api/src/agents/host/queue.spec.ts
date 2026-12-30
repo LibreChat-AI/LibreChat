@@ -1,5 +1,6 @@
 import express from 'express';
 import { createServer } from 'node:http';
+import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { PlaceFreedListener } from '~/middleware/concurrency';
@@ -44,6 +45,10 @@ const receipt = {
   replayed: false,
 };
 
+const read = jest.fn<Promise<number | undefined>, [string]>();
+const findUser = jest.fn<Promise<IUser | null>, []>();
+const isActive = jest.fn(async () => true);
+const isBanned = jest.fn(async () => false);
 const enqueue = jest.fn();
 const expediteCompletionWakeups = jest.fn();
 const fillPlace = jest.fn();
@@ -60,6 +65,21 @@ beforeAll(async () => {
       settings: () => configured,
       service: { enqueue, expediteCompletionWakeups, fillPlace },
       signingSecret: () => secret,
+      tickets: { read, end: jest.fn(), follow: jest.fn(), claimRenewal: jest.fn() },
+      signIn: {
+        isBanned,
+        issue: jest.fn(),
+        exchange: jest.fn(),
+        limited: jest.fn(),
+        readPerson: jest.fn(),
+        getConfig: jest.fn(),
+        resolveServers: jest.fn(),
+        isTrusted: jest.fn(),
+        env: { GRAPH_API_SCOPES: undefined },
+        db: { findUser, isAgentTriggerPrincipalActive: isActive },
+        jobs: { getGenerationSettlementState: jest.fn() },
+        responses: { readState: jest.fn() },
+      },
     }),
   );
   server = createServer(app);
@@ -74,6 +94,7 @@ afterAll(() => new Promise((resolve) => server.close(resolve)));
 beforeEach(() => {
   jest.clearAllMocks();
   enqueue.mockResolvedValue(receipt);
+  findUser.mockResolvedValue({ tenantId: 'tenant-1' } as IUser);
 });
 
 const ticket = (claims = { runId: 'run-1', userId: user, tenantId: 'tenant-1' }) =>
@@ -113,6 +134,20 @@ describe('work a run queues from another process', () => {
     const answer = await withRunTicket(ticket(), () => client.enqueue(envelope, options));
     expect(answer).toEqual(receipt);
     expect(enqueue).toHaveBeenCalledWith(envelope, options);
+  });
+
+  it.each([
+    ['inactive account', () => isActive.mockResolvedValueOnce(false)],
+    ['missing account', () => findUser.mockResolvedValueOnce(null)],
+    ['account ban', () => isBanned.mockResolvedValueOnce(true)],
+  ])('declines work for this state (%s)', async (_name, prepare) => {
+    prepare();
+    await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).rejects.toThrow('403');
+  });
+
+  it('queues a detached completion after the original run’s grace period', async () => {
+    read.mockResolvedValueOnce(Date.now() - 2000);
+    await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).resolves.toEqual(receipt);
   });
 
   it('is refused without a run', async () => {

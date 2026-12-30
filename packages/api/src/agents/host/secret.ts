@@ -32,6 +32,7 @@ import { checkProjectAccess } from '~/projects/access';
 import { ToolValueNotFoundError } from '~/tools/value';
 import { RunRefusal, runQuestion } from './question';
 import { createRunAutomation } from './automation';
+import { allowsSecrets } from '../secrets/refusal';
 import { signCodeApiToken } from '~/auth/codeapi';
 import { createRunApprovals } from './approvals';
 import { createRunBinding } from './binding';
@@ -301,6 +302,14 @@ export function addRunSecretCalls(
     throw new RunRefusal('agent_not_allowed', admitted.run.runId);
   }
 
+  async function requireAgentSecrets(admitted: Admitted, agentId: string): Promise<void> {
+    const [config] = await Promise.all([
+      deps.getConfig(admitted.user),
+      requireAgent(admitted, agentId),
+    ]);
+    if (!allowsSecrets(config)) throw new RunRefusal('secrets_disabled', admitted.run.runId);
+  }
+
   /** Whether `memberId` added a file to a project that this user may open. */
   async function sharesFiles(user: IUser, memberId: string, projectId: string): Promise<boolean> {
     const access = await checkProjectAccess(user, projectId, 'content', db);
@@ -355,14 +364,14 @@ export function addRunSecretCalls(
       }
       case 'agentValues': {
         const { agentId, tool } = want;
-        await requireAgent(admitted, agentId);
+        await requireAgentSecrets(admitted, agentId);
         return { values: await deps.readAgentSecret({ agentId, tool }) };
       }
       case 'serverValues': {
         const { agentId, server: serverName, target } = want;
         const [servers] = await Promise.all([
           deps.resolveServers(userId, user),
-          requireAgent(admitted, agentId),
+          requireAgentSecrets(admitted, agentId),
         ]);
         const { [serverName]: server } = servers;
         if (!server) throw new RunRefusal('server_not_allowed', runId);
@@ -419,7 +428,7 @@ export function addRunSecretCalls(
         return { status: await deps.readWorker(want, environments) };
       }
       case 'commandSecrets': {
-        await requireAgent(admitted, want.agentId);
+        await requireAgentSecrets(admitted, want.agentId);
         return { names: await listCommandSecrets(db, want.agentId) };
       }
       case 'sealSecrets': {

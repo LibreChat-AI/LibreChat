@@ -91,6 +91,7 @@ const {
   readEventBinding,
   readChatTurnState,
   announceTurn,
+  getRunTicketId,
   updateChatTurnState,
   bindViolationReporter,
   restoreImageArea,
@@ -1527,6 +1528,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         {
           preemptCapable: isSteerPreemptSupported(),
           steerQuotesCapable: true,
+          runTicketId: getRunTicketId(),
           providerExecutionId,
           providerDrained: true,
           ...(resolvedAskUserQuestion && { resolvedAskUserQuestions }),

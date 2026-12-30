@@ -76,6 +76,8 @@ folder layout and does not work with it; the Helm chart can use either. The rele
    sign-in links of actions. It needs 32 or more characters.
 
 2. Copy `agent-host.env.example` to `.env.agent-host` and fill it in.
+   Compose passes `BAN_VIOLATIONS` from `.env` to the run process so queued background
+   responses follow the same ban setting as the web process.
 
 3. Add to `librechat.yaml`:
 

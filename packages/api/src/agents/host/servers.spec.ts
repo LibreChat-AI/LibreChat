@@ -103,6 +103,7 @@ beforeAll(async () => {
         claimRenewal: jest.fn(),
       },
       signIn: {
+        isBanned: async () => false,
         resolveServers,
         issue: jest.fn(),
         exchange: jest.fn(),
