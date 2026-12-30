@@ -102,17 +102,19 @@ export class InvalidImageError extends Error {
 export class UploadRefusalError extends Error {
   readonly userErrorStatusCode: number;
   readonly code?: string;
+  readonly userMessage?: string;
   readonly redactedMessage?: string;
 
   constructor(
     message: string,
     statusCode: number,
-    options?: { code?: string; redactedMessage?: string },
+    options?: { code?: string; userMessage?: string; redactedMessage?: string },
   ) {
     super(message);
     this.name = 'UploadRefusalError';
     this.userErrorStatusCode = statusCode;
     this.code = options?.code;
+    this.userMessage = options?.userMessage;
     this.redactedMessage = options?.redactedMessage;
   }
 }

@@ -556,15 +556,30 @@ describe('resolveUploadErrorMessage', () => {
       'com_error_files_invalid_image',
     );
   });
-  it('uses redactedMessage for UploadRefusalError when content protection is active', () => {
-    const error = new UploadRefusalError('File uploads are disabled for openAI endpoint', 403, {
-      redactedMessage: 'com_ui_attach_error_disabled',
+  it('returns UploadRefusalError userMessage independently of redaction and falls back to redactedMessage', () => {
+    const localized = new UploadRefusalError('File uploads are disabled for openAI endpoint', 403, {
+      userMessage: 'com_ui_attach_error_disabled',
     });
-    expect(resolveUploadErrorStatus(error)).toBe(403);
-    expect(resolveUploadErrorMessage(error, undefined, false)).toBe(
-      'File uploads are disabled for openAI endpoint',
+    expect(resolveUploadErrorStatus(localized)).toBe(403);
+    expect(resolveUploadErrorMessage(localized, undefined, false)).toBe(
+      'com_ui_attach_error_disabled',
     );
-    expect(resolveUploadErrorMessage(error, undefined, true)).toBe('com_ui_attach_error_disabled');
+    expect(resolveUploadErrorMessage(localized, undefined, true)).toBe(
+      'com_ui_attach_error_disabled',
+    );
+
+    const contextual = new UploadRefusalError(
+      'Files of type application/octet-stream cannot be saved to an agent on their own.',
+      415,
+      { redactedMessage: 'File type cannot be saved to an agent on its own' },
+    );
+    expect(resolveUploadErrorStatus(contextual)).toBe(415);
+    expect(resolveUploadErrorMessage(contextual, undefined, false)).toBe(
+      'Files of type application/octet-stream cannot be saved to an agent on their own.',
+    );
+    expect(resolveUploadErrorMessage(contextual, undefined, true)).toBe(
+      'File type cannot be saved to an agent on its own',
+    );
   });
   it.each([false, true])(
     'localizes a missing Code Interpreter without naming server settings (redaction=%s)',

@@ -13,7 +13,6 @@ const {
   getEndpointFileConfig,
   resolveUploadLLMDeliveryPath,
   resolveSandboxFilename,
-  canToolResourceConsume,
   isMessageFileUpload,
   isResponsesApiUpload,
   isSpeechProviderConfigured,
@@ -72,8 +71,11 @@ const {
   isShutdownInProgress,
   uploadImageBuffer: uploadImageBufferWithDeps,
   saveBase64Image: saveBase64ImageWithDeps,
-  UploadRefusalError,
   validateUploadedFile,
+  assertLegacyAgentToolResource,
+  assertAgentUploadDestination,
+  assertAgentUploadCapability,
+  assertTextUploadSupported,
 } = require('@librechat/api');
 const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
@@ -594,15 +596,6 @@ const uploadImageBuffer = (params) =>
     createId: v4,
   });
 
-/** Reader-facing names for the destinations an upload can be rejected against. */
-const TOOL_RESOURCE_LABELS = {
-  [EToolResources.execute_code]: 'the code interpreter',
-  [EToolResources.file_search]: 'file search',
-  [EToolResources.context]: 'text context',
-  [EToolResources.image_edit]: 'image editing',
-  [EToolResources.ocr]: 'OCR',
-};
-
 const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   const { file } = req;
   const appConfig = req.config;
@@ -626,11 +619,12 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   const legacyUploadUX = endpointConfig?.legacyFileUploadUX === true;
   const uploadChoiceMetadata = { destinationChosen: legacyUploadUX || tool_resource != null };
 
-  if (agent_id && !tool_resource && !messageAttachment) {
-    if (legacyUploadUX) {
-      throw new UploadRefusalError('No tool resource provided for agent file upload', 400);
-    }
-  }
+  assertLegacyAgentToolResource({
+    agentId: agent_id,
+    toolResource: tool_resource,
+    messageAttachment,
+    legacyUploadUX,
+  });
 
   const { llmDeliveryPath, destination, toolRoleGrants } = await resolveAgentUploadRouting({
     req,
@@ -652,40 +646,12 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       }),
   });
 
-  if (destination.rejection === 'no-consumer') {
-    throw new UploadRefusalError(
-      `Files of type ${file.mimetype} are not sent to the model here, and this conversation has no agent whose tools could read them. Attach it to an agent with the code interpreter or file search enabled, or upload a supported file type.`,
-      415,
-      { redactedMessage: 'File type is not supported in this conversation' },
-    );
-  }
-  if (destination.rejection === 'context-disabled') {
-    throw new UploadRefusalError(
-      `Files of type ${file.mimetype} are saved to an agent as extracted text, and the context capability is disabled. Enable it for Agents, or attach the file to a message instead.`,
-      403,
-      { redactedMessage: 'The context capability is disabled for Agents' },
-    );
-  }
-  if (destination.rejection === 'no-agent-resource') {
-    throw new UploadRefusalError(
-      `Files of type ${file.mimetype} cannot be saved to an agent on their own. Attach the file to a message, or enable the code interpreter or file search so the agent has somewhere to keep it.`,
-      415,
-      { redactedMessage: 'File type cannot be saved to an agent on its own' },
-    );
-  }
-  effectiveToolResource = destination.toolResource;
-
-  if (effectiveToolResource && !canToolResourceConsume(effectiveToolResource, file.mimetype)) {
-    throw new UploadRefusalError(
-      `Files of type ${file.mimetype} cannot be read by ${TOOL_RESOURCE_LABELS[effectiveToolResource] ?? effectiveToolResource}.`,
-      415,
-      { redactedMessage: 'File type cannot be used with this upload destination' },
-    );
-  }
-
-  if (!messageAttachment && !agent_id) {
-    throw new UploadRefusalError('No agent ID provided for agent file upload', 400);
-  }
+  effectiveToolResource = assertAgentUploadDestination({
+    destination,
+    mimeType: file.mimetype,
+    messageAttachment,
+    agentId: agent_id,
+  });
 
   const retentionExpiryPromise = getAgentFileRetentionExpiry({
     req,
@@ -716,9 +682,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     const isCodeEnabled =
       (await checkCapability(req, AgentCapabilities.execute_code)) &&
       toolRoleGrants?.runCode === true;
-    if (!isCodeEnabled) {
-      throw new UploadRefusalError('Code execution is not enabled for Agents', 403);
-    }
+    assertAgentUploadCapability(isCodeEnabled, 'execute_code');
     /* Only an explicit choice uploads here. A promoted destination has no user decision
      * behind it and the agent's code deployment is resolved per turn, so uploading now
      * would name the default route and be uploaded again at execution, or fail outright
@@ -733,9 +697,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     const isFileSearchEnabled =
       (await checkCapability(req, AgentCapabilities.file_search)) &&
       toolRoleGrants?.fileSearch === true;
-    if (!isFileSearchEnabled) {
-      throw new UploadRefusalError('File search is not enabled for Agents', 403);
-    }
+    assertAgentUploadCapability(isFileSearchEnabled, 'file_search');
     // Note: File search processing continues to dual storage logic below
   } else if (effectiveToolResource === EToolResources.context) {
     const { file_id, temp_file_id = null } = metadata;
@@ -884,8 +846,8 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         details: getExtractionLogDetails,
       });
 
-    if (shouldUseConfiguredOCR && !(await checkCapability(req, AgentCapabilities.ocr))) {
-      throw new UploadRefusalError('OCR capability is not enabled for Agents', 403);
+    if (shouldUseConfiguredOCR) {
+      assertAgentUploadCapability(await checkCapability(req, AgentCapabilities.ocr), 'ocr');
     }
 
     if (shouldUseOCR) {
@@ -917,13 +879,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       fileConfig.text?.supportedMimeTypes || [],
     );
 
-    if (!shouldUseText) {
-      throw new UploadRefusalError(
-        `File type ${file.mimetype} is not supported for text parsing.`,
-        415,
-        { redactedMessage: 'com_error_files_unsupported' },
-      );
-    }
+    assertTextUploadSupported(shouldUseText, file.mimetype);
 
     const result = await extractContextText({
       mimeType: file.mimetype,

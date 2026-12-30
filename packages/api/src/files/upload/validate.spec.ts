@@ -1,10 +1,27 @@
-import { mergeFileConfig } from 'librechat-data-provider';
-import { validateUploadedFile } from './validate';
+import { EToolResources, mergeFileConfig } from 'librechat-data-provider';
+import {
+  validateUploadedFile,
+  assertImageUploadAllowed,
+  assertTextUploadSupported,
+  assertAgentUploadCapability,
+  assertAgentUploadDestination,
+  assertLegacyAgentToolResource,
+} from './validate';
+import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
 import { UploadRefusalError } from './errors';
 
 const VALID_UUID = '00000000-0000-4000-8000-000000000000';
 
-describe('validateUploadedFile', () => {
+function catchError(fn: () => unknown): unknown {
+  try {
+    fn();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+describe('upload validation and refusal contracts', () => {
   const fileConfig = mergeFileConfig({
     endpoints: {
       default: {
@@ -17,99 +34,103 @@ describe('validateUploadedFile', () => {
     },
   });
 
-  it('throws 400 UploadRefusalError for missing or malformed file_id and empty files', () => {
-    expect(() =>
+  it('throws 400 UploadRefusalError with localizable user messages for malformed upload metadata and empty files', () => {
+    const missingId = catchError(() =>
       validateUploadedFile({
         file: { size: 10, mimetype: 'text/plain' },
         body: { endpoint: 'openAI' },
         fileConfig,
       }),
-    ).toThrow(
-      expect.objectContaining({
-        name: 'UploadRefusalError',
-        userErrorStatusCode: 400,
-        message: 'No file_id provided',
-      }),
+    );
+    expect(missingId).toBeInstanceOf(UploadRefusalError);
+    expect(resolveUploadErrorStatus(missingId)).toBe(400);
+    expect(resolveUploadErrorMessage(missingId as Error, undefined, false)).toBe(
+      'com_error_files_upload',
     );
 
-    expect(() =>
+    const invalidId = catchError(() =>
       validateUploadedFile({
         file: { size: 10, mimetype: 'text/plain' },
         body: { endpoint: 'openAI', file_id: 'not-a-uuid' },
         fileConfig,
       }),
-    ).toThrow(
-      expect.objectContaining({
-        name: 'UploadRefusalError',
-        userErrorStatusCode: 400,
-        message: 'Invalid file_id provided',
-      }),
+    );
+    expect(invalidId).toBeInstanceOf(UploadRefusalError);
+    expect(resolveUploadErrorStatus(invalidId)).toBe(400);
+    expect(resolveUploadErrorMessage(invalidId as Error, undefined, false)).toBe(
+      'com_error_files_upload',
     );
 
-    expect(() =>
+    const emptyFile = catchError(() =>
       validateUploadedFile({
         file: { size: 0, mimetype: 'text/plain' },
         body: { endpoint: 'openAI', file_id: VALID_UUID },
         fileConfig,
       }),
-    ).toThrow(
-      expect.objectContaining({
-        name: 'UploadRefusalError',
-        userErrorStatusCode: 400,
-        message: 'com_error_files_empty',
-      }),
+    );
+    expect(emptyFile).toBeInstanceOf(UploadRefusalError);
+    expect(resolveUploadErrorStatus(emptyFile)).toBe(400);
+    expect(resolveUploadErrorMessage(emptyFile as Error, undefined, false)).toBe(
+      'com_error_files_empty',
     );
   });
 
-  it('enforces disabled endpoints (403), size limits (413), MIME allowlists (415), and image dimensions (400)', () => {
-    expect(() =>
+  it('returns stable translation keys independently of redaction for disabled endpoints (403), size limits (413), MIME allowlists (415), and image dimensions (400)', () => {
+    const disabled = catchError(() =>
       validateUploadedFile({
         file: { size: 10, mimetype: 'text/plain' },
         body: { endpoint: 'agents', endpointType: 'agents', file_id: VALID_UUID },
         endpointOverride: 'disabledProvider',
         fileConfig,
       }),
-    ).toThrow(
-      expect.objectContaining({
-        userErrorStatusCode: 403,
-        redactedMessage: 'com_ui_attach_error_disabled',
-      }),
+    ) as UploadRefusalError;
+    expect(resolveUploadErrorStatus(disabled)).toBe(403);
+    expect(resolveUploadErrorMessage(disabled, undefined, false)).toBe(
+      'com_ui_attach_error_disabled',
+    );
+    expect(resolveUploadErrorMessage(disabled, undefined, true)).toBe(
+      'com_ui_attach_error_disabled',
     );
 
-    expect(() =>
+    const oversized = catchError(() =>
       validateUploadedFile({
         file: { size: 2 * 1024 * 1024, mimetype: 'text/plain' },
         body: { endpoint: 'openAI', file_id: VALID_UUID },
         fileConfig,
       }),
-    ).toThrow(
-      expect.objectContaining({
-        userErrorStatusCode: 413,
-        redactedMessage: 'com_error_files_server_size_limit',
-      }),
+    ) as UploadRefusalError;
+    expect(resolveUploadErrorStatus(oversized)).toBe(413);
+    expect(resolveUploadErrorMessage(oversized, undefined, false)).toBe(
+      'com_error_files_server_size_limit',
+    );
+    expect(resolveUploadErrorMessage(oversized, undefined, true)).toBe(
+      'com_error_files_server_size_limit',
     );
 
-    expect(() =>
+    const unsupported = catchError(() =>
       validateUploadedFile({
         file: { size: 10, mimetype: 'image/svg+xml' },
         body: { endpoint: 'openAI', file_id: VALID_UUID },
         fileConfig,
       }),
-    ).toThrow(
-      expect.objectContaining({
-        userErrorStatusCode: 415,
-        message: 'com_error_files_unsupported',
-      }),
+    ) as UploadRefusalError;
+    expect(resolveUploadErrorStatus(unsupported)).toBe(415);
+    expect(resolveUploadErrorMessage(unsupported, undefined, false)).toBe(
+      'com_error_files_unsupported',
     );
 
-    expect(() =>
+    const missingWidth = catchError(() =>
       validateUploadedFile({
         file: { size: 10, mimetype: 'image/png' },
         body: { endpoint: 'openAI', file_id: VALID_UUID },
         image: true,
         fileConfig,
       }),
-    ).toThrow(UploadRefusalError);
+    ) as UploadRefusalError;
+    expect(resolveUploadErrorStatus(missingWidth)).toBe(400);
+    expect(resolveUploadErrorMessage(missingWidth, undefined, false)).toBe(
+      'com_error_files_validation',
+    );
   });
 
   it('allows avatar uploads without file_id or endpoint and bypasses endpoint disabled flags', () => {
@@ -142,5 +163,59 @@ describe('validateUploadedFile', () => {
         fileConfig: customConfig,
       }),
     ).not.toThrow();
+  });
+
+  it('enforces agent destination, capability, text-parsing, and image delivery refusals in TypeScript', () => {
+    const legacyErr = catchError(() =>
+      assertLegacyAgentToolResource({
+        agentId: 'agent_1',
+        toolResource: undefined,
+        messageAttachment: false,
+        legacyUploadUX: true,
+      }),
+    );
+    expect(resolveUploadErrorStatus(legacyErr)).toBe(400);
+
+    const contextDisabled = catchError(() =>
+      assertAgentUploadDestination({
+        destination: { rejection: 'context-disabled' },
+        mimeType: 'application/pdf',
+        messageAttachment: false,
+        agentId: 'agent_1',
+      }),
+    );
+    expect(resolveUploadErrorStatus(contextDisabled)).toBe(403);
+    expect(resolveUploadErrorMessage(contextDisabled as Error, undefined, true)).toBe(
+      'The context capability is disabled for Agents',
+    );
+
+    const badResource = catchError(() =>
+      assertAgentUploadDestination({
+        destination: { toolResource: EToolResources.file_search },
+        mimeType: 'image/png',
+        messageAttachment: true,
+      }),
+    );
+    expect(resolveUploadErrorStatus(badResource)).toBe(415);
+
+    const ocrDisabled = catchError(() => assertAgentUploadCapability(false, 'ocr'));
+    expect(resolveUploadErrorStatus(ocrDisabled)).toBe(403);
+    expect((ocrDisabled as Error).message).toBe('OCR capability is not enabled for Agents');
+
+    const unsupportedText = catchError(() => assertTextUploadSupported(false, 'text/plain'));
+    expect(resolveUploadErrorStatus(unsupportedText)).toBe(415);
+    expect(resolveUploadErrorMessage(unsupportedText as Error, undefined, false)).toBe(
+      'com_error_files_unsupported',
+    );
+
+    const disallowedImage = catchError(() =>
+      assertImageUploadAllowed({
+        deliveryPath: 'none',
+        effectiveToolResource: null,
+        endpoint: 'openAI',
+        mimeType: 'image/png',
+      }),
+    );
+    expect(resolveUploadErrorStatus(disallowedImage)).toBe(415);
   });
 });

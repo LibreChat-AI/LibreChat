@@ -85,7 +85,7 @@ export async function parseDocument({
     throw new UploadRefusalError(
       `Unsupported file type in document parser: ${file.mimetype}`,
       415,
-      { redactedMessage: 'com_error_files_unsupported' },
+      { userMessage: 'com_error_files_unsupported' },
     );
   }
 

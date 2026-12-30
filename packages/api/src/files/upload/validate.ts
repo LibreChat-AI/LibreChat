@@ -1,12 +1,31 @@
 import {
   isUUID,
   megabyte,
+  EToolResources,
   mergeFileConfig,
   getEndpointFileConfig,
+  canToolResourceConsume,
   fileConfig as defaultFileConfig,
 } from 'librechat-data-provider';
 import type { FileConfig } from 'librechat-data-provider';
 import { UploadRefusalError } from './errors';
+
+/** Reader-facing names for the destinations an upload can be rejected against. */
+const TOOL_RESOURCE_LABELS: Record<string, string> = {
+  [EToolResources.execute_code]: 'the code interpreter',
+  [EToolResources.file_search]: 'file search',
+  [EToolResources.context]: 'text context',
+  [EToolResources.image_edit]: 'image editing',
+  [EToolResources.ocr]: 'OCR',
+};
+
+export type UploadCapabilityRefusal = 'execute_code' | 'file_search' | 'ocr';
+
+const CAPABILITY_REFUSAL_MESSAGES: Record<UploadCapabilityRefusal, string> = {
+  execute_code: 'Code execution is not enabled for Agents',
+  file_search: 'File search is not enabled for Agents',
+  ocr: 'OCR capability is not enabled for Agents',
+};
 
 export interface ValidateUploadedFileInput {
   file: {
@@ -24,6 +43,30 @@ export interface ValidateUploadedFileInput {
   image?: boolean;
   isAvatar?: boolean;
   endpointOverride?: string;
+}
+
+export interface LegacyAgentToolResourceInput {
+  agentId?: string;
+  toolResource?: string;
+  messageAttachment: boolean;
+  legacyUploadUX: boolean;
+}
+
+export interface AgentUploadDestinationInput {
+  destination: {
+    rejection?: string;
+    toolResource?: EToolResources;
+  };
+  mimeType: string;
+  messageAttachment: boolean;
+  agentId?: string;
+}
+
+export interface ImageUploadAllowedInput {
+  deliveryPath: string;
+  effectiveToolResource?: string | null;
+  endpoint?: string;
+  mimeType: string;
 }
 
 /**
@@ -52,7 +95,9 @@ export function validateUploadedFile({
   const endpointType = endpointOverride != null ? undefined : requestEndpointType;
 
   if (!file_id && !isAvatar) {
-    throw new UploadRefusalError('No file_id provided', 400);
+    throw new UploadRefusalError('No file_id provided', 400, {
+      userMessage: 'com_error_files_upload',
+    });
   }
 
   if (file.size === 0) {
@@ -61,11 +106,15 @@ export function validateUploadedFile({
 
   /* Validate UUID format before resolving config or storage, returning a 400 refusal. */
   if (!isAvatar && !isUUID.safeParse(file_id).success) {
-    throw new UploadRefusalError('Invalid file_id provided', 400);
+    throw new UploadRefusalError('Invalid file_id provided', 400, {
+      userMessage: 'com_error_files_upload',
+    });
   }
 
   if (!endpoint && !isAvatar) {
-    throw new UploadRefusalError('No endpoint provided', 400);
+    throw new UploadRefusalError('No endpoint provided', 400, {
+      userMessage: 'com_error_files_upload',
+    });
   }
 
   const resolvedConfig = fileConfig ?? mergeFileConfig(undefined);
@@ -77,7 +126,7 @@ export function validateUploadedFile({
 
   if (isAvatar !== true && endpointFileConfig?.disabled === true) {
     throw new UploadRefusalError(`File uploads are disabled for ${endpoint} endpoint`, 403, {
-      redactedMessage: 'com_ui_attach_error_disabled',
+      userMessage: 'com_ui_attach_error_disabled',
     });
   }
 
@@ -90,7 +139,7 @@ export function validateUploadedFile({
         isAvatar ? 'avatar upload' : `${endpoint} endpoint`
       }`,
       413,
-      { redactedMessage: 'com_error_files_server_size_limit' },
+      { userMessage: 'com_error_files_server_size_limit' },
     );
   }
 
@@ -106,10 +155,109 @@ export function validateUploadedFile({
   }
 
   if (!width) {
-    throw new UploadRefusalError('No width provided', 400);
+    throw new UploadRefusalError('No width provided', 400, {
+      userMessage: 'com_error_files_validation',
+    });
   }
 
   if (!height) {
-    throw new UploadRefusalError('No height provided', 400);
+    throw new UploadRefusalError('No height provided', 400, {
+      userMessage: 'com_error_files_validation',
+    });
+  }
+}
+
+/** Rejects legacy agent uploads that omit an explicit tool resource. */
+export function assertLegacyAgentToolResource({
+  agentId,
+  toolResource,
+  messageAttachment,
+  legacyUploadUX,
+}: LegacyAgentToolResourceInput): void {
+  if (agentId && !toolResource && !messageAttachment && legacyUploadUX) {
+    throw new UploadRefusalError('No tool resource provided for agent file upload', 400);
+  }
+}
+
+/**
+ * Validates the routed destination for an agent upload and returns the resolved
+ * tool resource, throwing a typed 4xx `UploadRefusalError` when rejected.
+ */
+export function assertAgentUploadDestination({
+  destination,
+  mimeType,
+  messageAttachment,
+  agentId,
+}: AgentUploadDestinationInput): EToolResources | undefined {
+  if (destination.rejection === 'no-consumer') {
+    throw new UploadRefusalError(
+      `Files of type ${mimeType} are not sent to the model here, and this conversation has no agent whose tools could read them. Attach it to an agent with the code interpreter or file search enabled, or upload a supported file type.`,
+      415,
+      { redactedMessage: 'File type is not supported in this conversation' },
+    );
+  }
+  if (destination.rejection === 'context-disabled') {
+    throw new UploadRefusalError(
+      `Files of type ${mimeType} are saved to an agent as extracted text, and the context capability is disabled. Enable it for Agents, or attach the file to a message instead.`,
+      403,
+      { redactedMessage: 'The context capability is disabled for Agents' },
+    );
+  }
+  if (destination.rejection === 'no-agent-resource') {
+    throw new UploadRefusalError(
+      `Files of type ${mimeType} cannot be saved to an agent on their own. Attach the file to a message, or enable the code interpreter or file search so the agent has somewhere to keep it.`,
+      415,
+      { redactedMessage: 'File type cannot be saved to an agent on its own' },
+    );
+  }
+
+  const effectiveToolResource = destination.toolResource;
+  if (effectiveToolResource && !canToolResourceConsume(effectiveToolResource, mimeType)) {
+    throw new UploadRefusalError(
+      `Files of type ${mimeType} cannot be read by ${TOOL_RESOURCE_LABELS[effectiveToolResource] ?? effectiveToolResource}.`,
+      415,
+      { redactedMessage: 'File type cannot be used with this upload destination' },
+    );
+  }
+
+  if (!messageAttachment && !agentId) {
+    throw new UploadRefusalError('No agent ID provided for agent file upload', 400);
+  }
+
+  return effectiveToolResource;
+}
+
+/** Rejects an agent upload when its required server capability is disabled. */
+export function assertAgentUploadCapability(
+  enabled: boolean,
+  capability: UploadCapabilityRefusal,
+): void {
+  if (!enabled) {
+    throw new UploadRefusalError(CAPABILITY_REFUSAL_MESSAGES[capability], 403);
+  }
+}
+
+/** Rejects a context upload whose MIME type is not enabled for text parsing. */
+export function assertTextUploadSupported(supported: boolean, mimeType: string): void {
+  if (!supported) {
+    throw new UploadRefusalError(`File type ${mimeType} is not supported for text parsing.`, 415, {
+      userMessage: 'com_error_files_unsupported',
+    });
+  }
+}
+
+/** Rejects an image upload when neither the model nor any tool resource can consume it. */
+export function assertImageUploadAllowed({
+  deliveryPath,
+  effectiveToolResource,
+  endpoint,
+  mimeType,
+}: ImageUploadAllowedInput): void {
+  if (deliveryPath === 'none' && effectiveToolResource == null && endpoint !== 'agents') {
+    throw new UploadRefusalError(
+      `Files of type ${mimeType} are not sent to the model here, and this conversation has no agent whose tools could read them.`,
+      415,
+      { redactedMessage: 'File type is not supported in this conversation' },
+    );
   }
 }

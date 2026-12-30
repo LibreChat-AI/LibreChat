@@ -139,6 +139,9 @@ export function resolveUploadErrorMessage(
     return error.message;
   }
   if (error instanceof UploadRefusalError) {
+    if (error.userMessage) {
+      return error.userMessage;
+    }
     return redactDetails ? (error.redactedMessage ?? error.message) : redactKeys(error.message);
   }
   /* The Code API adapter wraps this one; its own message names server settings for the log. */
