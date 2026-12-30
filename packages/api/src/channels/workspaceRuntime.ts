@@ -110,6 +110,7 @@ export function createSlackWorkspaceRuntime(
     clientBaseUrl: string;
     fetch: SlackWorkspaceFetch;
     gatewaySeen?: () => Promise<boolean>;
+    routed?: (workspaceIds: string[]) => Promise<string[]>;
     browserSessions: DiscordBrowserSessionStorage;
     sessionSecret: string;
     /** Whether that gateway reads the addresses a manifest needs before Slack assigns an app ID. */

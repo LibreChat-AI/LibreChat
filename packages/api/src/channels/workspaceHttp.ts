@@ -130,6 +130,8 @@ export function createSlackWorkspaceHandlers(deps: {
     setup?: SlackWebhookSetup;
   }>;
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
+  /** Which of these workspaces have a route; absent, the list says nothing about routes. */
+  routed?: (workspaceIds: string[]) => Promise<string[]>;
   /** Whether a channel gateway checked in recently; absent, the detail omits the check. */
   gatewaySeen?: () => Promise<boolean>;
   browserSessions: DiscordBrowserSessionStorage;
@@ -417,6 +419,14 @@ export function createSlackWorkspaceHandlers(deps: {
         settings.pageSize,
         canManage ? undefined : principal.id,
       );
+      /* Only someone who can choose an agent is told that none answers. */
+      const managed = workspaces.workspaces
+        .filter(({ status, canManageBot }) => status === 'active' && (canManage || canManageBot))
+        .map(({ workspaceId }) => workspaceId);
+      const routed =
+        settings.configured && deps.routed && managed.length
+          ? new Set(await deps.routed(managed))
+          : undefined;
       res.json({
         configured: settings.configured,
         canManage,
@@ -425,6 +435,9 @@ export function createSlackWorkspaceHandlers(deps: {
           ...workspace,
           ...missing(workspace, settings.nativeSessions, settings.requireSlackLinkEmailMatch),
           canManageBot: canManage || workspace.canManageBot === true,
+          ...(routed &&
+            managed.includes(workspace.workspaceId) &&
+            !routed.has(workspace.workspaceId) && { unrouted: true }),
         })),
       });
     }),
@@ -556,7 +569,9 @@ export function createSlackWorkspaceHandlers(deps: {
         });
         if (!result.ok) {
           const { code: reason } = result.error;
-          fail(reason === 'signed_out' ? SESSION_REQUIRED : `slack_${reason}`);
+          /* Cancel on Slack's own page is the person's choice, so the client can say that. */
+          if (req.query.error === 'access_denied') fail('access_denied');
+          else fail(reason === 'signed_out' ? SESSION_REQUIRED : `slack_${reason}`);
           return;
         }
         res.redirect(landing('/oauth/success', { serverName: 'Slack', flow: flowId }));

@@ -53,7 +53,6 @@ export default function Add({
   principalKey,
   busy,
   used,
-  active,
   onInstall,
   onEditApp,
 }: {
@@ -61,8 +60,6 @@ export default function Add({
   busy: boolean;
   /** Apps a listed workspace uses; those are edited from their workspace. */
   used: Set<string>;
-  /** Apps with an active workspace: Slack allows one per app, so they cannot connect another. */
-  active: Set<string>;
   onInstall: (appId: string) => void;
   /** Opens Edit app for a saved app no workspace uses, so it can be rotated or removed. */
   onEditApp: (appId: string) => void;
@@ -106,12 +103,10 @@ export default function Add({
   });
   const page = apps.data?.pages[0];
   const saved = apps.data?.pages.flatMap((one) => one.apps) ?? [];
-  const registrations = saved.filter((app) => !active.has(app.appId));
   const manifest = page?.setup?.manifest ? JSON.stringify(page.setup.manifest, null, 2) : '';
   const copy = useCopyToClipboard({ text: manifest });
-  /* Apps with an active workspace are left out, so keep reading pages until one can connect. */
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
-  const unread = registrations.length === 0 && hasNextPage === true;
+  const unread = saved.length === 0 && hasNextPage === true;
   const searching = apps.data !== undefined && !apps.isError && unread;
   useEffect(() => {
     if (searching && !isFetchingNextPage) void fetchNextPage();
@@ -127,7 +122,7 @@ export default function Add({
   );
   const disabled = busy || save.isLoading;
   const settled = apps.data !== undefined && !failedRead(apps) && !unread;
-  const none = settled && registrations.length === 0;
+  const none = settled && saved.length === 0;
   const open = () => {
     save.reset();
     setChecked(false);
@@ -150,13 +145,13 @@ export default function Add({
           action={{ label: localize('com_ui_retry'), onClick: () => void apps.refetch() }}
         />
       )}
-      {registrations.length > 0 && (
+      {saved.length > 0 && (
         <section className="flex flex-col gap-1">
           <h3 className={labelVariants({ variant: 'section' })}>
             {localize('com_ui_slack_apps_title')}
           </h3>
           <ul className="flex flex-col">
-            {registrations.map((app) => {
+            {saved.map((app) => {
               const name = app.name || app.appId;
               const pending = busy && installing === app.appId;
               let title = (
@@ -223,10 +218,8 @@ export default function Add({
       {none && (
         <Empty
           icon={SlackIcon}
-          title={localize(saved.length ? 'com_ui_slack_apps_in_use' : 'com_ui_slack_apps_empty')}
-          description={localize(
-            saved.length ? 'com_ui_slack_apps_in_use_hint' : 'com_ui_slack_apps_empty_hint',
-          )}
+          title={localize('com_ui_slack_apps_empty')}
+          description={localize('com_ui_slack_apps_empty_hint')}
           action={
             <Button ref={addRef} type="button" disabled={disabled} onClick={open}>
               {label}

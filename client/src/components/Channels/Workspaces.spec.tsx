@@ -470,7 +470,7 @@ test('a saved app no workspace uses opens Edit app from Add workspace and can be
   ).toBeInTheDocument();
 });
 
-test('Add workspace leaves out an app whose workspace is active, and two apps in one team are told apart', async () => {
+test('Add workspace offers an app that already has a workspace, and two apps in one team are told apart', async () => {
   const user = userEvent.setup();
   response = {
     ...response,
@@ -494,32 +494,10 @@ test('Add workspace leaves out an app whose workspace is active, and two apps in
   expect(screen.getByText('Support bot')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'com_ui_slack_add_workspace' }));
   expect(await screen.findByRole('listitem', { name: 'Spare' })).toBeInTheDocument();
-  expect(screen.queryByRole('listitem', { name: 'Sales bot' })).toBeNull();
+  expect(screen.getByRole('listitem', { name: 'Sales bot' })).toBeInTheDocument();
 });
 
-test('Add workspace reads past a page of apps that are all in use', async () => {
-  const user = userEvent.setup();
-  jest.mocked(dataService.getSlackApps).mockImplementation(async (cursor?: string) =>
-    cursor
-      ? {
-          configured: true,
-          canManage: true,
-          apps: [{ appId: 'A900', name: 'Spare', clientId: '9.9', revision: 'r9' }],
-        }
-      : {
-          configured: true,
-          canManage: true,
-          apps: [{ appId: 'A123', clientId: '123.456', revision: 'r1' }],
-          next: 'p2',
-        },
-  );
-  await page(false);
-  await user.click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
-  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
-  expect(await screen.findByRole('listitem', { name: 'Spare' })).toBeInTheDocument();
-});
-
-test('Add workspace reads every workspace page before offering an app to connect', async () => {
+test('Add workspace reads every workspace page to know which apps are in use', async () => {
   const user = userEvent.setup();
   list.mockImplementation(async (cursor?: string) =>
     cursor
@@ -541,8 +519,11 @@ test('Add workspace reads every workspace page before offering an app to connect
   await page(false);
   await user.click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
-  expect(await screen.findByRole('listitem', { name: 'Spare' })).toBeInTheDocument();
-  expect(screen.queryByRole('listitem', { name: 'Sales bot' })).toBeNull();
+  const used = await screen.findByRole('listitem', { name: 'Sales bot' });
+  /* Its workspace is on the second page; an app in use is edited from there. */
+  expect(within(used).queryByRole('button', { name: 'com_ui_slack_edit_app_named' })).toBeNull();
+  const spare = screen.getByRole('listitem', { name: 'Spare' });
+  expect(within(spare).getByRole('button', { name: 'com_ui_slack_edit_app_named' })).toBeEnabled();
 });
 
 test('Add Slack app saves a new app from its own dialog and offers it to connect', async () => {

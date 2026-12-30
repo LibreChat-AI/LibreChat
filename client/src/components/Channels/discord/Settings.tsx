@@ -822,7 +822,7 @@ function Management({
         <OGDialog open={phase === 'open'} onOpenChange={close}>
           <OGDialogContent
             ref={list}
-            className="w-11/12 max-w-xl grid-cols-1"
+            className="flex w-11/12 max-w-xl flex-col"
             showCloseButton={!busy}
             onClick={(event) => event.stopPropagation()}
             onOpenAutoFocus={(event) => {
