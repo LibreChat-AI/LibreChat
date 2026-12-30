@@ -37,19 +37,9 @@ describe('resolveRecursionLimit', () => {
     expect(resolveRecursionLimit(config, {})).toBe(100);
   });
 
-  it('ignores agent.recursion_limit of 0', () => {
+  it.each([0, -5, 2.5])('ignores agent.recursion_limit of %s', (recursion_limit) => {
     const config = { recursionLimit: 100 } as TAgentsEndpoint;
-    expect(resolveRecursionLimit(config, { recursion_limit: 0 })).toBe(100);
-  });
-
-  it('ignores negative agent.recursion_limit', () => {
-    const config = { recursionLimit: 100 } as TAgentsEndpoint;
-    expect(resolveRecursionLimit(config, { recursion_limit: -5 })).toBe(100);
-  });
-
-  it('ignores maxRecursionLimit of 0', () => {
-    const config = { recursionLimit: 100, maxRecursionLimit: 0 } as TAgentsEndpoint;
-    expect(resolveRecursionLimit(config, { recursion_limit: 200 })).toBe(200);
+    expect(resolveRecursionLimit(config, { recursion_limit })).toBe(100);
   });
 
   it('does not cap when recursionLimit is within maxRecursionLimit', () => {
@@ -68,15 +58,10 @@ describe('resolveRecursionLimit', () => {
     expect(resolveRecursionLimit(config, { recursion_limit: 20 })).toBe(20);
   });
 
-  it.each([0.5, 2.5, -1])('ignores a maxRecursionLimit of %s', (maxRecursionLimit) => {
+  it.each([0, 0.5, 2.5, -1])('ignores a maxRecursionLimit of %s', (maxRecursionLimit) => {
     const config = { recursionLimit: 100, maxRecursionLimit } as TAgentsEndpoint;
     expect(resolveRecursionLimit(config, {})).toBe(100);
     expect(resolveRecursionLimit(config, { recursion_limit: 200 })).toBe(200);
-  });
-
-  it('ignores a fractional agent.recursion_limit', () => {
-    const config = { recursionLimit: 100 } as TAgentsEndpoint;
-    expect(resolveRecursionLimit(config, { recursion_limit: 2.5 })).toBe(100);
   });
 
   it('warns once per unusable config value', () => {
@@ -99,53 +84,17 @@ describe('resolveRecursionLimit', () => {
 });
 
 describe('resolveSubagentMaxTurns', () => {
-  it('tracks the default resolved limit (50 -> 16 turns / 48 graph steps)', () => {
-    expect(resolveSubagentMaxTurns(undefined, undefined)).toBe(16);
-  });
-
-  it('derives maxTurns from the per-agent recursion_limit so the graph limit tracks it', () => {
-    const config = { recursionLimit: 50, maxRecursionLimit: 1000 } as TAgentsEndpoint;
-    expect(resolveSubagentMaxTurns(config, { recursion_limit: 500 })).toBe(166);
-  });
-
-  it('derives maxTurns from the yaml recursionLimit default', () => {
-    const config = { recursionLimit: 300 } as TAgentsEndpoint;
-    expect(resolveSubagentMaxTurns(config, {})).toBe(100);
-  });
-
-  it('honors an explicit recursion limit below the historical 75-step default', () => {
-    const config = { recursionLimit: 45 } as TAgentsEndpoint;
-    const turns = resolveSubagentMaxTurns(config, {});
-    expect(turns).toBe(15);
-    expect(turns * 3).toBeLessThanOrEqual(45);
-  });
-
-  it('honors a per-agent recursion_limit lowered below the yaml default', () => {
-    const config = { recursionLimit: 300 } as TAgentsEndpoint;
-    const turns = resolveSubagentMaxTurns(config, { recursion_limit: 30 });
-    expect(turns).toBe(10);
-    expect(turns * 3).toBeLessThanOrEqual(30);
-  });
-
-  it('never exceeds maxRecursionLimit when it caps the resolved limit', () => {
-    const config = { recursionLimit: 100, maxRecursionLimit: 150 } as TAgentsEndpoint;
-    const turns = resolveSubagentMaxTurns(config, { recursion_limit: 600 });
-    expect(turns).toBe(50);
-    expect(turns * 3).toBeLessThanOrEqual(150);
-  });
-
-  it('never exceeds a small maxRecursionLimit', () => {
-    const config = { maxRecursionLimit: 20 } as TAgentsEndpoint;
-    const turns = resolveSubagentMaxTurns(config, {});
-    expect(turns).toBe(6);
-    expect(turns * 3).toBeLessThanOrEqual(20);
-  });
-
-  it('yields 0 turns when the resolved cap is below the multiplier (never exceeds it)', () => {
-    const config = { maxRecursionLimit: 2 } as TAgentsEndpoint;
-    const turns = resolveSubagentMaxTurns(config, {});
-    expect(turns).toBe(0);
-    expect(turns * 3).toBeLessThanOrEqual(2);
+  it.each([
+    [undefined, undefined, 16],
+    [{ recursionLimit: 50, maxRecursionLimit: 1000 }, { recursion_limit: 500 }, 166],
+    [{ recursionLimit: 300 }, {}, 100],
+    [{ recursionLimit: 45 }, {}, 15],
+    [{ recursionLimit: 300 }, { recursion_limit: 30 }, 10],
+    [{ recursionLimit: 100, maxRecursionLimit: 150 }, { recursion_limit: 600 }, 50],
+    [{ maxRecursionLimit: 20 }, {}, 6],
+    [{ maxRecursionLimit: 2 }, {}, 0],
+  ] as const)('limits turns for config %j and agent %j to %i', (config, agent, expected) => {
+    expect(resolveSubagentMaxTurns(config, agent)).toBe(expected);
   });
 });
 

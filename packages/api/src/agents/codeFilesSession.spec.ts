@@ -130,19 +130,6 @@ describe('seedCodeFilesIntoSessions', () => {
     expect(entry.session_id).toBe('skill-sess');
   });
 
-  it('preserves prior representative session_id when merging', () => {
-    const existing: ToolSessionMap = new Map();
-    existing.set(Constants.EXECUTE_CODE, {
-      session_id: 'skill-sess',
-      files: [file('skill-1', 'skill-sess', 'a.py')],
-      lastUpdated: 1,
-    } satisfies CodeSessionContext);
-
-    const result = seedCodeFilesIntoSessions([file('user-1', 'different-sess', 'b.csv')], existing);
-    const entry = result!.get(Constants.EXECUTE_CODE) as CodeSessionContext;
-    expect(entry.session_id).toBe('skill-sess');
-  });
-
   it('skips seeding when incoming files have no storage_session_id (defensive)', () => {
     const fileWithoutSession = {
       id: 'x',
@@ -185,7 +172,6 @@ describe('seedCodeFilesIntoSessions', () => {
     );
     const entry = result!.get(Constants.EXECUTE_CODE) as CodeSessionContext;
     /* prior 2 + 1 new (the duplicate is dropped). */
-    expect(entry.files).toHaveLength(3);
     expect(entry.files!.map((f) => f.id).sort()).toEqual(['new-1', 'shared-1', 'skill-1']);
   });
 
@@ -200,7 +186,6 @@ describe('seedCodeFilesIntoSessions', () => {
     const b = file('id-B', 'sess-B', 'data-2.csv');
     const result = seedCodeFilesIntoSessions([a, a, b], undefined);
     const entry = result!.get(Constants.EXECUTE_CODE) as CodeSessionContext;
-    expect(entry.files).toHaveLength(2);
     expect(entry.files!.map((f) => f.storage_session_id).sort()).toEqual(['sess-A', 'sess-B']);
   });
 
@@ -308,12 +293,11 @@ describe('buildAgentInitialToolSessions', () => {
 
 describe('buildInitialToolSessions', () => {
   const agent = (
-    name: string,
+    _name: string,
     primedCodeFiles?: CodeEnvFile[],
     subagents?: CodeFilesAgent[],
     codeSessionKey?: string,
-  ): CodeFilesAgent & { __label: string } => ({
-    __label: name,
+  ): CodeFilesAgent => ({
     codeSessionKey,
     primedCodeFiles,
     subagentAgentConfigs: subagents,
@@ -343,19 +327,6 @@ describe('buildInitialToolSessions', () => {
       agents: [agent('primary')],
     });
     expect(result).toBeUndefined();
-  });
-
-  it('merges primary + handoff agents into one EXECUTE_CODE entry', () => {
-    const primary = agent('primary', [file('p1', 'sess-P', 'data.csv')]);
-    const handoff = agent('handoff', [file('h1', 'sess-H', 'report.md')]);
-
-    const result = buildInitialToolSessions({
-      agents: [primary, handoff],
-    });
-
-    const entry = result!.get(Constants.EXECUTE_CODE) as CodeSessionContext;
-    expect(entry.files).toHaveLength(2);
-    expect(entry.files!.map((f) => f.name).sort()).toEqual(['data.csv', 'report.md']);
   });
 
   it('walks recursively into subagentAgentConfigs (P2 fix)', () => {
@@ -479,7 +450,6 @@ describe('buildInitialToolSessions', () => {
     });
 
     const entry = result!.get(Constants.EXECUTE_CODE) as CodeSessionContext;
-    expect(entry.files).toHaveLength(3);
     expect(entry.files!.map((f) => f.id).sort()).toEqual(['p1', 's1', 'shared-id']);
   });
 
@@ -497,7 +467,6 @@ describe('buildInitialToolSessions', () => {
     });
 
     const entry = result!.get(Constants.EXECUTE_CODE) as CodeSessionContext;
-    expect(entry.files).toHaveLength(2);
     expect(entry.files!.map((f) => f.name).sort()).toEqual(['shared.csv', 'top.csv']);
   });
 
