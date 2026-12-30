@@ -181,7 +181,6 @@ export const useDebouncedMermaid = ({
     theme,
   });
 
-  // Track error count
   useEffect(() => {
     if (result.error) {
       setErrorCount((prev) => prev + 1);

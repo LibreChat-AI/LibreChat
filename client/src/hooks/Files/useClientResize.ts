@@ -125,18 +125,15 @@ export const useClientResize = () => {
         quality: currentQuality,
       } = resizeStateRef.current;
 
-      // Return original file if resizing is disabled
       if (!isResizeEnabled) {
         return { file, resized: false };
       }
 
-      // Return original file if browser doesn't support resizing
       if (!isResizeSupported) {
         console.warn('Client-side image resizing not supported in this browser');
         return { file, resized: false };
       }
 
-      // Return original file if it doesn't need resizing
       if (!shouldResizeImage(file)) {
         return { file, resized: false };
       }

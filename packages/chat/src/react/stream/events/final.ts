@@ -179,7 +179,6 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
           conversations.remove(conversation.conversationId);
         }
         if (responseMessage?.attachments && responseMessage.attachments.length > 0) {
-          // Process each attachment through the attachmentHandler
           responseMessage.attachments.forEach((attachment) => {
             const attachmentData = {
               ...attachment,

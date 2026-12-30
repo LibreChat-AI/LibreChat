@@ -562,7 +562,6 @@ export default function useQueryParams({
         Object.assign(template, resetFields);
       }
 
-      // Sync agent_id from newPreset to template, then clear model if non-ephemeral agent
       if (newPreset.agent_id) {
         template.agent_id = newPreset.agent_id;
       }
@@ -939,7 +938,6 @@ export default function useQueryParams({
         submissionHandledRef.current = true;
       }
 
-      /** Mark processing as complete and clean up as needed */
       const success = () => {
         processedRef.current = true;
         logger.log('conversation', 'Query parameters processed successfully');

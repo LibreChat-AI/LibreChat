@@ -408,7 +408,6 @@ export function useResumeOnLoad(
       return streamStatus.createdAt ?? Date.now();
     });
 
-    // Build submission from resume state if available
     if (streamStatus.resumeState) {
       if (streamStatus.resumeState.userMessage?.messageId) {
         jotaiStore.set(queuedMessagesByConvoId(conversationId), (prev) =>

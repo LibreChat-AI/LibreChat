@@ -11,7 +11,6 @@ export default function AutoSendTextSelector() {
   const speechToText = useRecoilValue(store.speechToText);
   const [autoSendText, setAutoSendText] = useRecoilState(store.autoSendText);
 
-  // Local state for enabled/disabled toggle
   const [isEnabled, setIsEnabled] = useState(autoSendText !== -1);
   const [delayValue, setDelayValue] = useState(autoSendText === -1 ? 3 : autoSendText);
 
