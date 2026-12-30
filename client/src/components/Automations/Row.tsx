@@ -10,8 +10,14 @@ import { cn } from '~/utils';
 import Menu from './Menu';
 import Fix from './Fix';
 
+interface RowProps extends EntryProps {
+  /** `div` inside a list that draws the list items itself. */
+  as?: 'li' | 'div';
+}
+
 /** Reserve the menu button's space so the status stays put on hover and focus. */
 export default function Row({
+  as: Root = 'li',
   item,
   agentName,
   canWrite,
@@ -20,7 +26,7 @@ export default function Row({
   onDeleted,
   onError,
   onActed,
-}: EntryProps) {
+}: RowProps) {
   const localize = useLocalize();
   const statusId = useId();
   const state = localize(
@@ -39,7 +45,7 @@ export default function Row({
   };
 
   return (
-    <li
+    <Root
       data-testid="automation-row"
       data-automation-id={item.id}
       data-automation-kind={item.kind}
@@ -114,6 +120,6 @@ export default function Row({
           onError={onError}
         />
       </span>
-    </li>
+    </Root>
   );
 }

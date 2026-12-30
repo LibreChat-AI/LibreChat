@@ -1,12 +1,20 @@
-import { useRef, useId, useState, useEffect, useCallback } from 'react';
+import { useRef, useId, useMemo, useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { EmptyState, FilterInput, SectionIcons } from '@librechat/client';
 import { PermissionBits, PermissionTypes, Permissions, SystemRoles } from 'librechat-data-provider';
-import { useOnline, useDebounce, useLocalize, useHasAccess, useAuthContext } from '~/hooks';
+import {
+  useOnline,
+  useDebounce,
+  useLocalize,
+  useHasAccess,
+  useAuthContext,
+  useClockFormat,
+  useWeekStart,
+} from '~/hooks';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
+import { ClockContext, WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentAdminSettings from '~/components/SidePanel/Agents/AdminSettings';
 import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
-import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
@@ -31,7 +39,14 @@ function Editor({ agentId, onAdopt }: { agentId: string; onAdopt: (id: string) =
       setParams({ agent: selected }, { replace: true });
     }
   }, [agent_id, agentId, onAdopt, setParams]);
-  return <AgentPanel />;
+  const hour12 = useClockFormat();
+  const weekStartsOn = useWeekStart();
+  const clock = useMemo(() => ({ hour12, weekStartsOn }), [hour12, weekStartsOn]);
+  return (
+    <ClockContext.Provider value={clock}>
+      <AgentPanel />
+    </ClockContext.Provider>
+  );
 }
 
 export default function Agents() {
