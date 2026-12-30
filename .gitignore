@@ -139,6 +139,7 @@ helm/**/.values.yaml
 
 !/client/src/@types/i18next.d.ts
 !/client/src/@types/react.d.ts
+!/packages/api/src/types/**/*.d.ts
 
 # SAML Idp cert
 *.cert
