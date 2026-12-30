@@ -1,4 +1,4 @@
-import { Constants } from 'librechat-data-provider';
+import { Constants, Tools } from 'librechat-data-provider';
 import { digestMCPAuthorityValue, logger } from '@librechat/data-schemas';
 import type {
   Agents,
@@ -19,9 +19,10 @@ import {
   getToolApprovalExecutionScope,
   getToolReviewAuthority,
 } from '~/tools/approval';
+import { getPluginTool, isSkillFilePath } from '~/agents/skills';
+import { isStatefulCodeEnvironmentToolName } from './byom';
 import { pluginGrantOwner } from '~/plugins/library/ids';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { getPluginTool } from '~/agents/skills';
 
 /** An agent of the run, as far as the tools that skills of plugins bring to it are concerned. */
 export interface PluginToolAgent {
@@ -59,6 +60,21 @@ export interface PluginToolReview {
   capture: (
     payload: Agents.HumanInterruptPayload,
   ) => Pick<Agents.PendingAction, 'pluginToolBindings' | 'pluginToolAnswers'>;
+}
+
+/** Running code is one question, whichever of its tools comes first. A skill's own files are none. */
+function getReviewedTool(
+  tools: PluginTools,
+  toolName: string,
+  toolInput: Record<string, unknown>,
+): PluginTool | undefined {
+  if (!isStatefulCodeEnvironmentToolName(toolName)) {
+    return getPluginTool(tools, toolName);
+  }
+  const { path } = toolInput;
+  return typeof path === 'string' && isSkillFilePath(path)
+    ? undefined
+    : getPluginTool(tools, Tools.execute_code);
 }
 
 const keyOf = ({ agentId, group, run }: Omit<Answer, 'identity'>): string =>
@@ -133,21 +149,25 @@ export function createPluginToolReview({
   const latest = new Map<string, Consent | null>();
   const asked = new Map<string, Agents.PluginToolBinding & { plugin: string }>();
 
-  const bringsTool = (agent: PluginToolAgent, name: string): boolean =>
-    agent.pluginTools !== undefined && getPluginTool(agent.pluginTools, name) !== undefined;
-
   /**
    * The agent whose tool a call uses. One that names no agent of the run counts as a call of the
    * first agent that a plugin brings the tool to, so that it never goes ahead without a question.
    */
-  const findOwner = (id: string | undefined, name: string): PluginToolAgent | undefined =>
+  const findOwner = (
+    id: string | undefined,
+    name: string,
+    input: Record<string, unknown>,
+  ): PluginToolAgent | undefined =>
     (id === undefined ? undefined : known.get(id)) ??
-    [...known.values()].find((agent) => bringsTool(agent, name));
+    [...known.values()].find(
+      ({ pluginTools }) => pluginTools && getReviewedTool(pluginTools, name, input),
+    );
 
   /** Whether a call needs a sign-in that it was allowed for. An agent's own tool does not. */
   function isHeldToSignIn(id: string | undefined, tool: { name: string }): boolean {
-    const owner = findOwner(id, tool.name);
-    if (!owner || !bringsTool(owner, tool.name) || !tool.name.includes(Constants.mcp_delimiter)) {
+    const owner = findOwner(id, tool.name, {});
+    const isBrought = owner?.pluginTools && getPluginTool(owner.pluginTools, tool.name);
+    if (!isBrought || !tool.name.includes(Constants.mcp_delimiter)) {
       return false;
     }
     const definition = owner.toolDefinitions?.find(({ name }) => name === tool.name);
@@ -156,7 +176,7 @@ export function createPluginToolReview({
 
   /** One per skill. A tool of a server is only the same one while its connection is. */
   function toGrants(
-    { definition, name, source }: { name: string; source?: string; definition?: Definition },
+    { definition, source }: { source?: string; definition?: Definition },
     tool: PluginTool,
   ): ToolApprovalGrantBinding[] {
     if (!scope) {
@@ -170,7 +190,7 @@ export function createPluginToolReview({
             {
               agentId: pluginGrantOwner(pluginId),
               toolName: `${id}:${tool.group}`,
-              instanceName: name,
+              instanceName: tool.group,
               scope: 'always',
               ...(serverName !== undefined && { serverName }),
               authKind: signsIn(definition) ? 'oauth' : 'other',
@@ -229,7 +249,7 @@ export function createPluginToolReview({
     const definition = agent.toolDefinitions?.find((entry) => entry.name === name);
     const source = definition && getToolApprovalBinding(definition);
     const hasSignIn = signsIn(definition);
-    const grants = toGrants({ name, definition, source }, tool);
+    const grants = toGrants({ definition, source }, tool);
     const identify = (epoch?: string | null) =>
       digestMCPAuthorityValue({
         group: tool.group,
@@ -269,7 +289,7 @@ export function createPluginToolReview({
       known.set(agent.id, agent);
     },
 
-    async hook({ executingAgentId, toolName, toolUseId, executionContext }) {
+    async hook({ executingAgentId, toolName, toolInput, toolUseId, executionContext }) {
       const run = getToolApprovalExecutionScope(executionContext);
       /** Lets the call go ahead, with what it is held to until it is sent. */
       const pass = (grant?: ToolApprovalGrantBinding) => {
@@ -283,8 +303,8 @@ export function createPluginToolReview({
         }
         return {};
       };
-      const agent = findOwner(executingAgentId, toolName);
-      const tool = agent?.pluginTools && getPluginTool(agent.pluginTools, toolName);
+      const agent = findOwner(executingAgentId, toolName, toolInput);
+      const tool = agent?.pluginTools && getReviewedTool(agent.pluginTools, toolName, toolInput);
       if (!agent || !tool) {
         return pass();
       }

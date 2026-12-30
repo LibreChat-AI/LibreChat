@@ -69,6 +69,7 @@ const start = (more: Partial<PluginToolReviewOptions> = {}) => {
     executingAgentId: string | undefined = 'main',
     run?: string,
     toolName = 'web_search',
+    toolInput = {},
   ) =>
     review.hook(
       {
@@ -76,7 +77,7 @@ const start = (more: Partial<PluginToolReviewOptions> = {}) => {
         runId: 'run',
         executingAgentId,
         toolName,
-        toolInput: {},
+        toolInput,
         toolUseId,
         ...(run && {
           executionContext: { ancestry: [{ subagentRunId: run }] },
@@ -432,6 +433,28 @@ describe('the tools that skills of plugins bring', () => {
     const unknown = start({ storage, agents: withServer() });
     await unknown.callTool('four', 'main', undefined, name);
     expect(unknown.describe(cardFor('four')).review_configs[0].plugin_tool?.always).toBe(false);
+  });
+
+  it('that run code are one question, and files of a skill are none', async () => {
+    const code = bring('execute_code', { ...web, group: 'execute_code' });
+    const agents = [{ id: 'main', pluginTools: code }];
+    const storage = createStore();
+    const use = { path: 'skills/count/notes.md' };
+    const first = start({ agents, storage });
+    expect(await first.callTool('zero', 'main', undefined, 'read_file', use)).toEqual({});
+    const yes = approve('one', true);
+    const reviewed = await pauseAt(first, 'one', yes, 'main', undefined, 'bash_tool');
+    const resumed = start({ agents, storage, reviewed });
+    await resumed.callTool('one', 'main', undefined, 'bash_tool');
+    const file = { path: '/mnt/data/list.csv' };
+    expect(await resumed.callTool('two', 'main', undefined, 'read_file', file)).toEqual({});
+    const next = start({ agents, storage });
+    expect(await next.callTool('three', 'main', undefined, 'create_file', file)).toEqual({});
+    /** An agent that runs code by its own setting is not asked about it. */
+    const own = [{ id: 'main', pluginTools: { ...bring(), own: ['execute_code'] } }];
+    expect(await start({ agents: own }).callTool('four', 'main', undefined, 'bash_tool')).toEqual(
+      {},
+    );
   });
 
   it('are refused where nobody can answer, with a reason for the model', async () => {

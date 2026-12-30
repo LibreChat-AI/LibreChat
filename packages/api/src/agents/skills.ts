@@ -1,7 +1,13 @@
 import { logger } from '@librechat/data-schemas';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
-import { formatSkillCatalog, SkillToolDefinition, ReadFileToolDefinition } from '@librechat/agents';
 import {
+  formatSkillCatalog,
+  SkillToolDefinition,
+  ReadFileToolDefinition,
+  Constants as AgentConstants,
+} from '@librechat/agents';
+import {
+  Tools,
   Constants,
   SkillsScope,
   isEphemeralAgentId,
@@ -2201,6 +2207,22 @@ export interface PluginTools {
   own: readonly string[];
   /** The tools behind an entry that names a capability, such as `schedule`. */
   provided?: ReadonlyMap<string, readonly string[]>;
+}
+
+/** What skills written for other assistants call the tools of this one. */
+const OTHER_NAMES: ReadonlyMap<string, string> = new Map([
+  ['Bash', Tools.execute_code],
+  [AgentConstants.BASH_TOOL, Tools.execute_code],
+  ['WebSearch', Tools.web_search],
+]);
+
+/** The skill of a plugin with the tools it names, under the names that they have here. */
+export function withKnownToolNames<T extends SkillPrimeWithTools>(prime: T): T {
+  if (!prime._id || !isPluginSkillId(prime._id) || !prime.allowedTools?.length) {
+    return prime;
+  }
+  const names = prime.allowedTools.map((name) => OTHER_NAMES.get(name) ?? name);
+  return { ...prime, allowedTools: [...new Set(names)] };
 }
 
 /**

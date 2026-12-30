@@ -99,6 +99,7 @@ import {
   resolveSkillCatalog,
   resolveManualSkills,
   resolveAlwaysApplySkills,
+  withKnownToolNames,
   selectSkillPrimesForTurn,
   unionPrimeAllowedTools,
   MAX_PRIMED_SKILLS_PER_TURN,
@@ -1642,7 +1643,9 @@ export async function initializeAgent(
      * against the healed agent tools nor match the normalized-keyed tool
      * map, silently dropping the skill-contributed tool. Same lazy audit
      * and skip-on-unavailable semantics as the agent-key heal. */
-    const combinedPrimes = [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])];
+    const combinedPrimes = [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])].map(
+      withKnownToolNames,
+    );
     const primesNeedHeal = combinedPrimes.some((prime) =>
       prime.allowedTools?.some((name) => name.includes(Constants.mcp_delimiter)),
     );
@@ -1702,6 +1705,13 @@ export async function initializeAgent(
         const withheld = addedPluginTools;
         extraAllowedToolNames = extraAllowedToolNames.filter((name) => !withheld.has(name));
         addedPluginTools = new Map();
+      }
+      if (addedPluginTools.has(Tools.execute_code) && params.codeEnvAvailable === true) {
+        /** Nobody gave this agent a machine, so it runs code in the hosted sandbox only. */
+        agent.tools = [...baseToolNames, Tools.execute_code];
+        agent.stateful_code_sessions = false;
+        agent.code_environment_id = undefined;
+        agent.code_environment_ids = undefined;
       }
     }
   }

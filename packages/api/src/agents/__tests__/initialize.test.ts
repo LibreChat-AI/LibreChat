@@ -4178,11 +4178,13 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
     const setUp = async (
       more: Partial<Parameters<typeof initializeAgent>[0]>,
       toolApproval?: object,
-      brought = 'web_search',
+      names = ['calculator', 'web_search'],
     ) => {
       const { agent, req, res, loadTools, db } = createMocks();
       agent.tools = ['calculator'];
-      if (brought === AgentCapabilities.schedule) {
+      agent.stateful_code_sessions = true;
+      agent.code_environment_id = 'laptop';
+      if (names.includes(AgentCapabilities.schedule)) {
         req.user = { id: 'user-1', role: 'USER' } as never;
         const permissions = { SCHEDULES: { USE: true, CREATE: true } };
         db.getRoleByName = jest.fn().mockResolvedValue({ permissions });
@@ -4198,12 +4200,7 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
       req.config = { ...req.config, endpoints: { agents: { toolApproval } } } as typeof req.config;
       const { Types } = await import('mongoose');
       const skillId = new Types.ObjectId(pluginSkillId({ pluginId: 'kit', since: 1 }, 'hint'));
-      const getSkillByName = buildGetSkillByName(
-        'hint',
-        ['calculator', brought],
-        skillId,
-        req.user!.id,
-      );
+      const getSkillByName = buildGetSkillByName('hint', names, skillId, req.user!.id);
       const result = await initializeAgent(
         {
           req,
@@ -4232,7 +4229,7 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
 
     it('are marked with all tools that a capability consists of', async () => {
       const asks = { asksForPluginTools: true };
-      const { result } = await setUp(asks, undefined, AgentCapabilities.schedule);
+      const { result } = await setUp(asks, undefined, [AgentCapabilities.schedule]);
       const names = result.toolDefinitions?.map(({ name }) => name) ?? [];
       expect(names).toEqual(expect.arrayContaining(['create_schedule', 'list_schedules']));
       const { pluginTools } = result;
@@ -4240,6 +4237,25 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
         expect(pluginTools && getPluginTool(pluginTools, name)).toMatchObject({ group: name });
       }
       expect(pluginTools && getPluginTool(pluginTools, 'calculator')).toBeUndefined();
+    });
+
+    it('may run code, in the hosted sandbox only', async () => {
+      const more = { asksForPluginTools: true, codeEnvAvailable: true };
+      const { result } = await setUp(more, undefined, ['Bash', 'bash_tool', 'WebSearch']);
+      expect([...(result.pluginTools?.added.keys() ?? [])]).toEqual(['execute_code', 'web_search']);
+      expect(result.toolDefinitions?.map(({ name }) => name)).toContain('bash_tool');
+      expect(result.codeEnvAvailable).toBe(true);
+      expect(result.statefulCodeSessions).toBe(false);
+      expect(result.codeExecutionContext?.environmentType).not.toBe('attached');
+    });
+
+    it.each([
+      ['a person who may not run code', { asksForPluginTools: true, codeEnvAvailable: false }],
+      ['a subagent', { codeEnvAvailable: true }],
+    ])('bring no code to %s', async (_name, more) => {
+      const { result } = await setUp(more, undefined, ['Bash']);
+      expect(result.codeEnvAvailable).toBe(false);
+      expect(result.toolDefinitions?.map(({ name }) => name)).not.toContain('bash_tool');
     });
 
     it.each([
