@@ -56,6 +56,10 @@
   min-height: 3.5rem;
 }
 
+[data-agent-details] input[readonly] {
+  height: 2.5rem;
+}
+
 [data-agent-details] input[readonly]:not(:focus) {
   text-overflow: ellipsis;
 }
@@ -106,7 +110,7 @@
     flex: 1;
   }
 
-  [data-agent-details] :is(input, [data-agent-field] > button) {
+  [data-agent-details] :is(input, [data-agent-field] > button, [data-agent-control]) {
     height: 2.25rem;
   }
 

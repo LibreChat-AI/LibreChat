@@ -1,11 +1,23 @@
 import { Skeleton } from '@librechat/client';
+import { cn } from '~/utils';
 import Card from './Card';
 
-function Field({ children }: { children?: React.ReactNode }) {
+/** Match the page's minimum touch target, including the actions in section headings. */
+function Control({ className = 'h-10' }: { className?: string }) {
+  return <Skeleton data-agent-control="" className={cn('rounded-lg max-md:min-h-11', className)} />;
+}
+
+function Field({
+  children,
+  identifier = false,
+}: {
+  children?: React.ReactNode;
+  identifier?: boolean;
+}) {
   return (
-    <div data-agent-field="" className="flex min-w-0 flex-col gap-2">
+    <div data-agent-field={identifier ? 'identifier' : ''} className="flex min-w-0 flex-col gap-2">
       <Skeleton className="h-5 w-16 rounded-lg" />
-      {children ?? <Skeleton className="h-10 rounded-lg" />}
+      {children ?? <Control />}
     </div>
   );
 }
@@ -13,7 +25,7 @@ function Field({ children }: { children?: React.ReactNode }) {
 function List() {
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <Skeleton className="h-8 w-20 rounded-lg" />
+      <Control className="h-8 w-20" />
       <Skeleton className="h-14 w-full rounded-lg" />
     </div>
   );
@@ -37,7 +49,7 @@ export default function Loading({
             <Skeleton className="size-14 shrink-0 rounded-full" />
             <div className="flex flex-1 flex-col gap-2">
               <Skeleton className="h-5 w-16 rounded-lg" />
-              <Skeleton className="h-10 rounded-lg" />
+              <Control />
             </div>
           </div>
           <Field />
@@ -48,20 +60,20 @@ export default function Loading({
         <Card>
           {remote && <Field />}
           <Field />
-          <Skeleton className="h-9 w-full rounded-lg" />
+          <Control className="h-9 w-full max-md:my-px" />
           <Skeleton className="h-5 w-28 rounded-lg" />
-          <Skeleton className="h-6 w-full rounded-lg" />
-          <Skeleton className="h-6 w-full rounded-lg" />
+          <Control className="h-6 w-full" />
+          <Control className="h-6 w-full" />
         </Card>
       </div>
       <div data-agent-column="main">
         <Card grow>
-          <Skeleton className="h-8 w-28 rounded-lg" />
+          <Control className="h-8 w-28" />
           <Skeleton className="min-h-(--agent-instructions-min) w-full flex-1 rounded-lg" />
         </Card>
         <Card>
           <Skeleton className="h-8 w-40 rounded-lg" />
-          <Skeleton className="h-9 w-full rounded-lg" />
+          <Control className="h-9 w-full" />
         </Card>
         <Card>
           <div className="@container">
@@ -81,20 +93,14 @@ export default function Loading({
       <div data-agent-column="rest">
         <Card grow>
           <List />
-          <Skeleton className="h-5 w-28 rounded-lg" />
-          <Skeleton className="h-9 w-full rounded-lg" />
-          <Skeleton className="h-9 w-full rounded-lg" />
-          <Field>
-            <Skeleton className="h-9 rounded-lg" />
-          </Field>
-          <Field>
-            <Skeleton className="h-9 rounded-lg" />
-          </Field>
-          {address && (
-            <Field>
-              <Skeleton className="h-9 rounded-lg" />
-            </Field>
-          )}
+          <div data-agent-details="" className="flex flex-col gap-2">
+            <Skeleton className="h-5 w-28 rounded-lg" />
+            <Control />
+            <Control />
+            <Field />
+            <Field identifier />
+            {address && <Field identifier />}
+          </div>
         </Card>
       </div>
     </div>
