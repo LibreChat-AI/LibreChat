@@ -80,20 +80,14 @@ function readPiiRegexMetrics(pattern: string): PiiRegexMetrics | null {
     return PII_REGEX_METRICS_CACHE.get(pattern) ?? null;
   }
   const candidate = piiRegexProgramSizer(pattern);
-  let metrics: PiiRegexMetrics | null = null;
-  if (typeof candidate === 'number') {
-    if (Number.isSafeInteger(candidate) && candidate > 0) {
-      metrics = { programSize: candidate, matchesEmpty: false };
-    }
-  } else if (
-    candidate != null &&
-    typeof candidate === 'object' &&
-    Number.isSafeInteger(candidate.programSize) &&
-    candidate.programSize > 0 &&
-    typeof candidate.matchesEmpty === 'boolean'
-  ) {
-    metrics = { programSize: candidate.programSize, matchesEmpty: candidate.matchesEmpty };
-  }
+  const size = typeof candidate === 'number' ? candidate : candidate?.programSize;
+  const metrics =
+    size != null &&
+    Number.isSafeInteger(size) &&
+    size > 0 &&
+    (typeof candidate === 'number' || typeof candidate?.matchesEmpty === 'boolean')
+      ? { programSize: size, matchesEmpty: typeof candidate !== 'number' && candidate.matchesEmpty }
+      : null;
   if (PII_REGEX_METRICS_CACHE.size >= MAX_PII_REGEX_SIZE_CACHE_ENTRIES) {
     PII_REGEX_METRICS_CACHE.clear();
   }

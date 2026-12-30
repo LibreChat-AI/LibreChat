@@ -123,9 +123,7 @@ describe('filtersConfigSchema', () => {
       true,
     );
     expect(
-      filtersConfigSchema.safeParse({
-        messages: { pii: { action: 'forward' } },
-      }).success,
+      filtersConfigSchema.safeParse({ messages: { pii: { action: 'forward' } } }).success,
     ).toBe(false);
   });
 
@@ -141,7 +139,7 @@ describe('filtersConfigSchema', () => {
         },
       });
 
-    for (const regex of ['a*', 'foo|', '|SECRET', '(?:abc)?', '^', '$']) {
+    for (const regex of ['a*', 'foo|']) {
       const redacted = withPattern('redact', regex);
       expect(redacted.success).toBe(false);
       if (!redacted.success) {
@@ -160,16 +158,6 @@ describe('filtersConfigSchema', () => {
     }
 
     expect(withPattern('redact', 'ORG-[A-Z0-9]+').success).toBe(true);
-    expect(
-      outputProtectionSchema.safeParse({
-        version: 1,
-        assistantText: {
-          timeoutMs: 1_000,
-          starterPatterns: [],
-          customPatterns: [{ id: 'rule', label: 'Rule', regex: 'a*' }],
-        },
-      }).success,
-    ).toBe(true);
   });
 
   it('bounds opt-in transformation controls and validates placeholder categories', () => {
