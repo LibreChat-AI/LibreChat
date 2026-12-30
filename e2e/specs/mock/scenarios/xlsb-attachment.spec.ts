@@ -106,11 +106,12 @@ test('a malformed .xlsb upload rejects with a safe error toast @scenario:malform
 
   const response = await upload;
   expect(response.ok()).toBeFalsy();
-  expect(response.status()).toBe(500);
+  expect(response.status()).toBe(422);
   const body = (await response.json()) as { message?: string };
-  expect(body.message).toBe('Error processing file');
+  expect(body.message).toBe('com_error_files_document_unreadable');
 
   const toast = page.locator('.toast-root[data-state="open"]');
   await expect(toast).toBeVisible({ timeout: 15000 });
-  await expect(toast).toContainText('Error processing file');
+  await expect(toast).toContainText(name);
+  await expect(toast).toContainText("This document can't be read.");
 });
