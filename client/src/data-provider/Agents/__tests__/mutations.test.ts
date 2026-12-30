@@ -9,6 +9,7 @@ import type { ReactNode } from 'react';
 import {
   useCreateAgentMutation,
   useUpdateAgentAction,
+  useDeleteAgentAction,
   useDeleteAgentMutation,
   useDuplicateAgentMutation,
   useUpdateAgentMutation,
@@ -25,6 +26,7 @@ jest.mock('librechat-data-provider', () => {
       ...actual.dataService,
       createAgent: jest.fn(),
       updateAgentAction: jest.fn(),
+      deleteAgentAction: jest.fn(),
       deleteAgent: jest.fn(),
       updateAgent: jest.fn(),
       uploadAgentAvatar: jest.fn(),
@@ -558,6 +560,32 @@ it('shows the sharing state that a save answers with, not the one from before', 
     await result.current.mutateAsync({ agent_id: 'owned', data: { name: 'Renamed' } });
   });
   expect(client.getQueryData(key)).toMatchObject({ isPublic: true });
+  client.clear();
+});
+
+it.each([
+  [404, true],
+  [500, false],
+])('after a %i for a deleted action, reloads the lists: %s', async (status, reloads) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const actions = [QueryKeys.actions];
+  const agent = [QueryKeys.agent, 'owned', 'expanded'];
+  client.setQueryData(actions, [{ action_id: 'gone', metadata: {} }]);
+  client.setQueryData(agent, createAgent('owned'));
+  const error = Object.assign(new axios.AxiosError('refused'), { response: { status } });
+  (dataService.deleteAgentAction as jest.Mock).mockRejectedValue(error);
+  const onError = jest.fn();
+  const { result } = renderHook(() => useDeleteAgentAction({ onError }), {
+    wrapper: createWrapper(client),
+  });
+  await act(async () => {
+    await result.current
+      .mutateAsync({ agent_id: 'owned', action_id: 'gone' })
+      .catch(() => undefined);
+  });
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(client.getQueryState(actions)?.isInvalidated).toBe(reloads);
+  expect(client.getQueryState(agent)?.isInvalidated).toBe(reloads);
   client.clear();
 });
 

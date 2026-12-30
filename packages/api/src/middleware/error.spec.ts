@@ -211,6 +211,19 @@ describe('ErrorController', () => {
     });
   });
 
+  it('should answer 400 for a form with too many fields', () => {
+    const error = Object.assign(new Error('Too many fields'), {
+      name: 'MulterError',
+      code: 'LIMIT_FIELD_COUNT',
+    });
+
+    ErrorController(error, mockReq, mockRes, mockNext);
+
+    expect(mockRes.status).toHaveBeenCalledWith(400);
+    expect(mockRes.send).toHaveBeenCalledWith({ message: 'Too many form fields' });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
   describe('OpenIDReauthRequiredError handling', () => {
     it('should map a re-auth error to a 401 carrying the actionable message', () => {
       const error = new OpenIDReauthRequiredError(

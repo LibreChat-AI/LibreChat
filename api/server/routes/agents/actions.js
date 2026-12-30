@@ -234,6 +234,7 @@ router.post(
  * @param {string} req.params.agent_id - The ID of the agent.
  * @param {string} req.params.action_id - The ID of the action to delete.
  * @returns {Object} 200 - success response - application/json
+ * @returns {Object} 404 - neither the agent nor the database knows the action
  */
 router.delete(
   '/:agent_id/:action_id',
@@ -268,10 +269,7 @@ router.delete(
         },
       );
       if (deleted === 'missing') {
-        logger.warn('[Agent Action Delete] No matching action document found', {
-          action_id,
-          agent_id,
-        });
+        return res.status(404).json({ message: 'Action not found' });
       }
       res.status(200).json({ message: 'Action deleted successfully' });
     } catch (error) {

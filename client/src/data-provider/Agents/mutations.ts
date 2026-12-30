@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   dataService,
@@ -458,7 +459,14 @@ export const useDeleteAgentAction = (
     },
 
     onMutate: (variables) => options?.onMutate?.(variables),
-    onError: (error, variables, context) => options?.onError?.(error, variables, context),
+    onError: (error, variables, context) => {
+      if (axios.isAxiosError(error) && error.response?.status === 404) {
+        /** Somebody else already removed it, so what this browser shows is out of date. */
+        queryClient.invalidateQueries([QueryKeys.actions]);
+        queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id]);
+      }
+      return options?.onError?.(error, variables, context);
+    },
     onSuccess: (_data, variables, context) => {
       queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       let domain: string | undefined = '';
