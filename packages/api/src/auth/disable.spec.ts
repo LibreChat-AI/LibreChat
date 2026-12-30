@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import { disableTwoFactorByEmail, listExternalTwoFactorAccounts } from './disable';
+import { isTokenRetired } from './twoFactor';
 
 let server: MongoMemoryServer;
 let methods: ReturnType<typeof createMethods>;
@@ -27,14 +28,22 @@ const add = (email: string, provider: string, twoFactorEnabled: boolean) =>
     backupCodes: [{ codeHash: 'hash', used: false }],
   });
 
-const disable = (email: string, deleteSessions = jest.fn().mockResolvedValue({})) =>
+const disable = (
+  email: string,
+  deleteSessions = jest.fn().mockResolvedValue({}),
+  awaitAuthUserDocEviction = jest.fn().mockResolvedValue(undefined),
+) =>
   disableTwoFactorByEmail({
     email,
     findAccounts: methods.findUsers,
-    updateUser: (id, update) =>
-      mongoose.models.User.findByIdAndUpdate(id, { $set: update }, { new: true }),
+    updateUser: (id, update, expected) =>
+      mongoose.models.User.findOneAndUpdate(
+        { _id: id, ...expected },
+        { $set: update },
+        { new: true },
+      ),
     deleteSessions,
-    awaitAuthUserDocEviction: jest.fn().mockResolvedValue(undefined),
+    awaitAuthUserDocEviction,
   });
 
 beforeEach(async () => {
@@ -73,11 +82,34 @@ it.each([
   expect(await disable(email)).toEqual({ ok: false, error: { code } });
 });
 
-it('says when the sessions remain', async () => {
-  const result = await disable('local@example.com', jest.fn().mockRejectedValue(new Error('down')));
+it('retires the access tokens given out before it was finished, and none after', async () => {
+  let during = 0;
+  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const before = Date.now();
+  const deleteSessions = jest.fn(async () => {
+    await later();
+    during = Date.now();
+    await later();
+  });
+  await disable('local@example.com', deleteSessions);
+  await later();
+  const user = await mongoose.models.User.findOne({ email: 'local@example.com' });
+  expect(isTokenRetired({ issuedAtMs: before }, user)).toBe(true);
+  expect(isTokenRetired({ issuedAtMs: during }, user)).toBe(true);
+  expect(isTokenRetired({ issuedAtMs: Date.now() }, user)).toBe(false);
+});
+
+it('says when the account may stay signed in, and still finishes the other steps', async () => {
+  const evict = jest.fn().mockResolvedValue(undefined);
+  const result = await disable(
+    'local@example.com',
+    jest.fn().mockRejectedValue(new Error('down')),
+    evict,
+  );
   expect(result).toMatchObject({
     ok: false,
     error: { code: 'incomplete' },
     accounts: [{ disabled: true, signedOut: false }],
   });
+  expect(evict).toHaveBeenCalledTimes(1);
 });

@@ -3,6 +3,7 @@ import { isTwoFactorPolicyProvider } from 'librechat-data-provider';
 import type { TwoFactorDisableUpdate } from './enrollment';
 import type { UserDocumentId } from './verification';
 import { createTwoFactorDisableUpdate } from './enrollment';
+import { restampRetirementCutoff } from './twoFactor';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export interface TwoFactorAccountEntry {
@@ -33,9 +34,12 @@ export async function listExternalTwoFactorAccounts(
   return accounts.filter(({ provider }) => !isTwoFactorPolicyProvider(provider));
 }
 
+type DisabledAccountUpdate = TwoFactorDisableUpdate & { credentialsChangedAt: Date };
+type RetirementCutoff = Pick<DisabledAccountUpdate, 'credentialsChangedAt'>;
+
 /**
  * Turns two-factor off for every account that signs in with `email`, one in each tenant that has
- * it, on an operator's request, and ends their sessions.
+ * it, on an operator's request. Their sessions end, and so do the access tokens given out so far.
  */
 export async function disableTwoFactorByEmail({
   email,
@@ -46,7 +50,11 @@ export async function disableTwoFactorByEmail({
 }: {
   email: string;
   findAccounts: (filter: { email: string }) => Promise<TwoFactorAccountEntry[]>;
-  updateUser: (userId: string, update: TwoFactorDisableUpdate) => Promise<object | null>;
+  updateUser: (
+    userId: string,
+    update: DisabledAccountUpdate | RetirementCutoff,
+    expected?: RetirementCutoff,
+  ) => Promise<object | null>;
   deleteSessions: (userId: string) => Promise<unknown>;
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
 }): Promise<DisableTwoFactorResult> {
@@ -60,16 +68,33 @@ export async function disableTwoFactorByEmail({
     const id = _id.toString();
     const account = { id, tenantId, disabled: false, signedOut: false };
     accounts.push(account);
+    const credentialsChangedAt = new Date();
     try {
-      await runAsSystem(async () => {
-        account.disabled = (await updateUser(id, createTwoFactorDisableUpdate())) != null;
-        await deleteSessions(id);
-        await awaitAuthUserDocEviction(id);
-        account.signedOut = true;
-      });
+      const update = { ...createTwoFactorDisableUpdate(), credentialsChangedAt };
+      account.disabled = (await runAsSystem(() => updateUser(id, update))) != null;
     } catch (error) {
-      logger.error('[disableTwoFactor] An account was not finished', getSafeErrorMetadata(error));
+      logger.error('[disableTwoFactor] An account was not changed', getSafeErrorMetadata(error));
     }
+    if (!account.disabled) continue;
+
+    /** Every step runs, whatever fails. The cache is last, so it cannot keep the earlier cutoff. */
+    let failed = false;
+    for (const step of [
+      () => deleteSessions(id),
+      () =>
+        restampRetirementCutoff('credentialsChangedAt', id, credentialsChangedAt, (...write) =>
+          updateUser(id, ...write),
+        ),
+      () => awaitAuthUserDocEviction(id),
+    ]) {
+      try {
+        await runAsSystem(step);
+      } catch (error) {
+        failed = true;
+        logger.error('[disableTwoFactor] A sign-out was not finished', getSafeErrorMetadata(error));
+      }
+    }
+    account.signedOut = !failed;
   }
   return accounts.every(({ disabled, signedOut }) => disabled && signedOut)
     ? { ok: true, accounts }

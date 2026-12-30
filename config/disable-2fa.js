@@ -48,8 +48,8 @@ const disableTwoFactor = async () => {
   const result = await disableTwoFactorByEmail({
     email,
     findAccounts,
-    updateUser: (userId, update) =>
-      methods.updateUser(userId, update, {}, { preserveExpiresAt: true }),
+    updateUser: (userId, update, expected = {}) =>
+      methods.updateUser(userId, update, expected, { preserveExpiresAt: true }),
     deleteSessions: (userId) => methods.deleteAllUserSessions({ userId }),
     awaitAuthUserDocEviction: methods.awaitAuthUserDocEviction,
   });
@@ -63,7 +63,7 @@ const disableTwoFactor = async () => {
     if (!account.disabled) {
       fail(`Error: Two-factor of account ${label(account)} could not be turned off.`);
     } else if (!account.signedOut) {
-      fail(`Error: Two-factor of account ${label(account)} is off, but its sessions remain.`);
+      fail(`Error: Two-factor of account ${label(account)} is off, but it may stay signed in.`);
     } else {
       console.green(`Two-factor of account ${label(account)} is off. The user must sign in again.`);
     }

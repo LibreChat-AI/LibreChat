@@ -16,14 +16,11 @@ import {
   readTwoFactorConfig,
   tokenLifetime,
 } from './twoFactor';
-import { generateAdminExchangeCode, getAdminPanelUrl, isAdminPanelRedirect } from './exchange';
+import { generateAdminExchangeCode, isAdminPanelRedirect } from './exchange';
 import { isAuthUserDeletionFenced } from './userDocCache';
-import { shouldUseSecureCookie } from '~/oauth/csrf';
 import { resolveAuthMethod } from './authMethod';
-import { getSessionExpiry } from './expiry';
 import { onceCache } from '~/cache/sealed';
 import { passSignInBanCheck } from './ban';
-import { isEnabled } from '~/utils';
 
 /** Holds the secret half of a waiting sign-in, so only the browser that began it can finish it. */
 export const EXTERNAL_SIGN_IN_COOKIE = 'twoFactorSignIn';
@@ -57,8 +54,23 @@ export interface ExternalSignIn {
   answeredAt: number;
 }
 
-export interface ExternalSignInDependencies {
+export interface ExternalSignInSettings {
   clientDomain?: string;
+  adminPanelUrl: string;
+  /** Signs the challenge that the code page sends back. */
+  jwtSecret?: string;
+  /** How long a session token of the admin panel lasts (ms). */
+  sessionExpiry: number;
+  /** Whether an OpenID session runs on the provider's own tokens. */
+  reuseOpenIDTokens: boolean;
+  /** Whether signing out also ends the session at the OpenID provider. */
+  useEndSessionEndpoint: boolean;
+  secureCookies: boolean;
+}
+
+export interface ExternalSignInDependencies {
+  /** Read for each sign-in. */
+  getSettings: () => ExternalSignInSettings;
   getStore: () => Keyv;
   getExchangeStore: () => Keyv;
   getSealer: () => Sealer | undefined;
@@ -133,12 +145,9 @@ export function createExternalSignIn(deps: ExternalSignInDependencies): External
   const waiting = (): OnceCache<ExternalSignIn> =>
     onceCache<ExternalSignIn>(deps.getStore(), deps.getSealer());
 
-  const isAdmin = (redirectUri: string) =>
-    isAdminPanelRedirect(redirectUri, getAdminPanelUrl(), deps.clientDomain ?? '');
-
   const cookieOptions = () => ({
     httpOnly: true,
-    secure: shouldUseSecureCookie(),
+    secure: deps.getSettings().secureCookies,
     sameSite: 'strict' as const,
   });
 
@@ -161,12 +170,12 @@ export function createExternalSignIn(deps: ExternalSignInDependencies): External
     signIn: ExternalSignIn,
   ): Promise<FinishedSignIn> {
     const { redirectUri } = signIn;
+    const settings = deps.getSettings();
     const tokenset = readTokenset(signIn);
-    const reuse = user.provider === 'openid' && isEnabled(process.env.OPENID_REUSE_TOKENS);
+    const reuse = user.provider === 'openid' && settings.reuseOpenIDTokens;
 
-    if (isAdmin(redirectUri)) {
-      const expiry = getSessionExpiry(process.env.SESSION_EXPIRY);
-      const token = await deps.generateToken(user, expiry);
+    if (isAdminPanelRedirect(redirectUri, settings.adminPanelUrl, settings.clientDomain ?? '')) {
+      const token = await deps.generateToken(user, settings.sessionExpiry);
       const url = new URL(redirectUri);
       const code = await generateAdminExchangeCode(
         deps.getExchangeStore(),
@@ -175,7 +184,7 @@ export function createExternalSignIn(deps: ExternalSignInDependencies): External
         reuse ? tokenset?.refresh_token : signIn.refreshToken,
         url.origin,
         signIn.pkceChallenge,
-        Date.now() + expiry,
+        Date.now() + settings.sessionExpiry,
         deps.getSealer(),
       );
       url.searchParams.set('code', code);
@@ -204,11 +213,7 @@ export function createExternalSignIn(deps: ExternalSignInDependencies): External
       await deps.setAuthTokens(user._id, res, null, req, {
         authMethod: resolveAuthMethod(user.provider),
       });
-      if (
-        user.provider === 'openid' &&
-        isEnabled(process.env.OPENID_USE_END_SESSION_ENDPOINT) &&
-        req.session
-      ) {
+      if (user.provider === 'openid' && settings.useEndSessionEndpoint && req.session) {
         req.session.openidLogoutIdToken = tokenset?.id_token;
       }
     }
@@ -222,8 +227,8 @@ export function createExternalSignIn(deps: ExternalSignInDependencies): External
     signIn: ExternalSignIn,
     config: Awaited<ReturnType<typeof readTwoFactorConfig>>,
   ): Promise<void> {
-    const secret = process.env.JWT_SECRET;
-    if (!secret) throw new Error('JWT_SECRET is not set');
+    const { clientDomain, jwtSecret } = deps.getSettings();
+    if (!jwtSecret) throw new Error('JWT_SECRET is not set');
     const id = crypto.randomBytes(32).toString('hex');
     const name = hash(id);
     const ttl = tokenLifetime('loginChallengeTtlSeconds', config) * 1000;
@@ -232,7 +237,7 @@ export function createExternalSignIn(deps: ExternalSignInDependencies): External
     }
     const token = generateTwoFactorLoginChallengeToken(
       signIn.userId,
-      secret,
+      jwtSecret,
       config,
       resolveAuthMethod(user.provider),
       name,
@@ -240,7 +245,7 @@ export function createExternalSignIn(deps: ExternalSignInDependencies): External
     res.cookie(EXTERNAL_SIGN_IN_COOKIE, id, { ...cookieOptions(), maxAge: ttl });
     res.set('Cache-Control', 'no-store');
     res.redirect(
-      `${(deps.clientDomain ?? '').replace(/\/+$/, '')}/login/2fa?${new URLSearchParams({ tempToken: token })}`,
+      `${(clientDomain ?? '').replace(/\/+$/, '')}/login/2fa?${new URLSearchParams({ tempToken: token })}`,
     );
   }
 
@@ -248,7 +253,8 @@ export function createExternalSignIn(deps: ExternalSignInDependencies): External
     createHandler: (redirectUri) => async (req, res, next) => {
       try {
         if (res.headersSent) return;
-        if (!(await passSignInBanCheck(deps.checkBan, req, res, deps.clientDomain))) return;
+        if (!(await passSignInBanCheck(deps.checkBan, req, res, deps.getSettings().clientDomain)))
+          return;
 
         const user: ExternalUser | undefined = req.user;
         if (!user) throw new Error('The sign-in has no account');

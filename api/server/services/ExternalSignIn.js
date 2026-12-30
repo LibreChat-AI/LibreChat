@@ -1,5 +1,11 @@
 const { CacheKeys } = require('librechat-data-provider');
-const { createExternalSignIn } = require('@librechat/api');
+const {
+  isEnabled,
+  getAdminPanelUrl,
+  getSessionExpiry,
+  createExternalSignIn,
+  shouldUseSecureCookie,
+} = require('@librechat/api');
 const { setAuthTokens, clearOpenIDAuthTokens } = require('~/server/services/AuthService');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
 const { sendOpenIDAuthResponse } = require('~/server/services/OpenIDRefreshRecovery');
@@ -12,7 +18,15 @@ const { getSealer } = require('~/cache/sealer');
 
 /** Sign-ins through Google, OpenID, SAML and the other providers. */
 module.exports = createExternalSignIn({
-  clientDomain: process.env.DOMAIN_CLIENT,
+  getSettings: () => ({
+    clientDomain: process.env.DOMAIN_CLIENT,
+    adminPanelUrl: getAdminPanelUrl(),
+    jwtSecret: process.env.JWT_SECRET,
+    sessionExpiry: getSessionExpiry(process.env.SESSION_EXPIRY),
+    reuseOpenIDTokens: isEnabled(process.env.OPENID_REUSE_TOKENS),
+    useEndSessionEndpoint: isEnabled(process.env.OPENID_USE_END_SESSION_ENDPOINT),
+    secureCookies: shouldUseSecureCookie(),
+  }),
   getStore: () => getLogStores(CacheKeys.EXTERNAL_SIGN_IN),
   getExchangeStore: () => getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE),
   getSealer,

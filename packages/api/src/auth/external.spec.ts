@@ -4,8 +4,8 @@ import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { ErrorTypes, TWO_FACTOR_SIGN_IN_EXPIRED_CODE } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
+import type { ExternalSignInDependencies, ExternalSignInSettings } from './external';
 import type { EnrollmentControllerDependencies } from './enrollment';
-import type { ExternalSignInDependencies } from './external';
 import { createExternalSignIn, EXTERNAL_SIGN_IN_COOKIE } from './external';
 import { confirmOpenIdEmailBinding, findOpenIDUser } from './openid';
 import { createEnrollmentControllers } from './enrollment';
@@ -25,6 +25,7 @@ const tokenset = {
   expires_in: 3600,
 };
 const env = { ...process.env };
+let settings: ExternalSignInSettings;
 
 const sealer = createSealer({
   key: 'key',
@@ -36,11 +37,16 @@ beforeEach(() => {
   process.env = {
     ...env,
     JWT_SECRET: 'external-spec-secret',
-    ADMIN_PANEL_URL: ADMIN,
-    SESSION_EXPIRY: '1000 * 60 * 15',
-    OPENID_REUSE_TOKENS: 'false',
-    OPENID_USE_END_SESSION_ENDPOINT: 'false',
     ENFORCE_TWO_FACTOR_AUTHENTICATION: 'false',
+  };
+  settings = {
+    clientDomain: CLIENT,
+    adminPanelUrl: ADMIN,
+    jwtSecret: 'external-spec-secret',
+    sessionExpiry: 15 * 60 * 1000,
+    reuseOpenIDTokens: false,
+    useEndSessionEndpoint: false,
+    secureCookies: false,
   };
 });
 
@@ -90,7 +96,7 @@ function setup({
   });
   const onSignIn = jest.fn(() => void events.push('onSignIn'));
   const deps = {
-    clientDomain: CLIENT,
+    getSettings: () => settings,
     getStore: () => store,
     getExchangeStore: () => exchange,
     getSealer: () => sealer,
@@ -182,12 +188,12 @@ function expectNothingGiven({ events, deps, exchange }: Setup) {
 
 describe('an account without two-factor', () => {
   it.each([
-    ['openid', 'false', ['session', 'onSignIn']],
-    ['openid', 'true', ['groups', 'openid session', 'onSignIn']],
-    ['google', 'true', ['session', 'onSignIn']],
-    ['saml', 'false', ['session', 'onSignIn']],
+    ['openid', false, ['session', 'onSignIn']],
+    ['openid', true, ['groups', 'openid session', 'onSignIn']],
+    ['google', true, ['session', 'onSignIn']],
+    ['saml', false, ['session', 'onSignIn']],
   ])('signs in at once with %s, reuse %s', async (provider, reuse, expected) => {
-    process.env.OPENID_REUSE_TOKENS = reuse;
+    settings.reuseOpenIDTokens = reuse;
     const test = setup({ user: { provider, twoFactorEnabled: false } });
     const { response } = await test.begin();
     expect(response.headers.location).toBe(CLIENT);
@@ -196,7 +202,7 @@ describe('an account without two-factor', () => {
   });
 
   it('hands the provider tokens on as the provider sent them', async () => {
-    process.env.OPENID_REUSE_TOKENS = 'true';
+    settings.reuseOpenIDTokens = true;
     const test = setup({ user: { twoFactorEnabled: false } });
     await test.begin();
     expect(test.deps.sendOpenIDAuthResponse).toHaveBeenCalledWith(
@@ -210,12 +216,12 @@ describe('an account without two-factor', () => {
   });
 
   it.each([
-    ['openid', 'false', undefined],
-    ['openid', 'true', 'provider-refresh'],
-    ['google', 'false', 'google-refresh'],
-    ['discord', 'true', undefined],
+    ['openid', false, undefined],
+    ['openid', true, 'provider-refresh'],
+    ['google', false, 'google-refresh'],
+    ['discord', true, undefined],
   ])('sends %s with reuse %s to the admin panel', async (provider, reuse, refreshToken) => {
-    process.env.OPENID_REUSE_TOKENS = reuse;
+    settings.reuseOpenIDTokens = reuse;
     const test = setup({
       user: { provider, twoFactorEnabled: false },
       redirectUri: ADMIN_CALLBACK,
@@ -288,7 +294,7 @@ describe('an account with two-factor', () => {
   });
 
   it('finishes with reused provider tokens only after the code, less the time it waited', async () => {
-    process.env.OPENID_REUSE_TOKENS = 'true';
+    settings.reuseOpenIDTokens = true;
     const test = setup();
     const { tempToken, cookie } = await test.begin();
     expectNothingGiven(test);
@@ -306,7 +312,7 @@ describe('an account with two-factor', () => {
   });
 
   it('keeps the logout token of the provider for its end-session page', async () => {
-    process.env.OPENID_USE_END_SESSION_ENDPOINT = 'true';
+    settings.useEndSessionEndpoint = true;
     const test = setup();
     const { tempToken, cookie } = await test.begin();
     expect(test.session).toEqual({});
@@ -315,11 +321,11 @@ describe('an account with two-factor', () => {
   });
 
   it.each([
-    ['openid', 'true', 'provider-refresh'],
-    ['google', 'false', 'google-refresh'],
-    ['saml', 'false', undefined],
+    ['openid', true, 'provider-refresh'],
+    ['google', false, 'google-refresh'],
+    ['saml', false, undefined],
   ])('gets the admin exchange code of %s after the code', async (provider, reuse, refresh) => {
-    process.env.OPENID_REUSE_TOKENS = reuse;
+    settings.reuseOpenIDTokens = reuse;
     const test = setup({ user: { provider }, redirectUri: ADMIN_CALLBACK });
     const { url, tempToken, cookie } = await test.begin();
     expect(url.origin).toBe(CLIENT);
