@@ -204,7 +204,7 @@ export function ModelSelectorContent({
         }}
         onSearch={(value) => setSearchValue(value)}
         listRole={searchResults ? 'listbox' : 'tree'}
-        combobox={<input id={field ? `${field.id}-search` : 'model-search'} placeholder=" " />}
+        combobox={<input id={field ? `${field.id}-search` : 'model-search'} />}
         comboboxLabel={localize('com_endpoint_search_models')}
         trigger={trigger}
       >

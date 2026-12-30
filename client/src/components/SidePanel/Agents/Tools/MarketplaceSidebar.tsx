@@ -3,7 +3,7 @@ import * as Ariakit from '@ariakit/react/menu';
 import { Button, DropdownPopup, VerifiedIcon } from '@librechat/client';
 import { LayoutGrid, Wrench, Server, Workflow, Star, User, Plus } from 'lucide-react';
 import { Permissions, PermissionTypes, AgentCapabilities } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import type { AgentItemKind, ItemFilter } from './items/types';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
@@ -19,6 +19,7 @@ interface MarketplaceSidebarProps {
   onSelectKind: (kind: Kind) => void;
   counts: Record<AgentItemKind, number>;
   totalCount: number;
+  createRef?: RefObject<HTMLButtonElement>;
   onCreateNew?: (kind: 'mcp' | 'action') => void;
 }
 
@@ -217,6 +218,7 @@ export default function MarketplaceSidebar(props: MarketplaceSidebarProps) {
           className="pointer-events-auto"
           trigger={
             <Ariakit.MenuButton
+              ref={props.createRef}
               render={
                 <Button
                   variant="outline"
@@ -260,7 +262,7 @@ export function MarketplaceFilterBar(props: MarketplaceSidebarProps) {
        than this row, so the bar is the only way to reach the trailing views. */
     <div
       role="group"
-      className="border-border-light touch:[scrollbar-width:none] touch:[&::-webkit-scrollbar]:hidden flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-4 pb-2.5"
+      className="border-border-light touch:[scrollbar-width:none] touch:[&::-webkit-scrollbar]:hidden -mt-1.5 flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-4 pt-1.5 pb-2.5"
       aria-label={localize('com_ui_tools_marketplace')}
     >
       {createItems.length > 0 && (
@@ -274,6 +276,7 @@ export function MarketplaceFilterBar(props: MarketplaceSidebarProps) {
           className="pointer-events-auto"
           trigger={
             <Ariakit.MenuButton
+              ref={props.createRef}
               render={
                 <Button
                   variant="outline"

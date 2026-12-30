@@ -540,6 +540,7 @@ const DialogContent: React.ForwardRefExoticComponent<
     const contentZIndex = dialogZIndex(level).content;
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
     const [host, setHost] = React.useState<HTMLDivElement | null>(null);
+    const opener = React.useRef<HTMLElement | null>(null);
     /**
      * What `takeEscape` runs for this dialog when it is the one in front. Closing
      * goes through a hidden `Dialog.Close`, which drives Radix's own close path
@@ -572,6 +573,33 @@ const DialogContent: React.ForwardRefExoticComponent<
             // React bubbles submits through portals to the form that opened the dialog.
             event.stopPropagation();
             props.onSubmit?.(event);
+          }}
+          onOpenAutoFocus={(event) => {
+            const active = contentRef.current?.ownerDocument.activeElement;
+            opener.current = active instanceof HTMLElement ? active : null;
+            props.onOpenAutoFocus?.(event);
+          }}
+          onCloseAutoFocus={(event) => {
+            props.onCloseAutoFocus?.(event);
+            const target = opener.current;
+            if (event.defaultPrevented || !target || target === target.ownerDocument.body) {
+              return;
+            }
+            /** Radix restores its own trigger first. A state-opened dialog may have none. */
+            queueMicrotask(() => {
+              const doc = target.ownerDocument;
+              if (
+                doc.activeElement !== doc.body ||
+                !target.isConnected ||
+                target.closest('[inert], [hidden], [aria-hidden="true"], [aria-disabled="true"]')
+              ) {
+                return;
+              }
+              const dialog = frontmostDialog(doc);
+              if (!dialog || dialog.contains(target)) {
+                target.focus({ preventScroll: true });
+              }
+            });
           }}
         >
           {/* Absolute, so it takes no row or gap from the content's layout. First, so the spacing
