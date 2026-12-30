@@ -921,7 +921,7 @@ if (useMessageUserLimiter) {
   );
 }
 
-chatRouter.use(runIngress.handOver('chat'));
+chatRouter.use(runIngress.handOver('chat', require('~/server/services/Schedules/approval')));
 chatRouter.use('/', chat);
 router.use('/chat', chatRouter);
 

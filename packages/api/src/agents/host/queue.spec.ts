@@ -13,8 +13,8 @@ import {
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createRunQueueClient, createRunQueueRouter } from './queue';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
-import { withRunTicket } from './context';
 import { mintRunTicket, RUN_TICKET_LIFETIME_MS } from './ticket';
+import { withRunTicket } from './context';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
