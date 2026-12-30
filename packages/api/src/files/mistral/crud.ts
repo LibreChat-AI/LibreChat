@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import FormData from 'form-data';
+import { STATUS_CODES } from 'node:http';
 import { logger } from '@librechat/data-schemas';
 import {
   FileSources,
@@ -9,17 +10,17 @@ import {
   extractVariableName,
 } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
-import type { AxiosError, AxiosRequestConfig } from 'axios';
+import type { AxiosRequestConfig } from 'axios';
 import type {
   MistralFileUploadResponse,
   MistralSignedUrlResponse,
   MistralOCRUploadResult,
-  MistralOCRError,
   OCRResultPage,
   OCRResult,
   OCRImage,
 } from '~/types';
 import type { OCRAuthParams, OCRAuthResult } from './auth';
+import type { SafeErrorMetadata } from '~/utils/errors';
 import type { TurnCaller } from '~/agents/scope';
 import {
   getOutboundTimeout,
@@ -30,12 +31,13 @@ import {
 import { applySSRFSafeAgentIfDirect, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
 import { decryptConfigSecret, isEncryptedSecretPayload } from '~/admin/secrets';
 import { applyAxiosProxyConfig, getProxyUrlForUrl } from '~/utils/proxy';
-import { logAxiosError, createAxiosInstance } from '~/utils/axios';
 import { EmptyExtractedTextError } from '~/files/upload/errors';
 import { hasUsableExtractedText } from '~/files/extract';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { REFUSED_ADDRESS } from '~/endpoints/address';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isClientDisconnect } from '~/utils/streams';
+import { createAxiosInstance } from '~/utils/axios';
 import { readFileAsBuffer } from '~/utils/files';
 import { loadServiceKey } from '~/utils/key';
 
@@ -65,22 +67,99 @@ interface OCRContext {
   loadOCRAuthValues: (params: OCRAuthParams) => Promise<OCRAuthResult>;
 }
 
-function createProtectedProviderError(
+const OCR_TRANSPORT_REASONS: Record<string, string> = {
+  ECONNREFUSED: 'Connection refused',
+  ENOTFOUND: 'Host not found',
+  EAI_AGAIN: 'DNS lookup failed',
+  ETIMEDOUT: 'Request timed out',
+  ECONNABORTED: 'Request timed out',
+  ECONNRESET: 'Connection reset',
+  ERR_CANCELED: 'Request canceled',
+  ERR_NETWORK: 'Network error',
+  ERR_BAD_REQUEST: 'Bad request',
+  ERR_BAD_RESPONSE: 'Bad response',
+  ERR_FR_MAX_BODY_LENGTH_EXCEEDED: 'Response size limit exceeded',
+  ERR_BAD_OPTION_VALUE: 'Invalid request option',
+  ESSRF: 'Blocked address',
+  PLUGIN_AUTH_NOT_FOUND: 'Missing OCR credentials',
+};
+
+const SAFE_ERROR_CODE_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+
+interface OCRErrorMetadata extends SafeErrorMetadata {
+  readonly code?: string;
+  readonly reason?: string;
+}
+
+class OCRProviderError extends Error {
+  readonly status?: number;
+  readonly code?: string;
+  readonly reason?: string;
+  readonly timeoutMessage?: string;
+  readonly disconnected?: boolean;
+
+  constructor(
+    message: string,
+    metadata: OCRErrorMetadata,
+    options?: { timeoutMessage?: string; disconnected?: boolean },
+  ) {
+    super(message);
+    this.status = metadata.status;
+    this.code = metadata.code;
+    this.reason = metadata.reason;
+    this.timeoutMessage = options?.timeoutMessage;
+    this.disconnected = options?.disconnected;
+  }
+}
+
+function getOCRErrorMetadata(error: unknown): OCRErrorMetadata {
+  if (error instanceof OCRProviderError) {
+    return {
+      type: 'Error',
+      ...(error.status !== undefined && { status: error.status }),
+      ...(error.code !== undefined && { code: error.code }),
+      ...(error.reason !== undefined && { reason: error.reason }),
+    };
+  }
+  const base = getSafeErrorMetadata(error);
+  if (error == null || typeof error !== 'object') {
+    return base;
+  }
+  const rawCode = (error as { code?: unknown }).code;
+  const code =
+    typeof rawCode === 'string' && SAFE_ERROR_CODE_PATTERN.test(rawCode) ? rawCode : undefined;
+  const timeout = getOutboundTimeout(error);
+  const reason =
+    timeout?.message ??
+    (base.status !== undefined ? STATUS_CODES[base.status] : undefined) ??
+    (isClientDisconnect(error) ? 'Client disconnected' : undefined) ??
+    (code !== undefined ? OCR_TRANSPORT_REASONS[code] : undefined);
+  return {
+    ...base,
+    ...(code !== undefined && { code }),
+    ...(reason !== undefined && { reason }),
+  };
+}
+
+function logOCRError(
   message: string,
   error: unknown,
-  contentProtected: boolean,
-): Error | null {
-  if (!contentProtected) {
-    return null;
-  }
+): { metadata: OCRErrorMetadata; timeoutMessage?: string; disconnected?: boolean } {
+  const metadata = getOCRErrorMetadata(error);
+  const disconnected =
+    error instanceof OCRProviderError ? error.disconnected === true : isClientDisconnect(error);
   /** The budget message names only the config key, so it is safe to keep. */
-  const timeout = getOutboundTimeout(error);
-  if (timeout) {
-    logger.warn(`${message} ${timeout.message}`);
+  const timeoutMessage =
+    error instanceof OCRProviderError ? error.timeoutMessage : getOutboundTimeout(error)?.message;
+
+  if (disconnected) {
+    logger.debug(`${message} Client disconnected`);
+  } else if (timeoutMessage) {
+    logger.warn(`${message} ${timeoutMessage}`);
   } else {
-    logger.error(message, getSafeErrorMetadata(error));
+    logger.error(message, metadata);
   }
-  return new Error(message);
+  return { metadata, timeoutMessage, disconnected };
 }
 
 function configureMistralTransport(
@@ -159,7 +238,6 @@ export async function getSignedUrl({
   allowedAddresses,
   signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
-  contentProtected = false,
 }: {
   apiKey: string;
   fileId: string;
@@ -184,16 +262,7 @@ export async function getSignedUrl({
     .get(`${baseURL}/files/${fileId}/url?expiry=${expiry}`, config)
     .then((res) => res.data)
     .catch((error) => {
-      const protectedError = createProtectedProviderError(
-        'Error fetching signed URL.',
-        error,
-        contentProtected,
-      );
-      if (protectedError) {
-        throw protectedError;
-      }
-      logger.error('Error fetching signed URL:', error.message);
-      throw error;
+      throw createOCRError(error, 'Error fetching signed URL.');
     });
 }
 
@@ -215,7 +284,6 @@ export async function performOCR({
   allowedAddresses,
   signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
-  contentProtected = false,
 }: {
   url: string;
   apiKey: string;
@@ -256,16 +324,7 @@ export async function performOCR({
     )
     .then((res) => res.data)
     .catch((error) => {
-      const protectedError = createProtectedProviderError(
-        'Error performing OCR.',
-        error,
-        contentProtected,
-      );
-      if (protectedError) {
-        throw protectedError;
-      }
-      logger.error('Error performing OCR:', error.message);
-      throw error;
+      throw createOCRError(error, 'Error performing OCR.');
     });
 }
 
@@ -309,10 +368,7 @@ export async function deleteMistralFile({
       logger.debug(`Mistral file ${fileId} deleted successfully:`, result.data);
     }
   } catch (error) {
-    const message = `Error deleting Mistral file ${fileId}.`;
-    if (!createProtectedProviderError(message, error, contentProtected)) {
-      logger.error(`Error deleting Mistral file ${fileId}:`, error);
-    }
+    logOCRError(`Error deleting Mistral file ${fileId}.`, error);
   }
 }
 
@@ -510,22 +566,11 @@ function processOCRResult(ocrResult: OCRResult): { text: string; images: string[
 }
 
 /**
- * Creates an error message for OCR operations
+ * Logs an OCR failure with status, error code, and short reason, and returns an Error.
  */
-function createOCRError(error: unknown, baseMessage: string, contentProtected: boolean): Error {
-  const protectedError = createProtectedProviderError(baseMessage, error, contentProtected);
-  if (protectedError) {
-    return protectedError;
-  }
-  const axiosError = error as AxiosError<MistralOCRError>;
-  const detail = axiosError?.response?.data?.detail;
-  const message = detail || baseMessage;
-
-  const responseMessage = axiosError?.response?.data?.message;
-  const errorLog = logAxiosError({ error: axiosError, message });
-  const fullMessage = responseMessage ? `${errorLog} - ${responseMessage}` : errorLog;
-
-  return new Error(fullMessage);
+function createOCRError(error: unknown, baseMessage: string): Error {
+  const { metadata, timeoutMessage, disconnected } = logOCRError(baseMessage, error);
+  return new OCRProviderError(baseMessage, metadata, { timeoutMessage, disconnected });
 }
 
 /**
@@ -576,7 +621,6 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
       fileId: mistralFile.id,
       allowedAddresses,
       timeout,
-      contentProtected,
     });
 
     const documentType = getDocumentType(context.file);
@@ -589,12 +633,12 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
       model,
       allowedAddresses,
       timeout,
-      contentProtected,
     });
 
     if (!ocrResult || !ocrResult.pages || ocrResult.pages.length === 0) {
-      throw new Error(
+      throw new OCRProviderError(
         'No OCR result returned from service, may be down or the file is not supported.',
+        { type: 'Error', code: 'EMPTY_OCR_RESULT', reason: 'No OCR pages returned' },
       );
     }
     const { text, images } = processOCRResult(ocrResult);
@@ -631,7 +675,7 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
     if (error instanceof EmptyExtractedTextError) {
       throw error;
     }
-    throw createOCRError(error, 'Error uploading document to Mistral OCR API:', contentProtected);
+    throw createOCRError(error, 'Error uploading document to Mistral OCR API:');
   }
 };
 
@@ -652,7 +696,6 @@ export const uploadAzureMistralOCR = async (
   context: OCRContext,
 ): Promise<MistralOCRUploadResult> => {
   assertOCRAvailable(context);
-  const contentProtected = hasActiveFilePolicy(context.req.config?.filters);
   try {
     const { apiKey, baseURL } = await loadAuthConfig(context);
     const model = getModelConfig(context.req.config?.ocr);
@@ -676,12 +719,12 @@ export const uploadAzureMistralOCR = async (
       documentType,
       allowedAddresses,
       timeout,
-      contentProtected,
     });
 
     if (!ocrResult || !ocrResult.pages || ocrResult.pages.length === 0) {
-      throw new Error(
+      throw new OCRProviderError(
         'No OCR result returned from service, may be down or the file is not supported.',
+        { type: 'Error', code: 'EMPTY_OCR_RESULT', reason: 'No OCR pages returned' },
       );
     }
 
@@ -698,11 +741,7 @@ export const uploadAzureMistralOCR = async (
     if (error instanceof EmptyExtractedTextError) {
       throw error;
     }
-    throw createOCRError(
-      error,
-      'Error uploading document to Azure Mistral OCR API:',
-      contentProtected,
-    );
+    throw createOCRError(error, 'Error uploading document to Azure Mistral OCR API:');
   }
 };
 
@@ -724,13 +763,18 @@ async function loadGoogleAuthConfig(
   const serviceKey = await loadServiceKey(serviceKeyPath);
 
   if (!serviceKey) {
-    throw new Error(
+    throw new OCRProviderError(
       `Google service account not found or could not be loaded from ${serviceKeyPath}`,
+      { type: 'Error', code: 'GOOGLE_AUTH_MISSING', reason: 'Service account not found' },
     );
   }
 
   if (!serviceKey.client_email || !serviceKey.private_key || !serviceKey.project_id) {
-    throw new Error('Invalid Google service account configuration');
+    throw new OCRProviderError('Invalid Google service account configuration', {
+      type: 'Error',
+      code: 'GOOGLE_AUTH_INVALID',
+      reason: 'Invalid service account configuration',
+    });
   }
 
   const jwt = await createJWT(serviceKey as GoogleServiceAccount);
@@ -803,7 +847,11 @@ async function exchangeJWTForAccessToken(
   );
 
   if (!response.data?.access_token) {
-    throw new Error('No access token in response');
+    throw new OCRProviderError('No access token in response', {
+      type: 'Error',
+      code: 'GOOGLE_TOKEN_MISSING',
+      reason: 'No access token in response',
+    });
   }
 
   return response.data.access_token;
@@ -818,7 +866,6 @@ async function performGoogleVertexOCR({
   projectId,
   model,
   documentType = 'document_url',
-  contentProtected = false,
   signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
 }: {
@@ -827,7 +874,6 @@ async function performGoogleVertexOCR({
   projectId: string;
   model: string;
   documentType?: 'document_url' | 'image_url';
-  contentProtected?: boolean;
   signal?: AbortSignal;
   timeout?: number;
 }): Promise<OCRResult> {
@@ -878,23 +924,7 @@ async function performGoogleVertexOCR({
       return res.data;
     })
     .catch((error) => {
-      const protectedError = createProtectedProviderError(
-        'Error calling Google Vertex AI Mistral OCR.',
-        error,
-        contentProtected,
-      );
-      if (protectedError) {
-        throw protectedError;
-      }
-      if (error.response?.data) {
-        logger.error('Vertex AI error response: ' + JSON.stringify(error.response.data, null, 2));
-      }
-      throw new Error(
-        logAxiosError({
-          error: error as AxiosError,
-          message: 'Error calling Google Vertex AI Mistral OCR',
-        }),
-      );
+      throw createOCRError(error, 'Error calling Google Vertex AI Mistral OCR.');
     });
 }
 
@@ -915,7 +945,6 @@ export const uploadGoogleVertexMistralOCR = async (
   context: OCRContext,
 ): Promise<MistralOCRUploadResult> => {
   assertOCRAvailable(context);
-  const contentProtected = hasActiveFilePolicy(context.req.config?.filters);
   try {
     const timeout = getOutboundTimeoutMs(context.req.config, 'ocrMs');
     const { serviceAccount, accessToken } = await loadGoogleAuthConfig(timeout, context.signal);
@@ -935,13 +964,13 @@ export const uploadGoogleVertexMistralOCR = async (
       projectId: serviceAccount.project_id!,
       model,
       documentType,
-      contentProtected,
       timeout,
     });
 
     if (!ocrResult || !ocrResult.pages || ocrResult.pages.length === 0) {
-      throw new Error(
+      throw new OCRProviderError(
         'No OCR result returned from service, may be down or the file is not supported.',
+        { type: 'Error', code: 'EMPTY_OCR_RESULT', reason: 'No OCR pages returned' },
       );
     }
 
@@ -958,10 +987,6 @@ export const uploadGoogleVertexMistralOCR = async (
     if (error instanceof EmptyExtractedTextError) {
       throw error;
     }
-    throw createOCRError(
-      error,
-      'Error uploading document to Google Vertex AI Mistral OCR:',
-      contentProtected,
-    );
+    throw createOCRError(error, 'Error uploading document to Google Vertex AI Mistral OCR:');
   }
 };

@@ -70,6 +70,7 @@ import type {
 import { logger as mockLogger } from '@librechat/data-schemas';
 import { EmptyExtractedTextError } from '~/files/upload/errors';
 import { decryptConfigSecret, isEncryptedSecretPayload } from '~/admin/secrets';
+import { ClientDisconnectedError } from '~/utils/streams';
 import { logAxiosError } from '~/utils/axios';
 import { readFileAsBuffer } from '~/utils/files';
 import { loadServiceKey } from '~/utils/key';
@@ -244,7 +245,9 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow();
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error fetching signed URL:', errorMessage);
+      expect(mockLogger.error).toHaveBeenCalledWith('Error fetching signed URL.', {
+        type: 'Error',
+      });
     });
 
     it('omits provider error content when protected logging is active', async () => {
@@ -261,6 +264,7 @@ describe('MistralOCR Service', () => {
       expect(mockLogger.error).toHaveBeenCalledWith('Error fetching signed URL.', {
         type: 'Error',
         status: 502,
+        reason: 'Bad Gateway',
       });
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
@@ -318,10 +322,9 @@ describe('MistralOCR Service', () => {
         }),
       ).resolves.not.toThrow();
 
-      expect(mockLogger.error).toHaveBeenCalledWith(
-        'Error deleting Mistral file file-789:',
-        expect.any(Error),
-      );
+      expect(mockLogger.error).toHaveBeenCalledWith('Error deleting Mistral file file-789.', {
+        type: 'Error',
+      });
     });
 
     it('omits provider response data when protected cleanup logging is active', async () => {
@@ -338,6 +341,7 @@ describe('MistralOCR Service', () => {
       expect(mockLogger.error).toHaveBeenCalledWith('Error deleting Mistral file file-789.', {
         type: 'Error',
         status: 502,
+        reason: 'Bad Gateway',
       });
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
@@ -462,7 +466,39 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow();
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR:', errorMessage);
+      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
+        type: 'Error',
+      });
+    });
+
+    it('logs status, error code, and short reason for OCR failures without filters', async () => {
+      mockAxios.post!.mockRejectedValueOnce(
+        Object.assign(new Error('Request failed with status code 400'), {
+          isAxiosError: true,
+          code: 'ERR_BAD_REQUEST',
+          response: {
+            status: 400,
+            data: { detail: 'verbose response payload', extra: 'unused' },
+          },
+        }),
+      );
+
+      await expect(
+        performOCR({
+          apiKey: 'test-api-key',
+          url: 'https://document-url.com',
+        }),
+      ).rejects.toThrow('Error performing OCR.');
+
+      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
+        type: 'Error',
+        status: 400,
+        code: 'ERR_BAD_REQUEST',
+        reason: 'Bad Request',
+      });
+      expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain(
+        'verbose response payload',
+      );
     });
 
     it('omits provider response data when protected OCR logging is active', async () => {
@@ -479,6 +515,7 @@ describe('MistralOCR Service', () => {
       expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
         type: 'Error',
         status: 502,
+        reason: 'Bad Gateway',
       });
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
@@ -500,6 +537,27 @@ describe('MistralOCR Service', () => {
       ).rejects.toThrow('Error performing OCR.');
 
       expect(mockLogger.warn).toHaveBeenCalledWith(`Error performing OCR. ${timeoutErrorMessage}`);
+    });
+
+    it('logs client disconnects at debug level without error metadata', async () => {
+      const controller = new AbortController();
+      controller.abort(new ClientDisconnectedError());
+      mockAxios.post!.mockRejectedValueOnce({
+        code: 'ERR_CANCELED',
+        message: 'canceled',
+        config: { signal: controller.signal },
+      });
+
+      await expect(
+        performOCR({
+          apiKey: 'test-api-key',
+          url: 'https://document-url.com',
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow('Error performing OCR.');
+
+      expect(mockLogger.debug).toHaveBeenCalledWith('Error performing OCR. Client disconnected');
+      expect(mockLogger.error).not.toHaveBeenCalled();
     });
   });
 
@@ -2082,8 +2140,8 @@ describe('MistralOCR Service', () => {
 
         // Verify error was logged
         expect(mockLogger.error).toHaveBeenCalledWith(
-          'Error deleting Mistral file file-cleanup-789:',
-          expect.any(Error),
+          'Error deleting Mistral file file-cleanup-789.',
+          { type: 'Error' },
         );
       });
 
@@ -2540,6 +2598,66 @@ describe('MistralOCR Service', () => {
       expect(mockedLogAxiosError).not.toHaveBeenCalled();
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
+
+    it('logs Vertex OCR failures with status, error code, and short reason without filters', async () => {
+      mockAxios.post!.mockReset();
+      jest.mocked(loadServiceKey).mockResolvedValueOnce({
+        client_email: 'service-account@example.com',
+        private_key: 'mock-private-key',
+        project_id: 'project-123',
+      });
+      (readFileAsBuffer as jest.Mock).mockResolvedValueOnce({
+        content: Buffer.from('sample bytes'),
+        bytes: 12,
+      });
+      mockAxios
+        .post!.mockResolvedValueOnce({ data: { access_token: 'vertex-access-token' } })
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Request failed with status code 429'), {
+            isAxiosError: true,
+            code: 'ERR_BAD_REQUEST',
+            response: {
+              status: 429,
+              data: { error: { message: 'raw provider response body' } },
+            },
+          }),
+        );
+
+      const req = {
+        user: { id: 'user123' },
+        config: {
+          ocr: { mistralModel: 'mistral-ocr-2505' },
+        },
+      } as unknown as ServerRequest;
+      const file = {
+        path: '/tmp/upload/sample.pdf',
+        originalname: 'sample.pdf',
+        mimetype: 'application/pdf',
+      } as Express.Multer.File;
+
+      await expect(
+        uploadGoogleVertexMistralOCR({ req, file, loadOCRAuthValues: mockLoadOCRAuthValues }),
+      ).rejects.toThrow('Error uploading document to Google Vertex AI Mistral OCR:');
+
+      expect(mockLogger.error).toHaveBeenCalledWith('Error calling Google Vertex AI Mistral OCR.', {
+        type: 'Error',
+        status: 429,
+        code: 'ERR_BAD_REQUEST',
+        reason: 'Too Many Requests',
+      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error uploading document to Google Vertex AI Mistral OCR:',
+        {
+          type: 'Error',
+          status: 429,
+          code: 'ERR_BAD_REQUEST',
+          reason: 'Too Many Requests',
+        },
+      );
+      expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain(
+        'raw provider response body',
+      );
+    });
   });
 
   describe('uploadAzureMistralOCR', () => {
@@ -2681,6 +2799,56 @@ describe('MistralOCR Service', () => {
       );
       expect(mockedLogAxiosError).not.toHaveBeenCalled();
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
+    });
+
+    it('logs Azure OCR failures with status, error code, and short reason without filters', async () => {
+      mockAxios.post!.mockRejectedValueOnce(
+        Object.assign(new Error('Request failed with status code 503'), {
+          isAxiosError: true,
+          code: 'ERR_BAD_RESPONSE',
+          response: {
+            status: 503,
+            data: { detail: 'raw azure response body' },
+          },
+        }),
+      );
+      const req = {
+        user: { id: 'user123' },
+        config: {
+          ocr: {
+            apiKey: 'azure-api-key',
+            baseURL: 'https://azure.mistral.ai/v1',
+          },
+        },
+      } as unknown as ServerRequest;
+      const file = {
+        path: '/tmp/upload/sample.pdf',
+        originalname: 'sample.pdf',
+        mimetype: 'application/pdf',
+      } as Express.Multer.File;
+
+      await expect(
+        uploadAzureMistralOCR({ req, file, loadOCRAuthValues: mockLoadOCRAuthValues }),
+      ).rejects.toThrow('Error uploading document to Azure Mistral OCR API:');
+
+      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
+        type: 'Error',
+        status: 503,
+        code: 'ERR_BAD_RESPONSE',
+        reason: 'Service Unavailable',
+      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error uploading document to Azure Mistral OCR API:',
+        {
+          type: 'Error',
+          status: 503,
+          code: 'ERR_BAD_RESPONSE',
+          reason: 'Service Unavailable',
+        },
+      );
+      expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain(
+        'raw azure response body',
+      );
     });
 
     describe('Mixed env var and hardcoded configuration', () => {
