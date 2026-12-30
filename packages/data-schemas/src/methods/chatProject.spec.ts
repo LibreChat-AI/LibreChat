@@ -17,6 +17,7 @@ import {
 } from './chatProject';
 import { tenantStorage } from '~/config/tenantContext';
 import { projectFileRefs } from '~/utils/projectFiles';
+import { hideClashingFields } from './test-helpers';
 import { createModels } from '~/models';
 
 jest.mock('~/config/winston', () => ({
@@ -1297,13 +1298,17 @@ describe('projects.maxProjectsPerUser', () => {
     expect(await ChatProject.countDocuments({ user })).toBe(2);
   });
 
-  it('lets concurrent creates fill the cap and no further', async () => {
+  it.each([
+    ['', false],
+    [' where the server names only the index', true],
+  ])('lets concurrent creates fill the cap and no further%s', async (_engine, hidden) => {
     const limits = { maxProjectsPerUser: 3 };
+    const show = hidden ? hideClashingFields(mongoose) : undefined;
     const results = await Promise.allSettled(
       Array.from({ length: 8 }, (_, index) =>
         methods.createChatProject(user, { name: `Racer ${index}` }, limits),
       ),
-    );
+    ).finally(show);
 
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(3);
     const refused = results.filter(

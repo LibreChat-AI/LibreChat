@@ -6,11 +6,10 @@ import {
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IAccessRole, IAclEntry, IChatProject, IChatProjectDocument } from '~/types';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { projectFileRefs } from '~/utils/projectFiles';
 import { createIndexGate } from '~/utils/gate';
-
-const DUPLICATE_KEY = 11000;
 
 /**
  * Changes a hand-over may lose to before it gives up: each is another edit of the same project
@@ -87,8 +86,7 @@ export interface ChatProjectOwnerMethods {
 
 /** A duplicate-key error on the per-user slot index, which a concurrent capped write caused. */
 function isSlotConflict(error: unknown): boolean {
-  const err = error as { code?: number; keyPattern?: Record<string, unknown> } | null;
-  return err?.code === DUPLICATE_KEY && err.keyPattern != null && 'slot' in err.keyPattern;
+  return duplicateKeyFields(error)?.includes('slot') === true;
 }
 
 /**

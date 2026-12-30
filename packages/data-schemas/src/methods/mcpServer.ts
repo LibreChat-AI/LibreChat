@@ -9,6 +9,7 @@ import {
 import type { MCPOptions } from 'librechat-data-provider';
 import type { Model, QueryFilter } from 'mongoose';
 import type { MCPServerDocument } from '../types';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { purgeUsage, purgeByTenant } from './usageScope';
 import { runAsSystem } from '~/config/tenantContext';
 import { permissionBitSupersets } from './aclEntry';
@@ -27,11 +28,7 @@ const RETRY_BASE_DELAY_MS = 25;
  */
 /** A duplicate key on the listing index, as opposed to a server name collision. */
 function isListingDuplicate(error: unknown): boolean {
-  if (!isDuplicateKeyError(error)) {
-    return false;
-  }
-  const { keyPattern, message } = error as { keyPattern?: object; message?: string };
-  return keyPattern ? 'listingId' in keyPattern : /listingId/.test(message ?? '');
+  return duplicateKeyFields(error)?.includes('listingId') === true;
 }
 
 function isDuplicateKeyError(error: unknown): boolean {
