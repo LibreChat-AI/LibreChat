@@ -24,6 +24,11 @@ export interface PluginLibrary<TId>
     Pick<PluginServers, 'findServers'> {
   /** The servers of the person's own plugins. */
   findServerNames: (user: PluginUser) => Promise<string[]>;
+  /**
+   * All a person can switch on or off for themselves: the skills of the plugins in their list,
+   * also of those that are off, and of the agents they may use.
+   */
+  findSwitchableSkillIds: (user: PluginUser) => Promise<TId[]>;
   agents: AgentPlugins<TId>;
 }
 
@@ -49,9 +54,10 @@ export function createPluginLibrary<TId extends { toString(): string }>(
       return { sizes, value: { skills, servers } };
     },
   });
+  const findAgents = createAgentFinder({ ...deps, ...finder });
   const { listServers, findOwnServers, findServers } = createPluginServers({
     ...finder,
-    findAgents: createAgentFinder({ ...deps, ...finder }),
+    findAgents,
     packages,
     logger,
   });
@@ -64,6 +70,13 @@ export function createPluginLibrary<TId extends { toString(): string }>(
   return {
     ...skills,
     findServers,
+    findSwitchableSkillIds: async (user) => {
+      const [own, agents] = await Promise.all([
+        finder.findInstalled(user, { withOff: true }),
+        finder.mayUse(user).then((isAllowed) => (isAllowed ? findAgents(user) : [])),
+      ]);
+      return listSkillIds([...own, ...agents.flatMap(({ versions }) => versions)]);
+    },
     findServerNames: async (user) => Object.keys(await findOwnServers(user)),
     agents: createAgentPlugins({ ...deps, ...finder, listSkillIds, pluginOfSkill, listServers }),
   };

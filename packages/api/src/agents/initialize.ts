@@ -1198,7 +1198,9 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   /** Load a single skill by name, constrained to an ACL-accessible ID set. */
   getSkillByName?: TGetSkillByName;
   /** Puts the plugins of an agent into its run. Asked only for an agent that has some. */
-  addAgentPlugins?: AgentPlugins<import('mongoose').Types.ObjectId>['addParts'];
+  addAgentPlugins?: AgentPlugins<
+    NonNullable<InitializeAgentParams['accessibleSkillIds']>[number]
+  >['addParts'];
   /**
    * Load accessible skills with `alwaysApply: true`, eagerly including
    * `body` so the priming pipeline can splice at turn start without a

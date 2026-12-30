@@ -849,9 +849,9 @@ describe('using such a skill', () => {
   it('keeps its saved switch for as long as the person has the plugin', async () => {
     const who = await makeUser();
     const pluginId = await add(who);
-    const { findSkillIds } = start();
+    const { findSkillIds, findSwitchableSkillIds } = start();
     const [id] = (await findSkillIds(userOf(who))).map(String);
-    const findPluginSkillIds = jest.fn(() => findSkillIds(userOf(who), { withOff: true }));
+    const findPluginSkillIds = jest.fn(() => findSwitchableSkillIds(userOf(who)));
     const save = (states: Record<string, boolean>) =>
       pruneOrphanSkillStates(states, {
         findPluginSkillIds,
@@ -1122,6 +1122,31 @@ describe('the plugins of an agent', () => {
     expect(await accepts(from)).toBe(true);
     await service().remove(author, pluginId);
     expect(await accepts(from)).toBe(false);
+  });
+
+  it('can have single skills switched off by each person who may use the agent', async () => {
+    const [author, reader, stranger] = [await makeUser(), await makeUser(), await makeUser()];
+    const pluginId = await add(author, files);
+    const agentId = await saveAgent(author, pluginId, [reader]);
+    const { agents, findSwitchableSkillIds } = start();
+    const { added } = await agents.addParts(source(author, pluginId), userOf(reader), nothing);
+    const save = (who: PluginCaller) =>
+      pruneOrphanSkillStates(
+        { [added[0]]: false },
+        {
+          findPluginSkillIds: () => findSwitchableSkillIds(userOf(who)),
+          findExistingSkillIds: async () => [],
+          findAccessibleSkillIds: async () => [],
+        },
+      );
+    expect(await save(reader)).toEqual({ [added[0]]: false });
+    expect(await save(author)).toEqual({ [added[0]]: false });
+    expect(await save(stranger)).toEqual({});
+    mayUse = false;
+    expect(await save(reader)).toEqual({});
+    mayUse = true;
+    await db.deleteAgent({ id: agentId });
+    expect(await save(reader)).toEqual({});
   });
 
   it('are given to an agent only by who has them, and only as they are now', async () => {
