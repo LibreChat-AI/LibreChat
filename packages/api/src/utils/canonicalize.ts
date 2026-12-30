@@ -19,9 +19,6 @@ export function canonicalize(value: unknown, seen: WeakSet<object> = new WeakSet
   }
   seen.add(value);
   const record = value as Record<string, unknown>;
-  /**
-   * Null-prototype.
-   */
   const normalized: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(record).sort()) {
     const item = canonicalize(record[key], seen);

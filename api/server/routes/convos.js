@@ -840,10 +840,7 @@ router.post(
       });
       res.status(201).json({ message: 'Conversation(s) imported successfully', ...summary });
     } catch (error) {
-      if (isContentFilterError(error)) {
-        return res.status(error.statusCode).json(error.body);
-      }
-      if (isConversationImportError(error)) {
+      if (isContentFilterError(error) || isConversationImportError(error)) {
         return res.status(error.statusCode).json(error.body);
       }
       logger.error('Error processing file', error);
@@ -883,10 +880,7 @@ router.post('/fork', forkIpLimiter, forkUserLimiter, configMiddleware, async (re
 
     res.json(withToolCallPreviews(req, result));
   } catch (error) {
-    if (isContentFilterError(error)) {
-      return res.status(error.statusCode).json(error.body);
-    }
-    if (isConversationImportError(error)) {
+    if (isContentFilterError(error) || isConversationImportError(error)) {
       return res.status(error.statusCode).json(error.body);
     }
     logger.error('Error forking conversation:', error);
@@ -916,10 +910,7 @@ router.post(
       });
       res.status(201).json(withToolCallPreviews(req, result));
     } catch (error) {
-      if (isContentFilterError(error)) {
-        return res.status(error.statusCode).json(error.body);
-      }
-      if (isConversationImportError(error)) {
+      if (isContentFilterError(error) || isConversationImportError(error)) {
         return res.status(error.statusCode).json(error.body);
       }
       logger.error('Error duplicating conversation:', error);
