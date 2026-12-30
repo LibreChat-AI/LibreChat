@@ -93,6 +93,8 @@ type StoredTrash = Omit<
 
 const DEFAULT_LEASE_HOURS = 24;
 const LIST_VERIFY_CONCURRENCY = 4;
+/** Fixed UI responsiveness cap for GET /api/files/trash; rows unanswered in time emit
+ *  `unverified: true` so manual Restore runs the full check under configured provider timeouts. */
 const LIST_VERIFY_BUDGET_MS = 3_000;
 
 function getLeaseEnd(now: Date, leaseHours = DEFAULT_LEASE_HOURS): Date {
@@ -124,6 +126,7 @@ export type ListTrashedFilesOptions = Scope &
     /** After this long without an answer, a purge claim counts as failed. */
     leaseHours?: number;
     retentionDays?: number;
+    verifyConcurrency?: number;
     verifyIntact?: TrashIntactVerifier;
   };
 
@@ -448,6 +451,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       cursorFormat = 'opaque',
       leaseHours,
       retentionDays,
+      verifyConcurrency,
       verifyIntact,
       ...scope
     }: ListTrashedFilesOptions,
@@ -566,9 +570,14 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       const verifyWork = (async () => {
         let reused: Awaited<ReturnType<typeof findReusedFiles<(typeof candidates)[number]>>>;
         try {
-          reused = await findReusedFiles(mongoose, candidates, scope.tenantId ?? null);
+          reused = await findReusedFiles(mongoose, candidates, scope.tenantId ?? null, {
+            signal: controller.signal,
+            maxTimeMS: LIST_VERIFY_BUDGET_MS,
+          });
         } catch {
-          logger.warn('[files/trash] Could not verify reuse while listing Trash');
+          if (!settled && !controller.signal.aborted) {
+            logger.warn('[files/trash] Could not verify reuse while listing Trash');
+          }
           return;
         }
         if (settled || controller.signal.aborted) return;
@@ -587,31 +596,32 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             toVerify.push(candidate.row);
           }
         }
+        const concurrency =
+          typeof verifyConcurrency === 'number' &&
+          Number.isInteger(verifyConcurrency) &&
+          verifyConcurrency >= 1
+            ? verifyConcurrency
+            : LIST_VERIFY_CONCURRENCY;
         let next = 0;
-        const workers = Array.from(
-          { length: Math.min(LIST_VERIFY_CONCURRENCY, toVerify.length) },
-          async () => {
-            while (!settled && !controller.signal.aborted) {
-              const index = next++;
-              if (index >= toVerify.length) return;
-              const row = toVerify[index];
-              try {
-                const intact = await verifyLegacyIntact(row, verifyIntact, controller.signal);
-                if (settled || controller.signal.aborted) return;
-                unverifiedIds.delete(row.file_id);
-                if (intact) {
-                  restorableIds.add(row.file_id);
-                }
-              } catch {
-                if (!settled && !controller.signal.aborted) {
-                  logger.warn(
-                    '[files/trash] Could not verify stored file bytes while listing Trash',
-                  );
-                }
+        const workers = Array.from({ length: Math.min(concurrency, toVerify.length) }, async () => {
+          while (!settled && !controller.signal.aborted) {
+            const index = next++;
+            if (index >= toVerify.length) return;
+            const row = toVerify[index];
+            try {
+              const intact = await verifyLegacyIntact(row, verifyIntact, controller.signal);
+              if (settled || controller.signal.aborted) return;
+              unverifiedIds.delete(row.file_id);
+              if (intact) {
+                restorableIds.add(row.file_id);
+              }
+            } catch {
+              if (!settled && !controller.signal.aborted) {
+                logger.warn('[files/trash] Could not verify stored file bytes while listing Trash');
               }
             }
-          },
-        );
+          }
+        });
         await Promise.all(workers);
       })();
       verifyWork.catch(() => undefined);

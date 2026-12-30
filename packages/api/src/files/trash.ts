@@ -333,6 +333,7 @@ export function createTrashHandlers(
           limit: resolvedLimit,
           includeTotal: true,
           leaseHours: req.config?.fileTrashPurgeLeaseHours,
+          verifyConcurrency: req.config?.fileTrashWriteConcurrency,
           ...(req.config?.fileTrashRetentionDays != null && {
             retentionDays: req.config.fileTrashRetentionDays,
           }),

@@ -1,4 +1,5 @@
 import os from 'node:os';
+import axios from 'axios';
 import path from 'node:path';
 import express from 'express';
 import mongoose from 'mongoose';
@@ -852,7 +853,55 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
     lookupSpy.mockRestore();
   }
 
-  // RAG namespace probes are bounded in concurrency per file.
+  // Slow reuse cursors close and stop consuming rows when the Trash list budget expires.
+  let closed = false;
+  let consumed = 0;
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  let releasePending: (() => void) | undefined;
+  const slowCursor = {
+    close: async () => {
+      closed = true;
+      clearTimeout(pendingTimer);
+      releasePending?.();
+    },
+    async *[Symbol.asyncIterator]() {
+      while (!closed) {
+        consumed += 1;
+        await new Promise<void>((resolve) => {
+          releasePending = resolve;
+          pendingTimer = setTimeout(resolve, 100);
+        });
+        if (closed) return;
+        yield { _id: new mongoose.Types.ObjectId(), conversationId: 'slow-chat' };
+      }
+    },
+  };
+  const slowQuery = {
+    select: () => slowQuery,
+    lean: () => slowQuery,
+    maxTimeMS: () => slowQuery,
+    cursor: () => slowCursor,
+  };
+  const slowCursorSpy = jest
+    .spyOn(mongoose.models.Message, 'find')
+    .mockReturnValueOnce(slowQuery as never);
+  try {
+    const timedOutRows = await listed(slowServer);
+    expect(timedOutRows).toHaveLength(4);
+    expect(timedOutRows.every((r) => r.restorable === undefined && r.unverified === true)).toBe(
+      true,
+    );
+    expect(closed).toBe(true);
+    const afterReturn = consumed;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(consumed).toBe(afterReturn);
+  } finally {
+    slowCursorSpy.mockRestore();
+    clearTimeout(pendingTimer);
+    releasePending?.();
+  }
+
+  // RAG namespace probes respect fileConfig.vectorDeletionConcurrency per file.
   let ragInFlight = 0;
   let maxRagInFlight = 0;
   const ragBoundedChecker = createStoredFileChecker({
@@ -868,7 +917,13 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
   });
   expect(
     await ragBoundedChecker(
-      { user: { id: userId }, config: config(false) },
+      {
+        user: { id: userId },
+        config: {
+          ...config(false),
+          fileConfig: { vectorDeletionConcurrency: 2 },
+        } as unknown as AppConfig,
+      },
       {
         file_id: 'rag-many',
         source: 'vectordb',
@@ -876,7 +931,48 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
       },
     ),
   ).toBe(false);
-  expect(maxRagInFlight).toBeLessThanOrEqual(4);
+  expect(maxRagInFlight).toBeLessThanOrEqual(2);
+
+  // Default Code storage probes use createAxiosInstance() so LibreChat's proxy setting applies.
+  const prevProxy = process.env.proxy;
+  process.env.proxy = 'http://127.0.0.1:9';
+  const realCreate = axios.create.bind(axios);
+  let capturedProxy: unknown;
+  const createSpy = jest.spyOn(axios, 'create').mockImplementation((cfg) => {
+    const instance = realCreate(cfg);
+    instance.defaults.adapter = async (reqConfig) => {
+      capturedProxy = reqConfig.proxy;
+      return {
+        data: { destroy: () => undefined },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: reqConfig,
+      };
+    };
+    return instance;
+  });
+  try {
+    const proxyChecker = createStoredFileChecker({
+      getAuthHeaders: async () => ({ 'X-API-Key': 'test' }),
+      getBaseUrl: () => 'http://code.invalid',
+    });
+    expect(
+      await proxyChecker(
+        { user: { id: userId }, config: config(false) },
+        {
+          file_id: 'code-proxy',
+          source: 'execute_code',
+          filepath: '/api/files/code/download/sess1/file1',
+        },
+      ),
+    ).toBe(true);
+    expect(capturedProxy).toMatchObject({ host: '127.0.0.1', protocol: 'http', port: 9 });
+  } finally {
+    createSpy.mockRestore();
+    if (prevProxy === undefined) delete process.env.proxy;
+    else process.env.proxy = prevProxy;
+  }
 
   // Code API 403 and misrouted/non-array RAG /ids must throw (unknown), not return false (missing).
   const code403Checker = createStoredFileChecker({

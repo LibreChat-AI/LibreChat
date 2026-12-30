@@ -202,6 +202,48 @@ function references(row: Holder, model: string, path: string) {
   return values(row, parts).map((id) => ({ id, user: undefined }));
 }
 
+export type FindReusedFilesOptions = {
+  signal?: AbortSignal;
+  maxTimeMS?: number;
+};
+
+type CloseableCursor<R> = AsyncIterable<R> & {
+  close?: () => Promise<unknown>;
+};
+
+async function iterateCursor<R>(
+  cursor: CloseableCursor<R> | undefined,
+  signal: AbortSignal | undefined,
+  onRow: (row: R) => void,
+): Promise<void> {
+  if (!cursor) return;
+  const close = () => {
+    void cursor.close?.().catch(() => undefined);
+  };
+  if (signal?.aborted) {
+    close();
+    throw signal.reason ?? new Error('[findReusedFiles] Aborted');
+  }
+  signal?.addEventListener('abort', close, { once: true });
+  try {
+    for await (const row of cursor) {
+      if (signal?.aborted) break;
+      onRow(row);
+    }
+  } catch (error) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error('[findReusedFiles] Aborted');
+    }
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', close);
+    await cursor.close?.().catch(() => undefined);
+  }
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error('[findReusedFiles] Aborted');
+  }
+}
+
 /** Servers that respect Trash can copy attachment ids without sending the file.
  * Newly created unmarked messages carrying the file are certain reuse. Unmarked
  * turns in an existing chat may come from v0.8.9 or v0.9.0, so callers extend
@@ -211,7 +253,21 @@ export async function findReusedFiles<T extends Candidate>(
   mongoose: typeof import('mongoose'),
   files: T[],
   tenantId: string | null,
+  options?: FindReusedFilesOptions,
 ): Promise<ReusedFiles<T>> {
+  const signal = options?.signal;
+  const deadline = options?.maxTimeMS != null ? Date.now() + options.maxTimeMS : undefined;
+  const remainingMs = () => {
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error('[findReusedFiles] Aborted');
+    }
+    if (deadline == null) return undefined;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error('[findReusedFiles] Deadline exceeded');
+    }
+    return remaining;
+  };
   const candidates = new Map<string, T[]>();
   for (const file of files) {
     const group = candidates.get(file.file_id) ?? [];
@@ -225,6 +281,7 @@ export async function findReusedFiles<T extends Candidate>(
   const now = new Date();
   await Promise.all(
     CHAT_FILES.map(async ([name, paths]) => {
+      const budgetMs = remainingMs();
       const model = mongoose.models[name] as Model<Holder> | undefined;
       const dated = name === 'Conversation' || name === 'Message';
       const fields =
@@ -238,16 +295,19 @@ export async function findReusedFiles<T extends Candidate>(
               'content.image_file.user',
             ]
           : [];
-      const cursor = model
+      const query = model
         ?.find({
           tenantId,
           $or: paths.map((path) => ({ [path]: { $in: ids } })),
           ...(dated && { $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }] }] }),
         })
         .select(['createdAt', 'conversationId', ...fields, ...paths].join(' '))
-        .lean<Holder[]>()
-        .cursor();
-      for await (const row of cursor ?? []) {
+        .lean<Holder[]>();
+      if (budgetMs != null) {
+        query?.maxTimeMS?.(budgetMs);
+      }
+      const cursor = query?.cursor();
+      await iterateCursor(cursor, signal, (row) => {
         for (const path of paths) {
           for (const { id, user } of references(row, name, path)) {
             if (typeof id !== 'string') continue;
@@ -271,7 +331,7 @@ export async function findReusedFiles<T extends Candidate>(
             }
           }
         }
-      }
+      });
     }),
   );
   // Continuing an old chat on v0.8.9 can resend its attachments without copying them
@@ -280,17 +340,20 @@ export async function findReusedFiles<T extends Candidate>(
   // callers can keep the file restorable in Trash without restoring it automatically.
   // Only moves with a usage baseline postdate the marker.
   if (chats.size) {
-    const turns = mongoose.models.Message.find({
+    const budgetMs = remainingMs();
+    const query = mongoose.models.Message.find({
       tenantId,
       conversationId: { $in: [...chats.keys()] },
       trashAware: { $ne: true },
       $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }],
     })
       .select('conversationId createdAt')
-      .lean<Holder[]>()
-      .cursor();
-    for await (const turn of turns) {
-      if (!turn.conversationId || !turn.createdAt) continue;
+      .lean<Holder[]>();
+    if (budgetMs != null) {
+      query.maxTimeMS?.(budgetMs);
+    }
+    await iterateCursor(query.cursor(), signal, (turn) => {
+      if (!turn.conversationId || !turn.createdAt) return;
       for (const file of chats.get(turn.conversationId) ?? []) {
         if (!file.trashedAt || turn.createdAt < file.trashedAt) continue;
         const previous = unmarkedTurnAt.get(file);
@@ -298,7 +361,7 @@ export async function findReusedFiles<T extends Candidate>(
           unmarkedTurnAt.set(file, turn.createdAt);
         }
       }
-    }
+    });
   }
   return { certain, unmarkedTurnAt };
 }

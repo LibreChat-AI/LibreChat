@@ -20,6 +20,7 @@ import { createConcurrencyLimiter } from '~/utils/promise';
 import { getCodeApiAuthHeaders } from '~/auth/codeapi';
 import { hasCloudFrontFile } from './cloudfront/crud';
 import { getAzureContainerClient } from '~/cdn/azure';
+import { createAxiosInstance } from '~/utils/axios';
 import { getFirebaseStorage } from '~/cdn/firebase';
 import { generateRagToken } from '~/crypto/jwt';
 import { isRagEnabled } from '~/files/rag';
@@ -145,7 +146,14 @@ export function createStoredFileChecker(
   const getFirebase = deps.getFirebaseStorage ?? getFirebaseStorage;
   const createFirebaseRef = deps.getFirebaseRef ?? ref;
   const readFirebaseMeta = deps.getFirebaseMetadata ?? getMetadata;
-  const http = deps.httpClient ?? ((config) => axios(config));
+  let codeClient: ReturnType<typeof createAxiosInstance> | undefined;
+  const codeHttp =
+    deps.httpClient ??
+    ((config: AxiosRequestConfig) => {
+      codeClient ??= createAxiosInstance();
+      return codeClient(config);
+    });
+  const ragHttp = deps.httpClient ?? ((config: AxiosRequestConfig) => axios(config));
   const signRag = deps.generateToken ?? generateRagToken;
   const codeAuth = deps.getAuthHeaders ?? getCodeApiAuthHeaders;
   const codeBase = deps.getBaseUrl ?? getCodeExecutionBaseUrl;
@@ -235,7 +243,7 @@ export function createStoredFileChecker(
         }
         const bridgeWorkerId = env?.workerId ?? env?.pairing?.workerId;
         try {
-          const res = await http({
+          const res = await codeHttp({
             method: 'get',
             url: `${codeBase(profile, env)}/download/${match[1]}/${match[2]}${buildCodeEnvDownloadQuery({ kind: 'user', id: ownerId })}`,
             responseType: 'stream',
@@ -267,7 +275,14 @@ export function createStoredFileChecker(
           : [];
         // Match createVectorFileDeleter: unscoped embeds can live in RAG's public scope too.
         const namespaces = [...new Set(entities), undefined];
-        const limit = createConcurrencyLimiter(deps.ragNamespaceConcurrency ?? 4);
+        const configuredConcurrency = req.config?.fileConfig?.vectorDeletionConcurrency;
+        const ragConcurrency =
+          typeof configuredConcurrency === 'number' &&
+          Number.isInteger(configuredConcurrency) &&
+          configuredConcurrency >= 1
+            ? configuredConcurrency
+            : (deps.ragNamespaceConcurrency ?? 4);
+        const limit = createConcurrencyLimiter(ragConcurrency);
         const probe = new AbortController();
         const onAbort = () => probe.abort(signal?.reason);
         if (signal?.aborted) {
@@ -283,7 +298,7 @@ export function createStoredFileChecker(
               limit(async () => {
                 if (found || probe.signal.aborted) return;
                 try {
-                  const { data } = await http({
+                  const { data } = await ragHttp({
                     method: 'get',
                     url: `${deps.ragBaseUrl}/ids`,
                     ...(entityId && { params: { entity_id: entityId } }),
