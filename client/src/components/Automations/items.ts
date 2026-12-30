@@ -24,6 +24,9 @@ export type AutomationKind = 'schedule' | 'event';
 /** The longest before tool access ends that its owner is told: time to come back and renew it. */
 const ENDS_SOON_MS = 24 * 3_600_000;
 
+/** From how far ahead a start names its year: about half of one. */
+const NAMES_YEAR_MS = 180 * 24 * 3_600_000;
+
 export interface AttentionState {
   /** `success` for what works again and only has its run left to make up for. */
   tone: 'error' | 'warning' | 'success';
@@ -164,14 +167,19 @@ export function scheduleItem(
   if (access != null) attention = { tone: 'warning', label: access, detail: access };
 
   let next: string | undefined;
-  const starts = schedule.enabled && !schedule.waiting && startsLater(schedule.startsAt);
+  const start =
+    schedule.enabled && !schedule.waiting && startsLater(schedule.startsAt)
+      ? new Date(schedule.startsAt)
+      : undefined;
   if (schedule.waiting) {
     next = localize(resultWords.waiting);
-  } else if (schedule.enabled && startsLater(schedule.startsAt)) {
+  } else if (start != null) {
     next = localize('com_ui_schedule_starts_on', {
-      date: new Date(schedule.startsAt).toLocaleDateString(locale, {
+      date: start.toLocaleDateString(locale, {
         month: 'short',
         day: 'numeric',
+        // Where the day alone could be taken for one much sooner.
+        ...(start.getTime() - Date.now() > NAMES_YEAR_MS && { year: 'numeric' }),
         timeZone: schedule.timezone,
       }),
     });
@@ -187,7 +195,7 @@ export function scheduleItem(
     note: note ?? access,
     when: describeSchedule(
       // The first day is named once, where the next run otherwise is.
-      starts && attention == null ? { ...schedule, startsAt: undefined } : schedule,
+      start != null && attention == null ? { ...schedule, startsAt: undefined } : schedule,
       localize,
       locale,
       hour12,

@@ -393,7 +393,9 @@ describe('a schedule with a first day or a number of runs', () => {
 
   it('says when it starts in place of its next run, and only there', () => {
     const waits = item({ startsAt, nextRunAt });
-    expect(waits.next).toBe('com_ui_schedule_starts_on:{"date":"Jan 15"}');
+    expect(waits.next).toBe('com_ui_schedule_starts_on:{"date":"Jan 15, 2099"}');
+    const soon = item({ startsAt: new Date(Date.now() + 40 * 24 * 36e5).toISOString() });
+    expect(soon.next).toMatch(/"date":"[A-Z][a-z]{2} \d{1,2}"/);
     expect(waits.when).not.toContain('com_ui_schedule_from');
     /** Turned off, its place says so, and the line under the name keeps the day. */
     const off = item({ startsAt, enabled: false });

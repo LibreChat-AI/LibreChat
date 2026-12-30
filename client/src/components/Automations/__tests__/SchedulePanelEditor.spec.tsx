@@ -533,6 +533,28 @@ describe('SchedulePanelEditor', () => {
       expect(await saved()).toMatchObject({ maxRuns: 8, enabled: true });
     });
 
+    it('keeps out of a rename, also when the number was changed elsewhere meanwhile', async () => {
+      serve({ ends: true, starts: true });
+      const bound = { ...sampleSchedule, startsAt: '2099-01-15T00:00:00.000Z', maxRuns: 5 };
+      const { rerender, onBack, onDeleted } = renderEditor({ schedule: bound });
+      expect(await screen.findByLabelText('com_ui_schedule_starts')).toHaveValue('2099-01-15');
+      rerender(
+        <SchedulePanelEditor
+          schedule={{ ...bound, maxRuns: 8 }}
+          consentEnabled={false}
+          onBack={onBack}
+          onDeleted={onDeleted}
+        />,
+      );
+      fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Renamed' } });
+      save();
+      const payload = await saved();
+      expect(payload).toMatchObject({ name: 'Renamed' });
+      for (const field of ['startsAt', 'endsAt', 'maxRuns', 'enabled']) {
+        expect(payload).not.toHaveProperty(field);
+      }
+    });
+
     it('is cleared as a whole by an end that never comes', async () => {
       serve({ ends: true, starts: true });
       const endsAt = '2099-07-01T23:59:00.000Z';

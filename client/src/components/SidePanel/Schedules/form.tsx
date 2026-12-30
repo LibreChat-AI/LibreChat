@@ -364,7 +364,10 @@ export default function useScheduleForm({
     (dirtyFields.ends === true || dirtyFields.endDate === true
       ? bounds.endsAt != null || schedule?.endsAt != null
       : zoneTouched && bounds.endsAt != null);
-  const countTouched = !isOnce && bounds.maxRuns !== (schedule?.maxRuns ?? null);
+  const countTouched =
+    !isOnce &&
+    (dirtyFields.ends === true || dirtyFields.maxRuns === true) &&
+    bounds.maxRuns !== (schedule?.maxRuns ?? null);
   /** Whether this submit changes the schedule's TIMING. The zone alone re-times
    *  every occurrence (the server recomputes the next run and re-measures the
    *  interval floor against the effective cadence/zone pair), so the floor below
