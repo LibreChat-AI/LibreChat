@@ -877,6 +877,33 @@ describe("a subscription's conditions", () => {
     rules: [{ field: 'check.conclusion', op: 'is', value: 'failure' }],
   };
 
+  it('refuses a condition if the events changed while the edit was being validated', async () => {
+    const made = await create(await bind(), { events: [CHECKS] });
+    const edit = (patch: object) =>
+      request(app).patch(`/subscriptions/${made.body.id}`).send(patch);
+    const get = subscriptions.get.bind(subscriptions);
+    const pending = jest.spyOn(subscriptions, 'get');
+    const interleave = (patch: object) =>
+      pending.mockImplementationOnce(async (...args) => {
+        const row = await get(...args);
+        await edit(patch).expect(200);
+        return row;
+      });
+    try {
+      interleave({ events: [REVIEW] });
+      const stale = await edit({ when: failing });
+      expect(stale.status).toBe(409);
+      expect(stale.body).toEqual({ code: 'subscription_conflict' });
+
+      interleave({ events: [CHECKS] });
+      await edit({ prompt: 'Check the review.' }).expect(200);
+      interleave({ when: failing });
+      await edit({ events: [REVIEW] }).expect(409);
+    } finally {
+      pending.mockRestore();
+    }
+  });
+
   it('stores conditions on fields the events carry, and returns them', async () => {
     const connection = await bind();
     const res = await create(connection, { when: labelled });
