@@ -2445,7 +2445,9 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
         })),
       };
       const candidates = await File.find(deleteQuery)
-        .select('file_id user tenantId trashedAt trashUsage expiredAt trashUploadExpiry')
+        .select(
+          'file_id user tenantId trashedAt trashUsage trashUsageAt expiredAt trashUploadExpiry',
+        )
         .lean<IMongoFile[]>();
       for (const file of candidates) {
         const snapshot = snapshots.get(file.file_id);

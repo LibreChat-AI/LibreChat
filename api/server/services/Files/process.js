@@ -312,7 +312,7 @@ async function sweepExpiredFiles(options = {}) {
   });
 }
 
-const hasStoredFile = (req, file) =>
+const hasStoredFile = (req, file, options) =>
   createStoredFileChecker({
     hasLocalFile,
     hasS3File,
@@ -321,7 +321,7 @@ const hasStoredFile = (req, file) =>
     getFirebaseStorage,
     ragBaseUrl: process.env.RAG_API_URL,
     azureContainerName: process.env.AZURE_CONTAINER_NAME,
-  })(req, file);
+  })(req, file, options);
 
 function startExpiredFileSweep(options = {}) {
   return startFileSweeps(options, {

@@ -41,7 +41,7 @@ type TrashRecord = {
   purgeStartedAt: Date;
 };
 
-type VerifyIntact = (file: TrashRecord) => Promise<boolean>;
+type VerifyIntact = (file: TrashRecord, options?: { signal?: AbortSignal }) => Promise<boolean>;
 type RetentionDaysResolver = (file: {
   user: string;
   tenantId?: string;
@@ -81,6 +81,7 @@ interface PurgeDependencies {
   hasStoredFile?: (
     req: ReturnType<typeof createExpiredFileSweepRequest> | TrashRequest,
     file: TrashRecord,
+    options?: { signal?: AbortSignal },
   ) => Promise<boolean>;
 }
 
@@ -223,7 +224,8 @@ export function createTrashHandlers(
           leaseHours: req.config?.fileTrashPurgeLeaseHours,
           retentionDays: req.config?.fileTrashRetentionDays,
           ...(deps.hasStoredFile && {
-            verifyIntact: (file: TrashRecord) => deps.hasStoredFile!(req, file),
+            verifyIntact: (file: TrashRecord, options?: { signal?: AbortSignal }) =>
+              deps.hasStoredFile!(req, file, options),
           }),
         };
         const results = restore
@@ -335,7 +337,7 @@ export function createTrashHandlers(
             retentionDays: req.config.fileTrashRetentionDays,
           }),
           ...(deps.hasStoredFile && {
-            verifyIntact: (file) => deps.hasStoredFile!(req, file),
+            verifyIntact: (file, options) => deps.hasStoredFile!(req, file, options),
           }),
           cursorFormat: wantsOpaqueCursor ? 'opaque' : 'legacy',
           ...(resolvedSortOrder !== 'desc' && { sortOrder: resolvedSortOrder }),
@@ -478,12 +480,13 @@ export function startTrashPurge(
             }
           };
           const verifyIntact: VerifyIntact | undefined = deps.hasStoredFile
-            ? (file) =>
+            ? (file, verifyOptions) =>
                 tenantStorage.run({ userId: file.user, tenantId: file.tenantId }, async () => {
                   const config = await resolveOwnerConfig(file);
                   return deps.hasStoredFile!(
                     createExpiredFileSweepRequest({ appConfig: config, file, userId: file.user }),
                     file,
+                    verifyOptions,
                   );
                 })
             : undefined;

@@ -430,6 +430,7 @@ it('extends Trash instead of auto-restoring on an unmarked follow-up turn, while
     trashedAt,
     purgeAfter: new Date(now - 1000),
     trashUsage: 1,
+    trashUsageAt: trashedAt,
     usage: 1,
   });
   const before = new Date(trashedAt.getTime() - day);
@@ -566,6 +567,7 @@ it('propagates storage verification outages as 500 on restore and honors per-own
     trashedAt,
     purgeAfter: new Date(now - 1000),
     trashUsage: 1,
+    trashUsageAt: trashedAt,
     usage: 1,
   });
   await mongoose.models.Message.collection.insertMany([
@@ -626,22 +628,272 @@ it('propagates storage verification outages as 500 on restore and honors per-own
 });
 
 it('preserves purgeIntact when a manual purge is refused before removing anything', async () => {
+  const claimedAt = new Date(Date.now() - 2 * day);
   await addFile({
     ...codeCopy,
     trashedAt: new Date(Date.now() - 31 * day),
     purgeAfter: new Date(Date.now() - day),
-    purgeStartedAt: new Date(Date.now() - 2 * day),
+    purgeStartedAt: claimedAt,
     purgeRetryable: true,
     purgeIntact: true,
+    purgeIntactAt: claimedAt,
   });
 
   // Refused before storage acquisition (retainedFileCleanup off).
   await request(app(false)).delete('/trash/notes').expect(503, { code: 'FILE_CLEANUP_BLOCKED' });
-  expect((await File.findOne({ file_id: 'notes' }).lean())?.purgeIntact).toBe(true);
+  const afterFirst = await File.findOne({ file_id: 'notes' }).lean();
+  expect(afterFirst?.purgeIntact).toBe(true);
+  expect(afterFirst?.purgeIntactAt?.getTime()).toBe(afterFirst?.purgeStartedAt?.getTime());
 
   // Refused after storage acquisition (missing vectorOwnershipTrackingStart).
   await request(app('cleanup'))
     .delete('/trash/notes')
     .expect(503, { code: 'FILE_CLEANUP_BLOCKED' });
-  expect((await File.findOne({ file_id: 'notes' }).lean())?.purgeIntact).toBe(true);
+  const afterSecond = await File.findOne({ file_id: 'notes' }).lean();
+  expect(afterSecond?.purgeIntact).toBe(true);
+  expect(afterSecond?.purgeIntactAt?.getTime()).toBe(afterSecond?.purgeStartedAt?.getTime());
+});
+
+it('ignores a stale trashUsage left by a v0.9.0 restore and re-trash, and handles missing trashUsageAt safely', async () => {
+  await addFile({ embedded: false, usage: 1 });
+  // 1. New server trashes the file and writes trashUsage + trashUsageAt.
+  await request(app(true)).post('/trash/notes').expect(204);
+  // 2. v0.9.0 restores it, unsetting only trashedAt and purgeAfter (trashUsage + trashUsageAt stay).
+  await File.updateOne(
+    { file_id: 'notes' },
+    { $unset: { trashedAt: 1, purgeAfter: 1 } },
+    { timestamps: false },
+  );
+  // 3. The file is used again, so usage grows.
+  await File.updateOne({ file_id: 'notes' }, { $inc: { usage: 1 } }, { timestamps: false });
+  // 4. v0.9.0 trashes it again at a later trashedAt without writing trashUsage, and it becomes due.
+  const reTrashedAt = new Date(Date.now() + 5000);
+  await File.updateOne(
+    { file_id: 'notes' },
+    { $set: { trashedAt: reTrashedAt, purgeAfter: new Date(Date.now() - 1000) } },
+    { timestamps: false },
+  );
+  // 5. The sweep must purge it, not auto-restore it from the stale trashUsage baseline.
+  const sweep = startTrashPurge(
+    { appConfig: config(true) },
+    { ...methods, processDeleteRequest: deleter(true), runAsSystem },
+  );
+  await sweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(await File.findOne({ file_id: 'notes' }).lean()).toBeNull();
+
+  // A pre-PR dev row with trashUsage but missing trashUsageAt stays until purgeAfter and never auto-restores from usage.
+  await writeFile(bytes(), 'notes');
+  const futurePurge = new Date(Date.now() + 5 * day);
+  await addFile({
+    embedded: false,
+    usage: 2,
+    trashUsage: 1,
+    trashedAt: new Date(Date.now() - day),
+    purgeAfter: futurePurge,
+  });
+  const earlySweep = startTrashPurge(
+    { appConfig: config(true) },
+    { ...methods, processDeleteRequest: deleter(true), runAsSystem },
+  );
+  await earlySweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect((await File.findOne({ file_id: 'notes' }).lean())?.purgeAfter?.getTime()).toBe(
+    futurePurge.getTime(),
+  );
+});
+
+it('ignores stale purgeIntact after an older server overwrites purgeStartedAt and removes bytes', async () => {
+  const now = Date.now();
+  const t1 = new Date(now - 3 * day);
+  const t2 = new Date(now - day);
+  // New server refused delete at t1 (leaving purgeIntact + purgeIntactAt: t1), then v0.9.0 claimed
+  // at t2, removed backing bytes, and failed without leaving deletionPending.
+  await addFile({
+    ...codeCopy,
+    embedded: false,
+    trashedAt: new Date(now - 31 * day),
+    purgeAfter: new Date(now - 2 * day),
+    purgeStartedAt: t2,
+    purgeRetryable: true,
+    purgeIntact: true,
+    purgeIntactAt: t1,
+    usage: 2,
+  });
+  await rm(bytes(), { force: true });
+  await mongoose.models.Message.collection.insertOne({
+    user: userId,
+    conversationId: 'chat-stale-intact',
+    messageId: 'm-stale-intact',
+    files: [{ file_id: 'notes' }],
+    createdAt: new Date(now - 1000),
+  });
+
+  const server = app(false);
+  const [row] = await listed(server);
+  expect(row).toMatchObject({ file_id: 'notes', deletion: 'failed' });
+  expect(row.restorable).toBeUndefined();
+  await request(server).post('/trash/notes/restore').expect(404);
+  const sweep = startTrashPurge(
+    { appConfig: config(false) },
+    {
+      ...methods,
+      processDeleteRequest: deleter(false),
+      hasStoredFile: createStoredFileChecker(),
+      runAsSystem,
+    },
+  );
+  await sweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const after = await File.findOne({ file_id: 'notes' }).lean();
+  expect(after?.trashedAt).toBeTruthy();
+  expect(after?.purgeIntact).toBeUndefined();
+});
+
+it('bounds Trash list verification when storage never answers, tolerates reuse lookup failures, treats Code 403 as unknown, and times out Firebase', async () => {
+  const now = Date.now();
+  const trashedAt = new Date(now - 31 * day);
+  const fileIds = ['hang', 'fast1', 'fast2', 'fast3', 'fast4'];
+  for (const id of fileIds) {
+    await addFile({
+      file_id: id,
+      embedded: false,
+      trashedAt,
+      purgeAfter: new Date(now - day),
+      purgeStartedAt: new Date(now - 2 * day),
+      purgeRetryable: true,
+      usage: 2,
+    });
+  }
+  await mongoose.models.Message.collection.insertOne({
+    user: userId,
+    conversationId: 'chat-slow-list',
+    messageId: 'm-slow-list',
+    files: fileIds.map((file_id) => ({ file_id })),
+    createdAt: new Date(now - 1000),
+  });
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const releases: Array<() => void> = [];
+  const slowServer = express();
+  slowServer.use(express.json());
+  slowServer.use((req, _res, next) => {
+    Object.assign(req, { user: { id: userId }, config: config(false) });
+    next();
+  });
+  const handlers = createTrashHandlers({
+    ...methods,
+    processDeleteRequest: deleter(false),
+    hasStoredFile: async (_req, file) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (file.file_id === 'hang') {
+        return await new Promise<boolean>((resolve) => {
+          releases.push(() => resolve(false));
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight -= 1;
+      return true;
+    },
+  });
+  slowServer.get('/trash', handlers.list);
+
+  try {
+    const started = Date.now();
+    const rows = await listed(slowServer);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(rows).toHaveLength(5);
+    expect(rows.find((r) => r.file_id === 'hang')?.restorable).toBeUndefined();
+    expect(rows.find((r) => r.file_id === 'fast1')?.restorable).toBe(true);
+  } finally {
+    releases.forEach((release) => release());
+  }
+
+  // A failing findReusedFiles in the extra step must not fail GET /trash.
+  const lookupSpy = jest.spyOn(mongoose.models.Message, 'find').mockImplementationOnce(() => {
+    throw new Error('message lookup unavailable');
+  });
+  try {
+    const fallbackRows = await listed(slowServer);
+    expect(fallbackRows).toHaveLength(5);
+    expect(fallbackRows.every((r) => r.restorable === undefined)).toBe(true);
+  } finally {
+    lookupSpy.mockRestore();
+  }
+
+  // Code API 403 and misrouted/non-array RAG /ids must throw (unknown), not return false (missing).
+  const code403Checker = createStoredFileChecker({
+    httpClient: async () => {
+      throw Object.assign(new Error('forbidden'), { response: { status: 403 } });
+    },
+    getAuthHeaders: async () => ({ 'X-API-Key': 'test' }),
+  });
+  await expect(
+    code403Checker(
+      { user: { id: userId }, config: config(false) },
+      {
+        file_id: 'code403',
+        source: 'execute_code',
+        filepath: '/api/files/code/download/sess1/file1',
+      },
+    ),
+  ).rejects.toThrow('forbidden');
+
+  const rag404Checker = createStoredFileChecker({
+    ragBaseUrl: 'http://rag.invalid',
+    httpClient: async () => {
+      throw Object.assign(new Error('not found'), { response: { status: 404 } });
+    },
+    generateToken: async () => 'tok',
+  });
+  await expect(
+    rag404Checker(
+      { user: { id: userId }, config: config(false) },
+      { file_id: 'rag404', source: 'vectordb' },
+    ),
+  ).rejects.toThrow('not found');
+
+  const ragHtmlChecker = createStoredFileChecker({
+    ragBaseUrl: 'http://rag.invalid',
+    httpClient: async () => ({ data: '<html>502</html>', status: 200 }) as never,
+    generateToken: async () => 'tok',
+  });
+  await expect(
+    ragHtmlChecker(
+      { user: { id: userId }, config: config(false) },
+      { file_id: 'ragHtml', source: 'vectordb' },
+    ),
+  ).rejects.toThrow(/Unexpected RAG/i);
+
+  // Firebase manual restore gets a bounded timeout via fileFetchMs.
+  let releaseFirebase: (() => void) | undefined;
+  const firebaseChecker = createStoredFileChecker({
+    getFirebaseStorage: () => ({}) as never,
+    getFirebaseRef: (_storage, blob) => ({ fullPath: blob }) as never,
+    getFirebaseMetadata: () =>
+      new Promise((resolve) => {
+        releaseFirebase = () => resolve({} as never);
+      }),
+  });
+  try {
+    const shortConfig = {
+      ...config(false),
+      timeouts: { fileFetchMs: 50 },
+    } as unknown as AppConfig;
+    await expect(
+      firebaseChecker(
+        { user: { id: userId }, config: shortConfig },
+        {
+          file_id: 'fb1',
+          source: 'firebase',
+          filepath: `https://firebasestorage.googleapis.com/v0/b/b/o/images%2F${userId}%2Fpic.png?alt=media`,
+        },
+      ),
+    ).rejects.toThrow(/timed out/i);
+  } finally {
+    releaseFirebase?.();
+  }
 });

@@ -917,7 +917,7 @@ export async function uploadFileToS3({
 export async function hasS3File(
   req: TurnCaller,
   file: Pick<TFile, 'filepath' | 'storageKey' | 'user' | 'tenantId'>,
-  options?: { client?: Pick<S3Client, 'send'> },
+  options?: { client?: Pick<S3Client, 'send'>; signal?: AbortSignal },
 ): Promise<boolean> {
   const ownerId = file.user?.toString?.() ?? req.user?.id;
   const fileTenantId = file.tenantId?.toString?.() ?? req.user?.tenantId ?? null;
@@ -931,9 +931,22 @@ export async function hasS3File(
   if (!s3) {
     throw new Error('[hasS3File] S3 not initialized');
   }
+  const controller = new AbortController();
+  const timeoutMs = getOutboundTimeoutMs(req.config, 'fileFetchMs');
+  const timer = setTimeout(() => controller.abort(new Error('[hasS3File] Timed out')), timeoutMs);
+  timer.unref?.();
+  const onAbort = () => controller.abort(options?.signal?.reason);
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
   try {
     await s3.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }), {
-      abortSignal: AbortSignal.timeout(getOutboundTimeoutMs(req.config, 'fileFetchMs')),
+      abortSignal: controller.signal,
     });
     return true;
   } catch (error) {
@@ -946,6 +959,9 @@ export async function hasS3File(
       return false;
     }
     throw error;
+  } finally {
+    clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onAbort);
   }
 }
 

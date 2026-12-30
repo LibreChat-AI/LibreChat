@@ -98,7 +98,13 @@ const CHAT_FILES: ReadonlyArray<readonly [string, string[]]> = [
   ['ToolCall', ['attachments.file_id', 'attachments.file_search.sources.fileId']],
 ];
 
-type Candidate = { file_id: string; user: string; trashedAt?: Date; trashUsage?: number };
+type Candidate = {
+  file_id: string;
+  user: string;
+  trashedAt?: Date;
+  trashUsage?: number;
+  trashUsageAt?: Date;
+};
 type Holder = Pick<IMongoFile, '_id'> & {
   createdAt?: Date;
   conversationId?: string;
@@ -107,6 +113,48 @@ type Holder = Pick<IMongoFile, '_id'> & {
 
 export const DEFAULT_TRASH_RETENTION_DAYS = 30;
 export const DAY_MS = 86_400_000;
+
+/** Returns the usage baseline only when it was recorded for this exact Trash move. */
+export function getTrashUsageBaseline(file: {
+  trashedAt?: Date | null;
+  trashUsage?: number | null;
+  trashUsageAt?: Date | null;
+}): number | undefined {
+  if (
+    file.trashedAt == null ||
+    file.trashUsage == null ||
+    file.trashUsageAt == null ||
+    file.trashUsageAt.getTime() !== file.trashedAt.getTime()
+  ) {
+    return undefined;
+  }
+  return file.trashUsage;
+}
+
+/** Whether file usage grew after the Trash move that recorded its baseline. */
+export function hasUsageIncreasedSinceTrash(file: {
+  trashedAt?: Date | null;
+  usage?: number | null;
+  trashUsage?: number | null;
+  trashUsageAt?: Date | null;
+}): boolean {
+  const baseline = getTrashUsageBaseline(file);
+  return baseline !== undefined && (file.usage ?? 0) > baseline;
+}
+
+/** Whether `purgeIntact` belongs to the file's current purge claim (`purgeStartedAt`). */
+export function isPurgeIntact(file: {
+  purgeStartedAt?: Date | null;
+  purgeIntact?: boolean | null;
+  purgeIntactAt?: Date | null;
+}): boolean {
+  return (
+    file.purgeIntact === true &&
+    file.purgeStartedAt != null &&
+    file.purgeIntactAt != null &&
+    file.purgeIntactAt.getTime() === file.purgeStartedAt.getTime()
+  );
+}
 
 export type ReusedFiles<T> = {
   /** Reuse that cannot come from a Trash-aware server (for example a new unmarked attachment). */
@@ -215,7 +263,7 @@ export async function findReusedFiles<T extends Candidate>(
                   row._id.getTimestamp() > file.trashedAt)
               ) {
                 certain.add(file);
-              } else if (file.trashUsage != null && row.conversationId) {
+              } else if (getTrashUsageBaseline(file) !== undefined && row.conversationId) {
                 const chat = chats.get(row.conversationId) ?? new Set<T>();
                 chat.add(file);
                 chats.set(row.conversationId, chat);

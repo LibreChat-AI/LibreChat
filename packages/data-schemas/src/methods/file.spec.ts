@@ -301,6 +301,7 @@ describe('File Methods', () => {
       file_id,
       usage: 2,
       trashUsage: 1,
+      trashUsageAt: now,
       trashedAt: now,
       purgeAfter: now,
       storageOperations: { deletionPending: true },
@@ -342,7 +343,14 @@ describe('File Methods', () => {
     const now = new Date();
     const recheck = new Date(+now + RECHECK_MS + 60000);
     const later = new Date(+recheck + 60000);
-    const base = { user, trashedAt: now, purgeAfter: now, usage: 2, trashUsage: 1 };
+    const base = {
+      user,
+      trashedAt: now,
+      purgeAfter: now,
+      usage: 2,
+      trashUsage: 1,
+      trashUsageAt: now,
+    };
     const permanent = uuidv4();
     const temporary = uuidv4();
     const manual = uuidv4();
@@ -394,6 +402,7 @@ describe('File Methods', () => {
         trashedAt: now,
         purgeAfter: now,
         trashUsage: 0,
+        trashUsageAt: now,
       })),
       {
         user,
@@ -402,6 +411,7 @@ describe('File Methods', () => {
         purgeAfter: now,
         expiredAt: cap,
         trashUsage: 0,
+        trashUsageAt: now,
       },
       {
         user,
@@ -411,6 +421,7 @@ describe('File Methods', () => {
         trashedAt: now,
         purgeAfter: now,
         trashUsage: 0,
+        trashUsageAt: now,
       },
     ]);
     await mongoose.models.Conversation.collection.insertOne({
@@ -547,6 +558,7 @@ describe('File Methods', () => {
         purgeStartedAt: trashedAt,
         purgeRetryable: true,
         purgeIntact: true,
+        purgeIntactAt: trashedAt,
       },
     ]);
     await mongoose.models.Message.collection.insertOne({
@@ -608,6 +620,7 @@ describe('File Methods', () => {
       trashedAt: now,
       purgeAfter: now,
       trashUsage: 0,
+      trashUsageAt: now,
     });
     await mongoose.models.Message.collection.insertOne({
       ...chat,

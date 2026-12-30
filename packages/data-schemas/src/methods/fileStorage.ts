@@ -8,7 +8,7 @@ import type {
   FileStorageDeleteClaim,
   IMongoFile,
 } from '~/types/file';
-import { findReusedFiles, isPurgeDeferredByReuse } from './usedFiles';
+import { findReusedFiles, isPurgeDeferredByReuse, isPurgeIntact } from './usedFiles';
 import { createDatabaseClock } from './resourceLock';
 import { fileContentUpdate } from './fileContent';
 
@@ -59,12 +59,14 @@ type DeleteState = {
   updatedAt?: Date;
   resumed: boolean;
   intact?: true;
+  intactAt?: Date;
   complete?: true;
   searchUploads?: FileSearchUpload[];
 };
 type DeleteRelease = FileStorageClaim & {
   retainDeletion: boolean;
   restoreIntact?: boolean;
+  restoreIntactAt?: Date;
   finished?: true;
   complete?: true;
 };
@@ -261,7 +263,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
           },
           $unset: {
             expiresAt: '',
-            ...(!data.purgeClaim && { purgeIntact: '' }),
+            ...(!data.purgeClaim && { purgeIntact: '', purgeIntactAt: '' }),
             'storageOperations.observedToken': '',
             'storageOperations.firstSeen': '',
             'storageOperations.deletionReceipt': '',
@@ -273,9 +275,12 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
           updatedAt: 1,
           trashedAt: 1,
           trashUsage: 1,
+          trashUsageAt: 1,
           expiredAt: 1,
           trashUploadExpiry: 1,
+          purgeStartedAt: 1,
           purgeIntact: 1,
+          purgeIntactAt: 1,
           'storageOperations.deletionPending': 1,
           'storageOperations.deletionComplete': 1,
         })
@@ -354,7 +359,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     }
     if (!result) return null;
     const resumed = takeover || result.storageOperations?.deletionPending === true;
-    const intact = !resumed && result.purgeIntact === true;
+    const intactAt = !resumed && isPurgeIntact(result) ? result.purgeStartedAt : undefined;
     if (data.purgeClaim) {
       // A new holder can be saved without touching usage. Check under the
       // storage claim before authorizing any provider to remove a copy.
@@ -363,6 +368,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
         user: data.userId,
         trashedAt: result.trashedAt,
         trashUsage: result.trashUsage,
+        trashUsageAt: result.trashUsageAt,
         expiredAt: result.expiredAt,
         trashUploadExpiry: result.trashUploadExpiry,
       };
@@ -386,7 +392,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
               purgeStartedAt: data.purgeClaim.startedAt,
               usage: data.purgeClaim.usage,
             },
-            { $unset: { purgeIntact: '' } },
+            { $unset: { purgeIntact: '', purgeIntactAt: '' } },
             { timestamps: false },
           );
           allowed = ready.matchedCount === 1;
@@ -398,7 +404,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     }
     return {
       resumed,
-      ...(intact && { intact: true }),
+      ...(intactAt && { intact: true, intactAt }),
       ...(takeover && { updatedAt: result.updatedAt }),
       ...(searchUploads.length > 0 && { searchUploads }),
       ...(resumed && result.storageOperations?.deletionComplete === true ? { complete: true } : {}),
@@ -418,13 +424,14 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
   async function releaseFileDeletion(data: DeleteRelease): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const complete = data.retainDeletion && data.complete === true;
-    const restoreIntact = !data.retainDeletion && data.restoreIntact === true;
+    const restoreIntactAt =
+      !data.retainDeletion && data.restoreIntact === true ? data.restoreIntactAt : undefined;
     const result = await File.updateOne(
       { ...claimFilter(data), 'storageOperations.deleting': data.token },
       {
         $set: {
           ...(complete && { 'storageOperations.deletionComplete': true }),
-          ...(restoreIntact && { purgeIntact: true }),
+          ...(restoreIntactAt && { purgeIntact: true, purgeIntactAt: restoreIntactAt }),
           ...(data.finished && { 'storageOperations.deletionReceipt': data.token }),
         },
         $unset: {

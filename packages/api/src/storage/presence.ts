@@ -43,6 +43,7 @@ export type StoredFileCheckerDeps = {
   hasCloudFrontFile?: typeof hasCloudFrontFile;
   getAzureContainerClient?: typeof getAzureContainerClient;
   getFirebaseStorage?: typeof getFirebaseStorage;
+  getFirebaseRef?: typeof ref;
   getFirebaseMetadata?: typeof getMetadata;
   httpClient?: (config: AxiosRequestConfig) => Promise<AxiosResponse>;
   ragBaseUrl?: string;
@@ -69,35 +70,105 @@ function httpStatus(error: unknown): number | undefined {
   return undefined;
 }
 
+async function withTimeoutAndSignal<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    promise.catch(() => undefined);
+    throw signal.reason ?? new Error('[hasStoredFile] Storage verification aborted');
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const raced = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('[hasStoredFile] Storage verification timed out'));
+    }, timeoutMs);
+    timer.unref?.();
+    if (signal) {
+      onAbort = () =>
+        reject(signal.reason ?? new Error('[hasStoredFile] Storage verification aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+  promise.catch(() => undefined);
+  try {
+    return await Promise.race([promise, raced]);
+  } finally {
+    clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function withAbortSignal<T>(
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  work: (combined: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error('[hasStoredFile] Storage verification timed out')),
+    timeoutMs,
+  );
+  timer.unref?.();
+  const onAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      controller.abort(signal.reason);
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+  try {
+    return await work(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * Verifies backing storage bytes exist. Returns `false` only for confirmed absence or ineligible
  * records, and propagates operational storage or network failures to the caller's boundary.
  */
 export function createStoredFileChecker(
   deps: StoredFileCheckerDeps = {},
-): (req: Req, file: Target) => Promise<boolean> {
+): (req: Req, file: Target, options?: { signal?: AbortSignal }) => Promise<boolean> {
   const checkLocal = deps.hasLocalFile ?? hasLocalFile;
   const checkS3 = deps.hasS3File ?? hasS3File;
   const checkCloudFront = deps.hasCloudFrontFile ?? hasCloudFrontFile;
   const getAzure = deps.getAzureContainerClient ?? getAzureContainerClient;
   const getFirebase = deps.getFirebaseStorage ?? getFirebaseStorage;
+  const createFirebaseRef = deps.getFirebaseRef ?? ref;
   const readFirebaseMeta = deps.getFirebaseMetadata ?? getMetadata;
   const http = deps.httpClient ?? ((config) => axios(config));
   const signRag = deps.generateToken ?? generateRagToken;
   const codeAuth = deps.getAuthHeaders ?? getCodeApiAuthHeaders;
   const codeBase = deps.getBaseUrl ?? getCodeExecutionBaseUrl;
 
-  return async (req, file) => {
+  return async (req, file, options) => {
     const ownerId =
       req.user?.id ?? (typeof file.user === 'string' ? file.user : file.user?.toString?.());
     if (!ownerId) return false;
+    const signal = options?.signal;
+    const fileFetchMs = getOutboundTimeoutMs(req.config, 'fileFetchMs');
     switch (file.source ?? FileSources.local) {
       case FileSources.local:
-        return await checkLocal({ ...req, user: { id: ownerId } }, file);
+        return await withTimeoutAndSignal(
+          checkLocal({ ...req, user: { id: ownerId } }, file),
+          fileFetchMs,
+          signal,
+        );
       case FileSources.s3:
-        return await checkS3(req as TurnCaller, file as TFile);
+        return await checkS3(req as TurnCaller, file as TFile, signal ? { signal } : undefined);
       case FileSources.cloudfront:
-        return await checkCloudFront(req as TurnCaller, file as TFile);
+        return await checkCloudFront(
+          req as TurnCaller,
+          file as TFile,
+          signal ? { signal } : undefined,
+        );
       case FileSources.azure_blob: {
         if (!file.filepath) return false;
         const container = await getAzure(deps.azureContainerName);
@@ -111,9 +182,9 @@ export function createStoredFileChecker(
           return false;
         }
         if (!isOwnedBlob(ownerId, blob)) return false;
-        return await container.getBlockBlobClient(blob).exists({
-          abortSignal: AbortSignal.timeout(getOutboundTimeoutMs(req.config, 'fileFetchMs')),
-        });
+        return await withAbortSignal(fileFetchMs, signal, (abortSignal) =>
+          container.getBlockBlobClient(blob).exists({ abortSignal }),
+        );
       }
       case FileSources.firebase: {
         if (!file.filepath) return false;
@@ -129,7 +200,11 @@ export function createStoredFileChecker(
           throw new Error('[hasStoredFile] Firebase Storage is not initialized');
         }
         try {
-          await readFirebaseMeta(ref(storage, blob));
+          await withTimeoutAndSignal(
+            readFirebaseMeta(createFirebaseRef(storage, blob)),
+            fileFetchMs,
+            signal,
+          );
           return true;
         } catch (error) {
           if ((error as { code?: string })?.code === 'storage/object-not-found') return false;
@@ -153,7 +228,9 @@ export function createStoredFileChecker(
         const env: CodeEnvironmentConfig | undefined = routeKey
           ? envs?.find((c) => createCodeExecutionRouteKey('stateful', c) === routeKey)
           : undefined;
-        if ((routeKey && !env) || env?.refused) return false;
+        if ((routeKey && !env) || env?.refused) {
+          throw new Error('[hasStoredFile] Code environment is unavailable');
+        }
         const bridgeWorkerId = env?.workerId ?? env?.pairing?.workerId;
         try {
           const res = await http({
@@ -169,16 +246,13 @@ export function createStoredFileChecker(
             },
             httpAgent: codeServerHttpAgent,
             httpsAgent: codeServerHttpsAgent,
-            ...outboundRequestBudget(
-              getOutboundTimeoutMs(req.config, 'fileFetchMs'),
-              'fileFetchMs',
-            ),
+            ...(signal && { signal }),
+            ...outboundRequestBudget(fileFetchMs, 'fileFetchMs'),
           });
           (res?.data as { destroy?: () => void } | undefined)?.destroy?.();
           return res.status >= 200 && res.status < 300;
         } catch (error) {
-          const status = httpStatus(error);
-          if (status === 404 || status === 403) return false;
+          if (httpStatus(error) === 404) return false;
           throw error;
         }
       }
@@ -202,11 +276,17 @@ export function createStoredFileChecker(
                   Authorization: `Bearer ${await signRag(ownerId, entityId)}`,
                   accept: 'application/json',
                 },
+                ...(signal && { signal }),
                 ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
               });
-              return { present: Array.isArray(data) && data.includes(file.file_id) };
+              if (!Array.isArray(data) || data.some((id) => typeof id !== 'string')) {
+                return {
+                  present: false,
+                  error: new Error('[hasStoredFile] Unexpected RAG /ids response'),
+                };
+              }
+              return { present: data.includes(file.file_id) };
             } catch (error) {
-              if (httpStatus(error) === 404) return { present: false };
               return { present: false, error };
             }
           }),

@@ -121,7 +121,10 @@ export async function hasLocalFile(
 ): Promise<boolean> {
   const ownerId = req.user?.id;
   const paths = req.config?.paths;
-  if (!ownerId || !paths || !file.filepath) return false;
+  if (!ownerId || !file.filepath) return false;
+  if (!paths) {
+    throw new Error('[hasLocalFile] Local storage paths are not configured');
+  }
   const clean = stripCacheBust(file.filepath);
   const prefix = `/uploads/${ownerId}/`;
   let root: string;
