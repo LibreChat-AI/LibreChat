@@ -59,6 +59,8 @@ export const MCPErrorCodes = {
   API_KEY_REENTRY_REQUIRED: 'MCP_API_KEY_REENTRY_REQUIRED',
   AUTHENTICATION_REJECTED: 'MCP_AUTHENTICATION_REJECTED',
   AUTHENTICATION_REFRESH_FAILED: 'MCP_AUTHENTICATION_REFRESH_FAILED',
+  /** The sign-in works, but an administrator has to correct what it is used for. */
+  SETUP_REQUIRED: 'MCP_SETUP_REQUIRED',
 } as const;
 
 export type MCPErrorCode = (typeof MCPErrorCodes)[keyof typeof MCPErrorCodes];

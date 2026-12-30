@@ -559,6 +559,13 @@ export function getAgentErrorMetadata(
   if (error instanceof PreflightError) {
     return { status: error.status, code: error.code };
   }
+  if (error instanceof OboTokenResolutionError && error.reason === 'setup_required') {
+    return {
+      status: 403,
+      ...(!protectionEnabled && { code: MCPErrorCodes.SETUP_REQUIRED }),
+      retryable: false,
+    };
+  }
   if (error instanceof OboTokenResolutionError) {
     return {
       status: error.retryable ? 503 : 403,

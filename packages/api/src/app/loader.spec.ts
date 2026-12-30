@@ -447,6 +447,17 @@ describe('createCustomConfigLoader retired schedule tool policy', () => {
     expect(warnings(warn)).not.toContain('readOnlyPolicy');
   });
 
+  it('names the MCP servers whose oauth is not used because they have obo', async () => {
+    process.env.CONFIG_PATH = path.join(__dirname, '__fixtures__', 'mcp', 'both.yaml');
+    const config = await createLoader()(false);
+
+    expect(config?.mcpServers?.company).toMatchObject({
+      obo: { scopes: 'api://company/.default' },
+    });
+    expect(warnings(warn)).toMatch(/also have obo: company\./);
+    expect(warnings(warn)).not.toContain('personal');
+  });
+
   it('tells an operator who limits key runs to grants that there is no MCP server to be granted', async () => {
     process.env.CONFIG_PATH = path.join(__dirname, '__fixtures__', 'remote', 'ungrantable.yaml');
     const config = await createLoader()(false);

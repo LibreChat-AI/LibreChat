@@ -137,12 +137,19 @@ export function createLazyOboUpstreamTokenProvider(
   };
 }
 
+/** What an administrator has to do about `setup_required`. Signing in again does not help. */
+export const OBO_SETUP_HINT = 'An administrator has to correct this.';
+
 export type OboTokenResolutionReason =
   | 'missing_upstream_provider'
   | 'missing_upstream_token'
   | 'missing_upstream_access_token'
   | 'empty_exchange_response'
   | 'exchange_failed'
+  /** The provider wants the person to do something first, such as confirm with a second factor. */
+  | 'interaction_required'
+  /** The scope of the server is wrong, or nobody has consented to it. */
+  | 'setup_required'
   | 'session_refresh_failed';
 
 const RETRYABLE_OBO_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
@@ -221,14 +228,94 @@ export class OboTokenResolutionError extends Error {
 /** The answer of the protocol to a token that the provider no longer takes (RFC 6749, 5.2). */
 export const REFUSED_GRANT = 'invalid_grant';
 
-/** What Entra adds in `suberror` when the person or an administrator has to do something first. */
-const NEEDS_PERSON = new Set<unknown>([
-  'consent_required',
+/** What a provider calls a step that only the person can take, in `error` or Entra's `suberror`. */
+export const NEEDS_INTERACTION = 'interaction_required';
+const INTERACTIONS = new Set([
+  NEEDS_INTERACTION,
+  'login_required',
   'basic_action',
   'additional_action',
   'message_only',
   'user_password_expired',
 ]);
+const NEEDS_CONSENT = 'consent_required';
+/** What is asked for cannot be given, whoever signs in. Entra has its own word for the target. */
+const SETUP = new Set([NEEDS_CONSENT, 'invalid_scope', 'invalid_target', 'invalid_resource']);
+/**
+ * The sign-in token was issued for another app, which Entra says with this number beside
+ * `invalid_grant`. One from before the scope was added can be renewed, so that is tried first.
+ */
+const OTHER_APP = 50013;
+/** What the web process calls that for a run in another process. */
+const NEEDS_OWN_SCOPE = 'own_scope_missing';
+/** The other codes of RFC 6749 for a refused token request. */
+const REFUSALS = new Set([
+  REFUSED_GRANT,
+  'invalid_client',
+  'invalid_request',
+  'unauthorized_client',
+  'unsupported_grant_type',
+  NEEDS_OWN_SCOPE,
+]);
+
+/** Why the identity provider refused an exchange, in fixed words and numbers only. */
+export interface ProviderRefusal {
+  error?: string;
+  suberror?: string;
+  /** Entra's error numbers, without the `AADSTS` before them. */
+  codes?: number[];
+}
+
+const isKnown = (value: unknown): value is string =>
+  typeof value === 'string' && [REFUSALS, INTERACTIONS, SETUP].some((words) => words.has(value));
+
+/**
+ * What of a provider's refusal may be logged. Its description may repeat the request, and with it
+ * a token, so only codes on a fixed list are kept. In a process that asks the web process there is
+ * the one code that it passed on.
+ */
+export function getProviderRefusal(error: unknown): ProviderRefusal {
+  if (!error || typeof error !== 'object') return {};
+  const passed = 'oboFailureReason' in error ? error.oboFailureReason : undefined;
+  const code = 'error' in error ? error.error : passed;
+  const answer = 'cause' in error ? error.cause : undefined;
+  const detail = answer && typeof answer === 'object' ? answer : {};
+  const suberror = 'suberror' in detail ? detail.suberror : undefined;
+  const numbers = 'error_codes' in detail ? detail.error_codes : undefined;
+  const codes = Array.isArray(numbers) ? numbers.filter(Number.isInteger).slice(0, 5) : [];
+  return {
+    ...(isKnown(code) && { error: code }),
+    ...(isKnown(suberror) && { suberror }),
+    ...(codes.length > 0 && { codes }),
+  };
+}
+
+/**
+ * The code of a refusal that signing in again does not end, because the scope of the server is
+ * wrong or not consented to. Entra answers both alike.
+ */
+export function getSetupRefusal(error: unknown): string | undefined {
+  const { error: code = '', suberror = '' } = getProviderRefusal(error);
+  return [suberror, code].find((word) => SETUP.has(word));
+}
+
+/** Whether the sign-in token is for another app, because LibreChat did not ask for its own scope. */
+const lacksOwnScope = ({ error, codes }: ProviderRefusal): boolean =>
+  error === NEEDS_OWN_SCOPE || (error === REFUSED_GRANT && codes?.includes(OTHER_APP) === true);
+
+/** The code that says to another process why the provider refused, where that can be told. */
+export function getRefusalCode(error: unknown): string | undefined {
+  if (lacksOwnScope(getProviderRefusal(error))) return NEEDS_OWN_SCOPE;
+  if (isRefusedGrant(error)) return REFUSED_GRANT;
+  if (isInteractionRequired(error)) return NEEDS_INTERACTION;
+  return getSetupRefusal(error);
+}
+
+/** Whether only the person can end the refusal, at the provider's own sign-in page. */
+export function isInteractionRequired(error: unknown): boolean {
+  const { error: code = '', suberror = '' } = getProviderRefusal(error);
+  return INTERACTIONS.has(code) || INTERACTIONS.has(suberror);
+}
 
 /**
  * Whether the identity provider turned down the sign-in token itself, so that a new one can help.
@@ -236,15 +323,10 @@ const NEEDS_PERSON = new Set<unknown>([
  * that asks the web process it is what that one passed on.
  */
 export function isRefusedGrant(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  if ('oboFailureReason' in error && error.oboFailureReason === REFUSED_GRANT) return true;
-  if (!('error' in error) || error.error !== REFUSED_GRANT) return false;
-  const answer = 'cause' in error ? error.cause : undefined;
-  return !(
-    answer &&
-    typeof answer === 'object' &&
-    'suberror' in answer &&
-    NEEDS_PERSON.has(answer.suberror)
+  const refusal = getProviderRefusal(error);
+  if (lacksOwnScope(refusal)) return true;
+  return (
+    refusal.error === REFUSED_GRANT && !getSetupRefusal(error) && !isInteractionRequired(error)
   );
 }
 
@@ -498,7 +580,34 @@ export async function resolveOboToken(
     }
 
     /** A provider may repeat the request in its answer, and with it the token of the sign-in. */
-    logger.error('[OBO] Failed to exchange token:', getSafeErrorMetadata(error));
+    logger.error('[OBO] Failed to exchange token:', {
+      ...getSafeErrorMetadata(error),
+      ...getProviderRefusal(error),
+    });
+    if (isInteractionRequired(error)) {
+      throw new OboTokenResolutionError(
+        'interaction_required',
+        'Your organization asks for another step at sign-in. Please sign in again.',
+        false,
+        error,
+      );
+    }
+    if (lacksOwnScope(getProviderRefusal(error))) {
+      throw new OboTokenResolutionError(
+        'setup_required',
+        "The sign-in token is not for LibreChat: OPENID_SCOPE lacks the scope of LibreChat's own API.",
+        false,
+        error,
+      );
+    }
+    if (getSetupRefusal(error)) {
+      throw new OboTokenResolutionError(
+        'setup_required',
+        'The identity provider gives no token for this server: consent is missing, or the name of the scope is wrong.',
+        false,
+        error,
+      );
+    }
     const retryable = isRetryableOboExchangeError(error);
     throw new OboTokenResolutionError(
       'exchange_failed',

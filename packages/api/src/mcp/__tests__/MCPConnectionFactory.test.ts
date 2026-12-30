@@ -5868,7 +5868,7 @@ describe('MCPConnectionFactory', () => {
       expect(result.connection).toBeNull();
     });
 
-    it('should degrade OBO resolution failures to unauthenticated discovery', async () => {
+    it('lists no tools of an OBO server when its token cannot be made', async () => {
       const { resolveOboToken } = jest.requireMock('~/mcp/oauth') as {
         resolveOboToken: jest.Mock;
       };
@@ -5911,22 +5911,13 @@ describe('MCPConnectionFactory', () => {
         },
       );
 
-      expect(result.tools).toEqual(mockTools);
-      expect(result.connection).toBeNull();
-      expect(result.oauthRequired).toBe(true);
-      expect(result.oauthUrl).toBeNull();
-      expect(mockMCPConnection).toHaveBeenCalledTimes(1);
-      expect(mockMCPConnection).toHaveBeenCalledWith(
-        expect.objectContaining({
-          oauthTokens: null,
-        }),
-      );
-      expect(mockLogger.debug).toHaveBeenCalledWith(
-        expect.stringContaining(
-          '[Discovery] OBO token resolution failed, attempting unauthenticated tool listing',
-        ),
-        oboError,
-      );
+      expect(result).toEqual({
+        tools: null,
+        connection: null,
+        oauthRequired: false,
+        oauthUrl: null,
+      });
+      expect(mockMCPConnection).not.toHaveBeenCalled();
     });
 
     it('should return null tools when discovery fails completely', async () => {

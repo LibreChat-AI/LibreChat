@@ -215,6 +215,25 @@ function reportUngrantableKeyRuns(configPath: string, config: unknown): void {
   );
 }
 
+/** A server signs people in one way. `obo` is used where both are set, and `oauth` never is. */
+function reportUnusedServerOAuth(configPath: string, config: unknown): void {
+  const servers = (config as { mcpServers?: Record<string, unknown> | null } | null)?.mcpServers;
+  const names = Object.entries(servers ?? {})
+    .filter(([, server]) => {
+      const { obo, oauth } = (server ?? {}) as { obo?: unknown; oauth?: unknown };
+      return obo != null && oauth != null;
+    })
+    .map(([name]) => name);
+  if (names.length === 0) {
+    return;
+  }
+  logger.warn(
+    `Ignoring oauth in ${configPath} for MCP servers that also have obo: ${names.join(', ')}. ` +
+      'With obo a server gets a token made from the sign-in to LibreChat, and nobody is asked to ' +
+      'sign in to the server. Remove the one you do not want.',
+  );
+}
+
 /** Every A2A task is a background response, so A2A alone answers 404 to everybody. */
 function reportUnservedA2A(configPath: string, config: unknown): void {
   const root = config as {
@@ -405,6 +424,7 @@ export function createCustomConfigLoader({
       reportPolicyLinkCheck(address, linkCheck.dropped);
       reportRetiredScheduleToolPolicy(address, loadedConfig);
       reportUngrantableKeyRuns(address, loadedConfig);
+      reportUnusedServerOAuth(address, loadedConfig);
       reportUnservedA2A(address, loadedConfig);
 
       setMaxSubagents(getConfiguredMaxSubagents(loadedConfig));
