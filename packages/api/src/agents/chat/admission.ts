@@ -47,17 +47,15 @@ function sameTenant(actual: unknown, expected: string | undefined): boolean {
   return expected == null ? actual == null : actual === expected;
 }
 
-/** Whether this turn writes a new user message whose `req.body.files` are new attachments. */
-function isNewUserAttachmentTurn(body: TurnRequest['body']): boolean {
+/** Whether this turn writes a new user message with `req.body.files`. */
+function writesUserMessage(body: TurnRequest['body']): boolean {
   if (
     !body ||
     body.compact === true ||
     isAnswerEdit(body) ||
     body.isRegenerate === true ||
     body.isContinued === true ||
-    body.overrideParentMessageId != null ||
-    body.recoverySteerId != null ||
-    (typeof body.clientRequestId === 'string' && body.clientRequestId.startsWith('steer-recovery:'))
+    body.overrideParentMessageId != null
   ) {
     return false;
   }
@@ -65,6 +63,32 @@ function isNewUserAttachmentTurn(body: TurnRequest['body']): boolean {
     return body.overrideUserMessageId.split(Constants.COMMON_DIVIDER)[1] === '0';
   }
   return true;
+}
+
+function isRecoveredSteer(body: TurnRequest['body']): boolean {
+  return (
+    body?.recoverySteerId != null ||
+    (typeof body?.clientRequestId === 'string' &&
+      body.clientRequestId.startsWith('steer-recovery:'))
+  );
+}
+
+function collectTurnFileIds(req: TurnRequest): string[] {
+  if (!writesUserMessage(req.body) || !Array.isArray(req.body?.files)) {
+    return [];
+  }
+  const excluded = new Set(req.resolvedConversation?.excludedFiles ?? []);
+  return [
+    ...new Set(
+      req.body.files
+        .map((entry) =>
+          entry != null && typeof entry === 'object'
+            ? (entry as { file_id?: unknown }).file_id
+            : undefined,
+        )
+        .filter((id): id is string => typeof id === 'string' && id.length > 0 && !excluded.has(id)),
+    ),
+  ];
 }
 
 async function findCarriedSiblingFileIds(
@@ -95,40 +119,45 @@ async function findCarriedSiblingFileIds(
   return new Set(matches.filter((id): id is string => id != null));
 }
 
-/** Holds newly attached files before persistence and refuses any existing owned file being deleted. */
-async function admitTurnFiles(
+/** Refreshes retention holds before a turn is admitted or persisted. Best-effort for already-accepted turns. */
+async function holdTurnFiles(
   req: TurnRequest,
-  { conversationId, isNew, expiredAt }: Pick<ChatTurn, 'conversationId' | 'isNew' | 'expiredAt'>,
+  expiredAt: Date | null | undefined,
+  deps: AdmissionDeps,
+  bestEffort: boolean,
+): Promise<string[]> {
+  const fileIds = collectTurnFileIds(req);
+  const userId = req.user?.id;
+  if (fileIds.length === 0 || !userId || !deps.holdFiles) {
+    return fileIds;
+  }
+  const scope = { user: userId, tenantId: req.user?.tenantId ?? null };
+  try {
+    await deps.holdFiles(fileIds, scope, { expiredAt: expiredAt ?? undefined });
+  } catch (error) {
+    if (!bestEffort) {
+      throw error;
+    }
+    logger.warn('[admitChatTurn] Failed to refresh file hold for accepted turn:', error);
+  }
+  return fileIds;
+}
+
+/** Refuses any existing owned file being deleted that is newly attached on this turn. */
+async function rejectDeletingTurnFiles(
+  req: TurnRequest,
+  { conversationId, isNew }: Pick<ChatTurn, 'conversationId' | 'isNew'>,
+  fileIds: readonly string[],
   deps: AdmissionDeps,
 ): Promise<void> {
-  if (!deps.getFiles || !isNewUserAttachmentTurn(req.body) || !Array.isArray(req.body?.files)) {
-    return;
-  }
-  const excluded = new Set(req.resolvedConversation?.excludedFiles ?? []);
-  const fileIds = [
-    ...new Set(
-      req.body.files
-        .map((entry) =>
-          entry != null && typeof entry === 'object'
-            ? (entry as { file_id?: unknown }).file_id
-            : undefined,
-        )
-        .filter((id): id is string => typeof id === 'string' && id.length > 0 && !excluded.has(id)),
-    ),
-  ];
   const userId = req.user?.id;
-  if (fileIds.length === 0 || !userId) {
+  if (!deps.getFiles || fileIds.length === 0 || !userId) {
     return;
   }
   const tenantId = req.user?.tenantId;
-  await deps.holdFiles?.(
-    fileIds,
-    { user: userId, tenantId: tenantId ?? null },
-    { expiredAt: expiredAt ?? undefined },
-  );
   const docs =
     (await deps.getFiles(
-      { file_id: { $in: fileIds }, user: userId, ...(tenantId != null && { tenantId }) },
+      { file_id: { $in: [...fileIds] }, user: userId, ...(tenantId != null && { tenantId }) },
       null,
       { file_id: 1, tenantId: 1, storageOperations: 1 },
     )) ?? [];
@@ -221,9 +250,11 @@ export async function admitChatTurn(
   const origin = readChatTurnOrigin(req);
   const { delivery, schedule, kind = 'user' } = origin ?? {};
   if (delivery?.agentCompletion != null || schedule?.retryConversationId != null) {
+    await holdTurnFiles(req, expiredAt, deps, true);
     return;
   }
   if (kind === 'queued' && delivery?.pluginContext !== undefined) {
+    await holdTurnFiles(req, expiredAt, deps, true);
     const notes = pluginNoteSchema.array().parse(delivery.pluginContext);
     updateChatTurnState(req, {
       pluginContext: [...(await start()), ...filterPluginNotes(notes, req.config)],
@@ -245,8 +276,10 @@ export async function admitChatTurn(
   if (!admission.ok) {
     throw new SubmissionRefusedError(admission.body);
   }
-  if (kind !== 'queued') {
-    await admitTurnFiles(req, { conversationId, isNew, expiredAt }, deps);
+  const alreadyAccepted = kind === 'queued' || isRecoveredSteer(req.body);
+  const fileIds = await holdTurnFiles(req, expiredAt, deps, alreadyAccepted);
+  if (!alreadyAccepted) {
+    await rejectDeletingTurnFiles(req, { conversationId, isNew }, fileIds, deps);
   }
   const pluginContext = [...(await start()), ...(admission.pluginContext ?? [])];
   if (pluginContext.length > 0) {

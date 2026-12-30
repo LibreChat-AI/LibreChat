@@ -434,7 +434,7 @@ it('refuses files being deleted on queueing, handles sweep race, and keeps clien
   expect(holdErrorRes).toEqual({ status: 503, body: { code: 'FILE_RETENTION_FAILED' } });
 });
 
-it('refuses only newly attached deleting files on send while allowing unknown ids, queued dispatch, edits, and paused resume with a connected agent', async () => {
+it('refuses only newly attached deleting files on send while allowing unknown ids, history replays, and edits carrying sibling files', async () => {
   const conversationId = await createConversation();
   const deletingId = await createUpload({
     storageOperations: { deleting: 'tok-active', deletionPending: true },
@@ -666,4 +666,118 @@ it('allows a paused-run connected agent and an already-queued turn to run when a
       process.env.OPENAI_API_KEY = prevApiKey;
     }
   }
+});
+
+it('keeps a claimed queued turn file alive when its mark is due and release plus sweep run after admission before message save', async () => {
+  const now = Date.now();
+  const conversationId = await createConversation();
+  const file_id = await createUpload({ expiredAt: new Date(now + HOUR) });
+
+  const queued = await handleAgentQueuedTurnEnqueue(
+    { id: user },
+    {
+      conversationId,
+      parentMessageId: 'parent-1',
+      clientRequestId: 'req-claimed-due-mark',
+      text: 'waiting past recheck',
+      files: [{ file_id }],
+    },
+    queuedTurnDeps(),
+  );
+  expect(queued.status).toBe(202);
+  const queuedTurnId = (queued.body.receipt as { queuedTurnId: string }).queuedTurnId;
+
+  const claimId = 'claim-1';
+  const admissionId = 'delivery-1';
+  const claimNow = Date.now();
+  await methods.reserveAgentQueuedTurnDelivery({
+    user: userId,
+    conversationId,
+    queuedTurnId,
+    deliveryKey: admissionId,
+  });
+  await methods.markQueuedTurnScheduled({
+    user: userId,
+    conversationId,
+    queuedTurnId,
+    deliveryKey: admissionId,
+    scheduledAt: new Date(claimNow),
+  });
+  const claimed = await methods.claimNextAgentQueuedTurn({
+    user: userId,
+    conversationId,
+    queuedTurnId,
+    claimId,
+    claimBy: 'worker-1',
+    now: new Date(claimNow),
+    leaseUntil: new Date(claimNow + HOUR),
+  });
+  expect(claimed.outcome).toBe('acquired');
+
+  // Simulate the 24-hour retentionHold mark becoming due before the turn dispatches.
+  await models.File.updateOne({ file_id }, { $set: { retentionHold: new Date(claimNow - 1000) } });
+
+  const begun = await methods.beginAgentQueuedTurnAdmission({
+    user: userId,
+    conversationId,
+    queuedTurnId,
+    claimId,
+    claimBy: 'worker-1',
+    admissionId,
+    startedAt: new Date(claimNow),
+  });
+  expect(begun.outcome).toBe('started');
+  if (begun.outcome !== 'started') {
+    throw new Error(`Expected started admission, got ${begun.outcome}`);
+  }
+
+  const queuedReq = {
+    user: { id: user },
+    body: { files: [{ file_id }] },
+    config: {},
+  };
+  captureChatTurnOrigin(queuedReq, {
+    triggered: true,
+    body: {
+      agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE, sourceId: queuedTurnId },
+      pluginContext: [],
+    },
+  });
+  await admitChatTurn(
+    queuedReq,
+    { text: 'waiting past recheck', conversationId, isNew: false },
+    admissionDeps(),
+  );
+
+  const admitted = await methods.markAgentQueuedTurnAdmitted({
+    user: userId,
+    conversationId,
+    queuedTurnId,
+    claimId,
+    claimBy: 'worker-1',
+    admissionId,
+    admissionMode: 'ordinary',
+    effectivePredecessorCreatedAt: begun.turn.admissionEffectivePredecessorCreatedAt,
+    lineagePredecessorId: begun.turn.admissionLineagePredecessorId,
+    settledAt: new Date(claimNow),
+  });
+  expect(admitted.outcome).toBe('admitted');
+
+  // Release and sweep run after the turn is marked admitted, before the user message is saved.
+  const sweepAt = new Date(claimNow + 2 * HOUR);
+  await methods.releaseHeldFiles(100, { now: new Date(claimNow) });
+  await sweepExpiredFiles(
+    { limit: 10 },
+    {
+      getExpiredFiles: (limit) => methods.getExpiredFiles(limit, { now: sweepAt }),
+      processDeleteRequest: createDeleteSweep(),
+      incrementFileDeletionAttempts: methods.incrementFileDeletionAttempts,
+      deferExpiredFile: methods.deferExpiredFile,
+      logger,
+    },
+  );
+
+  const surviving = await models.File.findOne({ file_id }).lean();
+  expect(surviving).not.toBeNull();
+  expect(surviving?.expiredAt ?? null).toBeNull();
 });
