@@ -19,10 +19,7 @@ jest.mock('~/hooks', () => ({
 jest.mock('@librechat/client', () => {
   const React = jest.requireActual('react');
   return {
-    Button: ({ children, ...rest }: any) => React.createElement('button', rest, children),
-    TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
     OGDialog: ({ children }: any) => React.createElement(React.Fragment, null, children),
-    OGDialogTrigger: ({ children }: any) => children,
     OGDialogTemplate: ({ selection }: any) =>
       React.createElement(
         'button',

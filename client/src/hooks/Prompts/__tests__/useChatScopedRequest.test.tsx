@@ -10,14 +10,6 @@ jest.mock('~/Providers', () => ({
   useChatContext: () => ({ conversation: mockConversation.current }),
 }));
 
-/** The real token lives in a module-level map keyed by composer index; the
- *  mock swaps in a plain symbol a test can renew by assignment. */
-const mockDraftToken = { current: Symbol('new-conversation-draft') };
-jest.mock('~/utils', () => ({
-  ...jest.requireActual('~/utils'),
-  getNewConversationDraftToken: () => mockDraftToken.current,
-}));
-
 let hookApi: ChatScopedRequest | null = null;
 const onCancel = jest.fn();
 
@@ -43,7 +35,6 @@ beforeEach(() => {
   hookApi = null;
   onCancel.mockClear();
   mockConversation.current = { conversationId: 'convo-1' };
-  mockDraftToken.current = Symbol('new-conversation-draft');
   getDefaultStore().set(navigationGenerationAtom, 0);
 });
 
