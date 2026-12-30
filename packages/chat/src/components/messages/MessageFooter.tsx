@@ -1,8 +1,8 @@
 import { cn } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { revealOnRowHoverClasses, messageFooterClasses } from './styles';
+import Elapsed, { ElapsedTimer, shouldShowElapsed } from './Elapsed';
 import { useRowReached } from '../../react/messages/offscreen';
-import Elapsed, { shouldShowElapsed } from './Elapsed';
 import SiblingSwitch from './SiblingSwitch';
 import SubRow from './SubRow';
 
@@ -12,6 +12,8 @@ export type MessageFooterProps = {
   index: number;
   isSubmitting: boolean;
   isLatestMessage: boolean;
+  /** When the answer was begun, for one that this page did not ask for. */
+  startedAt?: number;
   isCreatedByUser?: boolean;
   /** Whether the row sits on the user's side, which aligns the footer to the end. */
   isUserSide: boolean;
@@ -29,6 +31,7 @@ export default function MessageFooter({
   index,
   isSubmitting,
   isLatestMessage,
+  startedAt,
   isCreatedByUser,
   isUserSide,
   siblingsLast = false,
@@ -58,7 +61,7 @@ export default function MessageFooter({
         isCreatedByUser,
         siblingIdx,
         siblingCount,
-      }) && <Elapsed index={index} />}
+      }) && (startedAt == null ? <Elapsed index={index} /> : <ElapsedTimer start={startedAt} />)}
       {/* A user turn is right-aligned, so its retry navigation can belong at the
           outer edge under the bubble rather than inboard of the actions.
 

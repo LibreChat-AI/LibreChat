@@ -14,6 +14,7 @@ export type AnsweringProps = {
 };
 
 const none = (): boolean => false;
+const unfollowed = (): undefined => undefined;
 const noEdit = (): void => undefined;
 
 function AnsweringRow({
@@ -25,6 +26,9 @@ function AnsweringRow({
 }): ReactElement {
   const { index, conversation } = useChatContext();
   const host = useMessagesHost();
+  const { useAnswer = unfollowed } = host;
+  const { content, startedAt } = useAnswer(question) ?? {};
+  const isWriting = content != null && content.length > 0;
   const saved = useMessagePartsHost().useAgent(conversation?.agent_id ?? '');
   const agent = isAgentsEndpoint(conversation?.endpoint) ? saved : undefined;
   const label = agent?.name ?? '';
@@ -36,8 +40,9 @@ function AnsweringRow({
       sender: label,
       text: '',
       isCreatedByUser: false,
+      ...(isWriting && { content }),
     }),
-    [question.messageId, question.conversationId, label],
+    [question.messageId, question.conversationId, label, isWriting, content],
   );
   const iconData = useMemo(
     () => ({
@@ -52,7 +57,9 @@ function AnsweringRow({
     <div
       className="text-text-primary w-full border-0 bg-transparent"
       data-testid="answering"
-      role="status"
+      /* Read out as a whole on every change, so only the wait is one. */
+      role={isWriting ? undefined : 'status'}
+      aria-busy={isWriting || undefined}
     >
       <div className="m-auto justify-center px-4 py-3 sm:px-0">
         <ContentRow
@@ -65,14 +72,15 @@ function AnsweringRow({
           hasConfiguredSender={false}
           hideSelectedAuthor={host.useHideSelectedAuthor()}
           isLast
-          isLatestMessage={false}
-          isSubmitting={false}
+          isLatestMessage={isWriting}
+          isSubmitting={isWriting}
+          startedAt={startedAt}
           edit={false}
           enterEdit={noEdit}
           hasParallelContent={false}
           fullWidth={fullWidth}
           toolbar={null}
-          body={<EmptyText underHeaderIcon />}
+          body={isWriting ? undefined : <EmptyText underHeaderIcon />}
         />
       </div>
     </div>
@@ -80,9 +88,9 @@ function AnsweringRow({
 }
 
 /**
- * The row of an answer that is on its way while the page has no stream to follow, as for a run
- * started through the API: the author and the waiting dot a sent message gets, under the question.
- * It leaves when the answer is read or the run is over.
+ * The row of an answer that another program asked for, as with a run started through the API: the
+ * author and the waiting dot a sent message gets, under the question, then the answer as it is
+ * written where the host can follow it. It leaves when the answer is read or the run is over.
  */
 export default function Answering({ messages, fullWidth }: AnsweringProps): ReactElement | null {
   const { conversation, isSubmitting, latestMessageId } = useChatContext();
