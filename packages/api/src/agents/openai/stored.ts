@@ -76,9 +76,8 @@ type Part =
   | { type: 'think'; think: string }
   | {
       type: 'tool_call';
-      tool_call: { id: string; name: string; args: string; output?: string } & Pick<
-        FinishedSubagent,
-        'subagentIdentity' | 'subagent_content'
+      tool_call: { id: string; name: string; args: string; output?: string } & Partial<
+        Pick<FinishedSubagent, 'runStepStatus' | 'subagentIdentity' | 'subagent_content'>
       >;
     };
 interface MessageRow {

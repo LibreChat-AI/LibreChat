@@ -222,6 +222,7 @@ describe('collectSubagents', () => {
       done('open', {}),
       done('outer', { args: { description: 'Look' }, output: 'child answer' }),
       done('quiet', { output: '' }),
+      done('broken', { output: 'Error processing tool: gone' }),
     ];
     const buffers = new Map([
       ['outer', buffer([call('inner'), text('child answer')], 'agent_child')],
@@ -236,13 +237,18 @@ describe('collectSubagents', () => {
       name: Constants.SUBAGENT,
       args: '{"description":"Look"}',
       output: 'child answer',
+      runStepStatus: 'completed',
       subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_child' },
       subagent_content: [expect.anything(), text('child answer')],
     });
     expect(callOf(outer.subagent_content?.[0]).subagent_content).toEqual([
       text('grandchild answer'),
     ]);
-    expect(rest).toEqual([{ id: 'quiet', name: Constants.SUBAGENT, args: '{}', output: '' }]);
+    const plain = { name: Constants.SUBAGENT, args: '{}' };
+    expect(rest).toEqual([
+      { ...plain, id: 'quiet', output: '', runStepStatus: 'completed' },
+      { ...plain, id: 'broken', output: 'Error processing tool: gone', runStepStatus: 'failed' },
+    ]);
     expect([content, [...buffers]]).toEqual(before);
   });
 });

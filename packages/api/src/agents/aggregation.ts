@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
-import { Constants, ContentTypes } from 'librechat-data-provider';
 import { GraphEvents, createContentAggregator } from '@librechat/agents';
+import { Constants, ContentTypes, isFailedToolOutput } from 'librechat-data-provider';
 import type {
   Agents,
   TSkillLearningStamp,
@@ -166,6 +166,8 @@ export type FinishedSubagent = Pick<SubagentCall, 'subagentIdentity' | 'subagent
   name: string;
   args: string;
   output: string;
+  /** Without it, a chat shows a call that is no longer streamed as cancelled. */
+  runStepStatus: 'completed' | 'failed';
 };
 
 /** The finished `subagent` calls of an answer, each with its activity. Changes neither input. */
@@ -177,8 +179,14 @@ export function collectSubagents(
   for (const part of content) {
     const call = part && callOf(part);
     if (call?.name !== Constants.SUBAGENT || !call.id || typeof call.output !== 'string') continue;
-    const { id, name, args = '', output } = call;
-    calls.push({ id, name, args: typeof args === 'string' ? args : JSON.stringify(args), output });
+    const { id, args = '', output } = call;
+    calls.push({
+      id,
+      name: `${Constants.SUBAGENT}`,
+      args: typeof args === 'string' ? args : JSON.stringify(args),
+      output,
+      runStepStatus: isFailedToolOutput(output) ? 'failed' : 'completed',
+    });
   }
   attachSubagentContent(
     calls.map((call) => ({ type: ContentTypes.TOOL_CALL, [ContentTypes.TOOL_CALL]: call })),

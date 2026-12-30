@@ -238,6 +238,7 @@ describe('an answer of a run with a subagent', () => {
     name: 'subagent',
     args: '{"description":"Look"}',
     output: 'child answer',
+    runStepStatus: 'completed' as const,
     subagentIdentity: { subagentKind: 'agent' as const, subagentAgentId: 'agent_child' },
     subagent_content: [{ type: ContentTypes.TEXT as const, text: 'private steps' }],
   };

@@ -51,6 +51,7 @@ for (const { entry, results } of cases) {
     const calls = (saved.content as Json[]).filter((part) => at(part, 'type') === 'tool_call');
     assert.equal(calls.length, 1);
     assert.equal(at(calls[0], 'tool_call', 'subagentIdentity', 'subagentAgentId'), child);
+    assert.equal(at(calls[0], 'tool_call', 'runStepStatus'), 'completed');
     const steps = JSON.stringify(at(calls[0], 'tool_call', 'subagent_content'));
     assert.match(steps, /plain echo deep/);
     assert.match(steps, /Found it/);
