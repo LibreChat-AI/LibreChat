@@ -36,7 +36,7 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
   const cancelSteer = host.useCancelSteer();
   const convertSteersToQueued = useSteerConvert();
   const rehomeSteer = useSteerRehome(conversationId);
-  const { rewakeDrain } = useComposerRestoreHost();
+  const { rewakeDrain, readApprovalMode } = useComposerRestoreHost();
   const jotaiStore = useStore();
   const { getPaneConversations } = host.useSettings();
 
@@ -65,6 +65,17 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
     return held;
   }, [conversationId, getPaneConversations, jotaiStore]);
 
+  /** The failed steer as it is sent again: without its refusal, and under the mode that this
+   *  pane's composer shows now, so a stricter choice made since the first try holds for the retry. */
+  const refreshSteer = useCallback(
+    ({ refusal: _refusal, codeApprovalMode: sentMode, ...steer }: PendingSteer): PendingSteer => {
+      const shownMode = readApprovalMode();
+      const mode = shownMode === undefined ? sentMode : shownMode;
+      return { ...steer, ...(mode != null && { codeApprovalMode: mode }) };
+    },
+    [readApprovalMode],
+  );
+
   const markSending = useCallback(
     (steerId: string) => {
       jotaiStore.set(pendingSteersByConvoId(conversationId), (prev) =>
@@ -72,12 +83,11 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
           if (steer.steerId !== steerId) {
             return steer;
           }
-          const { refusal: _refusal, ...rest } = steer;
-          return { ...rest, status: 'sending' };
+          return { ...refreshSteer(steer), status: 'sending' };
         }),
       );
     },
-    [conversationId, jotaiStore],
+    [conversationId, jotaiStore, refreshSteer],
   );
 
   const markFailure = useCallback(
@@ -167,7 +177,7 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
       if (!found || isLegacyDeliveryUncertain(found)) {
         return;
       }
-      const { refusal: _refusal, ...steer } = found;
+      const steer = refreshSteer(found);
       markSending(steerId);
       /* Resolved through the promise rather than through `mutate`'s
            per-call callbacks, which react-query drops once the observer has no
@@ -315,6 +325,7 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
       jotaiStore,
       markSending,
       markFailure,
+      refreshSteer,
       acknowledgeRetry,
       queueSteer,
     ],

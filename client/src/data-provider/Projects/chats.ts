@@ -39,6 +39,7 @@ export const useProjectChatStatusQuery = (
  *  more follow, when its chats are gone and their rows are not; those are passed over. */
 export const useProjectChatsQuery = (
   projectId: string,
+  enabled = true,
 ): UseInfiniteQueryResult<TProjectChatListResponse, unknown> & {
   chats: TProjectChatListItem[];
   /** No chat yet, but there may still be one. */
@@ -50,7 +51,7 @@ export const useProjectChatsQuery = (
     queryFn: ({ pageParam }) => dataService.listProjectChats(projectId, pageParam?.toString()),
     getNextPageParam: (page) => page.nextCursor ?? undefined,
     refetchOnMount: true,
-    enabled: canUse && projectId !== '',
+    enabled: canUse && enabled && projectId !== '',
   });
   const pages = query.data?.pages;
   const { hasNextPage, isFetching, isError, fetchNextPage } = query;

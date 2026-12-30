@@ -17,8 +17,8 @@ export default function Callers() {
     <fieldset className="flex min-w-0 flex-col gap-2 border-0 p-0">
       <legend
         className={cn(
-          'text-text-primary mb-1.5 block w-full p-0 font-medium',
-          page ? 'text-sm' : 'text-1xs',
+          'text-text-primary block w-full p-0 font-medium',
+          page ? 'mb-2 text-sm' : 'text-1xs mb-1.5',
         )}
       >
         {localize('com_ui_agent_callers')}

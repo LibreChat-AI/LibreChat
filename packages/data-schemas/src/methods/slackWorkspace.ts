@@ -28,8 +28,10 @@ import {
 } from './slackBotAccess';
 import { isChannelOwnerClosed, isChannelOwnerOpen, openChannelOwner } from './channelOwner';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { LEGACY_SLACK_ACTIVE_APP_INDEX } from '~/migrations/slackWorkspaceIndexes';
 import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { createChannelIndexGate } from './channelIndexes';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { endSlackLinks } from './slackLinks';
@@ -156,14 +158,14 @@ const SETUP_WINDOW_MS = 60 * 60 * 1000;
 /** Anybody can send a check while a setup is open, so only the newest are kept. */
 const HELD_CHECK_LIMIT = 8;
 
-/** Another installation already holds the app's place in this Slack team, or legacy `slack_active_app` has not been retired yet. */
-function isOccupied(mongoose: typeof import('mongoose'), error: unknown): boolean {
-  return (
-    error instanceof mongoose.mongo.MongoServerError &&
-    error.code === 11000 &&
-    error.keyPattern?.appId === 1 &&
-    Object.keys(error.keyPattern).every((key) => key === 'appId' || key === 'teamId')
-  );
+/** The clashing fields when another installation holds the app's place in this Slack team, or legacy `slack_active_app` has not been retired yet. */
+function occupiedFields(error: unknown): readonly string[] | null {
+  const fields = duplicateKeyFields(error, [
+    { name: LEGACY_SLACK_ACTIVE_APP_INDEX, fields: ['appId'] },
+  ]);
+  return fields?.includes('appId') && fields.every((key) => key === 'appId' || key === 'teamId')
+    ? fields
+    : null;
 }
 
 /** Tenant-owned installations and one-use attempts share the app's generation, which a disconnect
@@ -825,7 +827,7 @@ export function createSlackWorkspaceStorage(
               try {
                 await workspaces.create(claimed);
               } catch (error) {
-                if (isOccupied(mongoose, error)) return null;
+                if (occupiedFields(error)) return null;
                 throw error;
               }
             }
@@ -900,12 +902,9 @@ export function createSlackWorkspaceStorage(
               await endShares(tenantId, [...ended]);
               return { ok: true, workspace: metadata(installed) };
             } catch (error) {
-              if (isOccupied(mongoose, error)) {
-                if (
-                  error instanceof mongoose.mongo.MongoServerError &&
-                  error.keyPattern?.appId === 1 &&
-                  !error.keyPattern?.teamId
-                ) {
+              const occupied = occupiedFields(error);
+              if (occupied) {
+                if (!occupied.includes('teamId')) {
                   logger.warn(
                     `[slackWorkspace] Legacy slack_active_app index rejected activation for ${appId}; stop every older server, then run \`npm run migrate:slack-workspaces -- --writers-upgraded\` (see UPGRADING.md)`,
                   );

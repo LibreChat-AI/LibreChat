@@ -120,6 +120,7 @@ function isChatHostError(error: unknown): error is Error {
 
 function getChatErrorCode(error: Error): string | undefined {
   if (error instanceof OboTokenResolutionError) {
+    if (error.reason === 'setup_required') return MCPErrorCodes.SETUP_REQUIRED;
     return error.retryable
       ? MCPErrorCodes.AUTHENTICATION_REFRESH_FAILED
       : MCPErrorCodes.AUTHENTICATION_REJECTED;

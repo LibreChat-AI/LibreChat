@@ -5,7 +5,8 @@ const {
   createAgent,
   updateAgent,
   refreshAgentS3AvatarUrl,
-  persistAgentWithCopiedS3Avatar,
+  persistAgentWithCopiedAvatar,
+  createVersionRestore,
   avatarForm,
   createAgentSaver,
   toCreatedAgent,
@@ -79,6 +80,7 @@ const {
 } = require('~/server/services/PermissionService');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
+const agentPictures = require('~/server/services/Files/pictures');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { filterFile, deleteAgentWithFiles } = require('~/server/services/Files/process');
 const { getCachedTools, getAppConfig } = require('~/server/services/Config');
@@ -273,13 +275,16 @@ const getAgentToolFilterDeps = (req, mcpPermissionContext) => ({
     }),
 });
 
-const saveAgent = createAgentSaver({
+const avatarStorage = {
   getFileStrategy: (req, options) => getFileStrategy(req.config, options),
   getStrategyFunctions,
+  resizeAvatar,
   getLogStores,
-  getAgent: (id) => db.getAgent({ id }, { avatar: 1 }, { primary: true }),
-  deleteFileByFilter: db.deleteFileByFilter,
-});
+  pictures: agentPictures,
+  getAgent: (id) => db.getAgent({ id }, { avatar: 1, 'versions.avatar': 1 }, { primary: true }),
+};
+const saveAgent = createAgentSaver(avatarStorage);
+const restoreVersion = createVersionRestore({ db, pictures: agentPictures });
 
 /**
  * Runs the shared creation service with this request's user, config and CJS collaborators.
@@ -711,14 +716,14 @@ const duplicateAgentHandler = async (req, res) => {
     try {
       /** One failed copy fails the whole duplicate, once every write has settled. */
       newAgentData.actions = await settleAll(sanitizedActions.map(duplicateAction));
-      newAgent = await persistAgentWithCopiedS3Avatar(
+      newAgent = await persistAgentWithCopiedAvatar(
+        req,
         {
           avatar: newAgentData.avatar,
           sourceAgentId: id,
           agentId: newAgentId,
-          userId,
-          tenantId: req.user.tenantId,
         },
+        avatarStorage,
         (avatar) =>
           withCopiedAgentSecrets(db, req.config, id, newAgentData, (secret_tools) =>
             db.createAgent({ ...newAgentData, avatar, secret_tools }),
@@ -1177,9 +1182,12 @@ const revertAgentVersionHandler = async (req, res) => {
         }),
     });
 
-    let updatedAgent = await db.revertAgentVersion({ id }, version_index, {
-      ...revertOptions,
-      updatingUserId: req.user.id,
+    let updatedAgent = await restoreVersion(req, {
+      agentId: id,
+      current: existingAgent.avatar,
+      version: revertVersion,
+      versionIndex: version_index,
+      options: revertOptions,
     });
     const revertUpdates = {};
     if (hasLegacyEdgeSource) {

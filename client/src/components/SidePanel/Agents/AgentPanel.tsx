@@ -10,6 +10,7 @@ import {
   SystemRoles,
   ResourceType,
   EModelEndpoint,
+  getEndpointField,
   LocalStorageKeys,
   PermissionBits,
   PermissionTypes,
@@ -1565,7 +1566,16 @@ function AgentPanelBody({
                 {/* A page reaches other agents through its list, so the switcher stays only for
                 the form state it loads. */}
                 <div className="hidden">{agentSelect}</div>
-                {showSkeleton && <PageLoading />}
+                {showSkeleton && (
+                  <PageLoading
+                    channels={agentsConfig?.channels?.enabled === true && canUseRemoteAgents}
+                    remote={remote.options.length > 0}
+                    address={
+                      getEndpointField(endpointsConfig, EModelEndpoint.agents, 'a2aServing') ===
+                      true
+                    }
+                  />
+                )}
                 {selectionError}
                 {showNotAvailable && (
                   <div data-agent-locked="">

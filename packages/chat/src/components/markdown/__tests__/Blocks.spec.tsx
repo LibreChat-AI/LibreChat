@@ -10,6 +10,7 @@ import { ArtifactProvider } from '../../../react/parts/artifactIndex';
 import { CodeBlockProvider } from '../../../react/parts/codeIndex';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { markdownElements } from '../elements';
+import { FADE_DURATION_MS } from '../../fade';
 import { MATH_REMARK } from '../plugins';
 import MarkdownBlocks from '../Blocks';
 
@@ -124,6 +125,10 @@ beforeEach(() => {
   mounts.count = 0;
 });
 
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
 describe('MarkdownBlocks', () => {
   it('renders a finished message through one pipeline, without the block-boundary parse', () => {
     const { container: one } = render(whole(PROSE));
@@ -141,6 +146,8 @@ describe('MarkdownBlocks', () => {
   });
 
   it('skips settled paragraphs while preserving active fades in whole-document markdown', () => {
+    /** A fade ends by the clock, so a slow computer must not move it. */
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
     const view = (tail: string) => (
       <MarkdownBlocks
         content={`[ref]: https://example.com\n\nSettled paragraph.\n\n${tail}`}
@@ -156,10 +163,16 @@ describe('MarkdownBlocks', () => {
     rerender(view('Initial next'));
     const active = container.querySelector('[data-lc-fade]');
     expect(active?.textContent).toBe('next');
+    clock.mockReturnValue(FADE_DURATION_MS - 1);
     rerender(view('Initial next word'));
     expect(container.querySelector('p')?.innerHTML).toBe('Settled paragraph.');
     expect(container.querySelector('[data-lc-fade]')).toBe(active);
     expect(active?.textContent).toBe('next ');
+
+    clock.mockReturnValue(FADE_DURATION_MS);
+    rerender(view('Initial next word more'));
+    expect(active).toBeInTheDocument();
+    expect(active).not.toHaveAttribute('data-lc-fade');
   });
 
   it('numbers a streamed message’s code blocks in document order, diagrams aside', () => {

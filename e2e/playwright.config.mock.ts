@@ -392,6 +392,7 @@ function writeRuntimeMockConfig() {
           '  title: E2E MCP App',
           '  description: Official-SDK MCP App fixture for browser integration tests.',
           '  timeout: 30000',
+          ...(process.env.E2E_MCP_APP_LIBRARY === '1' ? [] : ['  protocol: auto']),
         ].join('\n  '),
       }
     : {

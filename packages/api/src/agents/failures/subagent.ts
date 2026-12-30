@@ -10,7 +10,7 @@ import {
   MCPAuthenticationRejectedError,
   MCPTransportAuthenticationError,
 } from '~/mcp/errors';
-import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
+import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE, SubagentRefusal } from '~/agents/errors';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { refusedMCP } from '~/agents/authority/readiness';
@@ -209,7 +209,7 @@ function classifyMCPFailure(
 }
 
 /**
- * Logs why a subagent could not start, and names the cause when its MCP servers are the reason.
+ * Logs why a subagent could not start, and classifies known refusals and MCP failures.
  * The SDK turns that cause into a fixed sentence for the parent agent, so no error text, server
  * name or credential reaches it. Any other failure keeps the SDK's own classification.
  */
@@ -234,9 +234,11 @@ export const reportSubagentResolutionFailure: SubagentResolutionFailureHandler =
       frames: describeStackFrames(error),
     },
   );
-  return detail.aborted
-    ? undefined
-    : classifyMCPFailure(detail.subagentType, error, mcpAuthentication);
+  if (detail.aborted) return;
+  if (error instanceof SubagentRefusal) {
+    return error.reason === 'changed' ? 'configuration_changed' : 'agent_unavailable';
+  }
+  return classifyMCPFailure(detail.subagentType, error, mcpAuthentication);
 };
 
 function describeMCPAuthenticationFailure(failure: MCPAuthenticationFailure | undefined): string {

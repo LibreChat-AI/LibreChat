@@ -9,11 +9,12 @@ import type {
 } from 'librechat-data-provider';
 import type { SubscriptionRecord } from '~/models/subscription';
 import type { DuplicateKeyError } from './triggerRun';
-import { SUBSCRIPTION_SLOT_INDEX, createAgentEventSubscriptionModel } from '~/models/subscription';
+import { createAgentEventSubscriptionModel } from '~/models/subscription';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventConnectionModel } from '~/models/connection';
 import { createAgentEventWatchModel } from '~/models/watch';
 import { createChannelIndexGate } from './channelIndexes';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { runAsSystem } from '~/config/tenantContext';
 import { unchangedRunGrant } from './runGrant';
 import { endWaitingRuns } from './waitingRuns';
@@ -305,15 +306,8 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       try {
         return await insert(owner, draft, slot, grant);
       } catch (error) {
-        const conflict = error as DuplicateKeyError;
-        if (conflict?.code !== DUPLICATE_KEY) throw error;
-        // DocumentDB can omit keyPattern. Retry only this index, not an unrelated duplicate.
-        const duplicate =
-          conflict.keyPattern != null
-            ? conflict.keyPattern.slot === 1
-            : /\bindex:\s+(\S+)/.exec(conflict.errmsg || conflict.message || '')?.[1] ===
-              SUBSCRIPTION_SLOT_INDEX;
-        if (!duplicate) throw error;
+        // Retry only this index, not an unrelated duplicate.
+        if (!duplicateKeyFields(error)?.includes('slot')) throw error;
       }
     }
     return 'limit';

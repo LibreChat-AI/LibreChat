@@ -57,8 +57,17 @@ export function getAttachmentTitleText(files?: TFile[] | null): string {
 export { resolveFileTokenLimit };
 
 /**
+ * Tells the model that it has only the start of a file. Built from the name alone, so the prompt
+ * stays the same on every later turn.
+ */
+const describeCut = (filename: string): string =>
+  `[The file ${JSON.stringify(filename)} continues. Only the first part is included here because of its length.]`;
+
+/**
  * Extracts text context from attachments and returns formatted text.
  * This handles text that was already extracted from files (OCR, transcriptions, document text, etc.)
+ * A file over the token limit is cut, and a line outside the block of file text says so. That line
+ * counts toward the limit; a limit too small to hold it and some text leaves it out.
  * @param params - The parameters object
  * @param params.attachments - Array of file attachments
  * @param params.req - Express request object for config access
@@ -96,6 +105,7 @@ export async function extractFileContext({
   }
 
   let resultText = '';
+  let isBlockOpen = false;
   let notes = '';
   let position = 0;
 
@@ -107,10 +117,14 @@ export async function extractFileContext({
 
     const hasTextDelivery = file.llmDeliveryPath === 'text' || source === FileSources.text;
     if (hasTextDelivery && hasModelReadableText(file) && file.text) {
+      const note = describeCut(file.filename);
+      const noteTokens = await tokenCountFn(note);
+      const hasRoom = noteTokens < fileTokenLimit;
       const { text: limitedText, wasTruncated } = await processTextWithTokenLimit({
         text: file.text,
         tokenLimit: fileTokenLimit,
         tokenCountFn,
+        reserve: hasRoom ? noteTokens : 0,
       });
 
       if (wasTruncated) {
@@ -119,7 +133,16 @@ export async function extractFileContext({
         );
       }
 
-      resultText += `${!resultText ? 'Attached document(s):\n```md' : '\n\n---\n\n'}# "${file.filename}"\n${limitedText}\n`;
+      if (!resultText) {
+        resultText = 'Attached document(s):\n```md';
+      } else {
+        resultText += isBlockOpen ? '\n\n---\n\n' : '\n\n```md\n';
+      }
+      resultText += `# "${file.filename}"\n${limitedText}\n`;
+      isBlockOpen = !(wasTruncated && hasRoom);
+      if (!isBlockOpen) {
+        resultText += `\n\`\`\`\n${note}`;
+      }
       position++;
       const gaps = file.pdfGaps;
       const pages =
@@ -135,10 +158,8 @@ export async function extractFileContext({
     }
   }
 
-  if (resultText) {
-    resultText += '\n```';
-    return resultText + notes;
+  if (!resultText) {
+    return undefined;
   }
-
-  return undefined;
+  return (isBlockOpen ? `${resultText}\n\`\`\`` : resultText) + notes;
 }

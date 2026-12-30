@@ -432,7 +432,7 @@ describe('listing tools of servers that offer a sign-in', () => {
     }
   });
 
-  it('does not ask a company-login server again for a person without that login', async () => {
+  it('never asks a company-login server for a person without that login', async () => {
     const entry = server('company', 'challenge', {
       requiresOAuth: false,
       obo: { scopes: 'api://made-up/.default' },
@@ -442,9 +442,6 @@ describe('listing tools of servers that offer a sign-in', () => {
       upstreamTokenProvider: jest.fn().mockResolvedValue(null) as never,
     };
     const first = await list(person(), [entry]);
-    expect(requests[entry.serverName]).toEqual(['initialize']);
-
-    requests = {};
     expect(await list(person(), [entry])).toEqual(first);
     expect(requests).toEqual({});
     /** The missing login itself stays a warning: it can also mean the login is set up wrong. */

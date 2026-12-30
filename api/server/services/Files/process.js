@@ -85,6 +85,7 @@ const { LB_QueueAsyncCall } = require('~/server/utils/queue');
 const { getRetentionExpiry, getAgentFileRetentionExpiry } = require('./retention');
 const { getStrategyFunctions, readRemoteFileBuffer } = require('./strategies');
 const { uploadRegistry } = require('./Code/uploads');
+const agentPictures = require('./pictures');
 const { STTService } = require('./Audio/STTService');
 const db = require('~/models');
 const { getFileStorage } = require('~/server/services/Files/operations');
@@ -282,6 +283,7 @@ const deleteAgentWithFiles = (search, req) =>
     { search, req },
     {
       deleteAgent: db.deleteAgent,
+      pictures: agentPictures,
       getAgentUploadIds: db.getAgentUploadIds,
       getUsedFileIds: db.getUsedFileIds,
       trashFile: db.trashFile,
