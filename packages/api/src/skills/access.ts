@@ -182,6 +182,8 @@ export interface SkillUseDeps<TPrincipal> {
   >;
   getRoleByName: CheckAccessParams['getRoleByName'];
   findPluginSkillIds: FindPluginSkillIds<{ toString(): string }>;
+  /** The skills of the plugins that belong to an agent. */
+  findAgentSkillIds?: (agent: NonNullable<SkillScope['plugins']>) => Promise<string[]>;
   getUserPrincipals: (params: {
     userId: string;
     role?: string;
@@ -233,6 +235,7 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
     let loaded: Promise<SkillUser | null> | undefined;
     let membership: Promise<TPrincipal[]> | undefined;
     let plugged: Promise<Set<string>> | undefined;
+    let conveyed: Promise<Set<string>> | undefined;
     const unavailable = (error: unknown): never => {
       logger.warn('[skillUse] Could not check access to a skill', getSafeErrorMetadata(error));
       throw new Error('Could not check skill access. Please try again.');
@@ -250,7 +253,15 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
       plugged ??= deps
         .findPluginSkillIds({ userId: id, role, idOnTheSource })
         .then((ids) => new Set(ids.map(String)), unavailable);
-      return (await plugged).has(skillId);
+      if ((await plugged).has(skillId)) {
+        return true;
+      }
+      conveyed ??= Promise.all(
+        (scopes ?? []).map(async ({ plugins }) =>
+          plugins && deps.findAgentSkillIds ? deps.findAgentSkillIds(plugins) : [],
+        ),
+      ).then((found) => new Set(found.flat()), unavailable);
+      return (await conveyed).has(skillId);
     };
 
     const accept = async (skill: SkillCandidate): Promise<boolean> => {

@@ -87,6 +87,7 @@ import type { AgentExecutionContext } from './runtime';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
+import type { AgentPlugins } from '~/plugins';
 import type { MCPSignIn } from '~/mcp/signin';
 import type { TurnSource } from './scope';
 import {
@@ -224,6 +225,7 @@ import { getAgentInferencePolicy } from './input';
 import { nameRunProject } from './host/context';
 import { resolveA2ATools } from './a2a/context';
 import { getProviderConfig } from '~/endpoints';
+import { withAgentPlugins } from './plugins';
 import { primeResources } from './resources';
 import { pinAgentModel } from './pin';
 
@@ -1195,6 +1197,8 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   listSkillsByAccess?: TListSkillsByAccess;
   /** Load a single skill by name, constrained to an ACL-accessible ID set. */
   getSkillByName?: TGetSkillByName;
+  /** Puts the plugins of an agent into its run. Asked only for an agent that has some. */
+  addAgentPlugins?: AgentPlugins<import('mongoose').Types.ObjectId>['addParts'];
   /**
    * Load accessible skills with `alwaysApply: true`, eagerly including
    * `body` so the priming pipeline can splice at turn start without a
@@ -1301,18 +1305,24 @@ export async function initializeAgent(
    * accumulates onto it while request-scoped ones opt out.
    */
   captureConfiguredAdditionalInstructions(agent);
+  /** An agent on a remote A2A server gets only the person's words. */
+  const parts = await withAgentPlugins(
+    a2aTools == null ? agent : { ...agent, plugins: undefined },
+    params,
+    { user: runtime.user, appConfig: runtime.appConfig, addParts: db?.addAgentPlugins },
+  );
   /**
    * Skills are one item of a schedule's grant, and one item each of an event trigger's. Left
    * out, the agent runs without them: none is resolved, no catalog is injected and the skill
    * tool is not registered, so the model is not offered what it would only be refused.
    */
-  const { accessibleSkillIds: usableSkillIds = [] } = params;
+  const { accessibleSkillIds: usableSkillIds = [], pluginServers, skillStates } = parts;
   const granted = grantedSkillIds(params.req, inputAgent.id, usableSkillIds);
   const skillsGranted = granted == null;
   if (granted?.length === 0 && usableSkillIds.length > 0) {
     withholdSkills(params.req);
   }
-  const accessibleSkillIds = granted ?? params.accessibleSkillIds;
+  const accessibleSkillIds = granted ?? parts.accessibleSkillIds;
   /** Decided here from the agent being set up, so one agent's picks never reach another. */
   const selectedByAgent = hasSelectedSkills(agent);
   const { user, appConfig } = runtime;
@@ -1544,7 +1554,7 @@ export async function initializeAgent(
             getSkillByName: db.getSkillByName,
             accessibleSkillIds: accessibleSkillIds!,
             userId: user?.id,
-            skillStates: params.skillStates,
+            skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
             selectedByAgent,
           })
@@ -1554,7 +1564,7 @@ export async function initializeAgent(
             listAlwaysApplySkills: db.listAlwaysApplySkills,
             accessibleSkillIds: accessibleSkillIds!,
             userId: user?.id,
-            skillStates: params.skillStates,
+            skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
             selectedByAgent,
           })
@@ -1564,7 +1574,7 @@ export async function initializeAgent(
             accessibleSkillIds: accessibleSkillIds!,
             listSkillsByAccess: db.listSkillsByAccess,
             userId: user?.id,
-            skillStates: params.skillStates,
+            skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,
             selectedByAgent,
             maxCatalogSkills: skillConfig?.maxCatalogSkills,
@@ -1668,12 +1678,12 @@ export async function initializeAgent(
 
   /** Every tool of a plugin's server, found by search, unless the agent has some of them itself. */
   const pluginToolNames =
-    agent.sdk_runtime != null || !params.pluginServers?.length
+    agent.sdk_runtime != null || !pluginServers?.length
       ? []
       : narrowGrantedTools(
           params.req,
           agent.id,
-          params.pluginServers
+          pluginServers
             .filter((server) => selectMCPServerTools(baseToolNames, server).length === 0)
             .map((server) => `${MCP_ALL_PLACEHOLDER_PREFIX}${server}`),
         );
@@ -3136,7 +3146,7 @@ export async function initializeAgent(
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
       workspaceSecrets,
-      skillStates: params.skillStates,
+      skillStates,
       defaultActiveOnShare: params.defaultActiveOnShare,
       selectedByAgent,
       maxCatalogSkills: skillConfig?.maxCatalogSkills,
@@ -3491,7 +3501,11 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
-    skillScope: { ids: accessibleSkillIds?.map(String) ?? [], selectedByAgent },
+    skillScope: {
+      selectedByAgent,
+      ids: accessibleSkillIds?.map(String) ?? [],
+      ...(parts.source && { plugins: parts.source }),
+    },
     shownSkillIds,
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(

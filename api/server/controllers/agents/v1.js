@@ -96,6 +96,7 @@ const {
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { attachOwnerContacts } = require('~/server/services/Agents/ownerContact');
 const { instructionsPromptAccess } = require('~/server/services/Agents/instructionsPrompt');
+const pluginLibrary = require('~/server/services/pluginLibrary');
 const { domainParser } = require('~/server/services/ActionService');
 const { getMCPServersRegistry } = require('~/config');
 const { getLogStores } = require('~/cache');
@@ -277,6 +278,11 @@ const getAgentToolFilterDeps = (req, mcpPermissionContext) => ({
     }),
 });
 
+const checkPluginsFor =
+  ({ user: { id: userId, role, idOnTheSource } }) =>
+  (plugins, author) =>
+    pluginLibrary.agents.check(plugins, { userId, role, idOnTheSource }, author);
+
 /**
  * Runs the shared creation service with this request's user, config and CJS collaborators.
  * @param {ServerRequest} req
@@ -299,6 +305,7 @@ const createAgentForRequest = (req, input, fixed) =>
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
+      checkPlugins: checkPluginsFor(req),
       ...getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
       grantPermission: (grant) => grantPermission(grant),
     },
@@ -483,6 +490,7 @@ const updateAgentForRequest = (req, authorized, input) => {
       checkSubagentReferences: (subagents, allowedMissingIds) =>
         checkSubagentReferences(subagents, req, allowedMissingIds),
       instructionsPromptAccess,
+      checkPlugins: checkPluginsFor(req),
       ...getAgentToolFilterDeps(req, mcpPermissionContext),
       canUseMCPServers: () => mcpPermissionContext.canUseServers(req.user),
       attachOwnerContacts,

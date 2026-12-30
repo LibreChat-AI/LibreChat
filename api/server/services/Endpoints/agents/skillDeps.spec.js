@@ -45,7 +45,10 @@ jest.mock('~/server/services/Files/Code/process', () => ({
   writeSandboxFile: jest.fn(),
 }));
 
-jest.mock('~/server/services/pluginLibrary', () => ({ withSkills: (methods) => methods }));
+jest.mock('~/server/services/pluginLibrary', () => ({
+  withSkills: (methods) => methods,
+  agents: {},
+}));
 
 jest.mock('@librechat/api', () => ({
   canAuthorSkillFiles: jest.fn(),

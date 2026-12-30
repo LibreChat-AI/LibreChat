@@ -46,6 +46,7 @@ const db = require('~/models');
 const { deleteSkillForLegacy } = require('~/server/services/Skills/deletion');
 
 const { findSkillIds: findPluginSkillIds, findServerNames: findPluginServers } = pluginLibrary;
+const { addParts: addAgentPlugins, findAgentSkillIds } = pluginLibrary.agents;
 
 const storedSkillMethods = {
   getSkillById: db.getSkillById,
@@ -300,6 +301,7 @@ const skillToolDeps = {
     getUserPrincipals: db.getUserPrincipals,
     hasPermission: db.hasPermission,
     findPluginSkillIds,
+    findAgentSkillIds,
     getRoleByName: db.getRoleByName,
     getUserById: db.getUserById,
   }),
@@ -374,6 +376,7 @@ module.exports = {
   getSkillDbMethods,
   findPluginSkillIds,
   findPluginServers,
+  addAgentPlugins,
   withDeploymentSkillIds,
   getSkillStrategyFunctions,
   buildAgentToolContext,

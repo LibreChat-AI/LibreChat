@@ -196,7 +196,7 @@ afterEach(async () => {
   mayUseServers = true;
   jest.clearAllMocks();
   await Promise.all(
-    ['Plugin', 'PluginVersion', 'PluginInstall', 'AclEntry', 'Skill', 'User'].map((name) =>
+    ['Plugin', 'PluginVersion', 'PluginInstall', 'AclEntry', 'Skill', 'User', 'Agent'].map((name) =>
       mongoose.models[name].deleteMany({}),
     ),
   );
@@ -902,6 +902,240 @@ describe('using such a skill', () => {
     expect(await accepts()).toBe(false);
     /** An entry for a skill with this id would mean nothing. */
     expect(hasPermission).not.toHaveBeenCalled();
+  });
+});
+
+describe('the plugins of an agent', () => {
+  const makeUser = async () => {
+    const user = await mongoose.models.User.create({
+      email: `${newId()}@example.com`,
+      provider: 'local',
+      role: 'USER',
+    });
+    return caller(user._id.toString());
+  };
+  const server = (url: string): Files => ({
+    'mcp.json': JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+      mcpServers: { docs: { type: 'streamable-http', url } },
+    }),
+  });
+  const files = kit(server('https://docs.example.com/mcp'));
+  const nothing = { skillIds: [], servers: [], withSkills: true };
+  const source = (author: PluginCaller, id: string, version = 1) => ({
+    author: author.user.id,
+    plugins: [{ id, version }],
+  });
+  async function saveAgent(author: PluginCaller, id: string, users: PluginCaller[] = []) {
+    const agent = await db.createAgent({
+      id: `agent_${newId()}`,
+      provider: 'openAI',
+      model: 'a-model',
+      author: new mongoose.Types.ObjectId(author.user.id),
+      plugins: [{ id, version: 1 }],
+    });
+    for (const { user } of users) {
+      await db.grantPermission(
+        PrincipalType.USER,
+        user.id,
+        ResourceType.AGENT,
+        agent._id,
+        RoleBits.VIEWER,
+        user.id,
+      );
+    }
+    return agent.id;
+  }
+
+  it('work for somebody who does not have them, for as long as the author does', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const owner = await makeUser();
+    const pluginId = await add(owner, files);
+    await share(pluginId, author);
+    const { agents, methods } = start();
+    const parts = () => agents.addParts(source(author, pluginId), userOf(reader), nothing);
+    const found = await parts();
+    expect(found.added).toEqual(found.skillIds.map(String));
+    expect(found).toMatchObject({ servers: [expect.stringMatching(/^kit-docs-/)] });
+    const [id] = found.skillIds;
+    expect(await methods.getSkillByName('kit-report', [id])).toMatchObject({ _id: id });
+    expect(warnings).not.toHaveBeenCalled();
+
+    await db.revokePermission({
+      principalType: PrincipalType.USER,
+      principalId: author.user.id,
+      resourceType: ResourceType.PLUGIN,
+      resourceId: pluginId,
+    });
+    expect(await parts()).toEqual({ skillIds: [], servers: [], added: [] });
+    expect(warnings).toHaveBeenCalledWith(expect.stringContaining('without plugins'), {
+      pluginIds: [pluginId],
+    });
+    await share(pluginId, author);
+    expect((await parts()).added).toHaveLength(1);
+    await service().remove(owner, pluginId);
+    expect((await parts()).added).toEqual([]);
+  });
+
+  it('give nothing that the role of the person who uses the agent does not allow', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const pluginId = await add(author, files);
+    const { agents } = start();
+    const parts = (own = nothing) => agents.addParts(source(author, pluginId), userOf(reader), own);
+    mayUseServers = false;
+    expect(await parts()).toMatchObject({ servers: [], added: [expect.any(String)] });
+    mayUseServers = true;
+    expect(await parts({ ...nothing, withSkills: false })).toMatchObject({
+      servers: [expect.any(String)],
+      added: [],
+    });
+    mayUse = false;
+    expect(await parts()).toEqual({ skillIds: [], servers: [], added: [] });
+  });
+
+  it('stay in the version that was agreed to, also for a person who has a newer one', async () => {
+    const author = await makeUser();
+    const pluginId = await add(author, files);
+    /** The new address is what needs a new agreement. */
+    await update(author, pluginId, {
+      ...kit(server('https://new.example.com/mcp')),
+      'skills/new/SKILL.md': skill('new'),
+    });
+    const { agents, findSkillIds, methods } = start();
+    const own = await findSkillIds(userOf(author));
+    expect(own).toHaveLength(2);
+    const other = new mongoose.Types.ObjectId();
+    const found = await agents.addParts(source(author, pluginId), userOf(author), {
+      ...nothing,
+      skillIds: [other, ...own],
+    });
+    expect(found.skillIds).toHaveLength(2);
+    expect(found.skillIds[0]).toBe(other);
+    expect(await methods.getSkillByName('kit-new', found.skillIds)).toBeNull();
+    expect(await methods.getSkillByName('kit-report', found.skillIds)).toMatchObject({
+      version: 1,
+    });
+  });
+
+  it('give their servers only to who may use the agent, and say which agent does', async () => {
+    const [author, reader, stranger] = [await makeUser(), await makeUser(), await makeUser()];
+    const pluginId = await add(author, files);
+    const agentId = await saveAgent(author, pluginId, [author, reader]);
+    const { findServers, findServerNames } = start();
+    const found = await findServers(userOf(reader));
+    const [name] = Object.keys(found);
+    expect(found[name]).toMatchObject({ pluginId, consumeOnly: true, conveyedBy: [agentId] });
+    expect(await findServers({ ...userOf(reader), name })).toEqual(found);
+    expect(await findServers(userOf(stranger))).toEqual({});
+    /** Only the agent has it: it is not in the person's other chats. */
+    expect(await findServerNames(userOf(reader))).toEqual([]);
+    /** Their own counts more, and is theirs to use anywhere. */
+    expect((await findServers(userOf(author)))[name]).not.toHaveProperty('consumeOnly');
+    await service().remove(author, pluginId);
+    expect(await findServers(userOf(reader))).toEqual({});
+  });
+
+  it('cost a lookup of any other server nothing, and one read where no agent has any', async () => {
+    const who = await makeUser();
+    const { findServers } = start();
+    const queries: string[] = [];
+    mongoose.set('debug', (model: string, method: string) => {
+      if (method !== 'createIndex') {
+        queries.push(`${model}.${method}`);
+      }
+    });
+    try {
+      expect(await findServers({ ...userOf(who), name: 'github' })).toEqual({});
+      expect(queries).toEqual([]);
+      expect(await findServers(userOf(who))).toEqual({});
+      expect(queries).toEqual(['plugininstalls.find', 'agents.find']);
+    } finally {
+      mongoose.set('debug', false);
+    }
+  });
+
+  it('cost a run the same few reads for one plugin and for ten', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const wanted = [{ id: await add(author, files), version: 1 }];
+    const queries: string[] = [];
+    const count = async () => {
+      const { agents } = start();
+      queries.length = 0;
+      await agents.addParts({ author: author.user.id, plugins: wanted }, userOf(reader), nothing);
+      return [...queries];
+    };
+    mongoose.set('debug', (model: string, method: string) => {
+      if (method !== 'createIndex') {
+        queries.push(`${model}.${method}`);
+      }
+    });
+    try {
+      const one = await count();
+      expect([...one].sort()).toEqual([
+        'aclentries.distinct',
+        'groups.find',
+        'plugins.find',
+        'pluginversions.find',
+        'users.findOne',
+      ]);
+      for (let number = 1; number < 10; number++) {
+        const id = await add(author, { ...files, 'plugin.json': manifest(`kit${number}`) });
+        wanted.push({ id, version: 1 });
+      }
+      expect((await count()).sort()).toEqual([...one].sort());
+    } finally {
+      mongoose.set('debug', false);
+    }
+  });
+
+  it('are checked again at the moment a skill is used', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const pluginId = await add(author, files);
+    const { agents, findSkillIds, methods } = start();
+    const from = source(author, pluginId);
+    const { skillIds } = await agents.addParts(from, userOf(reader), nothing);
+    const found = await methods.getSkillById(skillIds[0]);
+    if (!found) {
+      throw new Error('No skill');
+    }
+    const accepts = (plugins?: typeof from, history = false) =>
+      createSkillUseCheck({
+        getRoleByName,
+        getUserById: db.getUserById,
+        findPluginSkillIds: findSkillIds,
+        hasPermission: async () => true,
+        findAgentSkillIds: agents.findAgentSkillIds,
+        getUserPrincipals: ({ userId }) => principalsOf(userId),
+      })({
+        history,
+        req: { user: { id: reader.user.id } },
+        scopes: [{ ids: skillIds.map(String), selectedByAgent: false, plugins }],
+      }).accept(found);
+    expect(await accepts(from)).toBe(true);
+    expect(await accepts(from, true)).toBe(true);
+    /** In a chat without the agent. */
+    expect(await accepts()).toBe(false);
+    await service().remove(author, pluginId);
+    expect(await accepts(from)).toBe(false);
+  });
+
+  it('are given to an agent only by who has them, and only as they are now', async () => {
+    const [owner, author, editor] = [await makeUser(), await makeUser(), await makeUser()];
+    const pluginId = await add(owner, files);
+    const { agents } = start();
+    const check = (who: PluginCaller, of: PluginCaller, version = 1) =>
+      agents.check([{ id: pluginId, version }], userOf(who), of.user.id);
+    expect(await check(owner, owner)).toBeNull();
+    expect(await check(author, author)).toBe('plugin_not_found');
+    await share(pluginId, editor);
+    expect(await check(editor, author)).toBe('plugin_author_access');
+    await share(pluginId, author);
+    expect(await check(editor, author)).toBeNull();
+    await update(owner, pluginId, { ...files, 'skills/new/SKILL.md': skill('new') });
+    expect(await check(editor, author)).toBe('plugin_version_conflict');
+    expect(await check(editor, author, 2)).toBeNull();
+    mayUse = false;
+    expect(await check(owner, owner, 2)).toBe('plugin_not_found');
   });
 });
 

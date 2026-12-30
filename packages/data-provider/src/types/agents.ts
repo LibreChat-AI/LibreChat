@@ -1239,6 +1239,12 @@ export type SdkRuntimeBinding = z.infer<typeof sdkRuntimeBindingSchema>;
 /** `a2a` is a remote A2A agent. `other` is every other runtime, also one that is configured no more. */
 export type AgentRuntimeKind = 'a2a' | 'other';
 
+/** A plugin of an agent, with the version whose contents the one who added it agreed to. */
+export interface AgentPlugin {
+  id: string;
+  version: number;
+}
+
 export type Agent = {
   _id?: string;
   id: string;
@@ -1334,6 +1340,8 @@ export type Agent = {
   skill_authoring_enabled?: boolean;
   /** Explicit catalog exposure while skills are enabled. Missing preserves legacy semantics. */
   skills_scope?: SkillsScope;
+  /** Its skills and servers belong to the agent, for everybody who may use both. */
+  plugins?: AgentPlugin[];
   /** Subagent spawning configuration — isolated-context child agents. */
   subagents?: AgentSubagentsConfig;
   /** Memory partition: `agent` isolates memories per (user, agent); default shared pool */
@@ -1518,6 +1526,7 @@ export type AgentCreateParams = {
   | 'skills_enabled'
   | 'skill_authoring_enabled'
   | 'skills_scope'
+  | 'plugins'
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
@@ -1564,6 +1573,7 @@ export type AgentUpdateParams = {
   | 'skills_enabled'
   | 'skill_authoring_enabled'
   | 'skills_scope'
+  | 'plugins'
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'

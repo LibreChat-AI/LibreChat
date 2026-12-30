@@ -72,6 +72,7 @@ import { admitRemoteMessage, withNotes } from './message';
 import { shouldReplayReasoningContent } from '../run';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { convertMessages } from '../openai/service';
+import { joinSkillScopes } from '~/agents/plugins';
 import { prepareRemoteChatPrompt } from './prompt';
 import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
@@ -675,7 +676,7 @@ export async function runRemoteChat(
         ...collectTurnSkills(primaryConfig),
         signal: execution.signal,
         agentId: primaryConfig.id,
-        accessibleSkillIds,
+        ...joinSkillScopes(accessibleSkillIds, runAgents),
         executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
           userId: principal.userId,
           conversationId,

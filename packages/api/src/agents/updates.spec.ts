@@ -119,6 +119,7 @@ function makeDeps(overrides: Partial<UpdateAgentDeps> = {}): UpdateAgentDeps {
         sort as Parameters<Methods['getFiles']>[1],
         select as Parameters<Methods['getFiles']>[2],
       ),
+    checkPlugins: async () => null,
     pruneToolResourceFileIds: jest.fn().mockResolvedValue(0),
     replaceSubagentGraphAgentId: (subagents) => subagents,
     classifyAgentReferences: async (agentIds) => {
@@ -524,6 +525,54 @@ describe('updateAgent service', () => {
     await expect(storedName(saved.id)).resolves.toBe('Renamed');
     getAgentSpy.mockRestore();
     getAgentWithVersionCountSpy.mockRestore();
+  });
+
+  it('asks about new plugins only, with the author of the agent', async () => {
+    const author = new Types.ObjectId();
+    const kept = { id: 'kept', version: 1 };
+    const saved = await saveAgent({ author, plugins: [kept] });
+    const checkPlugins = jest.fn(async () => null);
+    const save = async (plugins: { id: string; version: number }[], config = {}) =>
+      updateAgent(
+        await authorize(saved.id),
+        { name: 'Renamed', plugins },
+        makeContext(makeDeps({ checkPlugins }), config),
+      );
+
+    expect(await save([kept])).toMatchObject({ ok: true });
+    expect(checkPlugins).not.toHaveBeenCalled();
+    const next = [
+      { ...kept, version: 2 },
+      { id: 'added', version: 1 },
+    ];
+    expect(await save([kept, next[1]])).toMatchObject({ ok: true });
+    expect(checkPlugins).toHaveBeenLastCalledWith([next[1]], author.toString());
+    expect(await save(next)).toMatchObject({ ok: true, value: { plugins: next } });
+    expect(checkPlugins).toHaveBeenLastCalledWith([next[0]], author.toString());
+
+    const few = { config: { agentPlugins: { library: { maxPerUser: 2 } } } };
+    const third = { id: 'third', version: 1 };
+    expect(expectRefusal(await save([...next, third], few)).response.status).toBe(400);
+    expect(expectRefusal(await save([kept, kept])).error.code).toBe('invalid_request');
+    expect(await save([])).toMatchObject({ ok: true, value: { plugins: [] } });
+  });
+
+  it.each([
+    ['plugin_not_found', 404],
+    ['plugin_version_conflict', 409],
+    ['plugin_author_access', 400],
+  ] as const)('refuses a plugin with %s', async (code, status) => {
+    const saved = await saveAgent();
+    const { error, response } = expectRefusal(
+      await updateAgent(
+        await authorize(saved.id),
+        { name: 'Renamed', plugins: [{ id: 'one', version: 1 }] },
+        makeContext(makeDeps({ checkPlugins: async () => code })),
+      ),
+    );
+    expect(error.code).toBe(code);
+    expect(response).toMatchObject({ status, body: { code } });
+    await expect(storedName(saved.id)).resolves.toBe('Saved Agent');
   });
 
   it('hides the author from an editor who does not own the agent', async () => {

@@ -58,6 +58,7 @@ import { createSubagentCodeRouting } from '~/code/targets';
 import { collectTurnSkills } from '~/agents/skillFiles';
 import { AgentNotFoundError } from '~/agents/errors';
 import { getMCPRequestContext } from '~/mcp/request';
+import { joinSkillScopes } from '~/agents/plugins';
 import { findModelSpecByName } from '~/modelSpecs';
 import { resolveSender } from '~/agents/sender';
 import { prepareSubagents } from './subagents';
@@ -178,6 +179,7 @@ export interface ChatRunDeps
         | 'resolvedSkills'
         | 'agentId'
         | 'accessibleSkillIds'
+        | 'scopes'
         | 'skillAuthoringAvailable'
         | 'executionProfiles'
       >,
@@ -667,7 +669,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
           resolvedSkills: turnSkills.resolvedSkills,
           signal,
           agentId: primaryConfig.id,
-          accessibleSkillIds,
+          ...joinSkillScopes(accessibleSkillIds, agents),
           skillAuthoringAvailable: primaryConfig.skillAuthoringAvailable,
           executionProfiles,
         })

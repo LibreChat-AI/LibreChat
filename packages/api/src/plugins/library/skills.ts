@@ -28,6 +28,10 @@ export interface PluginSkills<TId> {
    * else goes by the ids it returned.
    */
   findSkillIds: (user: PluginUser, options?: FindPluginsOptions) => Promise<TId[]>;
+  /** The skills of these versions, which can be read from now on. */
+  listSkillIds: (versions: readonly StoredPackage[]) => TId[];
+  /** The plugin of a skill whose id came from here. */
+  pluginOfSkill: (id: { toString(): string }) => string | undefined;
   /** Adds the skills of plugins to the methods that read stored ones. */
   withSkills: <T extends DeploymentSkillBaseMethods>(base: T) => T & LayeredSkillMethods;
   /** Reads a file of such a skill, and refuses every other path. */
@@ -140,16 +144,14 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
     }
   }
 
-  async function findSkillIds(user: PluginUser, options?: FindPluginsOptions): Promise<TId[]> {
-    const versions = await findPlugins(user, options);
-    return versions.flatMap((stored) =>
+  const listSkillIds = (versions: readonly StoredPackage[]): TId[] =>
+    versions.flatMap((stored) =>
       stored.summary.skills.map((name) => {
         const id = pluginSkillId(stored, name);
         remember(id, stored);
         return deps.toId(id);
       }),
     );
-  }
 
   async function open(
     ids: readonly { toString(): string }[],
@@ -221,7 +223,9 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
   };
 
   return {
-    findSkillIds,
+    listSkillIds,
+    pluginOfSkill: (id) => known.get(id.toString())?.[0].pluginId,
+    findSkillIds: async (user, options) => listSkillIds(await findPlugins(user, options)),
     withSkills: (base) => layerSkillMethods(base, layer),
     openFile: packages.open,
   };

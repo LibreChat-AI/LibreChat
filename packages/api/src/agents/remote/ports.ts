@@ -324,6 +324,7 @@ export interface RemoteAgentServices
       | 'resolvedSkills'
       | 'agentId'
       | 'accessibleSkillIds'
+      | 'scopes'
       | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
