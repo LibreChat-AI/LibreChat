@@ -662,6 +662,7 @@ interface:
   #   # page is not a matter of raising this.
   #   pollLimit: 100
   #   # Milliseconds between list checks while a tab is away (10000-600000, default: 30000).
+  #   # A tab in use looks for chats that started running elsewhere at most this often.
   #   pollIntervalMs: 30000
   #   # Milliseconds between list refreshes while a tab is focused (60000-300000, default: 300000).
   #   # It renews the snapshot the unread count reads, so it cannot be slower than five minutes.
