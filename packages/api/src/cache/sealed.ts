@@ -2,9 +2,6 @@ import { logger } from '@librechat/data-schemas';
 import type { Keyv } from 'keyv';
 import type { Sealer } from '~/crypto/sealer';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { keyvRedisClient } from './redisClients';
-import { standardCache } from './cacheFactory';
-import { cacheConfig } from './cacheConfig';
 
 /** What users of a cache of credentials call. */
 export type SealedCache = Pick<Keyv, 'get' | 'set' | 'delete' | 'clear'>;
@@ -29,14 +26,22 @@ export function sealCache(cache: SealedCache, sealer: Sealer): SealedCache {
   } as SealedCache;
 }
 
+export interface CredentialCacheDependencies {
+  create: (namespace: string, ttl: number) => SealedCache;
+  /** Whether other processes can read what a cache with this name holds. */
+  isShared: (namespace: string) => boolean;
+  sealer?: Sealer;
+}
+
 /**
- * A cache of credentials. In Redis its values are sealed, under a name of their own: a server that
- * does not seal goes on with the old name and never reads a value it cannot use. In the memory of
- * this process nothing is sealed.
+ * A cache of credentials. Where it is shared its values are sealed, under a name of their own: a
+ * server that does not seal goes on with the old name and never reads a value it cannot use.
  */
-export function credentialCache(namespace: string, ttl: number, sealer?: Sealer): SealedCache {
-  const isShared =
-    keyvRedisClient != null && !cacheConfig.FORCED_IN_MEMORY_CACHE_NAMESPACES?.includes(namespace);
-  if (!isShared || !sealer) return standardCache(namespace, ttl);
-  return sealCache(standardCache(`${namespace}_SEALED`, ttl), sealer);
+export function credentialCache(
+  namespace: string,
+  ttl: number,
+  { create, isShared, sealer }: CredentialCacheDependencies,
+): SealedCache {
+  if (!sealer || !isShared(namespace)) return create(namespace, ttl);
+  return sealCache(create(`${namespace}_SEALED`, ttl), sealer);
 }

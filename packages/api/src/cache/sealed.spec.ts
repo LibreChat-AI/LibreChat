@@ -1,6 +1,6 @@
 import { Keyv } from 'keyv';
+import { credentialCache, sealCache } from './sealed';
 import { createSealer } from '~/crypto/sealer';
-import { sealCache } from './sealed';
 
 const sealerOf = (key: string) => {
   const sealer = createSealer({
@@ -33,4 +33,24 @@ it('has nothing where the key has changed or the value was never sealed', async 
   expect(await sealCache(store, sealerOf('other')).get('person')).toBeUndefined();
   await store.set('plain', { access_token: 'readable' });
   expect(await sealCache(store, sealerOf('key')).get('plain')).toBeUndefined();
+});
+
+it.each([
+  ['a shared cache, under its own name', true, 'key', 'TOKENS_SEALED', false],
+  ['nothing in the memory of this process', false, 'key', 'TOKENS', true],
+  ['nothing without a key', true, undefined, 'TOKENS', true],
+] as const)('seals %s', async (_case, shared, key, name, readable) => {
+  const store = new Keyv();
+  const create = jest.fn((_namespace: string, _ttl: number) => store);
+  const sealer = key && sealerOf(key);
+  const cache = credentialCache('TOKENS', 1000, {
+    create,
+    isShared: () => shared,
+    ...(sealer && { sealer }),
+  });
+  await cache.set('person', { access_token: 'exchanged' });
+
+  expect(create.mock.calls).toEqual([[name, 1000]]);
+  expect(JSON.stringify(await store.get('person')).includes('exchanged')).toBe(readable);
+  expect(await cache.get('person')).toEqual({ access_token: 'exchanged' });
 });

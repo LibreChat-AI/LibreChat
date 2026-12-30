@@ -8,6 +8,7 @@ const {
   cacheConfig,
   sessionCache,
   standardCache,
+  isSharedCache,
   credentialCache,
   sealSessionStore,
   violationCache,
@@ -88,7 +89,7 @@ const namespaces = {
   [CacheKeys.OPENID_EXCHANGED_TOKENS]: credentialCache(
     CacheKeys.OPENID_EXCHANGED_TOKENS,
     Time.TEN_MINUTES,
-    sealer,
+    { create: standardCache, isShared: isSharedCache, sealer },
   ),
   [CacheKeys.AUTH_USER_DOC]: standardCache(CacheKeys.AUTH_USER_DOC, undefined, undefined, {
     throwOnErrors: true,
