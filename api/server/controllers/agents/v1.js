@@ -1,4 +1,4 @@
-const fs = require('fs').promises;
+const mongoSanitize = require('express-mongo-sanitize');
 const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const {
@@ -473,6 +473,7 @@ const updateAgentForRequest = (req, authorized, input) => {
   /** Request-scoped, so the MCP use check and tool authorization share one context. */
   const mcpPermissionContext = createMCPPermissionContext(req);
   return updateAgent(authorized, input, {
+    hasAvatarUpload: Boolean(req.file),
     user: req.user,
     config: req.config,
     request: req,
@@ -965,16 +966,11 @@ const getListAgentsHandler = async (req, res) => {
 };
 
 async function storeAvatar(req, agent_id, previous, updateAgent) {
-  const buffer = await fs.readFile(req.file.path);
   const fileStrategy = getFileStrategy(req.config, { isAvatar: true });
-  const resizedBuffer = await resizeAvatar({
-    userId: req.user.id,
-    input: buffer,
-  });
 
   const { processAvatar } = getStrategyFunctions(fileStrategy);
   const avatarUrl = await processAvatar({
-    buffer: resizedBuffer,
+    buffer: req.file.buffer,
     userId: req.user.id,
     manual: 'false',
     agentId: agent_id,
@@ -1292,9 +1288,19 @@ module.exports = {
   duplicateAgent: duplicateAgentHandler,
   deleteAgent: deleteAgentHandler,
   getListAgents: getListAgentsHandler,
-  uploadAgentAvatar: avatarForm(uploadAgentAvatarHandler, filterFile, 'avatar'),
-  createWithAvatar: avatarForm(createAgentHandler, filterFile, 'agent'),
-  updateWithAvatar: avatarForm(updateAgentHandler, filterFile, 'agent'),
+  uploadAgentAvatar: avatarForm(uploadAgentAvatarHandler, filterFile, resizeAvatar),
+  createWithAvatar: avatarForm(
+    createAgentHandler,
+    filterFile,
+    resizeAvatar,
+    mongoSanitize.sanitize,
+  ),
+  updateWithAvatar: avatarForm(
+    updateAgentHandler,
+    filterFile,
+    resizeAvatar,
+    mongoSanitize.sanitize,
+  ),
   revertAgentVersion: revertAgentVersionHandler,
   getAgentCategories,
   filterAuthorizedTools,

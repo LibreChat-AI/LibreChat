@@ -134,6 +134,8 @@ export interface UpdateAgentDeps
 }
 
 export interface UpdateAgentContext {
+  /** The storage callback adds the uploaded picture to the validated fields. */
+  hasAvatarUpload?: boolean;
   user: InstructionsPromptAccessUser;
   config?: AppConfig;
   /** Forwarded to the linked-prompt check so its role lookup reuses the request cache. */
@@ -512,7 +514,7 @@ async function runUpdateAgent(
   const write = applyInstructionsPromptUnset(updateData);
 
   const saved =
-    Object.keys(write).length > 0
+    ctx.hasAvatarUpload || Object.keys(write).length > 0
       ? await deps.updateAgent({ id }, write, {
           updatingUserId: user.id,
           expectedMCPAccess: {

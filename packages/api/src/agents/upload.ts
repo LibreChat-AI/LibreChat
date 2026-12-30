@@ -1,6 +1,8 @@
+import { readFile } from 'node:fs/promises';
 import { logger } from '@librechat/data-schemas';
+import { mergeFileConfig } from 'librechat-data-provider';
+import type { Request, Response, RequestHandler } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { Request, Response } from 'express';
 import type { StoredAgentAvatar } from '~/storage/replaced';
 import {
   hasActiveFileFieldPolicy,
@@ -12,6 +14,29 @@ import { extractFileContent } from '~/protection/adapters/submissions';
 import { inspectContent } from '~/protection/runtime';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { removeStagedUpload } from '~/files/staging';
+
+// Match the JSON parser in api/server/index.js for the serialized agent field.
+export const agentFormLimit: number = 3 * 1024 * 1024;
+
+/** Own the staged file from the end of parsing through authorization and the response. */
+export function agentUpload(parse: RequestHandler): RequestHandler {
+  return (req, res, next) => {
+    parse(req, res, (error) => {
+      const path = req.file?.path;
+      if (path) {
+        const remove = () => void removeStagedUpload(path).catch(() => undefined);
+        if (res.destroyed) return remove();
+        res.once('close', remove);
+      }
+      if (!error) return next();
+      if (error.name === 'MulterError' || error.statusCode === 415) {
+        const large = error.code === 'LIMIT_FIELD_VALUE' || error.code === 'LIMIT_FILE_SIZE';
+        return res.status(large ? 413 : 400).json({ error: 'Invalid upload' });
+      }
+      next(error);
+    });
+  };
+}
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 
@@ -25,14 +50,24 @@ export function avatarForm(
     image: true;
     isAvatar: true;
   }) => void,
-  mode: 'avatar' | 'agent',
+  resize: (input: { userId: string; input: Buffer }) => Promise<Buffer>,
+  sanitize?: (input: Record<string, unknown>) => Record<string, unknown>,
 ): Handler {
-  return async (req: Request & { config?: AppConfig }, res: Response) => {
+  return async (req: Request & { config?: AppConfig; user?: { id?: string } }, res: Response) => {
     try {
       if (!req.file) {
         return res.status(400).json({ message: 'No file uploaded' });
       }
-      filterFile({ req, file: req.file, image: true, isAvatar: true });
+      if (!req.user?.id) return res.sendStatus(401);
+      const limit = mergeFileConfig(req.config?.fileConfig).avatarSizeLimit;
+      if (limit != null && req.file.size > limit) {
+        return res.status(413).json({ error: 'File too large' });
+      }
+      try {
+        filterFile({ req, file: req.file, image: true, isAvatar: true });
+      } catch {
+        return res.status(400).json({ error: 'Invalid upload' });
+      }
       const filters = req.config?.filters;
       if (hasActiveFileFieldPolicy(filters, ['name', 'content'])) {
         const finding = inspectContent(extractFileContent({ name: req.file.originalname }), {
@@ -46,18 +81,23 @@ export function avatarForm(
           return res.status(400).json(contentFilterUninspectableResponse(blocked));
         }
       }
-      if (mode === 'avatar') return await handler(req, res);
+      if (sanitize) {
+        try {
+          req.body = sanitize(JSON.parse(req.body.agent));
+        } catch {
+          return res.status(400).json({ error: 'Invalid request data' });
+        }
+      }
+      const input = await readFile(req.file.path);
       try {
-        req.body = JSON.parse(req.body.agent);
+        req.file.buffer = await resize({ userId: req.user.id, input });
       } catch {
-        return res.status(400).json({ error: 'Invalid request data' });
+        return res.status(400).json({ error: 'Invalid image' });
       }
       return await handler(req, res);
     } catch (error) {
       logger.error('[avatarForm] Avatar upload failed', getSafeErrorMetadata(error));
       return res.status(500).json({ message: 'An error occurred while updating the Agent Avatar' });
-    } finally {
-      if (req.file) await removeStagedUpload(req.file.path).catch(() => undefined);
     }
   };
 }
