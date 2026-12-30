@@ -1,6 +1,7 @@
 import { logger, SystemCapabilities } from '@librechat/data-schemas';
 import {
   Permissions,
+  ResourceType,
   isListingKind,
   LISTING_SORTS,
   PermissionTypes,
@@ -41,6 +42,7 @@ interface Ref {
   toString(): string;
 }
 
+type ListedAgents = Awaited<ReturnType<ListingReadDeps['getListedAgentIds']>>;
 type DetailVersion = NonNullable<ListingDetailRecord['version']>;
 
 /** The detail record as the read handlers use it: ids are anything that prints as one. */
@@ -141,19 +143,24 @@ async function toSummaries(
   deps: ListingReadDeps,
   rows: ListingRow[],
   viewerId: string,
-  agentsOf?: (copies: Promise<InstalledRef[]>) => Promise<Map<string, string[]> | null>,
+  options: {
+    agentsOf?: (copies: Promise<InstalledRef[]>) => Promise<ListedAgents | null>;
+    copies?: Promise<InstalledRef[]>;
+  } = {},
 ): Promise<TListingSummary[]> {
   if (rows.length === 0) {
     return [];
   }
-  const copies = deps.getInstalledListingIds(
-    viewerId,
-    rows.map((row) => row._id.toString()),
-  );
+  const copies =
+    options.copies ??
+    deps.getInstalledListingIds(
+      viewerId,
+      rows.map((row) => row._id),
+    );
   const [authors, installed, agents] = await Promise.all([
     deps.getListingAuthors(rows.map((row) => row.ownerId)),
     copies.then((refs) => presentIds(deps, refs, viewerId)),
-    agentsOf?.(copies),
+    options.agentsOf?.(copies),
   ]);
   return rows.map((row) => {
     const owner = row.ownerId.toString();
@@ -172,7 +179,7 @@ async function toSummaries(
       promoted: row.promoted === true,
       mine: owner === viewerId,
       installed: installed.has(row._id.toString()),
-      ...(agentIds?.length && { agentIds }),
+      ...(agentIds?.size && { agentIds: [...agentIds.keys()] }),
       ...(row.publishedAt && { publishedAt: iso(row.publishedAt) }),
       ...(row.updatedAt && { updatedAt: iso(row.updatedAt) }),
     };
@@ -243,11 +250,16 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
 
   /** Names an agent only to a viewer whose own agent list holds it. */
   const agentsOf =
-    (req: MarketplaceRequest, principals: BrowseListingsParams['principals'], rows: ListingRow[]) =>
+    (
+      req: MarketplaceRequest,
+      rows: ListingRow[],
+      principals: BrowseListingsParams['principals'] | 'detail',
+    ) =>
     async (copies: Promise<InstalledRef[]>) => {
       const user = req.user as CapabilityUser;
+      const detail = principals === 'detail';
       const ids = rows
-        .filter((row) => row.kind === 'agent' && row.state === 'published')
+        .filter((row) => row.kind === 'agent' && (detail || row.state === 'published'))
         .map((row) => row._id);
       const permission = { permissionType: PermissionTypes.AGENTS, permissions: [Permissions.USE] };
       const { getRoleByName } = deps;
@@ -255,8 +267,38 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
         return null;
       }
       const manages = await hasManageAgentsCapability(user, deps);
-      return deps.getListedAgentIds(ids, copies, manages ? null : principals, user.tenantId);
+      if (manages) {
+        return deps.getListedAgentIds(ids, copies, null, user.tenantId, detail);
+      }
+      const access = detail ? await principalsOf(req) : principals;
+      return deps.getListedAgentIds(ids, copies, access, user.tenantId, detail);
     };
+
+  async function chatAgent(
+    req: MarketplaceRequest,
+    listing: ListingRow,
+    copies: Promise<InstalledRef[]>,
+  ) {
+    const agents = (await agentsOf(req, [listing], 'detail')(copies))?.get(listing._id);
+    if (!agents) {
+      return;
+    }
+    const copy = (await copies).find((ref) => ref.targetType === ResourceType.AGENT);
+    const source = [...agents].find(([id]) => id !== copy?.targetId)?.[1];
+    if (!copy || copy.updating || !agents.has(copy.targetId)) {
+      return source;
+    }
+    // Credentials can expire or be supplied after installation. Match the live install status.
+    const installer = deps.installers.forResource(copy.targetType);
+    try {
+      const setup = await installer?.auth?.({ ...copy, userId: (req.user as CapabilityUser).id });
+      const pending = setup?.pending ?? copy.state === 'needs_auth';
+      return pending ? source : agents.get(copy.targetId);
+    } catch (error) {
+      logger.warn('[marketplace] agent setup unavailable', getSafeErrorMetadata(error));
+      return source;
+    }
+  }
 
   return {
     async list(request: Request, res: Response): Promise<void> {
@@ -291,9 +333,9 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
           return;
         }
         const { items, nextCursor, truncated } = result.value;
-        const agents = kind === 'agent' && !shared ? agentsOf(req, principals, items) : undefined;
+        const agents = kind === 'agent' && !shared ? agentsOf(req, items, principals) : undefined;
         const page: TListingPage = {
-          items: await toSummaries(deps, items, user.id, agents),
+          items: await toSummaries(deps, items, user.id, { agentsOf: agents }),
           nextCursor,
           truncated,
         };
@@ -320,8 +362,13 @@ export function createListingReadHandlers(deps: ListingReadDeps) {
           sendFailure(res, ListingErrorCodes.NOT_FOUND);
           return;
         }
-        const [summary] = await toSummaries(deps, [result.value.listing], user.id);
-        res.json(toDetail(result.value, summary));
+        const { listing } = result.value;
+        const copies = deps.getInstalledListingIds(user.id, [listing._id]);
+        const [[summary], agentId] = await Promise.all([
+          toSummaries(deps, [listing], user.id, { copies }),
+          chatAgent(req, listing, copies),
+        ]);
+        res.json({ ...toDetail(result.value, summary), ...(agentId && { agentId }) });
       } catch (error) {
         fail(res, error, 'detail');
       }

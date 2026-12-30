@@ -29,11 +29,11 @@ let searchesPerMinute: number | undefined;
 let manages = false;
 let operations: string[] = [];
 
-function app(installers = createInstallerRegistry([])) {
+function app(installers = createInstallerRegistry([]), viewer = VIEWER) {
   const api = express();
   api.use((req: Request, _res: Response, next: NextFunction) => {
     const marketplace = req as MarketplaceRequest;
-    marketplace.user = { id: VIEWER.toString(), role, tenantId: TENANT };
+    marketplace.user = { id: viewer.toString(), role, tenantId: TENANT };
     marketplace.config = {
       config: {
         marketplace: {
@@ -52,7 +52,7 @@ function app(installers = createInstallerRegistry([])) {
       isBanned: async () => false,
       ...methods,
       getRoleByName: methods.getRoleByName,
-      getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: VIEWER }],
+      getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: viewer }],
       hasCapability: async () => manages,
       db: methods,
       kinds: createKindRegistry([]),
@@ -315,6 +315,73 @@ describe('marketplace read router', () => {
     /** A role without agents has no agent list to compare with. */
     role = 'MARKET';
     expect(await named()).toEqual({});
+  });
+
+  it('opens the viewer’s usable copy first, then a source they can still view', async () => {
+    const shared = new Types.ObjectId();
+    const buyer = new Types.ObjectId();
+    const create = (id: string, author: Types.ObjectId) =>
+      mongoose.models.Agent.create({
+        id,
+        author,
+        provider: 'openAI',
+        model: 'gpt-4o',
+        tenantId: TENANT,
+      });
+    const source = await create('agent_source', AUTHOR);
+    const copy = await create('agent_copy', buyer);
+    const listing = await seed('guide', {
+      kind: 'agent',
+      source: { type: ResourceType.AGENT, id: source._id },
+    });
+    const grant = (user: Types.ObjectId, agent: Types.ObjectId) =>
+      tenantStorage.run({ tenantId: TENANT }, () =>
+        methods.grantPermission(PrincipalType.USER, user, ResourceType.AGENT, agent, 1),
+      );
+    await grant(AUTHOR, source._id);
+    await grant(shared, source._id);
+    await grant(buyer, copy._id);
+    const install = await mongoose.models.Install.create({
+      userId: buyer,
+      listingId: listing._id,
+      versionId: new Types.ObjectId(),
+      targetType: ResourceType.AGENT,
+      targetId: copy._id,
+      state: 'active',
+      idempotencyKey: 'guide',
+      tenantId: TENANT,
+    });
+    const chat = async (viewer: Types.ObjectId) => {
+      const res = await request(app(undefined, viewer))
+        .get('/api/marketplace/listings/guide')
+        .expect(200);
+      return res.body.agentId;
+    };
+
+    expect(await chat(AUTHOR)).toBeUndefined();
+    role = 'AGENTS';
+    expect(await chat(AUTHOR)).toBe(source.id);
+    expect(await chat(shared)).toBe(source.id);
+    expect(await chat(buyer)).toBe(copy.id);
+    expect(await chat(VIEWER)).toBeUndefined();
+    await mongoose.models.AclEntry.deleteOne({ principalId: shared, resourceId: source._id });
+    expect(await chat(shared)).toBeUndefined();
+
+    for (const state of ['pending', 'failed', 'orphaned', 'disabled', 'needs_auth']) {
+      await install.updateOne({ state });
+      expect(await chat(buyer)).toBeUndefined();
+    }
+    await install.updateOne({ state: 'active' });
+    await copy.updateOne({ 'marketplace.disabled': true });
+    expect(await chat(buyer)).toBeUndefined();
+    await copy.updateOne({ 'marketplace.disabled': false });
+    await grant(buyer, source._id);
+    expect(await chat(buyer)).toBe(copy.id);
+    await copy.deleteOne();
+    expect(await chat(buyer)).toBe(source.id);
+    await source.deleteOne();
+    expect(await chat(AUTHOR)).toBeUndefined();
+    expect(await chat(buyer)).toBeUndefined();
   });
 
   it('checks installed MCP cards in constant queries for 1 vs 24 cards without writing pointers', async () => {

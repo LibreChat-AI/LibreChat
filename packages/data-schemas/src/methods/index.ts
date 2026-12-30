@@ -845,13 +845,12 @@ export type {
   ListingJobView,
 } from './listingModeration';
 export type { ListingShareView } from './listing';
+export type { InstallRecord, InstalledRef } from './installs';
 export { COUNTED_INSTALL_STATES } from './installs';
 export type {
   InstallableListing,
   InstallableResult,
   InstallStatusRecord,
-  InstallRecord,
-  InstalledRef,
   ListingInstallMethods,
 } from './listingInstall';
 export type {

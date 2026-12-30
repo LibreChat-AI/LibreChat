@@ -2,11 +2,12 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { TListingSummary } from 'librechat-data-provider';
+import { MarketplaceHostContext } from '~/components/Agents/MarketplaceContext';
 import { invalidate } from '~/data-provider/Marketplace/mutations';
 import en from '~/locales/en/translation.json';
 import InstallDialog from '../InstallDialog';
@@ -434,6 +435,56 @@ describe('Marketplace promoted rail', () => {
 });
 
 describe('Listing detail', () => {
+  it('starts a fresh chat with the agent returned by the refreshed listing', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const detail = {
+      listing: listing('guide', 'agent'),
+      version: { version: 1, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 1 }],
+    };
+    mockService.getListing.mockResolvedValue(detail);
+    mockService.getListingInstall.mockResolvedValue({ installed: false });
+    let transcript = 'Previous chat';
+    const host = {
+      resetNewConversation: () => {
+        transcript = 'New chat';
+      },
+    };
+    function Chat() {
+      const { search } = useLocation();
+      return <p>{transcript + search}</p>;
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <MarketplaceHostContext.Provider value={host}>
+          <MemoryRouter initialEntries={['/l/guide']}>
+            <Routes>
+              <Route path="/l/:slug" element={<Detail />} />
+              <Route path="/c/new" element={<Chat />} />
+            </Routes>
+          </MemoryRouter>
+        </MarketplaceHostContext.Provider>
+      </QueryClientProvider>,
+    );
+    const start = () => screen.queryByRole('button', { name: en.com_agents_start_chat });
+    expect(await screen.findByRole('button', { name: 'Install' })).toBeEnabled();
+    expect(start()).toBeNull();
+
+    mockService.getListing.mockResolvedValue({ ...detail, agentId: 'agent_copy' });
+    mockService.getListingInstall.mockResolvedValue({
+      installed: true,
+      state: 'active',
+      updateAvailable: true,
+    });
+    await act(async () => {
+      await invalidate(client, 'guide', 'agent');
+    });
+    expect(await screen.findByRole('button', { name: 'Uninstall' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: en.com_agents_start_chat }));
+    expect(await screen.findByText('New chat?endpoint=agents&agent_id=agent_copy')).toBeVisible();
+  });
+
   it('says the listing, not the marketplace, could not be loaded', async () => {
     mockService.getListing.mockRejectedValue(new Error('boom'));
     render(
