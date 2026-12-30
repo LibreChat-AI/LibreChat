@@ -45,10 +45,6 @@ function open(query: string) {
   return { client, ...view };
 }
 
-beforeEach(() => {
-  jest.clearAllMocks();
-});
-
 it('hides the stale verified status after a failed revalidation and recovers on retry', async () => {
   const guild = {
     applicationId: APPLICATION_ID,

@@ -1,5 +1,4 @@
 import React from 'react';
-import { RecoilRoot } from 'recoil';
 import { TaskContentScopeContext } from '@librechat/chat/react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -42,13 +41,11 @@ const wrapper =
       () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     );
     return (
-      <RecoilRoot>
-        <QueryClientProvider client={client}>
-          <TaskContentScopeContext.Provider value={scope ?? null}>
-            {children}
-          </TaskContentScopeContext.Provider>
-        </QueryClientProvider>
-      </RecoilRoot>
+      <QueryClientProvider client={client}>
+        <TaskContentScopeContext.Provider value={scope ?? null}>
+          {children}
+        </TaskContentScopeContext.Provider>
+      </QueryClientProvider>
     );
   };
 
