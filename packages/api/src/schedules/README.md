@@ -62,7 +62,9 @@ the one place that works out its next run from them.
 - After the last run none is planned, and that run's outcome finishes the schedule. One given
   back is planned again by the engine's sweep.
 - A server of v0.9.0 knows neither a start nor a number. It claims nothing before `retryAt`,
-  which holds the start, or a date far ahead where there is a number (`heldUntil`).
+  which holds the start, or a date far ahead where there is a number (`heldUntil`). That covers
+  the moment of an update, not running both for long: when someone decides there about a run that
+  waits for an MCP server, it clears `retryAt` and may start that run uncounted.
 
 ### A server that is not ready
 

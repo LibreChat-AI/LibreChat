@@ -337,9 +337,10 @@ export type ScheduleMethods = {
   /**
    * Ends an enabled schedule that has no run left: it is turned off, keeps its last result
    * and gives its place back. Does nothing while a run is still due, going on or waiting for
-   * an approval. Returns whether this call ended it.
+   * an approval. Returns whether this call ended it. With `runsUsed`, the count that was looked
+   * at, it also does nothing once that has changed, as when a run was given back.
    */
-  finishSchedule: (id: string, reason?: 'missed') => Promise<boolean>;
+  finishSchedule: (id: string, reason?: 'missed', runsUsed?: number) => Promise<boolean>;
   /** Enabled one-time schedules with no run left, apart from those whose run waits for its
    *  owner. */
   getEndedSchedules: (limit: number) => Promise<ISchedule[]>;
@@ -3637,8 +3638,12 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * stop that run. The run's own outcome ends the schedule then, and the engine's sweep any
    * that is left. For a schedule without an end this is one read that finds nothing.
    */
-  async function finishSchedule(id: string, reason?: 'missed'): Promise<boolean> {
-    return finish(id, reason);
+  async function finishSchedule(
+    id: string,
+    reason?: 'missed',
+    runsUsed?: number,
+  ): Promise<boolean> {
+    return finish(id, reason, (row) => runsUsed == null || row.runsUsed === runsUsed);
   }
 
   /**
@@ -3646,10 +3651,18 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * that got its last run back has one to plan, so with runs left the engine's sweep decides.
    */
   async function finishSettled(id: string, reason?: 'missed'): Promise<boolean> {
-    return finish(id, reason, true);
+    return finish(
+      id,
+      reason,
+      ({ maxRuns, runsUsed = 0 }) => maxRuns == null || runsUsed >= maxRuns,
+    );
   }
 
-  async function finish(id: string, reason?: 'missed', onlyUsedUp = false): Promise<boolean> {
+  async function finish(
+    id: string,
+    reason: 'missed' | undefined,
+    isOver: (row: Pick<ISchedule, 'maxRuns' | 'runsUsed'>) => boolean,
+  ): Promise<boolean> {
     const now = new Date();
     const over: QueryFilter<ISchedule> = {
       $and: [
@@ -3663,7 +3676,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .lean<ISchedule>();
     if (
       row == null ||
-      (onlyUsedUp && row.maxRuns != null && (row.runsUsed ?? 0) < row.maxRuns) ||
+      !isOver(row) ||
       (await ScheduleRun().exists({ scheduleId: id, status: { $in: ACTIVE_RUN_STATUSES } }))
     ) {
       return false;

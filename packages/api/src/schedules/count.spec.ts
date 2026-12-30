@@ -213,6 +213,23 @@ describe('schedules with a start or a number of runs', () => {
     expect((await stored())?.nextRunAt?.getTime()).toBeGreaterThan(Date.now());
   });
 
+  it('keeps a schedule whose last run is given back while the sweep looks at it', async () => {
+    const due = new Date(Date.now() - HOUR_MS);
+    const over = { runsUsed: 1, runsUsedFor: [due], claimToken: 'done', nextRunAt: undefined };
+    await make({ maxRuns: 1, ...over });
+    const getEndedSchedules = async (limit: number) => {
+      const found = await methods.getEndedSchedules(limit);
+      await methods.returnRun(ID, due);
+      return found;
+    };
+    const engine = startScheduleEngine(server({ getEndedSchedules }).engineDeps);
+    await engine.reconcile();
+    expect(await stored()).toMatchObject({ enabled: true, runsUsed: 0 });
+    await engine.reconcile();
+    engine.stop();
+    expect((await stored())?.nextRunAt?.getTime()).toBeGreaterThan(Date.now());
+  });
+
   it('gives a run back whose hand-over was refused, and none that may have begun', async () => {
     await make({ maxRuns: 1 });
     const refused = async () => {

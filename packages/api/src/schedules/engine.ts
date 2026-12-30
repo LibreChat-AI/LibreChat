@@ -702,7 +702,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
         if (once != null || (next == null && hasEnd(schedule))) {
           await giveUp(null);
           await deps.methods
-            .finishSchedule(schedule.id, endReason(schedule))
+            .finishSchedule(schedule.id, endReason(schedule), schedule.runsUsed)
             .catch((err) => logger.warn(`[schedules] failed to finish ${schedule.id}:`, err));
           logger.info(`[schedules] ${schedule.id} ended with no run left`);
           return 'ended';
@@ -806,7 +806,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           await deps.methods.armSchedule(schedule.id, at, undefined, true);
           continue;
         }
-        await deps.methods.finishSchedule(schedule.id, endReason(schedule));
+        await deps.methods.finishSchedule(schedule.id, endReason(schedule), schedule.runsUsed);
       } catch (error) {
         logger.warn(`[schedules] failed to finish ${schedule.id}:`, error);
       }

@@ -4578,6 +4578,15 @@ describe('schedules with a number of runs', () => {
     expect(await methods.getUnarmedSchedules(10)).toEqual([]);
   });
 
+  it('are not finished on a count that a run given back has changed since', async () => {
+    const schedule = await limited({ runsUsed: 2, runsUsedFor: [due], nextRunAt: undefined });
+    await methods.returnRun(schedule.id, due);
+    expect(await methods.finishSchedule(schedule.id, undefined, schedule.runsUsed)).toBe(false);
+    expect(await getSchedule(schedule.id)).toMatchObject({ enabled: true, runsUsed: 1 });
+    /** Its last day may have come before its last run. */
+    expect(await methods.finishSchedule(schedule.id, undefined, 1)).toBe(true);
+  });
+
   it('are never claimed by a server of v0.9.0, also after waiting for a server', async () => {
     const { id } = await limited();
     expect(await claimAsV090()).toBeNull();
@@ -4588,7 +4597,7 @@ describe('schedules with a number of runs', () => {
     const again = await claim('w2');
     expect(again?.id).toBe(id);
 
-    /** Such a server clears the time when its page decides for the waiting run. */
+    /** Such a server clears the time when its page decides for the waiting run; the next count sets it. */
     await Schedule.updateOne({ id }, { $unset: { retryAt: 1 } });
     await methods.takeRun(id, again!.claimToken!, due, 2);
     expect((await getSchedule(id)).retryAt).toEqual(heldUntil({ maxRuns: 2 }));
