@@ -499,6 +499,23 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       });
     });
 
+    test('a completion without a local runtime cannot follow a pause into a replacement', async () => {
+      const streamId = 'pause-replacement';
+      const job = await jobStore.createJob(streamId, 'user-1');
+      const action = buildAction(streamId);
+      await manager.approvals.pause(streamId, action, { persistencePending: true });
+
+      const wait = manager.approvals.waitForPausePersistence.bind(manager.approvals);
+      jest.spyOn(manager.approvals, 'waitForPausePersistence').mockImplementationOnce(async () => {
+        await manager.approvals.finishPausePersistence(streamId, action.actionId, job.createdAt);
+        await jobStore.createJob(streamId, 'user-1');
+        return wait(streamId, job.createdAt);
+      });
+
+      await expect(manager.completeJob(streamId)).resolves.toBe(false);
+      await expect(manager.getJobStatus(streamId)).resolves.toBe('running');
+    });
+
     test('holds approval resume behind the paused-response persistence barrier', async () => {
       const streamId = 'stream-pause-persistence-resume-race';
       const job = await manager.createJob(streamId, 'user-1');
