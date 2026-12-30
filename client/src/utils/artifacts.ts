@@ -822,7 +822,7 @@ const CODE_EXTENSION_TO_LANGUAGE: Record<string, string> = {
  * future highlighter swap-in needs.
  *
  * Best-effort: covers the language MIMEs the codeapi backend actually
- * emits (mirrors `MIME_TO_TOOL_ARTIFACT_TYPE`'s CODE entries). MIMEs
+ * emits and supplies the CODE entries in the artifact type map. MIMEs
  * without an entry here just fall through to the empty hint, same as
  * unknown extensions.
  */
@@ -1005,28 +1005,9 @@ const MIME_TO_TOOL_ARTIFACT_TYPE: Record<string, ToolArtifactType> = {
   // missing/extensionless AND the upstream supplied a useful MIME.
   // Adding more here is harmless; missing entries fall through to inline
   // rendering (the same as today).
-  'text/javascript': TOOL_ARTIFACT_TYPES.CODE,
-  'application/javascript': TOOL_ARTIFACT_TYPES.CODE,
-  'application/sql': TOOL_ARTIFACT_TYPES.CODE,
-  'application/x-sh': TOOL_ARTIFACT_TYPES.CODE,
-  'application/x-php': TOOL_ARTIFACT_TYPES.CODE,
-  'application/x-powershell': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-python': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-typescript': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-ruby': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-go': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-rust': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-c': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-c++': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-csharp': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-java': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-kotlin': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-scala': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-perl': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-r': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-lua': TOOL_ARTIFACT_TYPES.CODE,
-  'text/x-swift': TOOL_ARTIFACT_TYPES.CODE,
-  'text/css': TOOL_ARTIFACT_TYPES.CODE,
+  ...Object.fromEntries(
+    Object.keys(MIME_TO_LANGUAGE).map((mime) => [mime, TOOL_ARTIFACT_TYPES.CODE]),
+  ),
   // Office MIME types — route to the rich HTML preview buckets when the
   // canonical MIME is present. ODT remains on the plain-text path (no
   // dedicated HTML producer). These complement the extension map for
@@ -1250,12 +1231,6 @@ export function fileToArtifact(
     type !== TOOL_ARTIFACT_TYPES.MARKDOWN &&
     type !== TOOL_ARTIFACT_TYPES.CODE
   ) {
-    /* HTML, REACT, MERMAID, and the office preview buckets all require
-     * real content — their renderers (sandpack iframes / mermaid.js /
-     * the office HTML pipeline) error or render blank without it. The
-     * artifact stays unregistered until the backend produces text;
-     * `ToolArtifactCard`'s self-heal effect re-fires on drift so the
-     * card transitions cleanly when text arrives. */
     return null;
   }
   /* For CODE artifacts, resolve the language hint at construction time

@@ -36,11 +36,7 @@ export const useScreenshot = () => {
   const { ref } = useContext(ScreenshotContext);
   const { theme } = useContext(ThemeContext);
 
-  const takeScreenShot = async (node?: HTMLElement): Promise<Blob> => {
-    if (!node) {
-      throw new Error('You should provide correct html node.');
-    }
-
+  const takeScreenShot = async (node: HTMLElement): Promise<Blob> => {
     /** Loaded before measuring so the size check and the clone below still run in one synchronous step. */
     const { toCanvas } = await importWithRecovery(() => import('html-to-image'));
 

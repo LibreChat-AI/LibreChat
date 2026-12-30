@@ -539,13 +539,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
         return;
       }
 
-      dragRef.current = null;
-      if (drag.raf != null) {
-        cancelAnimationFrame(drag.raf);
-      }
-      if (drag.captureTarget.hasPointerCapture?.(event.pointerId)) {
-        drag.captureTarget.releasePointerCapture(event.pointerId);
-      }
+      cancelActiveDrag();
       if (!drag.claimed) {
         return;
       }
@@ -556,9 +550,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
       applyFrame(finalOffset, drag.viewportHeight, drag.maxFooterCounter);
 
       const currentHeight =
-        drag.viewportHeight > 0
-          ? ((drag.viewportHeight - finalOffset) / drag.viewportHeight) * MAX_SHEET_HEIGHT
-          : drag.startHeight;
+        ((drag.viewportHeight - finalOffset) / drag.viewportHeight) * MAX_SHEET_HEIGHT;
       const target = resolveSheetSnap({
         startHeight: drag.startHeight,
         currentHeight,
@@ -573,7 +565,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
       }
       settleToDetent(target, finalOffset, drag.viewportHeight, drag.maxFooterCounter);
     },
-    [animateDismiss, applyFrame, settleToDetent],
+    [animateDismiss, applyFrame, cancelActiveDrag, settleToDetent],
   );
 
   const sharedPointerHandlers = {
@@ -613,20 +605,13 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
     }
   }, [cancelActiveDrag, clearCloseTimer, clearSettle, enabled, isFullscreen, releaseInlineStyles]);
 
-  useEffect(
-    () => () => {
-      cancelActiveDrag();
-      clearSettle();
-      clearCloseTimer();
-    },
-    [cancelActiveDrag, clearCloseTimer, clearSettle],
-  );
-
   const cancelDragAndSettle = useCallback(() => {
     cancelActiveDrag();
     clearSettle();
     clearCloseTimer();
   }, [cancelActiveDrag, clearCloseTimer, clearSettle]);
+
+  useEffect(() => cancelDragAndSettle, [cancelDragAndSettle]);
 
   return {
     handleHandlers: {

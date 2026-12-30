@@ -836,30 +836,21 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     monaco.editor.defineTheme(HIGH_CONTRAST_LIGHT_EDITOR_THEME, highContrastLightEditorTheme);
     monaco.editor.defineTheme(HIGH_CONTRAST_DARK_EDITOR_THEME, highContrastDarkEditorTheme);
 
+    type LanguageDefaults = {
+      setDiagnosticsOptions: (o: {
+        noSemanticValidation: boolean;
+        noSyntaxValidation: boolean;
+      }) => void;
+      setCompilerOptions: (o: {
+        allowNonTsExtensions: boolean;
+        allowJs: boolean;
+        jsx: number;
+      }) => void;
+    };
     const { typescriptDefaults, javascriptDefaults, JsxEmit } = monaco.languages
       .typescript as unknown as {
-      typescriptDefaults: {
-        setDiagnosticsOptions: (o: {
-          noSemanticValidation: boolean;
-          noSyntaxValidation: boolean;
-        }) => void;
-        setCompilerOptions: (o: {
-          allowNonTsExtensions: boolean;
-          allowJs: boolean;
-          jsx: number;
-        }) => void;
-      };
-      javascriptDefaults: {
-        setDiagnosticsOptions: (o: {
-          noSemanticValidation: boolean;
-          noSyntaxValidation: boolean;
-        }) => void;
-        setCompilerOptions: (o: {
-          allowNonTsExtensions: boolean;
-          allowJs: boolean;
-          jsx: number;
-        }) => void;
-      };
+      typescriptDefaults: LanguageDefaults;
+      javascriptDefaults: LanguageDefaults;
       JsxEmit: { React: number };
     };
     const diagnosticsOff = { noSemanticValidation: true, noSyntaxValidation: true };

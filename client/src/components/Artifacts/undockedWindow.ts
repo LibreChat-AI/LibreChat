@@ -217,7 +217,7 @@ export function prepareUndockedDocument(source: Document, target: Document): HTM
   return root;
 }
 
-const copyAttributes = (source: Element, target: Element, names: string[]): void => {
+const copyAttributes = (source: Element, target: Element, names: readonly string[]): void => {
   for (const name of names) {
     const value = source.getAttribute(name);
     if (value == null) {
@@ -311,18 +311,6 @@ const sheetSnapshot = (element: Element): { text: string; signature: string } =>
   return { text: style.text, signature: `${style.signature}|${attributes}` };
 };
 
-/** Applies the attributes that travelled with the sheet to its clone. */
-const mirrorSheetAttributes = (source: Element, clone: Element): void => {
-  for (const name of SHEET_ATTRIBUTES) {
-    const value = source.getAttribute(name);
-    if (value == null) {
-      clone.removeAttribute(name);
-    } else if (clone.getAttribute(name) !== value) {
-      clone.setAttribute(name, value);
-    }
-  }
-};
-
 const createClone = (element: Element, target: Document): HTMLStyleElement | HTMLLinkElement => {
   if (element.tagName === 'LINK') {
     const source = element as HTMLLinkElement;
@@ -335,14 +323,14 @@ const createClone = (element: Element, target: Document): HTMLStyleElement | HTM
      * the host had already switched off before the window opened would
      * otherwise arrive in the popup switched on, and its signature would
      * match from then on so nothing would correct it. */
-    mirrorSheetAttributes(source, clone);
+    copyAttributes(source, clone, SHEET_ATTRIBUTES);
     return clone;
   }
 
   const source = element as HTMLStyleElement;
   const clone = target.createElement('style');
   clone.textContent = styleSnapshot(source).text;
-  mirrorSheetAttributes(source, clone);
+  copyAttributes(source, clone, SHEET_ATTRIBUTES);
   return clone;
 };
 
@@ -381,7 +369,7 @@ export function mirrorDocumentStyles(source: Document, target: Document): () => 
         continue;
       }
       entry.signature = signature;
-      mirrorSheetAttributes(entry.source, entry.clone);
+      copyAttributes(entry.source, entry.clone, SHEET_ATTRIBUTES);
       if (entry.clone.tagName === 'STYLE') {
         (entry.clone as HTMLStyleElement).textContent = text;
       } else {
