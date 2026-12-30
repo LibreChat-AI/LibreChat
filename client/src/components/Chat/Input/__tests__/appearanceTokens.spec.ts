@@ -20,7 +20,7 @@ const themedControls = [
   /** The context rail's pills share one recipe built on the composer control classes. */
   ['chip.ts', ['composerControlClasses()']],
   ['CodeApprovalMenu.tsx', ['chipClasses']],
-  ['Workspace.tsx', ['chipClasses', 'infoChipClasses']],
+  ['Workspace.tsx', ['chipClasses']],
   /** The dictation mic and its send share the submit slot's corner. */
   ['Composer/Bar.tsx', ['shape="composer"']],
 ] as const;

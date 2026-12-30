@@ -118,9 +118,10 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
           'z-40 flex max-h-[min(28.125rem,var(--popover-available-height))] w-full outline-hidden!',
           'border-border-menu rounded-theme-menu-panel w-[var(--menu-width,auto)] min-w-[min(18.75rem,90vw)] flex-col border',
           'bg-surface-menu text-text-primary text-sm shadow-lg',
-          parent ? 'px-0.5 py-0.5' : 'px-3 py-2',
           'max-w-[calc(100vw-4rem)] sm:max-h-[calc(65vh)] sm:max-w-[25rem]',
-          searchable ? 'overflow-clip p-0' : '[scrollbar-gutter:stable_both-edges] overflow-y-auto',
+          searchable
+            ? 'overflow-clip p-0'
+            : '[scrollbar-gutter:stable_both-edges] overflow-y-auto p-1.75',
           popoverClass,
         )}
       >
@@ -129,7 +130,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
             {searchable ? (
               <>
                 <ClearSearch onSearch={onSearch} />
-                <div className="shrink-0 [scrollbar-gutter:stable_both-edges] overflow-hidden p-1">
+                <div className="shrink-0 [scrollbar-gutter:stable_both-edges] overflow-hidden p-1.75 pb-1">
                   <Ariakit.Combobox
                     autoSelect
                     /** Mounting a new window while dragging the scrollbar must not select
@@ -154,7 +155,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
                 <Ariakit.ComboboxList
                   ref={listRef}
                   role={listRole}
-                  className="relative min-h-0 [scrollbar-gutter:stable_both-edges] overflow-y-auto p-0.5 pt-0"
+                  className="relative min-h-0 [scrollbar-gutter:stable_both-edges] overflow-y-auto p-1.75 pt-0"
                 >
                   {children}
                 </Ariakit.ComboboxList>
