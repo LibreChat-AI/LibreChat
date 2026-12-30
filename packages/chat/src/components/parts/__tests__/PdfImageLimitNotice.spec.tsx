@@ -9,7 +9,8 @@ import PdfImageLimitNotice from '../PdfImageLimitNotice';
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string, values?: Record<string, string>) => `${key} ${values?.[0]}`,
+  useLocalize: () => (key: string, values?: Record<string, string | number>) =>
+    `${key}[count=${values?.count}] ${values?.[0]}`,
 }));
 
 jest.mock('react-i18next', () => ({
@@ -26,7 +27,9 @@ describe('PdfImageLimitNotice', () => {
         message={reply({ pdfImageLimit: [{ file_id: 'f1', filename: 'scan.pdf' }] })}
       />,
     );
-    expect(screen.getByText('com_ui_pdf_image_page_limit_note scan.pdf')).toBeInTheDocument();
+    expect(
+      screen.getByText('com_ui_pdf_image_page_limit_note[count=1] "scan.pdf"'),
+    ).toBeInTheDocument();
 
     rerender(
       <PdfImageLimitNotice
@@ -39,7 +42,7 @@ describe('PdfImageLimitNotice', () => {
       />,
     );
     expect(
-      screen.getByText('com_ui_pdf_image_page_limit_note_many "first.pdf" and "second.pdf"'),
+      screen.getByText('com_ui_pdf_image_page_limit_note[count=2] "first.pdf" and "second.pdf"'),
     ).toBeInTheDocument();
   });
 

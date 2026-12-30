@@ -44,12 +44,10 @@ export default function PdfImageLimitNotice({
   const { i18n } = useTranslation();
   const files = getPdfImageLimitFiles(message);
   if (files.length === 0) return null;
-  const text =
-    files.length === 1
-      ? localize('com_ui_pdf_image_page_limit_note', { 0: files[0] })
-      : localize('com_ui_pdf_image_page_limit_note_many', {
-          0: formatNames(files, i18n.language),
-        });
+  const text = localize('com_ui_pdf_image_page_limit_note', {
+    count: files.length,
+    0: formatNames(files, i18n.language),
+  });
   return (
     <div className="text-text-secondary my-1 flex items-start gap-2 text-xs">
       <FileText className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
