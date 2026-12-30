@@ -1,5 +1,6 @@
 export * from './access';
 export * from './avatars';
+export * from './upload';
 export * from './authorizeTools';
 export * from './attachments';
 export * from './artifacts';

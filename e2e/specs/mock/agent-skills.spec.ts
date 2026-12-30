@@ -314,12 +314,9 @@ test.describe('Agent Builder skills', () => {
       expect(retentionResponse.status(), await retentionResponse.text()).toBe(200);
 
       const retainedAgent = (await retentionResponse.json()) as SkillAgentDetail;
-      const retentionPayload = retentionResponse.request().postDataJSON() as AgentSkillPayload;
-      expect(retentionPayload.skills_enabled).toBe(true);
-      expect(retentionPayload.skills).toHaveLength(2);
-      expect(retentionPayload.skills).toEqual(
-        expect.arrayContaining([deploymentSkill._id, inlineSkill._id]),
-      );
+      expect(retentionResponse.request().postDataJSON()).toEqual({
+        description: retainedDescription,
+      });
       expect(retainedAgent.skills_enabled).toBe(true);
       expect(retainedAgent.skills).toHaveLength(2);
       expect(retainedAgent.skills).toEqual(

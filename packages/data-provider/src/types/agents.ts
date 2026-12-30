@@ -1496,6 +1496,7 @@ export interface SaveOwnAgentSecretRequest extends AgentSecretRequest {
 export type TAgentsMap = Record<string, Agent | undefined>;
 
 export type AgentCreateParams = {
+  avatar_file?: File;
   sdk_runtime?: SdkRuntimeBinding | null;
   git_identity?: AgentGitIdentity;
   name?: string | null;
@@ -1541,6 +1542,7 @@ export type AgentCreateParams = {
 >;
 
 export type AgentUpdateParams = {
+  avatar_file?: File;
   /** Null removes the override and restores the system step limit. */
   recursion_limit?: number | null;
   sdk_runtime?: SdkRuntimeBinding | null;

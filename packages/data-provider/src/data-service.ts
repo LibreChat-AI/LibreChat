@@ -1329,7 +1329,20 @@ export function getActions(): Promise<ag.Action[]> {
  * Agents
  */
 
-export const createAgent = ({ ...data }: ag.AgentCreateParams): Promise<ag.Agent> => {
+function saveWithAvatar(
+  file: File,
+  data: ag.AgentCreateParams | ag.AgentUpdateParams,
+  id?: string,
+): Promise<ag.Agent> {
+  const body = new FormData();
+  body.append('file', file, encodeURIComponent(file.name));
+  body.append('agent', JSON.stringify(data));
+  const path = id ? `/${encodeURIComponent(id)}` : '';
+  return request.postMultiPart(`${endpoints.images()}/agents${path}/save`, body);
+}
+
+export const createAgent = ({ avatar_file, ...data }: ag.AgentCreateParams): Promise<ag.Agent> => {
+  if (avatar_file) return saveWithAvatar(avatar_file, data);
   return request.post(endpoints.agents({}), data);
 };
 
@@ -1364,6 +1377,10 @@ export const updateAgent = ({
   agent_id: string;
   data: ag.AgentUpdateParams;
 }): Promise<ag.Agent> => {
+  if (data.avatar_file) {
+    const { avatar_file, ...fields } = data;
+    return saveWithAvatar(avatar_file, fields, agent_id);
+  }
   return request.patch(
     endpoints.agents({
       path: agent_id,
