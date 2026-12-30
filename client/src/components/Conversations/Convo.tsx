@@ -44,6 +44,9 @@ interface ConversationProps {
   retainView: () => void;
   toggleNav: (afterSlide?: () => void) => void;
   isGenerating?: boolean;
+  isWorking?: boolean;
+  /** The run stands still until this person answers, so nothing turns. */
+  isWaiting?: boolean;
   /** Sidebar rows double as drag sources for filing the chat into a project;
    *  other surfaces leave this off. */
   draggable?: boolean;
@@ -64,6 +67,8 @@ function Conversation({
   retainView,
   toggleNav,
   isGenerating = false,
+  isWorking = false,
+  isWaiting = false,
   draggable = false,
   onRenamingChange,
   keyShortcuts,
@@ -480,6 +485,8 @@ function Conversation({
           isSharedBadgeVisible={isSharedBadgeVisible}
           isUnseen={isUnseen}
           isGenerating={isGenerating}
+          isWorking={isWorking}
+          isWaiting={isWaiting}
           title={displayTitle}
           tile={workspace}
           reserveStatusGutter={!showIcon}
@@ -508,7 +515,23 @@ function Conversation({
           {showIcon && (
             <span className="relative flex size-5 shrink-0 items-center justify-center">
               <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
-              {isGenerating && (
+              {isWaiting && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'bg-status-warning pointer-events-none absolute -inset-e-0.5 -bottom-0.5 size-2 rounded-full ring-2',
+                    workspace &&
+                      (isActiveConvo || isPopoverActive
+                        ? 'ring-surface-hover'
+                        : 'ring-surface-primary-alt group-hover:ring-surface-hover'),
+                    !workspace &&
+                      (isActiveConvo || isPopoverActive
+                        ? 'ring-surface-nav-selected'
+                        : 'ring-surface-sidebar group-hover:ring-surface-nav-hover'),
+                  )}
+                />
+              )}
+              {(isGenerating || isWorking) && !isWaiting && (
                 <Spinner
                   size={34}
                   strokeWidth={1.9}
@@ -516,7 +539,7 @@ function Conversation({
                   className="pointer-events-none absolute -inset-s-[0.4375rem] -top-[0.4375rem] size-[2.125rem]"
                 />
               )}
-              {isUnseen && !isGenerating && (
+              {isUnseen && !isGenerating && !isWaiting && (
                 /* `ConvoLink`'s aria-label carries the text equivalent of the ring and the dot. */
                 <span
                   aria-hidden="true"
@@ -535,7 +558,13 @@ function Conversation({
               )}
             </span>
           )}
-          {!showIcon && isGenerating && (
+          {!showIcon && isWaiting && (
+            <span
+              aria-hidden="true"
+              className="bg-status-warning pointer-events-none absolute inset-s-1 top-1/2 size-2 -translate-y-1/2 rounded-full"
+            />
+          )}
+          {!showIcon && (isGenerating || (isWorking && !isUnseen)) && !isWaiting && (
             <Spinner
               size={12}
               strokeWidth={3.3}
@@ -543,7 +572,7 @@ function Conversation({
               className="pointer-events-none absolute inset-s-0.5 top-1/2 size-3 -translate-y-1/2"
             />
           )}
-          {!showIcon && isUnseen && !isGenerating && (
+          {!showIcon && isUnseen && !isGenerating && !isWaiting && (
             /* `ConvoLink`'s aria-label carries the text equivalent of the dot. */
             <span
               aria-hidden="true"

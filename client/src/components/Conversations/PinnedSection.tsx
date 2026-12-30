@@ -24,9 +24,9 @@ import {
   usePinConversationMutation,
   useUpdatePinnedOrderMutation,
 } from '~/data-provider';
+import { runningChats, waitingChats, besideChats } from '~/components/Conversations/running';
 import useFavoritesData from '~/components/Nav/Favorites/useFavoritesData';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
-import { runningChats } from '~/components/Conversations/running';
 import { useLocalize, useLocalStorage } from '~/hooks';
 import { getSpecAgentAvatarURL, cn } from '~/utils';
 import { NotificationSeverity } from '~/common';
@@ -347,6 +347,8 @@ const PinnedSection = ({
   const { showToast } = useToastContext();
   const sectionRef = useRef<HTMLDivElement | null>(null);
   const activeJobIds = useMemo(() => runningChats(activeJobsData), [activeJobsData]);
+  const besideIds = useMemo(() => besideChats(activeJobsData), [activeJobsData]);
+  const waitingIds = useMemo(() => waitingChats(activeJobsData), [activeJobsData]);
 
   /* Dropping an unpinned conversation anywhere on the section pins it. Row
    * drops reorder instead (their targets carry no drop handler, so a drop that
@@ -799,6 +801,8 @@ const PinnedSection = ({
                         retainView={noop}
                         toggleNav={toggleNav}
                         isGenerating={activeJobIds.has(convo.conversationId ?? '')}
+                        isWorking={besideIds.has(convo.conversationId ?? '')}
+                        isWaiting={waitingIds.has(convo.conversationId ?? '')}
                         keyShortcuts={orderLoaded ? REORDER_SHORTCUTS : undefined}
                         onRenamingChange={(renaming) => setRowRenaming(entry.key, renaming)}
                       />

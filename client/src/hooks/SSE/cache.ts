@@ -50,7 +50,19 @@ export function removeActiveJob(queryClient: QueryClient, jobId: string): void {
   queryClient.setQueryData<ActiveJobsResponse>([QueryKeys.activeJobs], (old) => ({
     ...old,
     activeJobIds: (old?.activeJobIds ?? []).filter((id) => id !== jobId),
+    ...(old?.waitingJobIds && {
+      waitingJobIds: old.waitingJobIds.filter((id) => id !== jobId),
+    }),
   }));
+}
+
+/** An answered run resumes at once; the next poll would report that only seconds later. */
+export function clearWaitingJob(queryClient: QueryClient, jobId: string): void {
+  queryClient.setQueryData<ActiveJobsResponse>([QueryKeys.activeJobs], (old) =>
+    old?.waitingJobIds?.includes(jobId)
+      ? { ...old, waitingJobIds: old.waitingJobIds.filter((id) => id !== jobId) }
+      : old,
+  );
 }
 
 /**

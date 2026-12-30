@@ -6723,6 +6723,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               const backgroundAbortController = new AbortController();
               let backgroundAbortSource: 'manual' | 'timeout' | 'shutdown' | undefined;
               const created = backgroundTaskRegistry.create({
+                tenantId: backgroundReq?.user?.tenantId,
                 ...(detachedReservation?.status === 'reserved'
                   ? { taskId: detachedReservation.taskId }
                   : {}),
