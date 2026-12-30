@@ -4658,10 +4658,16 @@ class GenerationJobManagerClass {
    * promoting a slow terminal writer to stale-owner recovery. */
   async getGenerationSettlementState(
     streamId: string,
-  ): Promise<GenerationSettlementState | undefined> {
+  ): Promise<
+    | (GenerationSettlementState & Pick<SerializableJobData, 'userId' | 'tenantId' | 'runTicketId'>)
+    | undefined
+  > {
     const job = await this.jobStore.getJob(streamId);
     if (job == null) return undefined;
     return {
+      userId: job.userId,
+      tenantId: job.tenantId,
+      runTicketId: job.runTicketId,
       createdAt: job.createdAt,
       completedAt: job.completedAt,
       status: job.status,

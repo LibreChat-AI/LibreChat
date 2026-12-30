@@ -13,6 +13,7 @@ const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
 
 module.exports = {
+  isBanned: require('~/cache/accountBan'),
   issue: backgroundSignIn.issue,
   readPerson: createPersonTokens({
     createOpenIDSessionTokenProvider,

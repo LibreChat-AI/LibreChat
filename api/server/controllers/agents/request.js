@@ -123,6 +123,7 @@ const {
   readEventBinding,
   readChatTurnState,
   announceTurn,
+  getRunTicketId,
   updateChatTurnState,
   admitChatTurn,
   isConcurrencyExempt,
@@ -1911,6 +1912,7 @@ async function continueRequest({
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,
       }),
       initialMetadata: {
+        runTicketId: getRunTicketId(),
         ...getPromptAnchorMetadata(req.config, anchor.createdAt),
         ...assistantBatchJob(req.config),
         messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,

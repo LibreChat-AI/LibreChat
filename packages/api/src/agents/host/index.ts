@@ -16,7 +16,7 @@ export { createRunCharges, createRunChargeSwitch } from './charge';
 export { createRunAsker } from './question';
 export { createProgramRunner } from './runner';
 export { createSubmissionAsker, createSubmissionRouter } from './check';
-export { getRunSecrets } from './context';
+export { getRunSecrets, getRunTicketId } from './context';
 export { createRunViolationReport, createViolationLogger } from './violation';
 export { grantOwner } from './own';
 export { createBindingAuthority } from './binding';

@@ -132,6 +132,7 @@ export function createRunCharges(
     try {
       response = await fetch(new URL(RUN_CHARGE_PATH, web.url), {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
         body,
         signal: exiting.aborted

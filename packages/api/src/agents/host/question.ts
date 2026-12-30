@@ -87,6 +87,7 @@ export function createRunAsker({
     try {
       response = await fetch(new URL(path, web.url), {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
         body: JSON.stringify({ ...question, ticket, turn: getRunTurn() }),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -109,6 +110,7 @@ export function createRunAsker({
 
 export interface RunQuestionDependencies {
   signingSecret: () => string;
+  isBanned: (userId: string) => Promise<boolean>;
   tickets: Pick<TicketLedger, 'read' | 'end' | 'follow'>;
   /** Says how far the generation of a chat turn is. */
   jobs: Pick<typeof GenerationJobManager, 'getGenerationSettlementState'>;
@@ -154,7 +156,13 @@ export type RunAnswers = <T extends RunQuestion>(
  * The web side of every question. Whose run it is and whether it may still ask is read from the
  * ticket and from what this process noted, never from the question.
  */
-export function createRunAnswers(graceMs: () => number, deps: RunQuestionDependencies): RunAnswers {
+export function createRunAnswers(
+  graceMs: () => number,
+  deps: RunQuestionDependencies,
+): {
+  admit: (question: RunQuestion) => Promise<Admitted>;
+  answer: RunAnswers;
+} {
   /** When the run ended, or nothing while it goes on. A response that is gone ended long ago. */
   async function endOf(run: RunTicket, named?: TurnGeneration): Promise<number | undefined> {
     const { ticketId } = run;
@@ -168,14 +176,20 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
     if (!run.turn) return undefined;
     const entry = noted ?? named;
     if (!entry) return run.issuedAt + TURN_START_MS;
-    if (!noted) await deps.tickets.follow(ticketId, entry);
-    /** Its chat may be at a later turn by now, whose job is not this run's. */
     const job = await deps.jobs.getGenerationSettlementState(entry.streamId);
-    if (job && job.createdAt !== entry.createdAt) return job.createdAt;
-    if (job?.status === 'running' || job?.status === 'requires_action') return undefined;
-    if (job?.completedAt != null) return job.completedAt;
-    await deps.tickets.end(ticketId);
-    return Date.now();
+    // A turn whose first reply was lost must identify the job this handover started or resumed.
+    if (
+      !job ||
+      job.createdAt !== entry.createdAt ||
+      job.userId !== run.userId ||
+      job.tenantId !== run.tenantId ||
+      ((!noted || job.runTicketId != null) && job.runTicketId !== ticketId)
+    ) {
+      throw new RunRefusal('run_ended', run.runId);
+    }
+    if (!noted) await deps.tickets.follow(ticketId, entry);
+    if (job.status === 'running' || job.status === 'requires_action') return undefined;
+    return job.completedAt ?? 0;
   }
 
   /** The run and its user, while the run may still ask. */
@@ -183,17 +197,20 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
     const run = readRunTicket(ticket, deps.signingSecret());
     if (!run) throw new RunRefusal('invalid_run_ticket');
     const { userId, tenantId } = run;
-    const [endedAt, found, isActive] = await tenantStorage.run({ tenantId, userId }, async () =>
-      Promise.all([
-        afterEnd ? undefined : endOf(run, turn),
-        deps.db.findUser({ _id: userId }),
-        deps.db.isAgentTriggerPrincipalActive(userId),
-      ]),
+    const [endedAt, found, isActive, banned] = await tenantStorage.run(
+      { tenantId, userId },
+      async () =>
+        Promise.all([
+          afterEnd ? undefined : endOf(run, turn),
+          deps.db.findUser({ _id: userId }),
+          deps.db.isAgentTriggerPrincipalActive(userId),
+          deps.isBanned(userId),
+        ]),
     );
     if (endedAt != null && endedAt + graceMs() <= Date.now()) {
       throw new RunRefusal('run_ended', run.runId);
     }
-    if (!found || !isActive || (found.tenantId ?? tenantId) !== tenantId) {
+    if (!found || !isActive || banned || (found.tenantId ?? tenantId) !== tenantId) {
       throw new RunRefusal('run_user_unavailable', run.runId);
     }
     /** The stored account is a plain record, which has no `id` of its own. */
@@ -222,7 +239,7 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
     refuse(res, retryable ? 503 : 502, { code, retryable });
   }
 
-  return (schema, work, options) => async (req, res) => {
+  const answer: RunAnswers = (schema, work, options) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return refuse(res, 400, { code: 'invalid_token_request' });
@@ -236,4 +253,5 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
       fail(res, error);
     }
   };
+  return { admit, answer };
 }
