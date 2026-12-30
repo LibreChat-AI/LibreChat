@@ -314,8 +314,13 @@ export function buildTurn({
 
   let fileEffects: TurnFileEffects | undefined;
   if (canClearFiles && reuseFiles === true) {
+    const refs = submissionFiles.map(({ pdfGaps: _gaps, ...file }) => file);
     /** Only a message sent again as it is still has the content that the places point into. */
-    currentMsg.files = isRegenerate ? [...submissionFiles] : withoutFilePlaces(submissionFiles);
+    currentMsg.files = isRegenerate ? refs : withoutFilePlaces(refs);
+    if (isRegenerate && targetParentMessage?.files?.some((file) => file.pdfGaps)) {
+      const parent = { ...targetParentMessage, files: refs };
+      currentMessages = currentMessages.map((m) => (m === targetParentMessage ? parent : m));
+    }
     /** Queued override files were consumed just like composer files, so mark their identities
      * as submitted before later draft cleanup can classify the restored paste as unsent. */
     const submittedFileIds: (string | undefined)[] = [];

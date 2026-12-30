@@ -66,7 +66,7 @@ type GetMessagesByParentId = (
 const FILE_STRIP_FIELDS = ['text', 'textPreview', '_id', '__v'] as const;
 
 type FilePreviewSource = Partial<
-  Pick<TFile, 'file_id' | 'filename' | 'type' | 'text' | 'textFormat' | 'textPreview'>
+  Pick<TFile, 'file_id' | 'filename' | 'type' | 'text' | 'textFormat' | 'textPreview' | 'pdfGaps'>
 >;
 
 type SanitizedFile<T extends FilePreviewSource> = Omit<T, (typeof FILE_STRIP_FIELDS)[number]> &
@@ -119,6 +119,7 @@ export function sanitizeFileForTransmit<T extends FilePreviewSource>(file: T): S
 export function buildMessageFiles<T extends FilePreviewSource>(
   requestFiles: RequestFile[],
   attachments: T[],
+  sentPdfs?: ReadonlySet<string>,
 ): SanitizedFile<T>[] {
   const requestFileIds = new Set<string>();
   for (const f of requestFiles) {
@@ -130,7 +131,9 @@ export function buildMessageFiles<T extends FilePreviewSource>(
   const files: SanitizedFile<T>[] = [];
   for (const attachment of attachments) {
     if (attachment.file_id != null && requestFileIds.has(attachment.file_id)) {
-      files.push(sanitizeFileForTransmit(attachment));
+      const file = sanitizeFileForTransmit(attachment);
+      if (file.pdfGaps && !sentPdfs?.has(attachment.file_id)) delete file.pdfGaps;
+      files.push(file);
     }
   }
   return files;

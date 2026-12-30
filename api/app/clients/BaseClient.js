@@ -901,7 +901,7 @@ class BaseClient {
     if (!isEdited && !this.skipSaveUserMessage) {
       const reqFiles = this.options.req?.body?.files;
       if (reqFiles && Array.isArray(this.options.attachments)) {
-        const files = buildMessageFiles(reqFiles, this.options.attachments);
+        const files = buildMessageFiles(reqFiles, this.options.attachments, this.sentPdfs);
         if (files.length > 0) {
           userMessage.files = files;
         }
@@ -1734,11 +1734,13 @@ class BaseClient {
    * This handles text that was already extracted from files (OCR, transcriptions, document text, etc.)
    * @param {TMessage} message - The message to add context to
    * @param {MongoFile[]} attachments - Array of file attachments
-   * @returns {Promise<void>}
+   * @returns {Promise<Set<string>>} PDF notices included with this message.
    */
   async addFileContextToMessage(message, attachments, fileConsumers) {
     const textAttachments = this.getTextContextAttachments(attachments, fileConsumers);
+    const sentPdfs = new Set();
     const fileContext = await extractFileContext({
+      sentPdfs,
       attachments: textAttachments,
       req: this.options?.req,
       onSentFile: noteSentFiles(message),
@@ -1748,6 +1750,7 @@ class BaseClient {
     if (fileContext) {
       message.fileContext = fileContext;
     }
+    return sentPdfs;
   }
 
   getTextContextAttachments(attachments, fileConsumers) {

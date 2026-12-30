@@ -10,12 +10,18 @@ export function mergeMessageFile(
   stored?: TFile,
 ): Partial<TFile> & PlacedFile {
   if (!stored) return file;
+  const pdfGaps = file.pdfGaps;
   const textPreview = file.textPreview ?? stored.textPreview;
   const llmDeliveryPath = file.llmDeliveryPath ?? stored.llmDeliveryPath;
   const { parts } = file;
-  if (!parts && stored.textPreview === textPreview && stored.llmDeliveryPath === llmDeliveryPath)
+  if (
+    !parts &&
+    stored.pdfGaps === pdfGaps &&
+    stored.textPreview === textPreview &&
+    stored.llmDeliveryPath === llmDeliveryPath
+  )
     return stored;
-  return { ...stored, textPreview, llmDeliveryPath, ...(parts && { parts }) };
+  return { ...stored, pdfGaps, textPreview, llmDeliveryPath, ...(parts && { parts }) };
 }
 
 /** A generated reasoning title describes the text as it existed at generation time.

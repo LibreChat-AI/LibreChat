@@ -2394,11 +2394,12 @@ class AgentClient extends BaseClient {
         };
       }
 
-      const [, files] = await Promise.all([
+      const [sentPdfs, files] = await Promise.all([
         this.addFileContextToMessage(latestMessage, turnModelBoundAttachments),
         this.processAttachments(latestMessage, attachments),
       ]);
 
+      this.sentPdfs = sentPdfs;
       this.options.attachments = files.concat(carriedAttachments);
     } else {
       agentScopedContextPromise = startAgentScopedContext();

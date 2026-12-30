@@ -732,7 +732,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       });
     const { fileLabel: extractionFileLabel } = getExtractionLogDetails(undefined);
 
-    const storeTextFile = async (text) => {
+    const storeTextFile = async (text, pdfGaps) => {
       const isImageFile = file.mimetype.startsWith('image');
       const source = getFileStrategy(appConfig, { isImage: isImageFile });
       const { handleFileUpload } = getStrategyFunctions(source);
@@ -771,6 +771,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       const fileInfo = {
         ...removeNullishValues({
           text,
+          pdfGaps,
           bytes,
           file_id,
           temp_file_id,
@@ -803,10 +804,11 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     /**
      * @param {object} params
      * @param {string} params.text
+     * @param {import('librechat-data-provider').PdfGaps} [params.pdfGaps]
      * @param {boolean} [params.isTranscript]
      * @return {Promise<void>}
      */
-    const createTextFile = ({ text, isTranscript = false }) =>
+    const createTextFile = ({ text, pdfGaps, isTranscript = false }) =>
       persistExtractedTextFile({
         text,
         isTranscript,
@@ -829,7 +831,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
             'Agent file uploaded and processed successfully',
             result,
           ),
-        store: storeTextFile,
+        store: (validated) => storeTextFile(validated, pdfGaps),
       });
 
     const fileConfig = mergeFileConfig(appConfig.fileConfig);
@@ -875,8 +877,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         extract: resolveDocumentText,
       });
       if (ocrResult) {
-        const { text } = ocrResult;
-        return await createTextFile({ text });
+        return await createTextFile(ocrResult);
       }
       throw new Error(
         `Unable to extract text from "${file.originalname}". The document may be image-based and requires an OCR service to process.`,
@@ -903,7 +904,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       throw new Error(`File type ${file.mimetype} is not supported for text parsing.`);
     }
 
-    const { text } = await extractContextText({
+    const result = await extractContextText({
       mimeType: file.mimetype,
       filename: file.originalname,
       fileLabel: extractionFileLabel,
@@ -923,11 +924,11 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       log: logger,
       details: getExtractionLogDetails,
     });
-    return await createTextFile({ text });
+    return await createTextFile(result);
   }
 
   /* Extracted before storage, which may move the temporary upload the extractors read. */
-  const { text: fallbackText, warning: fallbackWarning } = await resolveUploadFallback({
+  const fallback = await resolveUploadFallback({
     req,
     file,
     fileId: file_id,
@@ -1160,7 +1161,8 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       width,
       tenantId: req.user.tenantId,
       llmDeliveryPath,
-      text: fallbackText,
+      text: fallback.text,
+      pdfGaps: fallback.pdfGaps,
     }),
     ...retentionExpiry,
   };
@@ -1178,7 +1180,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     sseStream,
     'Agent file uploaded and processed successfully',
     result,
-    fallbackWarning,
+    fallback.warning,
   );
 };
 

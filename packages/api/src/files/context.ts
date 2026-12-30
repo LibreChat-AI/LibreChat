@@ -1,5 +1,11 @@
 import { logger } from '@librechat/data-schemas';
-import { FileSources, mergeFileConfig, hasModelReadableText } from 'librechat-data-provider';
+import {
+  FileSources,
+  formatPdfPages,
+  resolveFileTokenLimit,
+  mergeFileConfig,
+  hasModelReadableText,
+} from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { SentAttachmentHandler } from './encode/utils';
 import type { TokenCountFn } from '~/utils/text';
@@ -48,21 +54,7 @@ export function getAttachmentTitleText(files?: TFile[] | null): string {
   return filenames.length > 0 ? `Attached file(s): ${filenames.join(', ')}` : '';
 }
 
-/**
- * The file token limit for one request. A conversation may ask for less than the configured
- * limit, never more: the configured limit is the upper bound. Without a usable value from the
- * request, the configured limit applies.
- */
-export function resolveFileTokenLimit(
-  requested: number | string | undefined,
-  configured: number | undefined,
-): number | undefined {
-  const value = typeof requested === 'string' && requested.trim() ? Number(requested) : requested;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    return configured;
-  }
-  return configured == null ? value : Math.min(value, configured);
-}
+export { resolveFileTokenLimit };
 
 /**
  * Extracts text context from attachments and returns formatted text.
@@ -77,9 +69,10 @@ export async function extractFileContext({
   attachments,
   req,
   onSentFile,
+  sentPdfs,
   tokenCountFn,
 }: {
-  attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename'> & {
+  attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename' | 'pdfGaps'> & {
     file_id?: string;
     source?: string;
     llmDeliveryPath?: string;
@@ -87,6 +80,8 @@ export async function extractFileContext({
   req?: TextCaller;
   /** Receives each file whose text is in the result. */
   onSentFile?: SentAttachmentHandler;
+  /** Only full text warrants a page notice on the saved message. */
+  sentPdfs?: Set<string>;
   tokenCountFn: TokenCountFn;
 }): Promise<string | undefined> {
   if (!attachments || attachments.length === 0) {
@@ -104,6 +99,8 @@ export async function extractFileContext({
   }
 
   let resultText = '';
+  let notes = '';
+  let position = 0;
 
   for (const file of attachments) {
     const source = file.source ?? FileSources.local;
@@ -126,13 +123,23 @@ export async function extractFileContext({
       }
 
       resultText += `${!resultText ? 'Attached document(s):\n```md' : '\n\n---\n\n'}# "${file.filename}"\n${limitedText}\n`;
+      position++;
+      const gaps = file.pdfGaps;
+      if (gaps && !wasTruncated && limitedText.trim()) {
+        const pages = formatPdfPages(gaps, (start, end) => start + ' to ' + end);
+        if (pages) {
+          if (file.file_id) sentPdfs?.add(file.file_id);
+          const label = gaps.missing === 1 ? 'page' : 'pages';
+          notes += `\nLibreChat note for document ${position}: no readable text on ${label} ${pages}${pages.endsWith('…') ? '' : '.'}`;
+        }
+      }
       onSentFile?.(file);
     }
   }
 
   if (resultText) {
     resultText += '\n```';
-    return resultText;
+    return resultText + notes;
   }
 
   return undefined;

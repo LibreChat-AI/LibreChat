@@ -254,6 +254,7 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
           finalMessages = [...runMessages];
         } else if (isRegenerate && responseMessage) {
           finalMessages = mergeRegenerateFinalMessages({
+            requestMessage,
             messages: submission.regenerateMessages ?? currentMessages ?? messages,
             responseMessage,
             initialResponseId: submission.initialResponse.messageId,

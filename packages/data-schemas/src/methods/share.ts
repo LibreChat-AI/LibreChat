@@ -658,9 +658,11 @@ function applyShareFileRoute(
       // General storage sources stay private, but `text` is a render semantic:
       // clients must preview the database-backed payload as text, not the original MIME.
       ...(textSourceIds?.has(fileId) && { source: FileSources.text }),
-      ...(deliveryPathById?.get(fileId) != null && {
-        llmDeliveryPath: deliveryPathById.get(fileId),
-      }),
+      // A PDF notice follows the message's delivery route, which can differ from the upload.
+      ...(file.pdfGaps == null &&
+        deliveryPathById?.get(fileId) != null && {
+          llmDeliveryPath: deliveryPathById.get(fileId),
+        }),
     };
     for (const key of ['preview', 'uri', 'url'] as const) {
       if (file[key] !== undefined) {
