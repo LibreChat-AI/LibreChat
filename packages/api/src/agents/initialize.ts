@@ -1082,6 +1082,8 @@ export interface InitializeAgentParams {
    * generation is being replayed, not repeated.
    */
   recordLinkedPromptUsage?: boolean;
+  /** True when replaying a paused (HITL) turn whose user message was already persisted. */
+  isResume?: boolean;
   /**
    * Whether the `run_in_background` capability is enabled for this run. When
    * true, tools the agent opted in via `tool_options[name].run_in_background`
@@ -2100,6 +2102,7 @@ export async function initializeAgent(
         }
       | undefined;
     const isReplayedTurn =
+      params.isResume === true ||
       reqBody?.isRegenerate === true ||
       reqBody?.isContinued === true ||
       reqBody?.editedContent != null ||

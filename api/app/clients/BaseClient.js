@@ -1,10 +1,11 @@
 const crypto = require('crypto');
 const fetch = require('node-fetch');
-const { isFileDeleting, logger } = require('@librechat/data-schemas');
+const { logger } = require('@librechat/data-schemas');
 const {
   countTokens,
   getBalanceConfig,
   buildMessageFiles,
+  getOwnerHistoricalFiles,
   sanitizeFileForTransmit,
   extractFileContext,
   getReferencedQuotes,
@@ -105,30 +106,6 @@ const mergeUserSubmittedMessageFieldPaths = (...entryLists) => {
     entries.push(entry);
   }
   return entries;
-};
-
-const buildOwnerFileFilter = (fileIds, user) => {
-  if (!user?.id || fileIds.length === 0) {
-    return null;
-  }
-
-  const filter = {
-    file_id: { $in: fileIds },
-    user: user.id,
-  };
-  if (user.tenantId) {
-    filter.tenantId = user.tenantId;
-  }
-  return filter;
-};
-
-const getOwnerHistoricalFiles = async (fileIds, user) => {
-  const fileFilter = buildOwnerFileFilter(fileIds, user);
-  if (!fileFilter) {
-    return [];
-  }
-  const files = (await db.getFiles(fileFilter, {}, {})) ?? [];
-  return files.filter((file) => !isFileDeleting(file));
 };
 
 const TOOL_ATTACHMENT_KEYS = [
@@ -887,7 +864,11 @@ class BaseClient {
       const historicalFileState = collectModelBoundHistoricalFileIdState(modelBoundStoredMessages);
       this.modelBoundHistoricalFileIdsOverflowed ||= historicalFileState.overflowed;
       const files = this.resolveTurnAttachments(
-        await getOwnerHistoricalFiles(historicalFileState.fileIds, this.options.req?.user),
+        await getOwnerHistoricalFiles(
+          historicalFileState.fileIds,
+          this.options.req?.user,
+          db.getFiles,
+        ),
       );
       this.authorizedHistoricalFiles = new Map(
         files
@@ -1864,7 +1845,11 @@ class BaseClient {
     this.modelBoundHistoricalFileIdsOverflowed ||= historicalFileState.overflowed;
     const authorizedFilesById = new Map();
     const files = this.resolveTurnAttachments(
-      await getOwnerHistoricalFiles(historicalFileState.fileIds, this.options.req?.user),
+      await getOwnerHistoricalFiles(
+        historicalFileState.fileIds,
+        this.options.req?.user,
+        db.getFiles,
+      ),
     );
     const nonSteerReplayFileIds = collectModelBoundHistoricalFileIdState(
       _messages.map((message) => ({

@@ -375,7 +375,7 @@ async function markSteerFilesUsed(
   }
 
   try {
-    if (deps.holdFiles != null && owner.id != null) {
+    if (deps.holdFiles != null && owner.id != null && retention != null) {
       const hold = resolveHoldExpiredAt(retention, deps.temporaryExpiredAt);
       if (hold.skip !== true) {
         await deps.holdFiles(
@@ -551,12 +551,20 @@ async function handleSteerRequestInternal(
       ) {
         return { status: 409, body: { code: 'STEER_IDEMPOTENCY_CONFLICT' } };
       }
+      const replayRetention =
+        job != null && job.createdAt === receipt.generationCreatedAt
+          ? {
+              isTemporary: job.metadata?.isTemporary,
+              retentionExpiresAt: job.metadata?.retentionExpiresAt,
+            }
+          : undefined;
       if (
         !(await markSteerFilesUsed(
           streamId,
           receipt.item,
           { id: receipt.userId, tenantId: receipt.tenantId },
           deps,
+          replayRetention,
         ))
       ) {
         return { status: 503, body: { code: 'STEER_FILE_RETENTION_FAILED' } };

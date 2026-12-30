@@ -293,6 +293,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     resolveWebSearchGrant: host.resolveWebSearchGrant,
     resolveLinkedInstructions: host.resolveLinkedInstructions,
     recordLinkedPromptUsage: !run.isResume,
+    isResume: run.isResume,
   };
   const primaryConfig: GraphSubagentHostConfig = await host.initializeAgent({
     ...shared,
