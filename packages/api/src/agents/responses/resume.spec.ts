@@ -364,6 +364,20 @@ it('accepts a canonical terminal receipt after the transient resumed job has exp
     expect(lookup).not.toHaveBeenCalled();
   }));
 
+it('uses the saved decision time when the worker picks it up after expiry', () =>
+  scoped(async () => {
+    const record = await pausedDecision();
+    const deadline = record.review!.expiresAt;
+    jest.spyOn(Date, 'now').mockReturnValue(deadline + 1);
+    const admit = admission();
+    jest.spyOn(storage, 'read').mockResolvedValueOnce({
+      ...record,
+      resume: { ...record.resume!, reservedAt: deadline },
+    });
+    expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: false });
+    expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: true, status: 'ready' });
+  }));
+
 it('reconciles concurrent admission into one selected same-epoch segment without starting providers', () =>
   scoped(async () => {
     const original = await pausedDecision();
