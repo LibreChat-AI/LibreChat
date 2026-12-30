@@ -124,5 +124,7 @@ describe('account identifiers, tooltips, and menu stability', () => {
     const group = await screen.findByRole('group', { name: 'ops@example.test' });
     expect(within(group).getByRole('menuitem', { name: 'com_nav_settings' })).toBeInTheDocument();
     expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    /** Let `.popover-ui` anchor transform-origin to Ariakit's `--popover-transform-origin`. */
+    expect(screen.getByRole('menu').style.transformOrigin).toBe('');
   });
 });
