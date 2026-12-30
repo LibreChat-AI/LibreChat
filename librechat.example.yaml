@@ -2614,7 +2614,7 @@ endpoints:
 #     percentage: 100
 #     px: 1024
 #     keepOriginal: true # Store generated images unchanged, keeping C2PA Content Credentials; overrides percentage/px
-#     watermark: # Off by default; cannot be enabled together with keepOriginal: true (re-encoding drops signed C2PA metadata)
+#     watermark: # Off by default; cannot be enabled together with keepOriginal: true
 #       enabled: false
 #       text: "AI-generated" # Visible pill text (1-64 chars, default: "AI-generated"), or a language map such as { en: "{{0}} Generated", nl: "Gemaakt met {{0}}" }
 #       position: "bottom-right" # top-left | top-right | bottom-left | bottom-right (default: "bottom-right")
