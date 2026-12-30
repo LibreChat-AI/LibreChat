@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A question of a tool that a subagent runs shows below the row of the subagent and in its opened conversation, and names the subagent. The tool was told that nobody can answer.
+
 ## 0.1.0-next.25
 
 - A reply that a person stopped ends with what was written so far, without a notice below it, also after a reload. It needs a LibreChat server that saves who ended the reply (`finish_reason: 'cancelled'`); replies stopped earlier keep the notice, as does a reply stopped before its first word. A reply that ended by itself, such as at the step limit, says so as before.
@@ -31,7 +35,6 @@
 - Stopping a message in `ChatPanel` before the server has answered shows no error. It said that the message could not be sent and that the connection was lost. The host still hears `unconfirmed`, since the server may have started the turn.
 - `ChatPanel` says when a reply stopped before it finished, also when the reader stopped it, and when a content filter stopped it. A reply made of parts, such as text and tool calls, looked complete.
 - When a tool of an MCP server asks the reader for something while it runs, `ChatPanel` shows the question in the chat and sends the answer back to the tool.
-- A question of a tool that a subagent runs shows below the row of the subagent and in its opened conversation, and names the subagent. The tool was told that nobody can answer.
 - The row of a running MCP tool shows how far the tool is, when its server reports it.
 - `ChatPanel` makes its connection anew when `sessionKey` changes. Requests that began under the earlier key stop with an error, and are not sent with the new account's headers or payload.
 - A single tilde no longer strikes text out: `20~60 and 30~50` stays as written. Two tildes on each side still do.
