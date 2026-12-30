@@ -192,25 +192,15 @@ describe('applyIntentLabels', () => {
     expect(toolDefinitions.find((d) => d.name === 'set_memory')).toBe(setMemory);
   });
 
-  it('labels create_agent by default as a native tool', () => {
-    expect(NATIVE_INTENT_TOOL_NAMES.has('create_agent')).toBe(true);
+  it.each(['create_agent', 'update_agent'])('labels %s by default as a native tool', (name) => {
+    expect(NATIVE_INTENT_TOOL_NAMES.has(name)).toBe(true);
     const { toolDefinitions, intentToolNames } = applyIntentLabels({
-      toolDefinitions: [{ ...mcpDef('create_agent'), allowed_callers: ['direct'] }],
+      toolDefinitions: [{ ...mcpDef(name), allowed_callers: ['direct'] }],
       toolRegistry: undefined,
       toolOptions: undefined,
     });
-    expect(intentToolNames).toEqual(['create_agent']);
+    expect(intentToolNames).toEqual([name]);
     expect(Object.keys(toolDefinitions[0].parameters?.properties ?? {})[0]).toBe(INTENT_ARG);
-  });
-
-  it('labels update_agent by default as a native tool', () => {
-    expect(NATIVE_INTENT_TOOL_NAMES.has('update_agent')).toBe(true);
-    const { intentToolNames } = applyIntentLabels({
-      toolDefinitions: [{ ...mcpDef('update_agent'), allowed_callers: ['direct'] }],
-      toolRegistry: undefined,
-      toolOptions: undefined,
-    });
-    expect(intentToolNames).toEqual(['update_agent']);
   });
 
   it('covers every advertised native tool name', () => {
