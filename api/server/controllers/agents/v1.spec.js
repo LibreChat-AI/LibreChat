@@ -3878,10 +3878,22 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const resB = makeRes();
       const reqA = { ...mockReq, body: { version_index: 2 } };
       const reqB = { ...mockReq, body: { version_index: 0 } };
+      /** Neither saves before both have read the same revision. */
+      const { getAgent } = db;
+      let read = 0;
+      let bothRead;
+      const gate = new Promise((resolve) => (bothRead = resolve));
+      const reads = jest.spyOn(db, 'getAgent').mockImplementation(async (...args) => {
+        const agent = await getAgent(...args);
+        if (++read === 2) bothRead();
+        await gate;
+        return agent;
+      });
       await Promise.all([
         revertAgentVersionHandler(reqA, resA),
         revertAgentVersionHandler(reqB, resB),
       ]);
+      reads.mockRestore();
       const statuses = [
         resA.status.mock.calls[0]?.[0] ?? 200,
         resB.status.mock.calls[0]?.[0] ?? 200,
