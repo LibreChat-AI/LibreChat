@@ -744,22 +744,17 @@ function applyAgentEventCheckpointMessageOverlay(
   }
   const channelValues = checkpoint.channel_values;
   const messages = Array.isArray(channelValues.messages) ? channelValues.messages : [];
-  const retainedMessages = messages.filter((message) => {
+  const keepMessage = (message: unknown): boolean => {
     if (message == null || typeof message !== 'object') {
       return true;
     }
     const kwargs = (message as { additional_kwargs?: { source?: unknown } }).additional_kwargs;
     return kwargs?.source !== overlay.source;
-  });
+  };
+  const retainedMessages = messages.filter(keepMessage);
   const agentMessages = channelValues.agentMessages;
   const retainedAgentMessages = Array.isArray(agentMessages)
-    ? agentMessages.filter((message) => {
-        if (message == null || typeof message !== 'object') {
-          return true;
-        }
-        const kwargs = (message as { additional_kwargs?: { source?: unknown } }).additional_kwargs;
-        return kwargs?.source !== overlay.source;
-      })
+    ? agentMessages.filter(keepMessage)
     : agentMessages;
   return {
     ...checkpoint,

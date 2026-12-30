@@ -196,8 +196,6 @@ async function resolveServerCatalogs({
   serverKeys: readonly string[];
   concurrency: number;
   accessibleServerNames?: readonly string[];
-  /** With `promptCache.stableContext` the tools of an `mcp_all` server are ordered by name. */
-  config?: PromptCacheConfig;
   serverNameAliases: ReadonlyMap<string, string>;
   getOrFetchMCPServerTools: LoadToolDefinitionsDeps['getOrFetchMCPServerTools'];
 }): Promise<ServerCatalog[]> {
