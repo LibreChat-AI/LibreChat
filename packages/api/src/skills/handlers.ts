@@ -111,6 +111,7 @@ export interface SkillsHandlersDeps
   listSkillFiles: (
     skillId: string | Types.ObjectId,
   ) => Promise<Array<ISkillFile & { _id: Types.ObjectId }>>;
+  reconcileSkillFiles?: (skillId: string) => Promise<void>;
   deleteSkillFile: (
     skillId: string | Types.ObjectId,
     relativePath: string,
@@ -1402,6 +1403,8 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         return res.status(403).json({ error: 'Externally managed skill files are read-only' });
       }
       if (!file) {
+        // A previous delete may have stopped between the row and its parent.
+        await deps.reconcileSkillFiles?.(id);
         return res.status(404).json({ error: 'Skill file not found' });
       }
 

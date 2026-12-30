@@ -51,9 +51,19 @@ export function createArtifactSweeper(
     logger.error(`[exhibit] ${what} failed`, getSafeErrorMetadata(error));
 
   /** Works through the queue. Handled rows leave it, so the loop ends once a page is not full. */
-  async function drain<T>(
+  function drain<T>(
     list: (limit: number) => Promise<T[]>,
     handle: (row: T) => Promise<unknown>,
+    what: string,
+    settings: TExhibitsConfig['sweep'],
+  ): Promise<void> {
+    return drainGroups(list, (rows) => rows, handle, what, settings);
+  }
+
+  async function drainGroups<T, Group>(
+    list: (limit: number) => Promise<T[]>,
+    group: (rows: T[]) => Group[],
+    handle: (row: Group) => Promise<unknown>,
     what: string,
     { batchSize, concurrency }: TExhibitsConfig['sweep'],
   ): Promise<void> {
@@ -63,16 +73,17 @@ export function createArtifactSweeper(
         return;
       }
       const rows = await list(batchSize);
+      const groups = group(rows);
       let failed = 0;
       await Promise.all(
-        rows.map((row) =>
+        groups.map((row) =>
           limit(() => handle(row)).catch((error) => {
             failed += 1;
             report(what, error);
           }),
         ),
       );
-      if (rows.length < batchSize || failed === rows.length) {
+      if (rows.length < batchSize || failed === groups.length) {
         return;
       }
     }
@@ -123,8 +134,18 @@ export function createArtifactSweeper(
             if (isShuttingDown()) {
               return;
             }
-            await drain(
+            await drainGroups(
               db.listDueArtifactMarkup,
+              (rows) => {
+                const groups = new Map<string, typeof rows>();
+                for (const row of rows) {
+                  const key = JSON.stringify([row.tenantId, row.user]);
+                  const group = groups.get(key);
+                  if (group) group.push(row);
+                  else groups.set(key, [row]);
+                }
+                return [...groups.values()];
+              },
               db.checkArtifactMarkup,
               'Drawing check',
               settings,
