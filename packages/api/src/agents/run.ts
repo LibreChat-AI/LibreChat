@@ -5607,6 +5607,10 @@ export async function createRun({
       refuses: pauseGap != null,
       guarded: attachedHook != null && approvalWiring != null,
     });
+    /** The same for tools of plugins: a run that started without any has nothing that asks. */
+    if (!pluginToolReview && resolvedAgent.pluginTools) {
+      throw new Error('This agent has tools of a plugin that this run cannot ask about.');
+    }
     agentApprovalSession.addAgent(resolvedAgent);
     pluginToolReview?.addAgent(resolvedAgent);
     grantPolicy?.registerAgent(resolvedAgent);

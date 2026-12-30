@@ -257,6 +257,19 @@ describe('a tool that a plugin brings, in a whole run', () => {
       });
     });
 
+    it('is refused with that one if it brings the first one during the run', async () => {
+      const child = agent('agent_child', { pluginTools: brought });
+      const agents = [
+        agent('agent_main', {
+          subagents: { enabled: true, allowSelf: false, agent_ids: ['agent_child'] },
+          lazySubagentConfigs: [{ ...child, configId: 'child-1', resolve: async () => child }],
+        }),
+      ];
+      const turn = await play({ agents, steps: [delegate('agent_child')] });
+      expect(turn).toMatchObject({ found: [], asked: false });
+      expect(turn.read[1]).toContain('subagent');
+    });
+
     it('is not asked about if that one has it itself and is loaded during the run', async () => {
       const child = agent('agent_child');
       const agents = [
