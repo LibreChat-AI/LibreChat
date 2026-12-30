@@ -42,10 +42,10 @@ import {
   extractStoredMessageContent,
 } from '../protection/adapters/submissions';
 import { extractMessageContent } from '../protection/adapters/messages';
-import { getPiiRegexProgramSize } from '../protection/programSize';
 import { extractChatContent } from '../protection/adapters/chat';
 import { messageFilterBlockResponse } from './contentFilter';
 import { getToolInputFragments } from '../agents/hitl/input';
+import { measurePiiRegex } from '../protection/programSize';
 import { inspectContent } from '../protection/runtime';
 
 function validateMessageFilterRegex(pattern: string): {
@@ -71,7 +71,7 @@ function validateMessageFilterRegex(pattern: string): {
 export function configureMessageFilterRegexValidator(): void {
   setMessageFilterRegexValidator(validateMessageFilterRegex);
   /* `filters` PII patterns are sized by the same engine; the shared package cannot carry it. */
-  setPiiRegexProgramSizer(getPiiRegexProgramSize);
+  setPiiRegexProgramSizer(measurePiiRegex);
 }
 
 const LEGACY_CONFIG_VALIDITY = new WeakMap<object, boolean>();
