@@ -39,11 +39,11 @@ export function useTurnHandlers({
   const setSiblingIdxRef = useRef(setSiblingIdx);
   setSiblingIdxRef.current = setSiblingIdx;
 
-  const continueGeneration = useCallback(() => {
+  const continueGeneration = useCallback((): false | void => {
     const currentLatest = getLatestMessage();
     if (!currentLatest) {
       console.error('Failed to regenerate the message: latestMessage not found.');
-      return;
+      return false;
     }
 
     const messages = getMessages();
@@ -53,7 +53,7 @@ export function useTurnHandlers({
     );
 
     if (parentMessage && parentMessage.isCreatedByUser) {
-      ask(
+      return ask(
         { ...parentMessage },
         {
           isContinued: true,
@@ -68,6 +68,7 @@ export function useTurnHandlers({
       console.error(
         'Failed to regenerate the message: parentMessage not found, or not created by user.',
       );
+      return false;
     }
   }, [getLatestMessage, getMessages, ask]);
 
@@ -87,7 +88,9 @@ export function useTurnHandlers({
   const handleContinue = useCallback(
     (e: MouseEvent<HTMLButtonElement>) => {
       e.preventDefault();
-      continueGeneration();
+      if (continueGeneration() === false) {
+        return;
+      }
       setSiblingIdxRef.current(0);
     },
     [continueGeneration],

@@ -6,6 +6,7 @@ import { createStore, Provider } from 'jotai';
 import { renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  Tools,
   QueryKeys,
   Constants,
   createPayload,
@@ -14,8 +15,8 @@ import {
   CODE_ENVIRONMENT_DECISION_VERSION,
 } from 'librechat-data-provider';
 import type { Agent, TMessage, TSubmission, TConversation } from 'librechat-data-provider';
+import type { CodeEnvironmentStatusSnapshot, ExtendedFile } from '../../../core';
 import type { ChatTurnsParams, TurnServices } from '../host';
-import type { ExtendedFile } from '../../../core';
 import {
   getReasoningStateKey,
   pendingQuotesByConvoId,
@@ -511,5 +512,140 @@ describe('useTurns', () => {
     expect(chat.written[0].map((message) => message.messageId)).toEqual(['user-1', 'response-1_']);
     expect(chat.store.get(siblingIdxFamily(siblingKey('user-1')))).toBe(0);
     expect(chat.store.get(pendingManualSkillsByConvoId(conversationId))).toEqual(['queued']);
+  });
+
+  describe('when no code workspace is available', () => {
+    const codingAgent = {
+      id: 'agent-1',
+      name: 'Coder',
+      provider: EModelEndpoint.openAI,
+      model: 'gpt-5',
+      stateful_code_sessions: true,
+      tools: [Tools.execute_code],
+      code_environment_id: 'vm-1',
+    } as Agent;
+    const attachedConvo: TConversation = {
+      ...agentsConversation,
+      codeEnvironmentMode: 'attached',
+      codeWorkspaces: [{ environmentId: 'vm-1', workspaceId: 'repo-a' }],
+    };
+    const setupWorkspace = (
+      status: CodeEnvironmentStatusSnapshot,
+      extra?: { recoveryPending?: boolean; recoveryFailed?: boolean },
+    ) => {
+      const notify = jest.fn();
+      const chat = setup({
+        conversation: attachedConvo,
+        services: createTurnServices({
+          notifyCodeWorkspaceUnavailable: notify,
+          readCodeInputs: () =>
+            createTurnCodeInputs(
+              {
+                conversation: attachedConvo,
+                primaryAgent: codingAgent,
+                agentsMap: { 'agent-1': codingAgent },
+                statefulCodeSessions: {
+                  allowedEnvironments: ['user'],
+                  environments: [{ id: 'vm-1', name: 'Workstation', type: 'attached' }],
+                },
+                startupConfig: {
+                  codeEnvironmentDecisionVersion: CODE_ENVIRONMENT_DECISION_VERSION,
+                },
+                canRunCode: true,
+                capabilities: ['execute_code', 'stateful_code_sessions'],
+                configurationLoaded: true,
+                statuses: { 'vm-1': status },
+                ...extra,
+              },
+              attachedConvo,
+            ),
+        }),
+      });
+      return { chat, notify };
+    };
+
+    it('notifies and keeps the prior answer when regenerate is blocked', () => {
+      const { chat, notify } = setupWorkspace({
+        data: { environmentId: 'vm-1', status: 'offline' },
+        isLoading: false,
+        isError: false,
+      });
+      chat.store.set(siblingIdxFamily(siblingKey('user-1')), 1);
+
+      expect(chat.turns.regenerate(response)).toBe(false);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith('unavailable');
+      expect(chat.submission()).toBeNull();
+      expect(chat.written).toEqual([]);
+      expect(chat.store.get(siblingIdxFamily(siblingKey('user-1')))).toBe(1);
+    });
+
+    it('notifies on edit and resend and stays quiet for queued sends', () => {
+      const { chat, notify } = setupWorkspace({
+        isLoading: false,
+        isError: true,
+        isFetched: true,
+      });
+
+      expect(
+        chat.turns.ask(
+          { text: 'Edited prompt', parentMessageId: user.parentMessageId, conversationId },
+          { editOf: user.messageId, overrideFiles: [], overrideQuotes: [] },
+        ),
+      ).toBe(false);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith('unavailable');
+
+      const origin = { item: { id: 'queued-1', text: 'Follow up', createdAt: 1 } };
+      expect(chat.turns.ask({ text: 'Follow up' }, { overrideQueuedMessageOrigin: origin })).toBe(
+        false,
+      );
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(chat.written).toEqual([]);
+    });
+
+    it('keeps a starter text when the workspace is still loading', () => {
+      const { chat, notify } = setupWorkspace({ isLoading: true, isError: false });
+      const reset = jest.fn();
+      const route = {
+        answerMode: { active: false, submitText: jest.fn() },
+        steering: { duringRunActive: false, submitDuringRun: jest.fn() },
+        submitMessage: (message: { text: string }) => {
+          const sent = chat.turns.ask(message);
+          if (sent !== false) reset();
+          return sent;
+        },
+        reset,
+      };
+
+      expect(submitFromComposer(route, { text: 'Starter text' })).toBe(false);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith('loading');
+      expect(reset).not.toHaveBeenCalled();
+      expect(chat.submission()).toBeNull();
+
+      const failed = setupWorkspace(
+        {
+          data: { environmentId: 'vm-1', status: 'ready', workspaces: [{ id: 'repo-a' }] },
+          isLoading: false,
+          isError: false,
+        },
+        { recoveryPending: true, recoveryFailed: true },
+      );
+      expect(failed.chat.turns.ask({ text: 'Starter text' })).toBe(false);
+      expect(failed.notify).toHaveBeenCalledWith('reconcile_failed');
+    });
+
+    it('shows nothing when the send goes through', () => {
+      const { chat, notify } = setupWorkspace({
+        data: { environmentId: 'vm-1', status: 'ready', workspaces: [{ id: 'repo-a' }] },
+        isLoading: false,
+        isError: false,
+      });
+
+      expect(chat.turns.ask({ text: 'Next' })).toBeUndefined();
+      expect(chat.submission()?.userMessage.text).toBe('Next');
+      expect(notify).not.toHaveBeenCalled();
+    });
   });
 });
