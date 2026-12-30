@@ -1688,6 +1688,37 @@ describe('owner edit clears a dead paused card', () => {
     expect(edited?.lastRun).toBeUndefined();
   });
 
+  it('drops a pause projected between the two writes of a disabling edit', async () => {
+    const schedule = await methods.createSchedule(scheduleData());
+    await methods.insertScheduleRun(runData(schedule, { scheduledFor, configRevision: 0 }));
+    const write = Schedule.collection.findOneAndUpdate.bind(Schedule.collection);
+    const pending = jest
+      .spyOn(Schedule.collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        const row = await write(...args);
+        await methods.recordRunOutcome({
+          scheduleId: schedule.id,
+          scheduledFor,
+          status: 'requires_action',
+          autoDisableAfterFailures: 3,
+        });
+        return row;
+      });
+    try {
+      const edited = await methods.updateScheduleById(
+        schedule.id,
+        schedule.user,
+        { enabled: false },
+        undefined,
+        { expectedConfigRevision: 0 },
+      );
+      expect(edited).toMatchObject({ enabled: false, configRevision: 1 });
+      expect(edited?.lastRun).toBeUndefined();
+    } finally {
+      pending.mockRestore();
+    }
+  });
+
   it('a disabling edit drops the pause (no future occurrence would repair it)', async () => {
     const schedule = await pauseUnderRevisionZero();
     const edited = await methods.updateScheduleById(schedule.id, schedule.user, { enabled: false });
