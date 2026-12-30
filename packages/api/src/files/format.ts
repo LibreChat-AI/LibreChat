@@ -1,6 +1,7 @@
 import path from 'path';
 import { createHash } from 'node:crypto';
 import type { ImageGenerationResolution } from './resolution';
+import { capFileName, prefixFileName, replaceFileExtension } from '~/utils/files';
 import { changePicture, isKeepable } from './pictures';
 import { fitResolution } from './resolution';
 
@@ -14,7 +15,7 @@ export function generatedImageNames(
     throw new Error('Could not determine the generated image extension');
   }
   const filename = path.extname(original) ? original : `${original}.${extension}`;
-  return { filename, key: `${id}-${filename}` };
+  return { filename, key: prefixFileName(`${id}-`, filename) };
 }
 
 /**
@@ -41,13 +42,14 @@ export async function prepareImageUpload({
     { upright: true, fit: fitResolution(resolution, endpoint) },
     { format: outputType, unlessAlready: true },
   ]);
-  const extension = path.extname(fileName);
+  const baseName = path.basename(fileName);
+  const extension = path.extname(baseName);
   return {
     buffer: output,
     fileName:
       extension.toLowerCase() === `.${outputType}`
-        ? fileName
-        : `${path.basename(fileName, extension)}.${outputType}`,
+        ? capFileName(baseName)
+        : replaceFileExtension(baseName, outputType),
     width: facts.width,
     height: facts.height,
     sha256: createHash('sha256').update(output).digest('hex'),

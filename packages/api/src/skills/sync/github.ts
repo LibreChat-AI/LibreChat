@@ -43,6 +43,7 @@ import {
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '../limits';
 import { makeSourceAuthorId } from '~/utils/author';
 import { withSkillUploadIntent } from '../intent';
+import { prefixFileName } from '~/utils/files';
 import { parseSkillMarkdown } from '../parse';
 import { normalizeRepoPath } from './path';
 import { SkillSyncError } from './errors';
@@ -1487,7 +1488,7 @@ async function syncSkillFiles(params: {
     }
     const filename = getFilename(relativePath);
     const mimeType = guessMimeType(filename);
-    const fileName = `${fileId}__${filename}`;
+    const fileName = prefixFileName(`${fileId}__`, filename);
     const reserved = await deps.reserveBlob({
       userId: skill.author.toString(),
       fileName,
