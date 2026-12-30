@@ -99,9 +99,6 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
   const configured = startupConfig?.interface?.marketplace?.retryDelaysMs;
   const retryDelaysMs = Array.isArray(configured) ? configured : undefined;
   const localize = useLocalize();
-  /**
-   * Get contextual title based on current operation
-   */
   const getContextualTitle = (): string => {
     if (context?.searchQuery) {
       return localize('com_agents_error_search_title');
@@ -114,9 +111,6 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
     return localize('com_agents_error_title');
   };
 
-  /**
-   * Get context-specific not found message
-   */
   const getNotFoundMessage = (): string => {
     if (context?.searchQuery) {
       return localize('com_agents_search_no_results', { query: context.searchQuery });
@@ -141,7 +135,6 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
     const errorMessage = shape.message ?? '';
     const errorCode = shape.code;
 
-    // Handle timeout errors specifically
     if (errorCode === 'ECONNABORTED' || errorMessage.includes('timeout')) {
       return {
         kind: 'timeout',
@@ -218,7 +211,6 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
       };
     }
 
-    // Fallback to generic error with contextual title
     return {
       kind: 'generic',
       title: getContextualTitle(),

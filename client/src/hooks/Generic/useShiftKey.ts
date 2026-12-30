@@ -13,7 +13,6 @@ shiftAtom.onMount = (set) => {
     if (e.key === 'Shift' && !e.altKey) {
       set(true);
     }
-    // If Alt is pressed while shift is held, reset shift state
     if (e.key === 'Alt' && e.shiftKey) {
       set(false);
     }
@@ -25,7 +24,6 @@ shiftAtom.onMount = (set) => {
     }
   };
 
-  // Reset shift state when window loses focus
   const handleBlur = () => {
     set(false);
   };

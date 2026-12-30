@@ -170,7 +170,6 @@ export function useMCPSelect({
     mcpValues,
   ]);
 
-  // Write timestamp when MCP values change
   useEffect(() => {
     const mcpStorageKey = `${LocalStorageKeys.LAST_MCP_}${mcpAtomKey}`;
     if (mcpValues.length > 0 && canWriteAccountStorage()) {

@@ -36,11 +36,6 @@ const artifactFilename = {
   'image/svg+xml': 'index.svg',
   // mermaid and markdown types are handled separately in useArtifactProps.ts
   default: 'index.html',
-  // 'css': 'css',
-  // 'javascript': 'js',
-  // 'typescript': 'ts',
-  // 'jsx': 'jsx',
-  // 'tsx': 'tsx',
 };
 
 const artifactTemplate: Record<
@@ -69,11 +64,6 @@ const artifactTemplate: Record<
   'application/vnd.librechat.presentation-preview': 'static',
   'image/svg+xml': 'static',
   default: 'static',
-  // 'css': 'css',
-  // 'javascript': 'js',
-  // 'typescript': 'ts',
-  // 'jsx': 'jsx',
-  // 'tsx': 'tsx',
 };
 
 export function getKey(type: string, language?: string): string {

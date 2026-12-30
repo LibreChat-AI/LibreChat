@@ -20,7 +20,6 @@ interface AgentGridProps {
   sort?: t.AgentSortOption;
   /** When 1, restrict the list to agents authored by the current user. */
   mine?: 0 | 1;
-  /** Clears the search, offered when it is what left the grid empty. */
   /** Inside a page that has other content, so an empty grid does not claim the viewport. */
   compact?: boolean;
   /** Shares a scroller with other content, so the grid never moves it on its own. */
@@ -35,9 +34,6 @@ interface AgentGridProps {
   onCovered?: (covered: boolean) => void;
 }
 
-/**
- * Component for displaying a grid of agent cards
- */
 const AgentGrid: React.FC<AgentGridProps> = ({
   category,
   searchQuery,
@@ -54,7 +50,6 @@ const AgentGrid: React.FC<AgentGridProps> = ({
 }) => {
   const localize = useLocalize();
 
-  // Get category data from API
   const { categories } = useAgentCategories();
 
   // Build query parameters based on current state. Keep this aligned with the
@@ -87,7 +82,6 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     return params;
   }, [category, searchQuery, sort, mine]);
 
-  // Use infinite query for marketplace agents
   const {
     data,
     dataUpdatedAt,
@@ -444,7 +438,6 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     );
   }
 
-  // Main content component with proper semantic structure
   const mainContent = (
     <div
       ref={panelRef}
