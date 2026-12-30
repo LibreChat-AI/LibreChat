@@ -50,12 +50,7 @@ data:
   LANGFUSE_FANOUT_COLLECTOR_URL: http://{{ include "librechat.langfuseFanout.fullname" . }}.{{ .Release.Namespace | lower }}.svc.cluster.local:{{ .Values.langfuseFanout.service.port }}
   {{- end }}
   {{- if and (.Values.langfuseFanout).enabled (not (hasKey $configEnv "LANGFUSE_FANOUT_TENANT_DESTINATIONS")) }}
-  {{- include "librechat.langfuseFanout.validateDestinationKeys" . }}
-  {{- $tenantDestinations := list }}
-  {{- range $name, $destination := .Values.langfuseFanout.tenant.destinations }}
-  {{- $tenantDestinations = append $tenantDestinations (printf "%s=%s" $name $destination.baseUrl) }}
-  {{- end }}
-  LANGFUSE_FANOUT_TENANT_DESTINATIONS: {{ join "," $tenantDestinations | quote }}
+  LANGFUSE_FANOUT_TENANT_DESTINATIONS: {{ include "librechat.langfuseFanout.tenantDestinationsEnv" . | quote }}
   {{- end }}
   {{- if and (.Values.channelGateway).enabled (eq .Values.channelGateway.mode "shared") }}
   {{- if not (hasKey $configEnv "SLACK_WORKSPACES_ENABLED") }}

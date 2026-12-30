@@ -1,6 +1,5 @@
 # v0.9.0
 
-# Base node image
 FROM docker.io/library/node:24.24.0-alpine AS node
 
 RUN apk upgrade --no-cache

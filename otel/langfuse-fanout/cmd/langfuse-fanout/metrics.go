@@ -283,9 +283,6 @@ func normalizeMetricLabel(value string) string {
 			break
 		}
 	}
-	if builder.Len() == 0 {
-		return "unknown"
-	}
 	return builder.String()
 }
 

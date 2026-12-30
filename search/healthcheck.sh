@@ -52,13 +52,8 @@ wait_for_health() {
     else
       status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || echo "unknown")"
       log "   [$elapsed s] $status"
-      if [ "$status" = "healthy" ] || [ "$status" = "running" ]; then
-        # `running` covers ferretdb-postgres's healthcheck racing container
-        # creation on the very first poll; the loop below re-checks health
-        # explicitly for images that define one.
-        if [ "$status" = "healthy" ]; then
-          return 0
-        fi
+      if [ "$status" = "healthy" ]; then
+        return 0
       fi
       if [ "$status" = "unhealthy" ]; then
         log "   FAIL: $service reported unhealthy"

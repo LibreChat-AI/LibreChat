@@ -327,7 +327,6 @@ func (g *gateway) handleMediaCreate(w http.ResponseWriter, r *http.Request, rout
 	responses := make([]mediaCreateResult, len(destinations))
 	var wg sync.WaitGroup
 	for index, dest := range destinations {
-		index, dest := index, dest
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -438,7 +437,6 @@ func (g *gateway) handleMediaPatch(w http.ResponseWriter, r *http.Request, route
 	results := make([]patchResult, len(destinations))
 	var wg sync.WaitGroup
 	for index, dest := range destinations {
-		index, dest := index, dest
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -489,11 +487,7 @@ func (g *gateway) getMedia(ctx context.Context, target destination, path string,
 		return nil, err
 	}
 	req.Header.Set("Authorization", target.authorization)
-	resp, err := g.doUpstream(req, "media_get", target.name)
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return g.doUpstream(req, "media_get", target.name)
 }
 
 func (g *gateway) handleMetrics(w http.ResponseWriter, r *http.Request) {
