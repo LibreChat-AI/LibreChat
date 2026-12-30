@@ -216,7 +216,7 @@ describe(`canAccessResource matches the Lean model in formal/authz (${STRICT ? '
     expect(new Set(vectors.map((vector) => vector.expected))).toEqual(
       new Set(['allow', 'notFound', 'unauthenticated', 'forbidden']),
     );
-    expect(RESOURCE_TYPES).toEqual(expect.arrayContaining(['agent', 'sharedLink']));
+    expect(RESOURCE_TYPES).toEqual(expect.arrayContaining(['agent', 'sharedLink', 'artifact']));
     expect(header.permissionBits).toEqual(enumNumbers(PermissionBits));
     expect([...header.principalTypes].sort()).toEqual(Object.values(PrincipalType).sort());
     for (const vector of vectors) {
