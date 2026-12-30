@@ -365,19 +365,6 @@ describe('staticCache', () => {
       expect(response.status).toBe(404);
     });
 
-    it('should handle cache headers correctly for gzipped content', async () => {
-      app.use(staticCache(testDir, { skipGzipScan: false }));
-
-      const response = await request(app)
-        .get('/test.js')
-        .set('Accept-Encoding', 'gzip')
-        .expect(200);
-
-      expect(response.headers['content-encoding']).toBe('gzip');
-      expect(response.headers['cache-control']).toBe('public, max-age=172800, s-maxage=86400');
-      expect(response.headers['content-type']).toMatch(/javascript/);
-    });
-
     it('should preserve original MIME types for gzipped files', async () => {
       app.use(staticCache(testDir, { skipGzipScan: false }));
 

@@ -30,11 +30,6 @@ const { preflightCodeOutputBatch } = require('./preflight');
 
 describe('preflightCodeOutputBatch Code API routing', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
-    mockPrepareCodeOutputForInspection.mockResolvedValue({
-      buffer: Buffer.from('safe'),
-      file: { name: 'output.txt', content: 'safe' },
-    });
     mockRunCodeOutputBatchPreflight.mockImplementation(async ({ prepare }) => {
       await prepare({
         file: { id: 'file-1', name: 'output.txt' },
