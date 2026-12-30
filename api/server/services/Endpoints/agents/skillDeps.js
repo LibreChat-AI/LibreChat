@@ -14,6 +14,8 @@ const {
   readSandboxImage,
   writeSandboxFile,
 } = require('~/server/services/Files/Code/process');
+const { Types } = require('mongoose');
+const { logger } = require('@librechat/data-schemas');
 const {
   grantOwner,
   checkAccess,
@@ -29,9 +31,10 @@ const {
   createSkillManagementFileSaver,
   createSkillStorageResolver,
   getDeploymentSkillIdByName,
-  isDeploymentSkillFileSource,
-  getDeploymentSkillDownloadStream,
+  createSkillStrategies,
   bindToolPlan,
+  createPluginSkills,
+  createArtifactStore,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -40,12 +43,28 @@ const {
   PermissionTypes,
   AgentCapabilities,
 } = require('librechat-data-provider');
-const { checkPermission, grantPermission } = require('~/server/services/PermissionService');
+const {
+  checkPermission,
+  grantPermission,
+  findAccessibleResources,
+} = require('~/server/services/PermissionService');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
+const { getAppConfig } = require('~/server/services/Config');
 const db = require('~/models');
 const { deleteSkillForLegacy } = require('~/server/services/Skills/deletion');
 
-const deploymentSkillMethods = createDeploymentSkillMethods({
+const pluginSkills = createPluginSkills({
+  db,
+  logger,
+  findAccessibleResources,
+  getRoleByName: db.getRoleByName,
+  toId: (id) => new Types.ObjectId(id),
+  loadConfig: () => getAppConfig({ baseOnly: true }),
+  store: createArtifactStore({ getFileStrategy, getStrategyFunctions }),
+});
+const findPluginSkillIds = pluginSkills.findSkillIds;
+
+const storedSkillMethods = {
   getSkillById: db.getSkillById,
   getSkillByName: db.getSkillByName,
   listSkillsByAccess: db.listSkillsByAccess,
@@ -54,7 +73,11 @@ const deploymentSkillMethods = createDeploymentSkillMethods({
   getSkillFileByPath: db.getSkillFileByPath,
   updateSkillFileContent: db.updateSkillFileContent,
   updateSkillFileCodeEnvIds: db.updateSkillFileCodeEnvIds,
-});
+};
+/** The operator's skills win over those of plugins, and both over stored ones. */
+const deploymentSkillMethods = createDeploymentSkillMethods(
+  pluginSkills.withSkills(storedSkillMethods),
+);
 
 function getSkillDbMethods() {
   return deploymentSkillMethods;
@@ -64,14 +87,10 @@ function withDeploymentSkillIds(ids = []) {
   return mergeDeploymentSkillIds(ids);
 }
 
-function getSkillStrategyFunctions(source) {
-  if (isDeploymentSkillFileSource(source)) {
-    return {
-      getDownloadStream: (_req, filepath) => getDeploymentSkillDownloadStream(filepath),
-    };
-  }
-  return getStrategyFunctions(source);
-}
+const getSkillStrategyFunctions = createSkillStrategies({
+  getStrategyFunctions,
+  openPluginFile: pluginSkills.openFile,
+});
 
 const resolveSkillStorageForConfig = createSkillStorageResolver({
   getFileStrategy,
@@ -297,6 +316,7 @@ const skillToolDeps = {
   checkSkillUse: createSkillUseCheck({
     getUserPrincipals: db.getUserPrincipals,
     hasPermission: db.hasPermission,
+    findPluginSkillIds,
     getRoleByName: db.getRoleByName,
     getUserById: db.getUserById,
   }),
@@ -369,6 +389,7 @@ module.exports = {
   getSkillManagementFileSaver,
   canAuthorSkillFiles,
   getSkillDbMethods,
+  findPluginSkillIds,
   withDeploymentSkillIds,
   getSkillStrategyFunctions,
   buildAgentToolContext,

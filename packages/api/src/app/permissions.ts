@@ -28,7 +28,7 @@ import { isMemoryEnabled } from '~/memory/config';
 
 type RolePermissions = Partial<Record<PermissionTypes, Record<string, boolean | undefined>>>;
 
-/** The librechat.yaml `interface` section of each resource type with sharing scopes. */
+/** The librechat.yaml `interface` section of each resource type with sharing scopes that has one. */
 const shareSections = {
   [PermissionTypes.AGENTS]: 'agents',
   [PermissionTypes.PROMPTS]: 'prompts',
@@ -37,24 +37,37 @@ const shareSections = {
   [PermissionTypes.SKILLS]: 'skills',
   [PermissionTypes.ARTIFACTS]: 'artifacts',
   [PermissionTypes.PROJECTS]: 'projects',
-} as const satisfies Record<ShareScopeType, string>;
+} as const satisfies Partial<Record<ShareScopeType, string>>;
 
 /** The preset fields that select a spec's endpoint and its `web_search` request. */
 type SpecPreset = Partial<Pick<TPreset, 'endpoint' | 'model' | 'web_search'>>;
 
-/** The key that sets each role flag in the object form of an `interface` section. */
-const flagKeys = new Map<string, string>([
-  [Permissions.USE, 'use'],
-  [Permissions.CREATE, 'create'],
-  [Permissions.SHARE, 'share'],
-  [Permissions.SHARE_PUBLIC, 'public'],
-  [Permissions.SHARE_CHATS, 'shareChats'],
-  [Permissions.CONFIGURE_OBO, 'configureObo'],
-  [Permissions.PUBLISH, 'publish'],
-  [Permissions.VIEW_USERS, 'users'],
-  [Permissions.VIEW_GROUPS, 'groups'],
-  [Permissions.VIEW_ROLES, 'roles'],
-]);
+/**
+ * The key that sets each role flag in the object form of an `interface` section. `undefined` where
+ * no such key is read here. Every permission has to be listed: one that is missing would never be
+ * taken from the file.
+ */
+const flagKeys = new Map<string, string | undefined>(
+  Object.entries({
+    [Permissions.USE]: 'use',
+    [Permissions.CREATE]: 'create',
+    [Permissions.SHARE]: 'share',
+    [Permissions.SHARE_PUBLIC]: 'public',
+    [Permissions.SHARE_CHATS]: 'shareChats',
+    [Permissions.CONFIGURE_OBO]: 'configureObo',
+    [Permissions.PUBLISH]: 'publish',
+    [Permissions.VIEW_USERS]: 'users',
+    [Permissions.VIEW_GROUPS]: 'groups',
+    [Permissions.VIEW_ROLES]: 'roles',
+    /** `shareGroups` is applied on its own, in `updateInterfacePermissions`. */
+    [Permissions.SHARE_GROUPS]: undefined,
+    /** Only memories have the first three, and `interface.memories` is a boolean. */
+    [Permissions.READ]: undefined,
+    [Permissions.UPDATE]: undefined,
+    [Permissions.OPT_OUT]: undefined,
+    [Permissions.READ_AUTHOR]: undefined,
+  } satisfies Record<Permissions, string | undefined>),
+);
 
 /**
  * Leaves out each flag the role already stores and an object section does not set, so neither a
@@ -1249,7 +1262,8 @@ export async function updateInterfacePermissions(
      * `getShareScopes` for roles it does not seed), so what it could share is unchanged.
      */
     for (const type of SHARE_SCOPE_TYPES) {
-      const section = interfaceConfig?.[shareSections[type]];
+      const section =
+        type === PermissionTypes.PLUGINS ? undefined : interfaceConfig?.[shareSections[type]];
       const configured =
         typeof section === 'object' && section != null
           ? (section.shareGroups ?? section.share)

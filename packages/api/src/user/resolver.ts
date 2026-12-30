@@ -147,6 +147,8 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () => deps.db.eraseOwnerListings?.(userId, attempts)),
         deleteUserInstalls: (userId) =>
           inTargetTenant(async () => deps.db.deleteUserInstalls?.(userId)),
+        deleteUserPlugins: (userId) =>
+          inTargetTenant(async () => deps.db.deleteUserPlugins(userId)),
         deleteUserAgents: (userId) => inTargetTenant(async () => deps.db.deleteUserAgents(userId)),
         deleteUserSkillUploadIntents: (userId) =>
           inTargetTenant(async () => deps.db.deleteUserSkillUploadIntents(userId)),

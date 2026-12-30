@@ -462,6 +462,8 @@ export type DeleteFilesResponse = {
   result?: Record<string, unknown>;
   deletedFileIds?: string[];
   failedFileIds?: string[];
+  /** Files moved to Trash instead of being deleted. */
+  trashedFileIds?: string[];
   /** The failed files that an upload still holds. */
   lockedFiles?: FileLock[];
   /** The failed files this server is not set up to delete. An administrator has to act. */

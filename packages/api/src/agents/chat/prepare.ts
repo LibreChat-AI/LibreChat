@@ -166,6 +166,7 @@ export interface ChatRunDeps
     getSkillByName: ResolveModelSpecSkillIdsParams['getSkillByName'];
     canCreate: () => Promise<boolean>;
     findAccessible: SkillAccessDeps<SkillIds[number]>['findAccessibleResources'];
+    findPlugins: SkillAccessDeps<SkillIds[number]>['findPluginSkillIds'];
     /** Uploads the files of skills the history used, once per code environment of the run. */
     prime: (
       input: Pick<
@@ -499,6 +500,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
         getUserById: db.getUserById,
         canCreateSkill: skills.canCreate,
         findAccessibleResources: skills.findAccessible,
+        findPluginSkillIds: skills.findPlugins,
         withDeploymentSkillIds: mergeDeploymentSkillIds,
       },
       loadTools,

@@ -701,7 +701,6 @@ it.each([true, false])(
       storage,
       getOrigin: () => 'http://127.0.0.1:3088',
       signingSecret: () => secret,
-      acknowledgementTimeoutMs: async () => 120000,
       fetch: async (_input, init) => {
         attempts++;
         const headers = Object.fromEntries(new Headers(init?.headers).entries());
@@ -712,7 +711,7 @@ it.each([true, false])(
       },
     });
     try {
-      await expect(transport(record)).rejects.toMatchObject({
+      await expect(transport(record, { acknowledgementTimeoutMs: 120000 })).rejects.toMatchObject({
         code: RESPONSE_WORKER_TOKEN_EXPIRED,
         certainty: 'definite',
         retryable: true,
@@ -720,17 +719,19 @@ it.each([true, false])(
       expect(admissions).toBe(0);
       expect(f.authorize).not.toHaveBeenCalled();
       if (allowed) {
-        await expect(transport(record)).resolves.toEqual({
+        await expect(transport(record, { acknowledgementTimeoutMs: 120000 })).resolves.toEqual({
           status: 'started',
           generationCreatedAt: 1234,
         });
         expect(admissions).toBe(1);
       } else {
-        await expect(transport(record)).rejects.toMatchObject({
-          code: 'invalid_response_worker',
-          status: 401,
-          retryable: false,
-        });
+        await expect(transport(record, { acknowledgementTimeoutMs: 120000 })).rejects.toMatchObject(
+          {
+            code: 'invalid_response_worker',
+            status: 401,
+            retryable: false,
+          },
+        );
         expect(admissions).toBe(0);
         expect((await storage.read({ userId }, responseId))?.generationCreatedAt).toBeUndefined();
       }

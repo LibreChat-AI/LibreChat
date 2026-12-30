@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
+import { createMappedPdf } from './__tests__/maps.helper';
 import { parseDocument } from './crud';
 
 export interface PdfExtractionResult {
@@ -112,6 +113,10 @@ async function main(): Promise<void> {
           });
         }
       }
+    } else if (process.argv[2] === 'mapped') {
+      const file = { name: 'mapped', pages: 4, path: path.join(directory, 'mapped.pdf') };
+      await fs.writeFile(file.path, createMappedPdf());
+      results.push(await extract(file));
     } else if (process.argv[2] === 'serial') {
       for (const file of files) results.push(await extract(file));
     } else {

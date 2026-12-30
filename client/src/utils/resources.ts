@@ -101,6 +101,16 @@ export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
     getManageMessage: (name, localize) => name || localize?.('com_ui_project') || '',
     getCopyUrlMessage: () => '',
   },
+  [ResourceType.PLUGIN]: {
+    resourceType: ResourceType.PLUGIN,
+    defaultViewerRoleId: AccessRoleIds.PLUGIN_VIEWER,
+    defaultEditorRoleId: AccessRoleIds.PLUGIN_EDITOR,
+    defaultOwnerRoleId: AccessRoleIds.PLUGIN_OWNER,
+    getResourceName: (name) => name ?? '',
+    getShareMessage: (name) => name ?? '',
+    getManageMessage: (name) => name ?? '',
+    getCopyUrlMessage: () => '',
+  },
   [ResourceType.LISTING]: {
     resourceType: ResourceType.LISTING,
     defaultViewerRoleId: AccessRoleIds.LISTING_VIEWER,

@@ -13,7 +13,7 @@ import ApprovalProvider from '~/components/Chat/Messages/Content/ApprovalContext
 import { ChatContext } from '~/Providers/ChatContext';
 import { PendingToolApprovalPanel } from '../Review';
 
-const mockApprovalMutate = jest.fn();
+const mockApprovalMutate = jest.fn((_body: object) => new Promise<void>(() => undefined));
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -57,9 +57,9 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  useSubmitToolApprovalMutation: () => ({ mutate: mockApprovalMutate }),
-  useSubmitAskAnswerMutation: () => ({ mutate: jest.fn() }),
-  useSubmitToolInputsMutation: () => ({ mutate: jest.fn() }),
+  useSubmitToolApprovalMutation: () => ({ mutateAsync: mockApprovalMutate }),
+  useSubmitAskAnswerMutation: () => ({ mutateAsync: jest.fn() }),
+  useSubmitToolInputsMutation: () => ({ mutateAsync: jest.fn() }),
 }));
 
 jest.mock('~/store/agents', () => ({
@@ -163,7 +163,6 @@ describe('app composer review panel', () => {
           expect.objectContaining({ tool_call_id: 'call-2', decision: 'approve' }),
         ],
       }),
-      expect.any(Object),
     );
   });
 });

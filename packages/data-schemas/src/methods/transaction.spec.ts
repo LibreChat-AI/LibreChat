@@ -1329,6 +1329,89 @@ describe('Balance Reservations', () => {
     });
   });
 
+  describe('while its run is charged', () => {
+    const start = async (tokenCredits: number, amount: number) => {
+      const user = new mongoose.Types.ObjectId();
+      await Balance.create({ user, tokenCredits });
+      const holdId = newId();
+      await reserve(user.toString(), amount, holdId);
+      const charge = (cost: number, debit?: { id: string; until: Date }) =>
+        updateBalance({ user: user.toString(), incrementValue: -cost, holdId, debit });
+      const release = () =>
+        releaseBalanceReservation({ user: user.toString(), reservationId: holdId, amount });
+      const state = async () => {
+        const record = await readState(user);
+        return {
+          credits: record?.tokenCredits,
+          reserved: record?.reservedCredits,
+          held: record?.reservations?.map((reservation) => reservation.amount),
+        };
+      };
+      return { user: user.toString(), holdId, charge, release, state };
+    };
+
+    test('gives up what each call costs, so the owner has as much to spend as before', async () => {
+      const { user, charge, release, state } = await start(1000, 600);
+      await charge(250);
+      expect(await state()).toEqual({ credits: 750, reserved: 350, held: [350] });
+      await expect(reserve(user, 400, 'other')).resolves.toEqual({ reserved: true, balance: 400 });
+      await expect(reserve(user, 1)).resolves.toEqual({ reserved: false, balance: 0 });
+      await release();
+      expect(await state()).toEqual({ credits: 750, reserved: 400, held: [400] });
+    });
+
+    test('gives up at most what it holds, and ends with the last of it', async () => {
+      const { charge, release, state } = await start(1000, 100);
+      await charge(60);
+      await charge(300);
+      expect(await state()).toEqual({ credits: 640, reserved: 0, held: [] });
+      await charge(40);
+      expect(await state()).toEqual({ credits: 600, reserved: 0, held: [] });
+      await release();
+      expect(await state()).toEqual({ credits: 600, reserved: 0, held: [] });
+    });
+
+    test('stays in whole credits, rounded in favour of the owner', async () => {
+      const { charge, state } = await start(1000, 100);
+      await charge(10.25);
+      await charge(0.5);
+      expect(await state()).toEqual({ credits: 989.25, reserved: 88, held: [88] });
+    });
+
+    test('is lowered once by a charge that is sent again', async () => {
+      const { charge, state } = await start(1000, 100);
+      const debit = { id: 'debit-1', until: inFuture() };
+      await Promise.all([charge(30, debit), charge(30, debit)]);
+      await charge(30, debit);
+      expect(await state()).toEqual({ credits: 970, reserved: 70, held: [70] });
+    });
+
+    test('keeps its totals when a release and several charges meet', async () => {
+      const { user, charge, release, state } = await start(1000, 100);
+      await reserve(user, 200, 'other');
+      await Promise.all([charge(10), charge(20), release(), charge(30), release()]);
+      expect(await state()).toEqual({ credits: 940, reserved: 200, held: [200] });
+    });
+
+    test('is charged as before once it has ended, or when nothing covers the cost', async () => {
+      const { user, charge, release, state } = await start(100, 100);
+      await reserve(user, 0, 'other');
+      await charge(250);
+      expect(await state()).toEqual({ credits: 0, reserved: 0, held: [] });
+      await release();
+      await updateBalance({ user, incrementValue: 100 });
+      await charge(30);
+      expect(await state()).toEqual({ credits: 70, reserved: 0, held: [] });
+    });
+
+    test('lowers no other hold of the same owner', async () => {
+      const { user, charge, state } = await start(1000, 100);
+      await reserve(user, 300, 'other');
+      await charge(100);
+      expect(await state()).toEqual({ credits: 900, reserved: 300, held: [300] });
+    });
+  });
+
   test('prunes expired reservations together with their credits', async () => {
     const user = new mongoose.Types.ObjectId();
     await Balance.create({

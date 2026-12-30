@@ -7,6 +7,7 @@ import {
   getRecoverySteerId,
   getRetryAfterDelay,
   waitForRetryDelay,
+  isRunNotTakenError,
   isServerNotReadyError,
   isResumedStartResponse,
   isSettledStartResponse,
@@ -63,6 +64,7 @@ export async function startGeneration(
 /** Only a direct composer send consumed the draft. */
 export function isDraftSubmission(submission: TSubmission): boolean {
   return (
+    submission.compact !== true &&
     submission.isRegenerate !== true &&
     submission.isContinued !== true &&
     submission.editOf == null &&
@@ -289,8 +291,9 @@ async function requestGeneration(
         mayHaveReachedServer = true;
       }
       const isServerNotReady = isServerNotReadyError(error);
-      // A run host can return SERVER_NOT_READY even when it took the turn.
-      mayHaveReachedServer ||= isServerNotReady;
+      // A run host can return SERVER_NOT_READY even when it took the turn. Only its
+      // explicit not-taken header rules out acceptance of that attempt.
+      mayHaveReachedServer ||= isServerNotReady && !isRunNotTakenError(error);
       const remainingReadinessMs = readinessDeadline - run.scheduler.now();
       const shouldRetryNetwork =
         isNetworkError && networkAttempts < START_GENERATION_NETWORK_RETRIES - 1;
@@ -347,9 +350,13 @@ async function requestGeneration(
   const startError = toStartGenerationError(lastError);
   const errorData = startError?.response?.data;
   // The server rejected admission before exposing a generation. Restore
-  // the exact queue row/position; ambiguous transport/5xx outcomes must
-  // first reconcile durable state instead of risking a duplicate start.
-  if (!restoreRefusedStart(host.steers, currentSubmission, startError)) {
+  // the exact queue row/position; after an uncertain retry a plain row
+  // waits for manual send while recovery steers reconcile durable state.
+  if (
+    !restoreRefusedStart(host.steers, currentSubmission, startError, {
+      uncertain: mayHaveReachedServer,
+    })
+  ) {
     const recoverySteerId = getRecoverySteerId(currentSubmission);
     const recoveryConvoId = currentSubmission.conversation?.conversationId;
     if (recoverySteerId != null && recoveryConvoId) {

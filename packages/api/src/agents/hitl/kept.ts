@@ -24,7 +24,7 @@ export function endRefusedCalls(
     internal: true,
     hooks: [
       ({ inputState }) => {
-        dropKeptCall(inputState, flows);
+        dropKeptCall(inputState, flows, 'because a rule refused it');
         return {};
       },
     ],

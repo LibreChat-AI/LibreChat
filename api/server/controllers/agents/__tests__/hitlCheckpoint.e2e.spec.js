@@ -27,6 +27,7 @@ jest.mock(
     ...jest.requireActual('../../../../../packages/chat/src/core/transport/sse'),
     ...jest.requireActual('../../../../../packages/chat/src/core/transport/frames'),
     ...jest.requireActual('../../../../../packages/chat/src/core/protocol'),
+    ...jest.requireActual('../../../../../packages/chat/src/core/resumable/start'),
   }),
   { virtual: true },
 );

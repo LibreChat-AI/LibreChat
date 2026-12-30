@@ -1071,6 +1071,7 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   content_blocked: 'The content filter blocked this request. Change the message and ask again.',
   step_limit: 'The agent reached its step limit before it finished. Ask for something smaller.',
   timed_out: 'The agent took too long and was stopped. Try again.',
+  not_started_in_time: `${notStarted} The agent was not available in time. Try again later.`,
   tool_sign_in: 'A tool of this agent needs your sign-in. Open LibreChat, sign in, then ask again.',
   tool_missing:
     'A tool server of this agent is not set up any more. The owner or an editor of the agent has to remove or replace it.',

@@ -547,7 +547,7 @@ interface ToolOptions {
      *  prior cache entry. */
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace' | 'plugin';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
     /** Owner-set learning mode; read by the write gate, never derived from content. */
@@ -589,7 +589,7 @@ interface ToolOptions {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace' | 'plugin';
     disableModelInvocation?: boolean;
   } | null>;
   /** Creates a skill from a tool-authored SKILL.md body. */
@@ -665,7 +665,10 @@ interface ToolOptions {
     relativePath: string;
   }>;
   /** Lists files bundled with a skill (for code env priming) */
-  listSkillFiles?: (skillId: Types.ObjectId | string) => Promise<SkillFileRecord[]>;
+  listSkillFiles?: (
+    skillId: Types.ObjectId | string,
+    version?: number,
+  ) => Promise<SkillFileRecord[]>;
   /** Storage strategy resolver for skill file streaming */
   getStrategyFunctions?: (source: string) => {
     getDownloadStream?: (req: ServerRequest, filepath: string) => Promise<NodeJS.ReadableStream>;
@@ -715,6 +718,8 @@ interface ToolOptions {
   getSkillFileByPath?: (
     skillId: Types.ObjectId | string,
     relativePath: string,
+    /** Of the skill that was looked up. Its files may belong to a newer one by now. */
+    version?: number,
   ) => Promise<{
     file_id?: string;
     content?: string;
@@ -3512,7 +3517,7 @@ async function loadSkillFileTextForAuthoring({
     return { status: 'error', message: 'Skill file reading is not configured.' };
   }
 
-  const file = await getSkillFileByPath(skill._id, relativePath);
+  const file = await getSkillFileByPath(skill._id, relativePath, skill.version);
   if (!file) {
     return { status: 'missing' };
   }
@@ -3631,7 +3636,7 @@ async function inspectBundledSkillFileForCreate({
     return { status: 'error', message: 'Skill file reading is not configured.' };
   }
 
-  const file = await getSkillFileByPath(skill._id, relativePath);
+  const file = await getSkillFileByPath(skill._id, relativePath, skill.version);
   if (!file) {
     return { status: 'missing' };
   }
@@ -5332,7 +5337,7 @@ async function handleReadFileCall(
     };
   }
 
-  const file = await getSkillFileByPath(skill._id, relativePath);
+  const file = await getSkillFileByPath(skill._id, relativePath, skill.version);
   if (!file) {
     return {
       toolCallId: tc.id,
@@ -5709,7 +5714,7 @@ async function handleSkillToolCall(
       signal?.throwIfAborted();
       const skillFiles = selectCodeEnvSkillFiles(
         skill,
-        await listSkillFiles(skill._id),
+        await listSkillFiles(skill._id, skill.version),
         req.config,
       );
       signal?.throwIfAborted();

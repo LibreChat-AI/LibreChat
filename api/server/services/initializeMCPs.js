@@ -134,6 +134,7 @@ async function initializeMCPs({ sealed, programs } = {}) {
 
     if (mcpServers && Object.keys(mcpServers).length > 0) {
       const mcpTools = await publishAppTools({
+        sealed,
         programs,
         servers: mcpServers,
         manager: mcpManager,

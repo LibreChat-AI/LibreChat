@@ -94,6 +94,8 @@ async function serveOld(req: http.IncomingMessage, res: http.ServerResponse): Pr
 /** The sessions of the older server that can ask in the middle of a call. */
 const sessions = new Map<string, StreamableHTTPServerTransport>();
 let cancelled: number;
+/** Why the last call was cancelled, as its server was told. */
+let reason: string;
 
 /** Serves one request the way a server of revision 2025-11-25 does that has sessions. */
 async function serveSession(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -116,7 +118,10 @@ async function serveSession(req: http.IncomingMessage, res: http.ServerResponse)
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
     received.push({ tool: params.name, args: params.arguments });
     if (params.name !== 'book') return { content: [{ type: 'text', text: 'free' }] };
-    extra.signal.addEventListener('abort', () => (cancelled += 1));
+    extra.signal.addEventListener('abort', () => {
+      cancelled += 1;
+      reason = String(extra.signal.reason);
+    });
     const reply = await extra.sendRequest(
       { method: 'elicitation/create', params: question },
       ElicitResultSchema,
@@ -206,6 +211,7 @@ beforeEach(() => {
   received = [];
   old = false;
   cancelled = 0;
+  reason = '';
   hasSessions = false;
   const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   serverConfig = {
@@ -845,6 +851,7 @@ describe('a server of an older revision that asks while its call stays open', ()
       if (isAnswered) expect(output).toContain('Friday');
       else expect(output).not.toContain('Friday');
       await until(() => cancelled === (isAnswered ? 0 : 1));
+      if (!isAnswered) expect(reason).toContain('ended because a rule refused it');
     },
   );
 

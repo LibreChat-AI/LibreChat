@@ -205,11 +205,12 @@ const useFileDeletion = ({
         debouncedDelete({
           filesToDelete: newBatch,
           agent_id,
+          tool_resource,
         });
         return newBatch;
       });
     },
-    [debouncedDelete, setFilesToDelete, agent_id, index],
+    [debouncedDelete, setFilesToDelete, agent_id, tool_resource, index],
   );
 
   return { deleteFile, deleteFiles };
