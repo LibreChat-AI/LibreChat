@@ -466,8 +466,24 @@ export function createCustomConfigLoader({
           throw new ConfigReloadError('Invalid configuration containing persistence selection');
         }
         if (process.env.CONFIG_BYPASS_VALIDATION === 'true') {
-          if (mode === 'reload' || requireSource) {
+          if (mode === 'reload') {
             throw new ConfigReloadError(message, result.error, result.error.issues);
+          }
+          if (requireSource) {
+            if (
+              typeof loadedConfig !== 'object' ||
+              loadedConfig == null ||
+              !Object.keys(loadedConfig).some((key) =>
+                Object.prototype.hasOwnProperty.call(configSchema.shape, key),
+              )
+            ) {
+              throw new ConfigReloadError('Deployment config unavailable for storage selection');
+            }
+            // Bypassing validation must never enable deletion through a discarded configuration.
+            logger.warn(
+              'CONFIG_BYPASS_VALIDATION is enabled. Using defaults with retained file cleanup off.',
+            );
+            return { fileConfig: { retainedFileCleanup: false } } as TCustomConfig;
           }
           logger.warn(
             'CONFIG_BYPASS_VALIDATION is enabled. Continuing with default configuration despite validation errors.',

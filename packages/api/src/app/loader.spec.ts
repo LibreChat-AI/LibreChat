@@ -898,3 +898,32 @@ it('rejects an unsupported output policy even when startup validation is bypasse
     if (configPath !== undefined) process.env.CONFIG_PATH = configPath;
   }
 });
+
+it.each([false, 'false', null, true, undefined])(
+  'keeps retainedFileCleanup off for %p when startup validation is bypassed',
+  async (retainedFileCleanup) => {
+    const env = process.env.CONFIG_BYPASS_VALIDATION;
+    const configPath = process.env.CONFIG_PATH;
+    process.env.CONFIG_BYPASS_VALIDATION = 'true';
+    delete process.env.CONFIG_PATH;
+    try {
+      const load = createCustomConfigLoader({
+        defaultConfigPath: fixture('valid'),
+        loadLocal: () => ({
+          version: '1.3.18',
+          fileConfig: {
+            ...(retainedFileCleanup !== undefined && { retainedFileCleanup }),
+            deletionRetryLimit: -1,
+          },
+        }),
+      });
+      await expect(load(false, { storageSelection: true })).resolves.toEqual({
+        fileConfig: { retainedFileCleanup: false },
+      });
+    } finally {
+      if (env === undefined) delete process.env.CONFIG_BYPASS_VALIDATION;
+      else process.env.CONFIG_BYPASS_VALIDATION = env;
+      if (configPath !== undefined) process.env.CONFIG_PATH = configPath;
+    }
+  },
+);

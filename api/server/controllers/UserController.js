@@ -426,6 +426,7 @@ const deleteUserController = async (req, res) => {
         role: user.role,
         userId: user.id,
         tenantId,
+        failClosed: true,
       }));
     await eraseAccountData(
       {
