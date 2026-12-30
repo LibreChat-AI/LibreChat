@@ -61,13 +61,11 @@ or the run process stays on the old version.
 sudo install -D -o root -g root -m 0111 "$(command -v node)" /usr/local/libexec/librechat/node
 ```
 
-The run process reads `LIBRECHAT_ENV_PATH` (default `.env.agent-host`). Some dependencies
-also read `.env`. Put the run process's variables only in `/etc/librechat/agent-host.env`
-(owned by root, mode `0600`), and give the web process the same `AGENT_HOST_TOKEN` and
-`AGENT_SIGNING_KEY`.
+The run process reads `LIBRECHAT_ENV_PATH` (default `.env.agent-host`). Dependencies also read `.env`.
+Put its variables only in `/etc/librechat/agent-host.env` (root-owned, mode `0600`), and give the
+web process the same `AGENT_HOST_TOKEN` and `AGENT_SIGNING_KEY`.
 
-Save this as `/etc/systemd/system/librechat-agent-host.service`, using your regular LibreChat
-account and installation directory.
+Use your LibreChat account and paths in `/etc/systemd/system/librechat-agent-host.service`.
 
 ```ini
 [Unit]
@@ -76,9 +74,11 @@ Description=LibreChat run process
 [Service]
 User=librechat
 WorkingDirectory=/opt/librechat
-Environment=NODE_ENV=production
+Environment=NODE_ENV=production PORT=3081
 EnvironmentFile=/etc/librechat/agent-host.env
 ExecStart=/usr/local/libexec/librechat/node api/server/agent-host.js
+Restart=on-failure
+RestartSec=5s
 TimeoutStopSec=75s
 
 [Install]
