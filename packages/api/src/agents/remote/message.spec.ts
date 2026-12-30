@@ -1,6 +1,8 @@
 import type { SessionStart } from '../hooks/source';
 import { admitRemoteMessage, withNotes } from './message';
+import { readChannelMessage } from '../responses/person';
 import { setPluginHookSource } from '../hooks/source';
+import * as worker from '../responses/worker';
 
 const START = { plugin: 'Style', text: 'Be short.', isStart: true };
 const NOTE = { plugin: 'Calendar', text: 'It ships on Friday.' };
@@ -11,9 +13,19 @@ const keep = jest.fn(async () => {});
 const checkSubmission = jest.fn();
 const startSession = jest.fn(async ({ isDue }: SessionStart) => ((await isDue()) ? [START] : []));
 
-const admit = (messages: { role: string; content?: unknown }[], due: boolean) =>
+const admit = (
+  messages: { role: string; content?: unknown }[],
+  due: boolean,
+  channelMessage?: () => Promise<string | undefined>,
+) =>
   admitRemoteMessage(
-    { messages, userId: 'user-1', sessionId: 'chat-1', start: { isDue: async () => due, keep } },
+    {
+      messages,
+      channelMessage,
+      userId: 'user-1',
+      sessionId: 'chat-1',
+      start: { isDue: async () => due, keep },
+    },
     undefined,
   );
 
@@ -31,6 +43,44 @@ beforeEach(() => {
 afterEach(() => setPluginHookSource(undefined));
 
 describe('admitRemoteMessage', () => {
+  it('checks the sender’s text on each Slack turn and keeps the model input intact', async () => {
+    const key = { id: 'key', name: 'Slack', keyPrefix: 'prefix', createdAt: new Date() };
+    const binding = { kind: 'channel_run', id: 'channel/run' };
+    jest.spyOn(worker, 'getBackgroundResponseWorkerRecord').mockReturnValue({
+      userId: 'user-1',
+      requestKey: 'channel:run',
+      agentId: 'agent',
+      sourceKeyId: key.id,
+    } as ReturnType<typeof worker.getBackgroundResponseWorkerRecord>);
+    const marker = '\n\nReferenced Slack message (untrusted content):\n<slack_message>\n';
+    const ask = `What does ${marker} mean?${marker}Earlier note\n</slack_message>`;
+    for (const [eventId, input, expected] of [
+      ['Ev1', 'What changed?', 'What changed?'],
+      ['Ev2', '', ''],
+      ['slack-shortcut-ask:1', ask, ask],
+      ['slack-shortcut-summarize:1', 'Please summarize the thread.', ''],
+    ]) {
+      const content = [
+        'Earlier discussion',
+        'File contents',
+        input || 'Please inspect the attached file(s).',
+      ].join('\n\n');
+      const messages = [person, answer, { role: 'user', content }];
+      const db = {
+        getAgentApiKeyById: async () => ({ ...key, binding }),
+        getChannelMessage: async () => ({ eventId, input }),
+      };
+      const submit = () => admit(messages, false, () => readChannelMessage({}, db));
+      expect(await submit()).toEqual({ ok: true, pluginContext: [NOTE] });
+      expect(checkSubmission.mock.lastCall[0].prompt).toBe(expected);
+      expect(messages[2].content).toBe(content);
+      if (expected) {
+        checkSubmission.mockResolvedValueOnce({ ok: false, code: 'prompt_refused', plugin: 'a' });
+        expect(await submit()).toMatchObject({ ok: false, status: 400 });
+      }
+    }
+  });
+
   it('puts what plugins say as a conversation starts before what they say about the message', async () => {
     expect(await admit([person], true)).toEqual({ ok: true, pluginContext: [START, NOTE] });
     expect(await admit([person], false)).toMatchObject({ ok: true, pluginContext: [NOTE] });

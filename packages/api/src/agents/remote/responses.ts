@@ -533,6 +533,7 @@ export async function runRemoteResponse(
         : await admitRemoteMessage(
             {
               messages: inputMessages,
+              channelMessage: output.channelMessage,
               userId: principal.userId,
               sessionId: conversationId,
               start:
