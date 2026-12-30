@@ -347,6 +347,36 @@ describe('useKeptPauseText', () => {
     expect(store.get(approvalTextAtom)).toEqual({});
   });
 
+  it('returns the saved note to both open tabs when the first consumes it on expiry', async () => {
+    const first = mount();
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } }));
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    await expire();
+    await settle(() => other.set(pendingApprovalActionFamily('chat-1'), null));
+    expect(first.composer).toHaveValue('wrong folder');
+    expect(second.composer).toHaveValue('wrong folder');
+  });
+
+  it('saves edits made after another tab typed without losing unrelated fields', () => {
+    const first = mount();
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    const second = mount({ own: other });
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'x', 'next:reason': 'keep' } }));
+    act(() => other.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } }));
+    first.unmount();
+    second.unmount();
+    store = createStore();
+    store.set(pendingApprovalActionFamily('chat-1'), action);
+    mount();
+    expect(store.get(approvalTextAtom).a1).toEqual({
+      'call:reason': 'wrong folder',
+      'next:reason': 'keep',
+    });
+  });
+
   it('keeps the newer note when a tab with an old copy sees expiry first', async () => {
     const first = mount();
     act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'old' } }));

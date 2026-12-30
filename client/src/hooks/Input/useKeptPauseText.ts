@@ -41,8 +41,9 @@ function readCards(saved: string | null) {
   }
 }
 
-function cardText(saved: string | null): string {
-  const values = readCards(saved);
+type Cards = z.infer<typeof cards>;
+
+function cardText(values?: Cards): string {
   if (!values) return '';
   return [...Object.values(values.questions), ...Object.values(values.notes)]
     .filter((value) => value.trim())
@@ -118,7 +119,11 @@ export default function useKeptPauseText(
   const store = useStore();
   /** The saved record is shared by every tab on this chat; each tab keeps its own as well, so
    *  the first one to take the text does not leave the others holding theirs. */
-  const lastCard = useRef<{ id: string; value: string | null } | null>(null);
+  const lastCard = useRef<{
+    id: string;
+    value?: Cards;
+    displaced: Map<string, string>;
+  } | null>(null);
   const seen = useRef<(Pause & { scope: string }) | null>(null);
 
   useEffect(() => {
@@ -136,16 +141,30 @@ export default function useKeptPauseText(
       setDraft({ id: pauseId, value: `${waiting.actionId}\n${waiting.reply}` });
       if (saveDrafts && !temporary) {
         const id = getCardDraftId(scope, waiting.actionId);
-        if (lastCard.current?.id !== id) lastCard.current = { id, value: getDraft(id) };
+        if (lastCard.current?.id !== id)
+          lastCard.current = { id, value: readCards(getDraft(id)), displaced: new Map() };
         const previous = lastCard.current;
-        return bindPauseCardText(store, waiting.actionId, readCards(previous.value), (text) => {
-          // A different tab has edited or sent this draft since we opened it.
-          if (getDraft(id) !== previous.value) return;
-          const filled = [...Object.values(text.questions), ...Object.values(text.notes)].some(
+        return bindPauseCardText(store, waiting.actionId, previous.value, (text) => {
+          // Merge only fields edited here. Erasing a conflicting edit gives the
+          // other tab its words back, even after several more keystrokes.
+          const before = previous.value;
+          const saved = readCards(getDraft(id)) ?? { questions: {}, notes: {} };
+          for (const group of ['questions', 'notes'] as const) {
+            for (const [key, value] of Object.entries(text[group])) {
+              const old = before?.[group][key] ?? '';
+              if (value === old) continue;
+              const field = group + ':' + key;
+              const current = saved[group][key] ?? '';
+              if (current !== old) previous.displaced.set(field, current);
+              saved[group][key] = value || previous.displaced.get(field) || '';
+              if (!value) previous.displaced.delete(field);
+            }
+          }
+          previous.value = text;
+          const filled = [...Object.values(saved.questions), ...Object.values(saved.notes)].some(
             Boolean,
           );
-          previous.value = filled ? JSON.stringify(text) : '';
-          setDraft({ id, value: previous.value });
+          setDraft({ id, value: filled ? JSON.stringify(saved) : '' });
         });
       }
       return;
@@ -189,15 +208,17 @@ export default function useKeptPauseText(
     const cardId = getCardDraftId(scope, actionId);
     const stored = saveDrafts && !temporary ? getDraft(cardId) : null;
     const previous =
-      saveDrafts && !temporary && lastCard.current?.id === cardId ? lastCard.current.value : null;
+      saveDrafts && !temporary && lastCard.current?.id === cardId
+        ? lastCard.current.value
+        : undefined;
     lastCard.current = null;
     const typed = takePauseCardText(store, actionId);
-    // A tab still showing the previous saved copy must hand back the newer one.
-    let recovered = typed || cardText(stored);
-    if (typed && stored !== previous) {
-      const newer = cardText(stored);
-      recovered =
-        typed === cardText(previous) ? newer : [typed, newer].filter(Boolean).join('\n\n');
+    const newer = cardText(readCards(stored));
+    // A stale tab takes the newer saved words. If another tab already consumed the
+    // pause on expiry, this tab still has its own copy to hand to its composer.
+    let recovered = typed || newer;
+    if (typed && newer && typed !== newer) {
+      recovered = typed === cardText(previous) ? newer : [typed, newer].join('\n\n');
     }
     if (stored && getDraft(cardId) === stored) setDraft({ id: cardId, value: '' });
     const kept = [answer, recovered].filter((text) => text.trim().length > 0).join('\n\n');
