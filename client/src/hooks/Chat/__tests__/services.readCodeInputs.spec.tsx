@@ -1,8 +1,16 @@
+import { resolveTurnCode } from '@librechat/chat';
 import { renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { QueryKeys, RetentionMode, EModelEndpoint } from 'librechat-data-provider';
+import {
+  Tools,
+  QueryKeys,
+  RetentionMode,
+  EModelEndpoint,
+  PermissionBits,
+  DynamicQueryKeys,
+} from 'librechat-data-provider';
 import type { CodeApprovalModeInputs, CodeWorkspaceInputs } from '@librechat/chat';
-import type { TConversation } from 'librechat-data-provider';
+import type { Agent, TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import useTurnServices from '../services';
@@ -225,5 +233,104 @@ describe('useTurnServices readCodeInputs', () => {
     const latest = conversation({ conversationId: 'later', codeApprovalMode: 'acceptEdits' });
     mockGetLatestConversation.mockReturnValue(latest);
     expect(result.current.readCodeInputs().latest).toBe(latest);
+  });
+
+  it('resolves workspace status and catalog updates from the query cache before rerender', () => {
+    const submitted = conversation({
+      conversationId: 'new',
+      endpoint: EModelEndpoint.agents,
+      agent_id: 'agent_lia',
+    });
+    const environment = {
+      id: 'env-zimacube',
+      name: 'ZimaCube',
+      type: 'attached' as const,
+      configSchema: {
+        permissions: {
+          fileWrite: {
+            allowed: ['allow', 'ask'] as ('allow' | 'ask')[],
+            default: 'ask' as const,
+          },
+          commandExecution: {
+            allowed: ['allow', 'ask'] as ('allow' | 'ask')[],
+            default: 'ask' as const,
+          },
+        },
+      },
+    };
+    const lia = {
+      id: 'agent_lia',
+      name: 'Lia',
+      tools: [Tools.execute_code],
+      stateful_code_sessions: true,
+      code_environment_id: environment.id,
+      code_workspace_id: 'librechat',
+      agent_ids: ['agent_helper'],
+    } as unknown as Agent;
+    const helper = { id: 'agent_helper', name: 'Helper', tools: [] } as unknown as Agent;
+    mockReadWorkspaceInputs.mockReturnValue({
+      conversation: submitted,
+      primaryAgent: lia,
+      agentsMap: undefined,
+      statefulCodeSessions: { allowedEnvironments: ['user'], environments: [environment] },
+      startupConfig: { codeEnvironmentDecisionVersion: 1 },
+      canRunCode: true,
+      capabilities: ['execute_code', 'stateful_code_sessions'],
+      configurationLoaded: true,
+      catalogPending: true,
+      recoveryPending: false,
+      replacingDecision: false,
+      statuses: {
+        [environment.id]: { data: undefined, isLoading: true, isError: false, isFetched: false },
+      },
+      getPreferredWorkspace: () => undefined,
+    });
+    mockReadApprovalInputs.mockReturnValue({
+      conversation: submitted,
+      statefulCodeSessions: {
+        allowedEnvironments: ['user'],
+        environments: [environment],
+        approvalsEnabled: true,
+        approvalModes: ['ask', 'acceptEdits', 'fullAccess'],
+      },
+      reachable: { agents: [lia], complete: false },
+      preferred: 'fullAccess',
+    });
+
+    const { result } = renderHook(() => useTurnServices({ index: 0, conversation: submitted }), {
+      wrapper,
+    });
+    // Still loading: must refuse instead of sending without the workspace.
+    expect(resolveTurnCode(result.current.readCodeInputs(), submitted)).toBeNull();
+
+    // Status and catalog settle in the query cache before this provider rerenders.
+    queryClient.setQueryData([QueryKeys.agents, { requiredPermission: PermissionBits.VIEW }], {
+      pages: [
+        {
+          object: 'list',
+          data: [lia, helper],
+          first_id: lia.id,
+          last_id: helper.id,
+          has_more: false,
+        },
+      ],
+      pageParams: [undefined],
+    });
+    expect(resolveTurnCode(result.current.readCodeInputs(), submitted)).toBeNull();
+
+    queryClient.setQueryData(DynamicQueryKeys.codeEnvironmentStatus(environment.id), {
+      environmentId: environment.id,
+      status: 'ready',
+      workspaces: [{ id: 'librechat', name: 'librechat' }],
+    });
+
+    const decision = resolveTurnCode(result.current.readCodeInputs(), submitted);
+    expect(decision?.code).toEqual(
+      expect.objectContaining({
+        approvalMode: 'fullAccess',
+        environmentMode: 'attached',
+        workspaces: [{ environmentId: environment.id, workspaceId: 'librechat' }],
+      }),
+    );
   });
 });

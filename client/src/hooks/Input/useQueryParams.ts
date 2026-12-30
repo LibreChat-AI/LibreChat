@@ -692,6 +692,20 @@ export default function useQueryParams({
           cleanUp();
           return;
         }
+        const historyPending = isHistoryPending();
+        if (
+          routePendingRef.current ||
+          !targetReadyRef.current ||
+          awaitsComposerRelease() ||
+          historyPending
+        ) {
+          validatingRef.current = false;
+          submissionHandledRef.current = false;
+          pendingSubmitRef.current = true;
+          awaitingHistoryRef.current = historyPending;
+          setAwaitingHistory(historyPending);
+          return;
+        }
         setSubmissionStatus('idle');
         if (data.text?.trim() && submitMessageRef.current(data) !== false) {
           logger.log('conversation', 'Message submitted from query params');
