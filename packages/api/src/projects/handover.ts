@@ -80,6 +80,9 @@ const REFUSALS: Record<HandOverErrorCode, { status: number; message: string }> =
 const refuse = (res: Response, code: HandOverErrorCode): Response =>
   res.status(REFUSALS[code].status).json({ code, error: REFUSALS[code].message });
 
+const textOf = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+
 /** Ids only: a project's name can say as much as its content. */
 const handOverOf = (
   { projectId, from, to }: { projectId: string; from: string; to: string },
@@ -270,12 +273,15 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
   }
 
   async function listOwned(req: HandOverRequest, res: Response): Promise<Response> {
-    const { userId, limit, offset } = req.query as Partial<Record<string, string>>;
-    if (typeof userId !== 'string' || !isValidObjectIdString(userId)) {
+    const userId = textOf(req.query.userId);
+    if (!userId || !isValidObjectIdString(userId)) {
       return res.status(400).json({ error: 'userId must be the id of a user' });
     }
     try {
-      const page = parsePagination({ limit, offset });
+      const page = parsePagination({
+        limit: textOf(req.query.limit),
+        offset: textOf(req.query.offset),
+      });
       const { projects, total } = await deps.listOwnedChatProjects(userId.toLowerCase(), {
         ...page,
         tenantId: req.user?.tenantId,
