@@ -9,6 +9,7 @@ import { playgroundHistory } from './playgroundHistory';
 import { tenantStorage } from '~/config/tenantContext';
 import { createMessageModel } from '~/models/message';
 import { playgroundStage } from './playgroundStage';
+import { hideClashingFields } from './test-helpers';
 import { playgroundRows } from './playgroundRows';
 import { createShareMethods } from './share';
 import { LEASE_TTL_MS } from '~/utils/lease';
@@ -607,7 +608,7 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     expect(await Message.countDocuments(scope)).toBe(3);
   });
 
-  it.each(['reserved', 'removed', 'collision'])(
+  it.each(['reserved', 'removed', 'collision', 'collision by index name'])(
     'reads after a crash with a %s row',
     async (outcome) => {
       await Message.create({ ...scope, messageId: 'parent' });
@@ -645,7 +646,8 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
         }),
       ).toBe(true);
       if (outcome === 'removed') await Message.deleteOne({ _id: turn.rowId });
-      if (outcome === 'collision')
+      const collides = outcome.startsWith('collision');
+      if (collides)
         await Message.create({ ...scope, messageId: turn.messageId, text: 'ordinary send' });
       if (outcome === 'reserved') {
         const identity = { user: scope.user, messageId: turn.messageId };
@@ -654,11 +656,14 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
         );
         expect(direct?.text).toBe(turn.text);
       }
-      const values = await history.read(scope, () => Message.find(scope).lean().exec());
+      const show = outcome === 'collision by index name' ? hideClashingFields(instance) : undefined;
+      const values = await history
+        .read(scope, () => Message.find(scope).lean().exec())
+        .finally(show);
       if (outcome !== 'reserved') {
         expect(values.find((row) => row.messageId === 'child')?.parentMessageId).toBe('parent');
         expect(values.some((row) => row.text === turn.text)).toBe(false);
-        if (outcome === 'collision')
+        if (collides)
           expect(values.find((row) => row.messageId === turn.messageId)?.text).toBe(
             'ordinary send',
           );

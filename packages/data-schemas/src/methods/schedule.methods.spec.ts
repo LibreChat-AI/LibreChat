@@ -10,6 +10,7 @@ import type {
 } from '~/types/schedule';
 import type { ScheduleMethods } from './schedule';
 import { tenantStorage } from '~/config/tenantContext';
+import { hideClashingFields } from './test-helpers';
 import { createScheduleMethods } from './schedule';
 import { createTriggerRuns } from './triggerRun';
 import { createModels } from '../models';
@@ -454,11 +455,15 @@ describe('markRunResumeClaimed (paused resume capacity)', () => {
 });
 
 describe('createScheduleWithSlot (atomic per-user cap)', () => {
-  it('allows exactly maxPerUser and reports limit under concurrency', async () => {
+  it.each([
+    ['', false],
+    [' where the server names only the index', true],
+  ])('allows exactly maxPerUser and reports limit under concurrency%s', async (_engine, hidden) => {
     const user = new mongoose.Types.ObjectId();
+    const show = hidden ? hideClashingFields(mongoose) : undefined;
     const results = await Promise.all(
       Array.from({ length: 8 }, () => methods.createScheduleWithSlot(scheduleData({ user }), 3)),
-    );
+    ).finally(show);
     const created = results.filter((r) => r !== 'limit');
     expect(created).toHaveLength(3);
     expect(results.filter((r) => r === 'limit')).toHaveLength(5);
