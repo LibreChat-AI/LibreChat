@@ -59,7 +59,23 @@ const AI_MARK_PATHS = [
 
 export type ApplyImageWatermarkOptions = TImageWatermarkConfig & {
   language?: string;
+  uiLanguage?: string;
 };
+
+export function requestUiLanguage(req?: {
+  cookies?: { lang?: unknown };
+  headers?: { 'accept-language'?: unknown };
+}): string | undefined {
+  const cookie = req?.cookies?.lang;
+  if (typeof cookie === 'string' && cookie.trim()) {
+    return cookie;
+  }
+  const header = req?.headers?.['accept-language'];
+  if (typeof header === 'string' && header.trim()) {
+    return header.split(',')[0];
+  }
+  return undefined;
+}
 
 export type WatermarkOverlay = {
   svg: string;
@@ -455,13 +471,21 @@ export function buildWatermarkOverlay(options: {
   return { svg, width: pillWidth, height: pillHeight, left, top, text: displayLabel || null };
 }
 
+function resolveBurnLanguage(configured?: string, uiLanguage?: string): string {
+  if (configured && configured !== 'auto') {
+    return configured;
+  }
+  const code = uiLanguage?.trim().toLowerCase().split(/[-_]/)[0];
+  return code && /^[a-z]{2}$/.test(code) ? code : 'en';
+}
+
 function resolveApplyOptions(watermark?: ApplyImageWatermarkOptions): {
   text: string;
   position: ImageWatermarkPosition;
   color?: ImageWatermarkColor;
   size?: ImageWatermarkSize;
 } {
-  const language = watermark?.language === 'auto' ? 'en' : watermark?.language;
+  const language = resolveBurnLanguage(watermark?.language, watermark?.uiLanguage);
   const position =
     watermark?.position === 'top-left' ||
     watermark?.position === 'top-right' ||

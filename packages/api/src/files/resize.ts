@@ -537,6 +537,8 @@ export async function prepareGeneratedImage(
     provider?: ProviderImage;
     /** The picture an area edit was made from, named as the parent in the signed record. */
     parent?: Buffer;
+    /** Chat UI locale, used when watermark language is `auto`. */
+    uiLanguage?: string;
     resize: (
       buffer: Buffer,
       resolution: ImageGenerationResolution,
@@ -575,7 +577,10 @@ export async function prepareGeneratedImage(
   );
 
   const prepared = watermarkActive
-    ? await applyImageWatermark(resized.buffer, output.watermark)
+    ? await applyImageWatermark(resized.buffer, {
+        ...output.watermark,
+        uiLanguage: options.uiLanguage,
+      })
     : resized;
 
   const { toolName, configuredSetting } = options;
@@ -601,13 +606,17 @@ export async function maybeWatermarkGeneratedImage(
   options: {
     setting?: ImageGenerationSetting;
     toolName?: string;
+    uiLanguage?: string;
   },
 ): Promise<PreparedImageBuffer | null> {
   const output = resolveImageGenerationOutput(options.setting, undefined, options.toolName);
   if (!shouldWatermarkImageTool(options.toolName, output.watermark)) {
     return null;
   }
-  return applyImageWatermark(inputBuffer, output.watermark);
+  return applyImageWatermark(inputBuffer, {
+    ...output.watermark,
+    uiLanguage: options.uiLanguage,
+  });
 }
 
 /**
@@ -831,6 +840,7 @@ export async function prepareUploadedImageBuffer(
     context?: string;
     setting?: ImageGenerationSetting;
     toolName?: string;
+    uiLanguage?: string;
   },
 ): Promise<{
   buffer: Buffer;
@@ -843,7 +853,11 @@ export async function prepareUploadedImageBuffer(
     return image;
   }
   const { setting, toolName } = options;
-  const watermarked = await maybeWatermarkGeneratedImage(image.buffer, { setting, toolName });
+  const watermarked = await maybeWatermarkGeneratedImage(image.buffer, {
+    setting,
+    toolName,
+    uiLanguage: options.uiLanguage,
+  });
   const prepared = watermarked ? { ...watermarked, type: watermarked.type ?? image.type } : image;
   if (!toolName || !shouldSignImageTool(toolName, setting)) {
     return prepared;
@@ -871,6 +885,7 @@ export async function writeGeneratedImageFile(options: {
   filepath: string;
   setting?: ImageGenerationSetting;
   toolName?: string;
+  uiLanguage?: string;
 }): Promise<void> {
   const { buffer: outputBuffer } = await prepareUploadedImageBuffer(
     { buffer: options.buffer },
@@ -878,6 +893,7 @@ export async function writeGeneratedImageFile(options: {
       context: FileContext.image_generation,
       setting: options.setting,
       toolName: options.toolName,
+      uiLanguage: options.uiLanguage,
     },
   );
   const tempPath = `${options.filepath}.${process.pid}.${randomUUID()}.tmp`;

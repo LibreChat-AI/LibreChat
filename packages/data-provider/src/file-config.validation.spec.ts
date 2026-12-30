@@ -4,7 +4,6 @@ import {
   mergeFileConfig,
   convertStringsToRegex,
   setFileConfigRegexCompiler,
-  getWatermarkLanguages,
   resolveWatermarkText,
   splitWatermarkLabel,
 } from './file-config';
@@ -265,15 +264,6 @@ describe('imageGeneration config validation', () => {
         imageGeneration: { watermark: { enabled: true, language: 'dutch' } },
       }).success,
     ).toBe(false);
-  });
-
-  it('treats missing watermark text as English-only', () => {
-    expect(getWatermarkLanguages(undefined)).toEqual(['en']);
-    expect(getWatermarkLanguages('AI-generated')).toEqual(['en']);
-    expect(getWatermarkLanguages({ en: 'AI-generated', nl: 'AI-gegenereerd' })).toEqual([
-      'en',
-      'nl',
-    ]);
   });
 
   it('resolves localized watermark text with English fallback', () => {

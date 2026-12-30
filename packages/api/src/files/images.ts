@@ -13,6 +13,7 @@ import type { ProviderImage } from './credentials';
 import { prepareGeneratedImage, prepareUploadedImageBuffer } from './resize';
 import { getGeneratedFileDeliveryFields } from './upload/routing';
 import { withStoredUploadCleanup } from './orphan';
+import { requestUiLanguage } from './watermark';
 import { generatedImageNames } from './format';
 
 export interface ImagePersistenceUser {
@@ -32,6 +33,12 @@ export interface ImagePersistenceRequest {
     endpoint?: string;
     conversationId?: string;
     isTemporary?: unknown;
+  };
+  cookies?: {
+    lang?: unknown;
+  };
+  headers?: {
+    'accept-language'?: unknown;
   };
 }
 
@@ -232,7 +239,12 @@ export async function uploadImageBuffer<TFile = unknown>(
 
   ({ buffer, width, height, bytes, type } = await prepareUploadedImageBuffer(
     { buffer, width, height, bytes, type },
-    { context, setting: appConfig?.fileConfig?.imageGeneration, toolName },
+    {
+      context,
+      setting: appConfig?.fileConfig?.imageGeneration,
+      toolName,
+      uiLanguage: requestUiLanguage(req),
+    },
   ));
 
   const resolvedFileId = file_id ?? '';
@@ -302,6 +314,7 @@ export async function saveBase64Image<TFile = unknown>(
     toolName,
     provider,
     parent,
+    uiLanguage: requestUiLanguage(req),
     resize: deps.resizeImageBuffer,
   });
   /** Sharp re-encodes what it resizes, so the bytes being saved are not necessarily in the

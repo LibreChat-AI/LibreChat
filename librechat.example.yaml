@@ -2619,9 +2619,9 @@ endpoints:
 #       text: "AI-generated" # Visible pill text (1-64 chars, default: "AI-generated"), or a language map such as { en: "{{0}} Generated", nl: "Gemaakt met {{0}}" }
 #       position: "bottom-right" # top-left | top-right | bottom-left | bottom-right (default: "bottom-right")
 #       includeMcp: false # Also label MCP tool image outputs when true (default: false; built-in image tools only)
-#       size: "large" # small | large
-#       language: "auto" # auto or an ISO 639-1 code from the text map
-#       color: "blackTransparent" # black | blackTransparent | white | whiteTransparent
+#       size: "large" # small | large. small draws a round icon badge and ignores text
+#       language: "auto" # auto follows the user's UI language, or an ISO 639-1 code from the text map
+#       color: "blackTransparent" # black | blackTransparent | white | whiteTransparent. Omitted keeps the original 62% black pill; blackTransparent is 72%
 #     # Sign generated images with C2PA Content Credentials as the last step before saving. Off by default.
 #     # Needs a key and certificate: set IMAGE_SIGNING_KEY_PATH and IMAGE_SIGNING_CERT_PATH in .env.
 #     # Public viewers show the signer as unknown unless the certificate comes from an authority on the

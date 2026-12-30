@@ -317,6 +317,45 @@ describe('saveBase64Image and uploadImageBuffer with imageGeneration.watermark',
     expect(await cornerMean(lastSavedBuffer(), 'bottom-right')).toBeGreaterThan(234);
   });
 
+  it('burns the Dutch label when language is auto and the UI cookie is nl-NL', async () => {
+    const png = await lightPng(512, 512);
+    const url = dataUrl('image/png', png);
+    const text = { en: 'Company', nl: 'Bedrijf' };
+    const style = {
+      enabled: true,
+      text,
+      size: 'large',
+      color: 'whiteTransparent',
+      position: 'bottom-left',
+    };
+
+    await saveBase64Image(url, {
+      req: {
+        ...req,
+        cookies: { lang: 'nl-NL' },
+        config: {
+          fileConfig: { imageGeneration: { watermark: { ...style, language: 'auto' } } },
+          paths: {},
+        },
+      },
+      file_id: 'file-auto-nl',
+      filename: 'tool_img_auto_nl',
+      endpoint: 'openAI',
+      context: 'image_generation',
+      toolName: 'image_gen_oai',
+    });
+    const automaticDutch = lastSavedBuffer();
+
+    await saveWith({ watermark: { ...style, language: 'nl' } }, url, 'image_gen_oai');
+    const explicitDutch = lastSavedBuffer();
+
+    await saveWith({ watermark: { ...style, language: 'auto' } }, url, 'image_gen_oai');
+    const automaticEnglish = lastSavedBuffer();
+
+    expect(automaticDutch.equals(explicitDutch)).toBe(true);
+    expect(automaticDutch.equals(automaticEnglish)).toBe(false);
+  });
+
   it('labels conflicting stored settings only where the watermark applies', async () => {
     const png = await lightPng(512, 512);
     const url = dataUrl('image/png', png);

@@ -929,25 +929,6 @@ export const imageWatermarkSchema = z.object({
 
 export type TImageWatermarkConfig = z.infer<typeof imageWatermarkSchema>;
 
-export function getWatermarkLanguages(text?: TImageWatermarkConfig['text']): string[] {
-  if (text == null || typeof text === 'string') {
-    return ['en'];
-  }
-  const languages: string[] = [];
-  if (typeof text.en === 'string' && text.en.trim()) {
-    languages.push('en');
-  }
-  for (const [code, value] of Object.entries(text)) {
-    if (code === 'en' || !isWatermarkLanguageCode(code)) {
-      continue;
-    }
-    if (typeof value === 'string' && value.trim()) {
-      languages.push(code);
-    }
-  }
-  return languages.length > 0 ? languages : ['en'];
-}
-
 export function resolveWatermarkText(
   text: TImageWatermarkConfig['text'] | undefined,
   language?: string | null,

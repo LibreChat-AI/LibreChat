@@ -360,6 +360,33 @@ describe('applyImageWatermark', () => {
     expect(dutch.type).toBe('image/png');
   });
 
+  it('uses the UI language when watermark language is automatic', async () => {
+    const input = await solidImage(512, 512);
+    const text = { en: 'Company', nl: 'Bedrijf' };
+    const options = {
+      enabled: true,
+      text,
+      color: 'whiteTransparent' as const,
+      size: 'large' as const,
+      position: 'bottom-left' as const,
+    };
+    const automaticDutch = await applyImageWatermark(input, {
+      ...options,
+      language: 'auto',
+      uiLanguage: 'nl-NL',
+    });
+    const dutch = await applyImageWatermark(input, {
+      ...options,
+      language: 'nl',
+    });
+    const automaticEnglish = await applyImageWatermark(input, {
+      ...options,
+      language: 'auto',
+    });
+    expect(automaticDutch.buffer.equals(dutch.buffer)).toBe(true);
+    expect(automaticDutch.buffer.equals(automaticEnglish.buffer)).toBe(false);
+  });
+
   it('normalizes EXIF orientation and preserves plain EXIF metadata on JPEG and PNG', async () => {
     const exif = { IFD0: { ImageDescription: 'plain-exif-marker' } };
     const rotatedJpeg = await sharp({
