@@ -2620,7 +2620,7 @@ class AgentClient extends BaseClient {
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
     limitRequestPages(payload, agentsById.values());
-    await initializePdfImageLimitNote(this, payload, orderedMessages, {
+    const pdfImageLimitPromise = initializePdfImageLimitNote(this, payload, orderedMessages, {
       manager: GenerationJobManager,
       streamId: readChatTurnState(this.options?.req).streamId,
       createdAt: this.jobCreatedAt,
@@ -2664,6 +2664,7 @@ class AgentClient extends BaseClient {
       earlySharedContextPromise,
       agentScopedContextPromise,
       turnContextPromise,
+      pdfImageLimitPromise,
     ]);
     promptTokens += history.complete(
       payload,
