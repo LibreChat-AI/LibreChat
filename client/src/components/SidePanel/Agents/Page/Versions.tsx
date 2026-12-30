@@ -1,5 +1,4 @@
 import { useId, useState, useRef, useLayoutEffect, useContext, useMemo, createRef } from 'react';
-import isEqual from 'lodash/isEqual';
 import * as Ariakit from '@ariakit/react';
 import { Check, ChevronDown } from 'lucide-react';
 import { Button, DropdownPopup, OGDialog, OGDialogTemplate } from '@librechat/client';
@@ -7,7 +6,7 @@ import type { VersionContext, VersionRecord, VersionWithId } from '../Version/ty
 import type { MenuItemProps } from '~/common/menus';
 import type { TranslationKeys } from '~/hooks';
 import { ClockContext } from '~/components/Workspace/presentation';
-import { comparableField } from '../Version/isActiveVersion';
+import { sameField } from '../Version/isActiveVersion';
 import { useLocalize } from '~/hooks';
 
 const fields: [TranslationKeys, string[]][] = [
@@ -47,11 +46,7 @@ function changes(
     return [localize('com_ui_created')];
   }
   const labels = fields
-    .filter(([, keys]) =>
-      keys.some(
-        (key) => !isEqual(comparableField(key, version[key]), comparableField(key, previous[key])),
-      ),
-    )
+    .filter(([, keys]) => keys.some((key) => !sameField(key, version[key], previous[key])))
     .map(([label]) =>
       label === 'com_ui_name' && version.name
         ? localize('com_agents_changed_name', { name: version.name })

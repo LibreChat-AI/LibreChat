@@ -22,6 +22,32 @@ describe('isActiveVersion', () => {
     ...overrides,
   });
 
+  test('matches empty editor defaults with a legacy version until a value is set', () => {
+    const version = createVersion({
+      description: undefined,
+      instructions: undefined,
+      tool_resources: {},
+    });
+    const current = createAgentState({
+      description: '',
+      instructions: '',
+      skills_scope: 'none',
+      skills_enabled: false,
+      skill_authoring_enabled: false,
+      memory_scope: 'user',
+      support_contact: { name: '', email: '' },
+      model_parameters: { temperature: undefined },
+      tool_resources: { context: { file_ids: [] } },
+    });
+    expect(findActiveVersion([version], current)).toBe(version);
+    expect(
+      findActiveVersion(
+        [version],
+        createAgentState({ ...current, support_contact: { name: 'Sam' } }),
+      ),
+    ).toBeNull();
+  });
+
   test.each(['tools', 'capabilities', 'skills'])(
     'prefers the saved shape of %s but recognizes an inherited empty list',
     (key) => {

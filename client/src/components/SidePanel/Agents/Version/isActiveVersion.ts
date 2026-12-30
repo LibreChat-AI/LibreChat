@@ -1,16 +1,12 @@
 import isEqual from 'lodash/isEqual';
 import { FileSources } from 'librechat-data-provider';
 import type {
-  GraphEdge,
   AgentToolResources,
   AgentInstructionsPrompt,
   RestrictedAgentInstructionsPrompt,
 } from 'librechat-data-provider';
 import type { AgentState, VersionRecord } from './types';
 import { isRestrictedInstructionsPrompt } from '../instructionsPromptUtils';
-
-const edgesMatch = (versionEdges?: GraphEdge[], currentEdges?: GraphEdge[]): boolean =>
-  isEqual(versionEdges ?? [], currentEdges ?? []);
 
 const hasOwn = (record: Record<string, unknown>, key: string): boolean =>
   Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined;
@@ -46,28 +42,33 @@ export function comparableField(key: string, value: unknown): unknown {
     case 'category':
       return value ?? 'general';
     case 'stateful_code_environment':
+    case 'memory_scope':
       return value ?? 'user';
+    case 'description':
+    case 'instructions':
+      return value ?? '';
+    case 'skills_scope':
+      return value ?? 'none';
+    case 'tool_resources':
+      return fileKeys(optionalObject(value));
     case 'support_contact':
       return Object.fromEntries(
-        Object.entries(optionalObject(value)).filter(([, entry]) => entry != null),
+        Object.entries(optionalObject(value)).filter(([, entry]) => entry != null && entry !== ''),
       );
     case 'model_parameters':
-    case 'tool_options':
-      return value ?? {};
+      return Object.fromEntries(
+        Object.entries(optionalObject(value)).filter(([, entry]) => entry !== undefined),
+      );
     case 'tools':
-    case 'skills':
-    case 'actions':
+    case 'capabilities':
       return sortedStrings(value);
-    case 'conversation_starters':
-    case 'agent_ids':
     case 'edges':
       return value ?? [];
-    case 'end_after_tools':
-    case 'hide_sequential_outputs':
-    case 'stateful_code_sessions':
-    case 'text_only':
-      return value ?? false;
     default:
+      if (UNSET_BOOLEAN_FIELDS.some((field) => field === key)) return value ?? false;
+      if (UNSET_STRING_SET_FIELDS.some((field) => field === key)) return sortedStrings(value);
+      if (UNSET_ARRAY_FIELDS.some((field) => field === key)) return value ?? [];
+      if (UNSET_OBJECT_FIELDS.some((field) => field === key)) return optionalObject(value);
       return value ?? null;
   }
 }
@@ -122,61 +123,24 @@ const UNSET_OBJECT_FIELDS = [
  * Required fields that `revertAgentVersion` writes via `$set` when present on the snapshot.
  * Synthetic or legacy snapshots that omit them leave the current agent's value alone.
  */
-const SET_SCALAR_FIELDS = ['provider', 'model'] as const;
+const SET_FIELDS = ['provider', 'model', 'avatar', 'instructions'] as const;
+const FIELDS = [
+  'name',
+  'description',
+  'artifacts',
+  'category',
+  'edges',
+  'tools',
+  'capabilities',
+  ...UNSET_OBJECT_FIELDS,
+  ...UNSET_NULLABLE_FIELDS,
+  ...UNSET_BOOLEAN_FIELDS,
+  ...UNSET_STRING_SET_FIELDS,
+  ...UNSET_ARRAY_FIELDS,
+] as const;
 
-const restorableFieldsMatch = (
-  version: VersionRecord,
-  currentAgent: NonNullable<AgentState>,
-): boolean => {
-  for (const field of UNSET_OBJECT_FIELDS) {
-    if (!isEqual(optionalObject(version[field]), optionalObject(currentAgent[field]))) {
-      return false;
-    }
-  }
-
-  for (const field of UNSET_NULLABLE_FIELDS) {
-    if (!isEqual(version[field] ?? null, currentAgent[field] ?? null)) {
-      return false;
-    }
-  }
-
-  for (const field of UNSET_BOOLEAN_FIELDS) {
-    if (Boolean(version[field]) !== Boolean(currentAgent[field])) {
-      return false;
-    }
-  }
-
-  for (const field of UNSET_STRING_SET_FIELDS) {
-    if (!isEqual(sortedStrings(version[field]), sortedStrings(currentAgent[field]))) {
-      return false;
-    }
-  }
-
-  for (const field of UNSET_ARRAY_FIELDS) {
-    if (!isEqual(version[field] ?? [], currentAgent[field] ?? [])) {
-      return false;
-    }
-  }
-
-  if (
-    hasOwn(version, 'avatar') &&
-    !isEqual(normalizeAvatar(version.avatar), normalizeAvatar(currentAgent.avatar))
-  ) {
-    return false;
-  }
-
-  if ((version.category ?? 'general') !== (currentAgent.category ?? 'general')) {
-    return false;
-  }
-
-  for (const field of SET_SCALAR_FIELDS) {
-    if (hasOwn(version, field) && !isEqual(version[field] ?? null, currentAgent[field] ?? null)) {
-      return false;
-    }
-  }
-
-  return true;
-};
+export const sameField = (key: string, left: unknown, right: unknown): boolean =>
+  left === right || isEqual(comparableField(key, left), comparableField(key, right));
 
 /** Compares the linked-prompt field: source, `groupId`, and `selection`. A restricted
  * stub hides the linked group from this editor, so the client cannot deep-compare its
@@ -240,28 +204,12 @@ export const isActiveVersion = (
     return versionIndex === 0;
   }
 
-  const matchesName = (version.name ?? null) === (currentAgent.name ?? null);
-  const matchesDescription = (version.description ?? null) === (currentAgent.description ?? null);
-  const matchesInstructions =
-    !hasOwn(version, 'instructions') ||
-    (version.instructions ?? null) === (currentAgent.instructions ?? null);
-  const matchesInstructionsPrompt = instructionsPromptMatch(
-    version.instructionsPrompt,
-    currentAgent.instructionsPrompt,
-  );
-  const matchesArtifacts = (version.artifacts ?? null) === (currentAgent.artifacts ?? null);
-  const matchesEdges = edgesMatch(version.edges, currentAgent.edges);
-
   return (
-    matchesName &&
-    matchesDescription &&
-    matchesInstructions &&
-    matchesInstructionsPrompt &&
-    matchesArtifacts &&
-    matchesEdges &&
-    isEqual(sortedStrings(version.tools), sortedStrings(currentAgent.tools)) &&
-    isEqual(sortedStrings(version.capabilities), sortedStrings(currentAgent.capabilities)) &&
-    restorableFieldsMatch(version, currentAgent)
+    instructionsPromptMatch(version.instructionsPrompt, currentAgent.instructionsPrompt) &&
+    FIELDS.every((key) => sameField(key, version[key], currentAgent[key])) &&
+    SET_FIELDS.every(
+      (key) => !hasOwn(version, key) || sameField(key, version[key], currentAgent[key]),
+    )
   );
 };
 
@@ -290,7 +238,7 @@ export const findActiveVersion = (
   versions: VersionRecord[],
   currentAgent: AgentState,
 ): VersionRecord | null => {
-  const files = fileKeys(currentAgent?.tool_resources);
+  const files = comparableField('tool_resources', currentAgent?.tool_resources);
   let equivalent: VersionRecord | null = null;
   let fewest = Infinity;
   for (const version of versions) {
@@ -300,7 +248,7 @@ export const findActiveVersion = (
     if (
       currentAgent &&
       version.tool_resources &&
-      !isEqual(fileKeys(version.tool_resources), files)
+      !isEqual(comparableField('tool_resources', version.tool_resources), files)
     ) {
       continue;
     }
