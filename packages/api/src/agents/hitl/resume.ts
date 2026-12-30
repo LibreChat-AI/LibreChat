@@ -970,6 +970,7 @@ export function attachAskUserQuestionAnswers<
     }
     const legacyAnswer =
       exactAnswer == null &&
+      indexedAnswer == null &&
       legacyIndex < legacyAnswers.length &&
       !(typeof toolCall.output === 'string' && toolCall.output.length > 0)
         ? legacyAnswers[legacyIndex++]
