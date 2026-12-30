@@ -172,26 +172,30 @@ describe('useKeptPauseText', () => {
     expect(composer).toHaveValue('my own draft\n\na ripe mango');
   });
 
-  it('keeps the unsent answer when storage has no room to move it to the chat', async () => {
+  it('keeps the latest edit through expiry when storage fills up', async () => {
     setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe mango' });
+    const { composer } = mount();
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'old' } }));
     const realSetItem = Storage.prototype.setItem;
     const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
       this: Storage,
       key: string,
       value: string,
     ) {
-      if (key === `${LocalStorageKeys.TEXT_DRAFT}chat-1`) {
+      if (key.startsWith(LocalStorageKeys.TEXT_DRAFT)) {
         throw new Error('quota exceeded');
       }
       realSetItem.call(this, key, value);
     });
-    mount();
-
-    await expire();
-
-    expect(getDraft('chat-1')).toBe('a ripe mango');
-    setDraft({ id: 'chat-1', value: '' });
-    setItem.mockRestore();
+    try {
+      act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'latest edit' } }));
+      await expire();
+      expect(composer).toHaveValue('a ripe mango\n\nlatest edit');
+      expect(getDraft('chat-1')).toBe('a ripe mango\n\nlatest edit');
+    } finally {
+      setDraft({ id: 'chat-1', value: '' });
+      setItem.mockRestore();
+    }
   });
 
   it('reads the pause off the reply where none is kept beside the list, as in a side chat', async () => {

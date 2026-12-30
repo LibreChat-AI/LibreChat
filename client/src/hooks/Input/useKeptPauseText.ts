@@ -164,7 +164,8 @@ export default function useKeptPauseText(
           const filled = [...Object.values(saved.questions), ...Object.values(saved.notes)].some(
             Boolean,
           );
-          setDraft({ id, value: filled ? JSON.stringify(saved) : '' });
+          if (filled) keepDraft({ id, value: JSON.stringify(saved) });
+          else setDraft({ id, value: '' });
         });
       }
       return;
