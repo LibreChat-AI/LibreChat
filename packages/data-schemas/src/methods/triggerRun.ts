@@ -39,7 +39,9 @@ import type {
   IScheduleRunReply,
   IScheduleRun,
 } from '~/types/schedule';
+import type { NamedIndex } from '~/utils/duplicateKey';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { runAsSystem } from '~/config/tenantContext';
 import { leavesIndexes } from '~/utils/retry';
 import logger from '~/config/winston';
@@ -66,46 +68,34 @@ const ABORT_STAMP_STALE_MS = 30 * 60_000;
 
 export type DuplicateKeyError = {
   code?: number;
-  keyPattern?: Record<string, number>;
-  errmsg?: string;
-  message?: string;
 };
-
-/** One unique index a duplicate-key error can name: its fields and its deployed name. */
-type Unique = { fields: readonly string[]; name: string };
 
 /**
  * Whether a duplicate-key error was raised by one of the indexes given. The fields are compared
  * as a set, since a rule can be kept under more than one key order, unless `ordered` asks for
  * the one index whose key is in that order: the server lists a key pattern in its index's order.
- * DocumentDB can omit keyPattern; the deployed index names are the fallback.
  */
-function matchesRunDuplicate(error: unknown, indexes: readonly Unique[], ordered = false): boolean {
-  const err = error as DuplicateKeyError;
-  if (err?.code !== DUPLICATE_KEY) {
-    return false;
-  }
-  const keyPattern = err.keyPattern;
-  if (keyPattern != null) {
-    const keys = Object.keys(keyPattern);
-    return indexes.some(
+function matchesRunDuplicate(
+  error: unknown,
+  indexes: readonly NamedIndex[],
+  ordered = false,
+): boolean {
+  const keys = duplicateKeyFields(error, indexes);
+  return (
+    keys != null &&
+    indexes.some(
       ({ fields }) =>
         keys.length === fields.length &&
-        fields.every((field, at) =>
-          ordered ? keys[at] === field : Object.prototype.hasOwnProperty.call(keyPattern, field),
-        ),
-    );
-  }
-  const message = err.errmsg || err.message;
-  const name = typeof message === 'string' ? /\bindex:\s+(\S+)/.exec(message)?.[1] : undefined;
-  return name != null && indexes.some((index) => index.name === name);
+        fields.every((field, at) => (ordered ? keys[at] === field : keys.includes(field))),
+    )
+  );
 }
 
 /**
  * The run indexes earlier releases declared, as they were deployed. Each holds a schedule rule
  * on every row, so a row with no `scheduleId`, as a subscription's is, is held to it as a null.
  */
-const RETIRED: readonly Unique[] = [
+const RETIRED: readonly NamedIndex[] = [
   { fields: ['scheduleId', 'scheduledFor'], name: 'scheduleId_1_scheduledFor_1' },
   { fields: ['scheduleId'], name: 'scheduleId_1' },
 ];
@@ -124,11 +114,11 @@ const RETIRE_RETRY_MS = 60_000;
  * it builds it again when it restarts. Where both stand the server names the one built first,
  * so a conflict under either name is the same rule.
  */
-const OCCURRENCE: readonly Unique[] = [
+const OCCURRENCE: readonly NamedIndex[] = [
   RETIRED[0],
   { fields: ['scheduledFor', 'scheduleId'], name: 'occurrence' },
 ];
-const ACTIVE: readonly Unique[] = [
+const ACTIVE: readonly NamedIndex[] = [
   RETIRED[1],
   { fields: ['scheduleId', 'status'], name: 'active' },
 ];

@@ -19,7 +19,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 VALUES_FILE="$(mktemp -t librechat-configmap-values.XXXXXX)"
 RENDERED_FILE="$(mktemp -t librechat-configmap-render.XXXXXX)"
-trap 'rm -f "${VALUES_FILE}" "${RENDERED_FILE}"' EXIT
+TEST_DIR="$(mktemp -d -t librechat-configmap-chart.XXXXXX)"
+trap 'rm -rf "${VALUES_FILE}" "${RENDERED_FILE}" "${TEST_DIR}"' EXIT
 
 cat > "${VALUES_FILE}" <<'YAML'
 librechat:
@@ -35,8 +36,12 @@ if ! command -v helm >/dev/null 2>&1; then
   exit 1
 fi
 
-# Render only the chart's templates so dependent sub-charts don't need network access.
-helm template librechat "${CHART_DIR}" \
+# Render a copy without the dependent sub-charts, which would have to be downloaded first.
+mkdir -p "${TEST_DIR}/chart/templates"
+awk '/^dependencies:/{ exit } { print }' "${CHART_DIR}/Chart.yaml" > "${TEST_DIR}/chart/Chart.yaml"
+cp "${CHART_DIR}/values.yaml" "${TEST_DIR}/chart/values.yaml"
+cp "${CHART_DIR}/templates/_helpers.tpl" "${CHART_DIR}/templates/configmap.yaml" "${TEST_DIR}/chart/templates/"
+helm template librechat "${TEST_DIR}/chart" \
   --show-only templates/configmap.yaml \
   -f "${VALUES_FILE}" > "${RENDERED_FILE}"
 

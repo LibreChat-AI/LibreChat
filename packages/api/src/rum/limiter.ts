@@ -11,9 +11,7 @@ const TENANTLESS = '~tenantless';
 
 function positiveNumber(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
-  return value != null && value.trim() !== '' && Number.isFinite(parsed) && parsed > 0
-    ? parsed
-    : fallback;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 export function getRumProxyUserMax(): number {

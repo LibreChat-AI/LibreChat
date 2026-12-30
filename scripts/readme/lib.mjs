@@ -58,13 +58,20 @@ export const LANGUAGES = {
       Presets: 'пресеты',
       Models: 'модели',
       Conversations: 'диалоги',
+      Chats: 'чаты',
       Endpoints: 'эндпоинты',
       'MCP servers': 'MCP-серверы',
       AI: 'ИИ',
+      Changelog: 'список изменений',
+      'Agent Management API': 'API управления агентами',
+      'Deployment Skills': 'навыки уровня развёртывания',
+      'Dictate from selected text': 'надиктовать ответ на выделенный текст',
     },
     rules: [
       'Address the reader with the formal вы, never with ты.',
       'Decline and capitalize the Russian terms as the sentence needs, and do not leave their English form in a Russian sentence.',
+      'When the verbs of a series take different objects or cases, as in "search, edit, and run commands" or "create, save, and share presets", give each verb the object it needs instead of sharing one.',
+      'Keep a sentence grammatical across a link: write "со [списком изменений]", not "с [списком изменений]".',
     ],
   },
 };
@@ -593,6 +600,15 @@ export function punctuate(markdown, code, source = '') {
   if (!fullwidth || !script.test(markdown)) return markdown;
   const bracketed = widen(markdown, source, BRACKETS);
   return widenLabels(widen(bracketed, source, HALFWIDTH));
+}
+
+/** Fixes the language order, so a run for one language does not reorder the cache file. */
+export function serialize(entries) {
+  const cache = { version: 1 };
+  for (const code of Object.keys(LANGUAGES)) {
+    if (entries[code]) cache[code] = entries[code];
+  }
+  return `${JSON.stringify(cache, null, 2)}\n`;
 }
 
 /**

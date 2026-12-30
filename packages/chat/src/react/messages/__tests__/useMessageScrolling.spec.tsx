@@ -192,6 +192,31 @@ describe('useMessageScrolling resize reconciliation', () => {
     ).IntersectionObserver = originalIntersectionObserver;
   });
 
+  it.each([
+    ['stays at the end', { isAnswering: true }, 800, 900],
+    [
+      'stays where they are with following off',
+      { isAnswering: true, followResponse: false },
+      800,
+      800,
+    ],
+    ['stays where they are without such an answer', { isAnswering: false }, 800, 800],
+  ])(
+    'a reader at the end %s while an answer they did not ask for grows',
+    (_what, inputs, from, to) => {
+      renderScrolling({ contextOverrides: { isSubmitting: false, ...inputs } });
+      const observer = MockResizeObserver.last();
+      const scrollable = screen.getByTestId('scrollable');
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+      Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+      scrollable.scrollTop = from;
+      act(() => observer?.trigger());
+      Object.defineProperty(scrollable, 'scrollHeight', { value: 1100, configurable: true });
+      act(() => observer?.trigger());
+      expect(scrollable.scrollTop).toBe(to);
+    },
+  );
+
   it('rides the bottom when streaming content resizes and auto-scroll is active', () => {
     renderScrolling();
 

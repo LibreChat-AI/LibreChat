@@ -331,13 +331,22 @@ test.describe('workspace sections', () => {
       id = await createAgent(page, auth, `Columns ${token6()}`);
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
       await expect(page.getByLabel('Agent name')).toBeVisible({ timeout: 30000 });
-      for (const width of [1200, 1440, 1920]) {
-        await page.setViewportSize({ width, height: 900 });
+      for (const [width, height] of [
+        [1200, 700],
+        [1440, 900],
+        [1920, 1300],
+      ]) {
+        await page.setViewportSize({ width, height });
         const read = () =>
           page.evaluate(() => {
             const panes = document.querySelector('[data-page-panes]')!;
             const box = (node: Element) => node.getBoundingClientRect();
-            const cards = [...document.querySelectorAll('[data-agent-column] > *')].map(box);
+            const nodes = [...document.querySelectorAll('[data-agent-column] > *')];
+            const cards = nodes.map(box);
+            const spacing = nodes.flatMap((node) => {
+              const style = getComputedStyle(node);
+              return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
+            });
             const ends = ['rest', 'main'].map(
               (name) =>
                 box(document.querySelector(`[data-agent-column='${name}'] > :last-child`)!).bottom,
@@ -349,13 +358,35 @@ test.describe('workspace sections', () => {
               left: Math.min(...cards.map((card) => card.left)) - box(panes).left,
               right: window.innerWidth - Math.max(...cards.map((card) => card.right)),
               columns: Math.round(Math.abs(ends[0] - ends[1])),
+              fields: new Set(
+                ['#name', '#category-selector', '#description'].map(
+                  (selector) => box(document.querySelector(selector)!).left,
+                ),
+              ).size,
+              insets: new Set(spacing).size,
+              rows: new Set(nodes.map((node) => getComputedStyle(node).rowGap)).size,
             };
           });
         await expect.poll(async () => (await read()).columns).toBe(0);
-        const { top, left, right } = await read();
+        const { top, left, right, fields, insets, rows } = await read();
+        expect(fields).toBe(1);
+        expect(insets).toBe(1);
+        expect(rows).toBe(1);
         expect(Math.abs(left - top)).toBeLessThanOrEqual(0.5);
         expect(Math.abs(left - right)).toBeLessThanOrEqual(0.5);
       }
+
+      await page.setViewportSize({ width: 680, height: 800 });
+      const bar = page.locator('[data-workspace-bar]');
+      const start = bar.getByRole('button', { name: 'Start chat', exact: true });
+      await expect(start).toBeVisible();
+      const width = await start.evaluate((node) => node.clientWidth);
+      const height = await bar.evaluate((node) => node.clientHeight);
+      await page.getByLabel('Agent name').fill('Edited agent');
+      const save = bar.getByRole('button', { name: 'Save and start chat' });
+      await expect(save).toBeVisible();
+      expect(await save.evaluate((node) => node.clientWidth)).toBeGreaterThan(width);
+      expect(await bar.evaluate((node) => node.clientHeight)).toBe(height);
     } finally {
       await deleteAgents(page, id ? [id] : []);
     }

@@ -31,7 +31,6 @@ import type {
   ScheduleMCPWait,
 } from '~/types/schedule';
 import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
-import type { DuplicateKeyError } from './triggerRun';
 import type { IMessage } from '~/types/message';
 import {
   createFixedScheduleHold,
@@ -46,6 +45,7 @@ import {
 } from './triggerRun';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { holdFiles, holdScope } from './fileHolds';
 import { unchangedRunGrant } from './runGrant';
@@ -100,12 +100,8 @@ const TERMINAL_CARD_STATUSES = [
 
 /** A duplicate-key error whose conflict is one of the cap indexes, per user or per chat. */
 function isSlotConflict(error: unknown): boolean {
-  const err = error as DuplicateKeyError;
-  return (
-    err?.code === DUPLICATE_KEY &&
-    err.keyPattern != null &&
-    ('slot' in err.keyPattern || 'origin.place' in err.keyPattern)
-  );
+  const fields = duplicateKeyFields(error);
+  return fields != null && (fields.includes('slot') || fields.includes('origin.place'));
 }
 
 /** The lowest number no row holds, or null once `max` rows are there. */
@@ -127,10 +123,7 @@ const REARMED_AFTER_MS = 5 * 60_000;
 
 /** A duplicate-key error whose conflict is the per-user create-idempotency index. */
 function isClientRequestConflict(error: unknown): boolean {
-  const err = error as DuplicateKeyError;
-  return (
-    err?.code === DUPLICATE_KEY && err.keyPattern != null && 'clientRequestId' in err.keyPattern
-  );
+  return duplicateKeyFields(error)?.includes('clientRequestId') === true;
 }
 
 export interface ClaimDueScheduleParams {

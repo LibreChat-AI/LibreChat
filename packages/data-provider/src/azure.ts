@@ -109,8 +109,6 @@ export function validateAzureGroups(configs: unknown): TAzureConfigValidationRes
 
           modelGroupMap[modelName] = {
             group: groupName,
-            // deploymentName: modelDeploymentName || groupDeploymentName,
-            // version: modelVersion || groupVersion,
           };
         }
       }

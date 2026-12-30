@@ -512,6 +512,11 @@ export const projects = (params: q.ProjectListParams = {}) => {
 
 export const projectById = (id: string) => `${projectsRoot}/${encodeURIComponent(id)}`;
 
+export const sharedProjectCount = (): string => `${projectsRoot}/owned/shared`;
+
+/** Who owns it: a POST names the member who takes it over. */
+export const projectOwner = (projectId: string) => `${projectById(projectId)}/owner`;
+
 export const projectFiles = (projectId: string) => `${projectById(projectId)}/files`;
 export const projectAvailableFiles = (
   projectId: string,

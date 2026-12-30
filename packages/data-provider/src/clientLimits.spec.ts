@@ -2,8 +2,13 @@
  * @jest-environment jsdom
  */
 import axios from 'axios';
+import {
+  listAgents,
+  getAgentById,
+  getExpandedAgentById,
+  getCodeEnvironmentStatus,
+} from './data-service';
 import { DEFAULT_CLIENT_LIMITS, getClientLimit, setClientLimits } from './clientLimits';
-import { getCodeEnvironmentStatus } from './data-service';
 import { configSchema } from './config';
 
 describe('client timeouts', () => {
@@ -41,6 +46,24 @@ describe('client timeouts', () => {
     await getCodeEnvironmentStatus('vm');
     expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/vm/status'), {
       timeout: 20_000,
+    });
+    get.mockRestore();
+  });
+
+  it.each([
+    ['the agent list', () => listAgents({ requiredPermission: 1 })],
+    ['one agent', () => getAgentById({ agent_id: 'agent_1' })],
+    ["an agent's settings", () => getExpandedAgentById({ agent_id: 'agent_1' })],
+  ])('ends a request for %s after thirty seconds unless configured otherwise', async (_, load) => {
+    const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: {} });
+    await load();
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/api/agents'), {
+      timeout: 30_000,
+    });
+    setClientLimits({ agentMs: 90_000 });
+    await load();
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/api/agents'), {
+      timeout: 90_000,
     });
     get.mockRestore();
   });

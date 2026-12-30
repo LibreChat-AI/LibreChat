@@ -6,6 +6,7 @@ import {
 } from 'librechat-data-provider';
 import type { StoredPackage, PackageCache } from './packages';
 import type { PluginFinder, PluginUser } from './installed';
+import type { PluginMcpServer } from '../types';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { loadPluginServers } from '../load';
 
@@ -64,13 +65,12 @@ export function namePluginServer(
   return `${cut(words)}-_${hash.digest('hex').slice(0, 16)}`;
 }
 
-/** The remote servers of an unpacked package. Local ones need a computer and are left out. */
-export async function readServers(root: string, stored: StoredPackage): Promise<PluginServer[]> {
-  if (stored.summary.servers === 0) {
-    return [];
-  }
-  const { servers } = await loadPluginServers(root);
-  return servers.flatMap(({ name, options: declared }) => {
+/** The remote ones of the servers a package declares. Local ones need a computer and are left out. */
+export const toPluginServers = (
+  declaredServers: readonly PluginMcpServer[],
+  stored: Pick<StoredPackage, 'pluginId' | 'name' | 'displayName'>,
+): PluginServer[] =>
+  declaredServers.flatMap(({ name, options: declared }) => {
     if (declared.type !== 'sse' && declared.type !== 'streamable-http') {
       return [];
     }
@@ -94,7 +94,12 @@ export async function readServers(root: string, stored: StoredPackage): Promise<
     };
     return [{ options, name: namePluginServer(stored, { name, type, url, headers }) }];
   });
-}
+
+/** The remote servers of an unpacked package. */
+export const readServers = async (root: string, stored: StoredPackage): Promise<PluginServer[]> =>
+  stored.summary.servers === 0
+    ? []
+    : toPluginServers((await loadPluginServers(root)).servers, stored);
 
 /** Whether a server with this name can be one of the plugin, without reading its package. */
 export const mayHaveServer = (plugin: string, server: string): boolean => {

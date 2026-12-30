@@ -1,4 +1,9 @@
-import { ResourceType, PermissionBits, MAX_SHARED_CHAT_PROJECTS } from 'librechat-data-provider';
+import {
+  ResourceType,
+  PrincipalType,
+  PermissionBits,
+  MAX_SHARED_CHAT_PROJECTS,
+} from 'librechat-data-provider';
 import type { ClientSession, Model, QueryFilter } from 'mongoose';
 import type { IAclEntry, IChatProject, IChatProjectDocument, IUser } from '~/types';
 import type { UserGroupMethods } from './userGroup';
@@ -77,13 +82,17 @@ export interface ChatProjectAccessMethods {
    * because that says more about the request than about the project. A failed read throws.
    */
   findLostProjects(userId: string, projectIds: string[]): Promise<string[]>;
+  /** Whether the user would still see the project without a grant of their own: through a group,
+   *  their role or everyone. */
+  isChatProjectSharedAround(viewer: ChatProjectViewer, projectId: string): Promise<boolean>;
   /** The projects others share with the viewer, by name; at most `limit`, a search finds the rest. */
   listSharedChatProjects(
     viewer: ChatProjectViewer,
     options?: SharedProjectsOptions,
   ): Promise<SharedChatProjects>;
-  /** How many people, groups and roles a project is shared with, everyone counting as one. */
-  countChatProjectShares(projectId: string): Promise<number>;
+  /** How many people, groups and roles a project is shared with, everyone counting as one. A grant
+   *  of `owner`, which an interrupted hand-over can leave behind, is not counted. */
+  countChatProjectShares(projectId: string, owner?: string): Promise<number>;
 }
 
 export interface ChatProjectAccessDeps {
@@ -259,6 +268,27 @@ export function createChatProjectAccessMethods(
     return projectIds.filter((id) => !kept.has(id.toLowerCase()));
   }
 
+  async function isChatProjectSharedAround(
+    viewer: ChatProjectViewer,
+    projectId: string,
+  ): Promise<boolean> {
+    if (!mongoose.isObjectIdOrHexString(viewer.id) || !isValidObjectIdString(projectId)) {
+      return false;
+    }
+    const principals = await getUserPrincipals({
+      userId: viewer.id,
+      role: viewer.role,
+      idOnTheSource: viewer.idOnTheSource,
+    });
+    const id = projectId.toLowerCase();
+    const grants = await getEffectivePermissionsForResources(
+      principals.filter(({ principalType }) => principalType !== PrincipalType.USER),
+      ResourceType.PROJECT,
+      [id],
+    );
+    return ((grants.get(id) ?? 0) & PermissionBits.VIEW) !== 0;
+  }
+
   async function listSharedChatProjects(
     viewer: ChatProjectViewer,
     { search, limit = MAX_SHARED_CHAT_PROJECTS }: SharedProjectsOptions = {},
@@ -297,11 +327,15 @@ export function createChatProjectAccessMethods(
     return { projects: projects.slice(0, limit), hasMore: projects.length > limit };
   }
 
-  async function countChatProjectShares(projectId: string): Promise<number> {
+  async function countChatProjectShares(projectId: string, owner?: string): Promise<number> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     return AclEntry.countDocuments({
       resourceType: ResourceType.PROJECT,
       resourceId: new mongoose.Types.ObjectId(projectId),
+      ...(owner &&
+        isValidObjectIdString(owner) && {
+          principalId: { $ne: new mongoose.Types.ObjectId(owner) },
+        }),
       $nor: [{ expiredAt: { $lte: new Date() } }],
     });
   }
@@ -310,6 +344,7 @@ export function createChatProjectAccessMethods(
     getChatProjectGrant,
     filterFilingProjects,
     findLostProjects,
+    isChatProjectSharedAround,
     listSharedChatProjects,
     countChatProjectShares,
   };

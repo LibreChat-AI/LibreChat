@@ -29,8 +29,7 @@ describe('OpenWeather Tool', () => {
     expect(parsed.title).toBe('OpenWeather One Call API 3.0 Help');
   });
 
-  test('current_forecast with a city and successful geocoding + forecast', async () => {
-    // Mock geocoding response
+  function geocode() {
     fetch.mockImplementationOnce((url) => {
       if (url.includes('geo/1.0/direct')) {
         return Promise.resolve({
@@ -40,6 +39,10 @@ describe('OpenWeather Tool', () => {
       }
       return Promise.reject('Unexpected fetch call for geocoding');
     });
+  }
+
+  test('current_forecast with a city and successful geocoding + forecast', async () => {
+    geocode();
 
     // Mock forecast response
     fetch.mockImplementationOnce(() =>
@@ -66,16 +69,7 @@ describe('OpenWeather Tool', () => {
   });
 
   test('timestamp action with valid date returns mocked historical data', async () => {
-    // Mock geocoding response
-    fetch.mockImplementationOnce((url) => {
-      if (url.includes('geo/1.0/direct')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => [{ lat: 35.9606, lon: -83.9207 }],
-        });
-      }
-      return Promise.reject('Unexpected fetch call for geocoding');
-    });
+    geocode();
 
     // Mock historical weather response
     fetch.mockImplementationOnce(() =>
@@ -108,16 +102,7 @@ describe('OpenWeather Tool', () => {
   });
 
   test('daily_aggregation action returns aggregated weather data', async () => {
-    // Mock geocoding response
-    fetch.mockImplementationOnce((url) => {
-      if (url.includes('geo/1.0/direct')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => [{ lat: 35.9606, lon: -83.9207 }],
-        });
-      }
-      return Promise.reject('Unexpected fetch call for geocoding');
-    });
+    geocode();
 
     // Mock daily aggregation response
     fetch.mockImplementationOnce(() =>
@@ -153,16 +138,7 @@ describe('OpenWeather Tool', () => {
   });
 
   test('overview action returns weather summary', async () => {
-    // Mock geocoding response
-    fetch.mockImplementationOnce((url) => {
-      if (url.includes('geo/1.0/direct')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => [{ lat: 35.9606, lon: -83.9207 }],
-        });
-      }
-      return Promise.reject('Unexpected fetch call for geocoding');
-    });
+    geocode();
 
     // Mock overview response
     fetch.mockImplementationOnce(() =>
@@ -187,11 +163,9 @@ describe('OpenWeather Tool', () => {
     });
 
     const parsed = JSON.parse(result);
-    expect(parsed).toHaveProperty('weather_overview');
     expect(typeof parsed.weather_overview).toBe('string');
     expect(parsed.weather_overview.length).toBeGreaterThan(0);
     expect(parsed).toHaveProperty('date');
-    expect(parsed).toHaveProperty('units');
     expect(parsed.units).toBe('metric');
   });
 
@@ -330,16 +304,7 @@ describe('OpenWeather Tool', () => {
   });
 
   test('invalid date format returns an error', async () => {
-    // Mock geocoding response first
-    fetch.mockImplementationOnce((url) => {
-      if (url.includes('geo/1.0/direct')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => [{ lat: 35.9606, lon: -83.9207 }],
-        });
-      }
-      return Promise.reject('Unexpected fetch call for geocoding');
-    });
+    geocode();
 
     const result = await tool.call({
       action: 'timestamp',

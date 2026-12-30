@@ -242,6 +242,7 @@ export {
   MessageIconSlot,
 } from './react/messages/host';
 export type {
+  LiveAnswer,
   ForkEvents,
   MessageCopy,
   MessagesHost,

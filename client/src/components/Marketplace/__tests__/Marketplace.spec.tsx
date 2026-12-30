@@ -2,10 +2,10 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { QueryKeys, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryKeys, SystemRoles, dataService, roleDefaults } from 'librechat-data-provider';
 import type { TListingSummary } from 'librechat-data-provider';
 import { MarketplaceHostContext } from '~/components/Agents/MarketplaceContext';
 import { invalidate } from '~/data-provider/Marketplace/mutations';
@@ -39,6 +39,7 @@ jest.mock('librechat-data-provider', () => {
       getStartupConfig: jest.fn(),
       getAgentCategories: jest.fn(),
       getMarketplaceAgents: jest.fn(),
+      getRole: jest.fn(),
     },
   };
 });
@@ -52,7 +53,7 @@ jest.mock('~/hooks', () => ({
   useDebounce: (value: unknown) => value,
   usePageTitle: jest.fn(),
   useHasAccess: () => true,
-  useAuthContext: () => ({ user: { id: 'me' } }),
+  useAuthContext: () => ({ user: { id: 'me', role: 'USER' }, isAuthenticated: true }),
   useAgentCategories: () => ({ categories: [] }),
   useResourcePermissions: () => ({ hasPermission: () => mockCanShare }),
   useLocalize: () => {
@@ -123,7 +124,8 @@ const mockService = dataService as unknown as Record<
   | 'updateSkillStates'
   | 'getStartupConfig'
   | 'getAgentCategories'
-  | 'getMarketplaceAgents',
+  | 'getMarketplaceAgents'
+  | 'getRole',
   jest.Mock
 >;
 
@@ -137,6 +139,10 @@ const wrap = (ui: React.ReactElement) => {
     </RecoilRoot>,
   );
 };
+
+beforeEach(() => {
+  mockService.getRole.mockResolvedValue(roleDefaults[SystemRoles.USER]);
+});
 
 describe('Marketplace browse', () => {
   beforeEach(() => {

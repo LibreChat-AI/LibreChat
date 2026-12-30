@@ -19,6 +19,15 @@ const rankOf = ({ accessRoleId }: AccessRole): number => {
 /** Who may do more comes later. The server lists a role that is new to a deployment last. */
 const byRank = (a: AccessRole, b: AccessRole): number => rankOf(a) - rankOf(b);
 
+/** Something else to do with the member, below the roles: it opens a dialog and is not saved. */
+export interface RoleAction {
+  label: string;
+  description: string;
+  /** The item stays, so the dialog can give focus back to it. */
+  onClick: (triggerRef: React.RefObject<HTMLElement>) => void;
+  disabled?: boolean;
+}
+
 interface AccessRolesPickerProps {
   id?: string;
   ariaLabel?: string;
@@ -27,6 +36,8 @@ interface AccessRolesPickerProps {
   onRoleChange: (roleId: AccessRoleIds) => void;
   disabled?: boolean;
   className?: string;
+  /** Stays reachable while `disabled` keeps the role itself as it is. */
+  action?: RoleAction;
 }
 
 export default function AccessRolesPicker({
@@ -37,11 +48,13 @@ export default function AccessRolesPicker({
   onRoleChange,
   disabled = false,
   className = '',
+  action,
 }: AccessRolesPickerProps) {
   const localize = useLocalize();
   const menuContainer = useContext(MenuContainerContext);
   const menuId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
+  const actionRef = React.useRef<HTMLButtonElement>(null);
   const { data: config } = useGetStartupConfig();
   const { data: accessRoles, isLoading: rolesLoading } = useGetAccessRolesQuery(resourceType);
 
@@ -79,6 +92,7 @@ export default function AccessRolesPicker({
     return {
       id: role.accessRoleId,
       label: localizedInfo.name,
+      disabled,
       onClick: () => {
         onRoleChange(role.accessRoleId);
         setIsOpen(false);
@@ -94,6 +108,29 @@ export default function AccessRolesPicker({
     };
   });
 
+  if (action) {
+    dropdownItems.push(
+      { separate: true },
+      {
+        id: 'action',
+        label: action.label,
+        disabled: action.disabled,
+        ref: actionRef,
+        hideOnClick: false,
+        ariaHasPopup: 'dialog',
+        onClick: () => action.onClick(actionRef),
+        render: (props) => (
+          <button {...props}>
+            <div className="flex flex-col items-start gap-0.5 text-start">
+              <span className="text-text-primary font-medium">{action.label}</span>
+              <span className="text-text-secondary text-xs">{action.description}</span>
+            </div>
+          </button>
+        ),
+      },
+    );
+  }
+
   return (
     <div className={className}>
       <DropdownPopup
@@ -103,7 +140,7 @@ export default function AccessRolesPicker({
         trigger={
           <Ariakit.MenuButton
             id={id}
-            disabled={disabled}
+            disabled={disabled && !action}
             aria-label={
               ariaLabel || selectedRoleInfo?.description || localize('com_ui_role_select')
             }

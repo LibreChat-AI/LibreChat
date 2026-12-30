@@ -1,15 +1,15 @@
 import { useCallback } from 'react';
 import { cn, useLocalize } from '@librechat/client';
 import { MessageCircleQuestion, TriangleAlert } from 'lucide-react';
-import type { Agents, PartMetadata } from 'librechat-data-provider';
+import type { PartMetadata } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
 import { parseAskUserQuestionArgs, parseAskUserQuestionsArgs } from '../../../core/parts/questions';
 import { toolPanelSpacingClassName, useToolExpansion } from '../../../react/parts/disclosure';
 import { DISCLOSURE_COLLAPSE, TOOL_ROW_CLASSES } from '../rows';
 import useExpandCollapse from '../useExpandCollapse';
 import AskUserQuestionProgress from './Progress';
-import { localizeQuestion } from './remote';
 import ProgressText from '../ProgressText';
+import AnsweredQuestions from './Answers';
 import EmptyText from '../../EmptyText';
 import Container from '../Container';
 
@@ -180,37 +180,13 @@ export default function AskUserQuestionCall({
               'border-border-light bg-surface-secondary flex w-full flex-col gap-4 rounded-lg border p-4',
             )}
           >
-            {batch != null ? (
-              batch.questions
-                .map((item) => localizeQuestion(item, localize))
-                .map((item, index) => (
-                  <div
-                    key={item.id}
-                    className={index > 0 ? 'border-border-inset border-t pt-4' : undefined}
-                  >
-                    {item.header != null && (
-                      <p className="text-text-secondary mb-1 text-xs font-medium">{item.header}</p>
-                    )}
-                    <QuestionBody
-                      question={item.question}
-                      description={item.description}
-                      answer={batchAnswers?.[item.id]}
-                      options={item.options}
-                      multiSelect={item.multiSelect}
-                      failed={terminalFailure}
-                    />
-                  </div>
-                ))
-            ) : (
-              <QuestionBody
-                question={question?.question ?? ''}
-                description={question?.description}
-                answer={answered ? output : undefined}
-                options={question?.options}
-                multiSelect={question?.multiSelect}
-                failed={terminalFailure}
-              />
-            )}
+            <AnsweredQuestions
+              question={question ?? undefined}
+              questions={batch?.questions}
+              answer={answered ? output : undefined}
+              answers={batchAnswers ?? undefined}
+              failed={terminalFailure}
+            />
             {terminalFailure && (
               <p className="text-text-secondary text-sm leading-relaxed">
                 {localize('com_ui_question_failed_description')}
@@ -222,77 +198,4 @@ export default function AskUserQuestionCall({
       {resumingCursor}
     </>
   );
-}
-
-/**
- * One question and its answer. Every text slot here is authored, by the model
- * or by the user, so line breaks are content, not whitespace: `pre-wrap`
- * keeps a numbered or paragraphed answer legible instead of collapsing it into
- * one wall of text. The answer sits under its own label behind a rule rather
- * than running on from it, so the eye can find where the reply starts.
- */
-function QuestionBody({
-  question,
-  description,
-  answer,
-  options,
-  multiSelect,
-  failed,
-}: {
-  question: string;
-  description?: string;
-  answer?: string;
-  options?: Agents.AskUserQuestionRequest['options'];
-  multiSelect?: boolean;
-  failed: boolean;
-}) {
-  const localize = useLocalize();
-  return (
-    <div className="min-w-0">
-      {question.length > 0 && (
-        <p className="text-text-primary text-sm leading-relaxed font-medium [overflow-wrap:anywhere] whitespace-pre-wrap">
-          {question}
-        </p>
-      )}
-      {description != null && description.length > 0 && (
-        <p className="text-text-secondary mt-1 text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap">
-          {description}
-        </p>
-      )}
-      {typeof answer === 'string' && (
-        <div className="border-border-medium mt-2.5 border-s-2 ps-3">
-          <p className="text-text-secondary text-xs font-medium">
-            {localize('com_ui_you_answered')}
-          </p>
-          <p className="text-text-primary mt-0.5 text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap">
-            {formatAnswerLabel({ question, options, multiSelect }, answer)}
-          </p>
-        </div>
-      )}
-      {typeof answer !== 'string' && !failed && (
-        <p className="text-text-secondary mt-2.5 text-sm italic">
-          {localize('com_ui_question_unanswered')}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/**
- * Prefer the picked option's label over its wire value when they differ.
- * Multi-select answers are option values joined by ", ". Map the segments
- * back to labels only when EVERY segment matches an option: values may
- * legally contain ", " themselves, and a partial mapping could mis-split
- * such a value into fragments that relabel as options the user never
- * picked. When any segment misses, show the raw answer untouched.
- */
-function formatAnswerLabel(question: Agents.AskUserQuestionRequest, answer: string): string {
-  const exactLabel = question.options?.find((option) => option.value === answer)?.label;
-  if (exactLabel != null || question.multiSelect !== true || question.options == null) {
-    return exactLabel ?? answer;
-  }
-  const labels = answer
-    .split(', ')
-    .map((segment) => question.options?.find((option) => option.value === segment)?.label);
-  return labels.every((label) => label != null) ? labels.join(', ') : answer;
 }

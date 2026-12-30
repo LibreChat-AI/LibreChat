@@ -447,6 +447,17 @@ describe('createCustomConfigLoader retired schedule tool policy', () => {
     expect(warnings(warn)).not.toContain('readOnlyPolicy');
   });
 
+  it('names the MCP servers whose oauth is not used because they have obo', async () => {
+    process.env.CONFIG_PATH = path.join(__dirname, '__fixtures__', 'mcp', 'both.yaml');
+    const config = await createLoader()(false);
+
+    expect(config?.mcpServers?.company).toMatchObject({
+      obo: { scopes: 'api://company/.default' },
+    });
+    expect(warnings(warn)).toMatch(/also have obo: company\./);
+    expect(warnings(warn)).not.toContain('personal');
+  });
+
   it('tells an operator who limits key runs to grants that there is no MCP server to be granted', async () => {
     process.env.CONFIG_PATH = path.join(__dirname, '__fixtures__', 'remote', 'ungrantable.yaml');
     const config = await createLoader()(false);
@@ -521,6 +532,22 @@ describe('createCustomConfigLoader remote fetch failures', () => {
   it('keeps returning null for other remote fetch failures', async () => {
     const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
     await expect(loaderFor(refused)()).resolves.toBeNull();
+  });
+
+  it('does not replace the storage configuration with defaults when the second startup read fails', async () => {
+    let available = true;
+    const load = createCustomConfigLoader({
+      defaultConfigPath: fixture('valid'),
+      loadLocal: loadYaml,
+      fetchRemote: async () => {
+        if (!available)
+          throw Object.assign(new Error('Unavailable'), { response: { status: 503 } });
+        return { version: '1.3.0', fileConfig: { retainedFileCleanup: false } };
+      },
+    });
+    await load(false, { storageSelection: true });
+    available = false;
+    await expect(load(true, { mode: 'startup' })).rejects.toThrow(/HTTP 503/);
   });
 });
 
@@ -882,3 +909,32 @@ it('rejects an unsupported output policy even when startup validation is bypasse
     if (configPath !== undefined) process.env.CONFIG_PATH = configPath;
   }
 });
+
+it.each([false, 'false', null, true, undefined])(
+  'keeps retainedFileCleanup off for %p when startup validation is bypassed',
+  async (retainedFileCleanup) => {
+    const env = process.env.CONFIG_BYPASS_VALIDATION;
+    const configPath = process.env.CONFIG_PATH;
+    process.env.CONFIG_BYPASS_VALIDATION = 'true';
+    delete process.env.CONFIG_PATH;
+    try {
+      const load = createCustomConfigLoader({
+        defaultConfigPath: fixture('valid'),
+        loadLocal: () => ({
+          version: '1.3.18',
+          fileConfig: {
+            ...(retainedFileCleanup !== undefined && { retainedFileCleanup }),
+            deletionRetryLimit: -1,
+          },
+        }),
+      });
+      await expect(load(false, { storageSelection: true })).resolves.toEqual({
+        fileConfig: { retainedFileCleanup: false },
+      });
+    } finally {
+      if (env === undefined) delete process.env.CONFIG_BYPASS_VALIDATION;
+      else process.env.CONFIG_BYPASS_VALIDATION = env;
+      if (configPath !== undefined) process.env.CONFIG_PATH = configPath;
+    }
+  },
+);

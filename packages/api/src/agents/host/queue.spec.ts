@@ -10,11 +10,11 @@ import {
   AgentTriggerServiceUnavailableError,
   createAgentTriggerService,
 } from '../triggers/service';
+import { getRecoveryTicket, withRunRecovery, withRunTicket } from './context';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createRunQueueClient, createRunQueueRouter } from './queue';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
 import { mintRunTicket, RUN_TICKET_LIFETIME_MS } from './ticket';
-import { withRunTicket } from './context';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -167,6 +167,18 @@ describe('work a run queues from another process', () => {
     if (phase === 'restart') await jobs.destroy();
     else await withRunTicket(ticket(), () => jobs.destroy());
     expect(delivery).toBe(receipt.deliveryKey);
+  });
+
+  it('finishes interrupted work with a ticket of the person it belongs to', () => {
+    const owner = { userId: user, tenantId: 'tenant-1' };
+    const { ticketId } = mintRunTicket({ runId: 'chat', ...owner, turn: true }, secret);
+    const used = (current: string) =>
+      withRunTicket(current, () => withRunRecovery(ticketId, getRecoveryTicket));
+
+    const later = ticket({ runId: 'later', ...owner });
+    expect(used(later)).toBe(later);
+    expect(used(ticket({ runId: 'later', ...owner, userId: 'other' }))).toBe(ticketId);
+    expect(used(ticket({ runId: 'later', ...owner, tenantId: 'tenant-2' }))).toBe(ticketId);
   });
 
   it('queues a terminal action for the job’s active owner on a later pass', async () => {

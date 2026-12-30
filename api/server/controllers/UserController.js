@@ -52,6 +52,7 @@ const {
 } = require('~/server/services/MCPAuthorizationFenceRetry');
 const { processDeleteRequest } = require('~/server/services/Files/process');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const agentPictures = require('~/server/services/Files/pictures');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
 const {
   drainAgentTriggerDeliveriesForUser,
@@ -426,6 +427,7 @@ const deleteUserController = async (req, res) => {
         role: user.role,
         userId: user.id,
         tenantId,
+        failClosed: true,
       }));
     await eraseAccountData(
       {
@@ -450,6 +452,7 @@ const deleteUserController = async (req, res) => {
             files,
           }),
         ...createMCPServerCleanup(user.id),
+        deleteUserAgents: (id) => db.deleteUserAgents(id, agentPictures.clean(appConfig)),
         deleteAvatar: () =>
           deleteStoredAvatar({
             previous: user.avatar,
