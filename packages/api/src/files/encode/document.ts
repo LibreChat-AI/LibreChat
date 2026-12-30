@@ -242,6 +242,16 @@ export function collectPdfImageLimitNote(
   return entries.length > 0 ? { pdfImageLimit: entries } : undefined;
 }
 
+/** Returns the PDF image-limit note only for a reply that finished normally, not paused or aborted. */
+export function resolvePdfImageLimitNote(
+  note: PdfImageLimitNote | undefined,
+  pendingApproval: unknown,
+  signal?: Pick<AbortSignal, 'aborted'> | null,
+): PdfImageLimitNote | undefined {
+  if (!note || pendingApproval || signal?.aborted) return undefined;
+  return note;
+}
+
 /** The name Bedrock sees for a part that becomes a Converse document. */
 function getDocumentName(part: PayloadContentPart | undefined): string | undefined {
   if (part?.type === 'document') {

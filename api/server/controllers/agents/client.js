@@ -180,6 +180,7 @@ const {
   dedupeDocumentNames,
   limitRequestPages,
   collectPdfImageLimitNote,
+  resolvePdfImageLimitNote,
   processTextWithTokenLimit,
   logAgentMemorySnapshot,
   createAgentMemoryCallback,
@@ -3231,7 +3232,11 @@ class AgentClient extends BaseClient {
       metadata,
       this.turnContextMetadata,
       getMCPNote(this.options?.req),
-      !this.pendingApproval && !this.abortController?.signal?.aborted && this.pdfImageLimitMetadata,
+      resolvePdfImageLimitNote(
+        this.pdfImageLimitMetadata,
+        this.pendingApproval,
+        this.abortController?.signal,
+      ),
     );
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }
