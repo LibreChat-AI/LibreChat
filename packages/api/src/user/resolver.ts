@@ -1,5 +1,5 @@
 import type { TCheckpointerConfig, TMarketplaceConfigInput } from 'librechat-data-provider';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type {
   UserErasureDeps,
   MCPOAuthErasureHooks,
@@ -9,8 +9,8 @@ import type {
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
 import type { FinalizedDeletion } from '../files/finalize';
 import type { MCPServerLookupOptions } from '~/mcp/types';
+import { cleanAgentPictures, deleteStoredAvatar } from '~/storage/replaced';
 import { getAvatarFileStrategy } from '~/storage/avatar';
-import { deleteStoredAvatar } from '~/storage/replaced';
 
 type ErasureBaseDeps = Omit<
   UserErasureDeps,
@@ -47,7 +47,7 @@ export interface ErasureResolverDeps {
     uninstallOAuthMCP: MCPOAuthErasureHooks['uninstallOAuthMCP'];
   };
   /** Data-layer methods used by the cascade. */
-  db: ErasureBaseDeps;
+  db: Omit<ErasureBaseDeps, 'deleteUserAgents'> & Pick<AllMethods, 'deleteUserAgents'>;
   getAppConfig: (options: {
     role?: string;
     userId: string;
@@ -149,7 +149,13 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () => deps.db.deleteUserInstalls?.(userId)),
         deleteUserPlugins: (userId) =>
           inTargetTenant(async () => deps.db.deleteUserPlugins(userId)),
-        deleteUserAgents: (userId) => inTargetTenant(async () => deps.db.deleteUserAgents(userId)),
+        deleteUserAgents: (userId) =>
+          inTargetTenant(async () =>
+            deps.db.deleteUserAgents(
+              userId,
+              cleanAgentPictures(appConfig as AppConfig | undefined, deps.getFileDeleter),
+            ),
+          ),
         deleteUserSkillUploadIntents: (userId) =>
           inTargetTenant(async () => deps.db.deleteUserSkillUploadIntents(userId)),
         findMCPServerOAuthTokenUserIds: (serverName) =>

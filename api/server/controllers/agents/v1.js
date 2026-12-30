@@ -5,7 +5,8 @@ const {
   createAgent,
   updateAgent,
   refreshAgentS3AvatarUrl,
-  persistAgentWithCopiedS3Avatar,
+  persistAgentWithCopiedAvatar,
+  keepCurrentAvatar,
   avatarForm,
   createAgentSaver,
   toCreatedAgent,
@@ -272,13 +273,14 @@ const getAgentToolFilterDeps = (req, mcpPermissionContext) => ({
     }),
 });
 
-const saveAgent = createAgentSaver({
+const avatarStorage = {
   getFileStrategy: (req, options) => getFileStrategy(req.config, options),
   getStrategyFunctions,
+  resizeAvatar,
   getLogStores,
-  getAgent: (id) => db.getAgent({ id }, { avatar: 1 }, { primary: true }),
-  deleteFileByFilter: db.deleteFileByFilter,
-});
+  getAgent: (id) => db.getAgent({ id }, { avatar: 1, 'versions.avatar': 1 }, { primary: true }),
+};
+const saveAgent = createAgentSaver(avatarStorage);
 
 /**
  * Runs the shared creation service with this request's user, config and CJS collaborators.
@@ -708,14 +710,14 @@ const duplicateAgentHandler = async (req, res) => {
     try {
       /** One failed copy fails the whole duplicate, once every write has settled. */
       newAgentData.actions = await settleAll(sanitizedActions.map(duplicateAction));
-      newAgent = await persistAgentWithCopiedS3Avatar(
+      newAgent = await persistAgentWithCopiedAvatar(
+        req,
         {
           avatar: newAgentData.avatar,
           sourceAgentId: id,
           agentId: newAgentId,
-          userId,
-          tenantId: req.user.tenantId,
         },
+        avatarStorage,
         (avatar) =>
           withCopiedAgentSecrets(db, req.config, id, newAgentData, (secret_tools) =>
             db.createAgent({ ...newAgentData, avatar, secret_tools }),
@@ -1176,6 +1178,7 @@ const revertAgentVersionHandler = async (req, res) => {
 
     let updatedAgent = await db.revertAgentVersion({ id }, version_index, {
       ...revertOptions,
+      keepAvatar: await keepCurrentAvatar(req, id, revertVersion.avatar, existingAgent.avatar),
       updatingUserId: req.user.id,
     });
     const revertUpdates = {};

@@ -73,6 +73,7 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
   deleteStoredAvatar: jest.fn(),
+  cleanAgentPictures: () => jest.fn(),
   getAvatarFileStrategy: jest.fn(() => 'local'),
   purgeDeletedUserDeliveries: jest.requireActual('../../../../packages/api/src/user/erasure.ts')
     .purgeDeletedUserDeliveries,
@@ -416,7 +417,7 @@ describe('deleteUserController - 2FA enforcement', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.send).toHaveBeenCalledWith({ message: 'User deleted' });
     expect(mockDeleteMessages).toHaveBeenCalled();
-    expect(mockDeleteUserAgents).toHaveBeenCalledWith(USER_ID);
+    expect(mockDeleteUserAgents).toHaveBeenCalledWith(USER_ID, expect.any(Function));
     expect(mockDeleteUserPrompts).toHaveBeenCalledWith(USER_ID);
     expect(mockDeleteUserSkills).toHaveBeenCalledWith(USER_ID);
     expect(mockDeleteUserArtifacts).toHaveBeenCalledWith(USER_ID);

@@ -15,6 +15,7 @@ require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const {
   eraseAccountData,
   deleteStoredAvatar,
+  cleanAgentPictures,
   getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
@@ -246,6 +247,14 @@ async function gracefulExit(code = 0) {
             require('~/server/services/Events/tokens').removal.erase(id),
           deleteStoredFiles: (files) =>
             runInUserTenant(async () => processDeleteRequest({ req: fileRequest, files })),
+          deleteUserAgents: (id) =>
+            methods.deleteUserAgents(
+              id,
+              cleanAgentPictures(
+                userAppConfig,
+                (source) => getStrategyFunctions(source).deleteFile,
+              ),
+            ),
           deleteAvatar: () =>
             runInUserTenant(async () =>
               deleteStoredAvatar({

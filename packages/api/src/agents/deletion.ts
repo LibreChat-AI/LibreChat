@@ -17,6 +17,7 @@ import {
   agentManagementDeleteResponseSchema,
 } from './management';
 import { checkAccessWithRequestCache } from '../middleware/access';
+import { cleanAgentPictures } from '../storage/replaced';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { collectToolResourceFileIds } from './orphans';
 import { trashUnusedFiles } from '../files/trash';
@@ -30,6 +31,7 @@ type DeletionRequest = Request & {
 type AgentSearch = { id: string; tenantId?: string };
 
 export type AgentFileDeletionDeps = UnusedFileDeps & {
+  getFileDeleter: Parameters<typeof cleanAgentPictures>[1];
   deleteAgent: (search: AgentSearch) => Promise<IAgent | null>;
   /** The ids among these that this user uploaded for an agent. */
   getAgentUploadIds: (fileIds: string[], userId: string) => Promise<string[]>;
@@ -75,7 +77,10 @@ export async function deleteAgentWithFiles(
   const listed = [agent, ...(agent?.versions ?? [])].flatMap((state) =>
     collectToolResourceFileIds(state?.tool_resources),
   );
-  await trashAgentUploads(req, [...new Set(listed)], deps);
+  await Promise.all([
+    trashAgentUploads(req, [...new Set(listed)], deps),
+    agent && cleanAgentPictures(req.config, deps.getFileDeleter)([agent]),
+  ]);
   return agent;
 }
 

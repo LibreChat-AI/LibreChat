@@ -282,6 +282,7 @@ const deleteAgentWithFiles = (search, req) =>
     { search, req },
     {
       deleteAgent: db.deleteAgent,
+      getFileDeleter: (source) => getStrategyFunctions(source).deleteFile,
       getAgentUploadIds: db.getAgentUploadIds,
       getUsedFileIds: db.getUsedFileIds,
       trashFile: db.trashFile,

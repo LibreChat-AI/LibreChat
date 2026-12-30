@@ -12,6 +12,7 @@ import type {
 } from '~/storage/types';
 import { AVATAR_BASE_PATH, DEFAULT_BASE_PATH as defaultBasePath } from '~/storage/constants';
 import { convertImageBuffer } from '~/files/format';
+import { avatarFileName } from './avatar';
 
 export interface ImageServiceDeps {
   resizeImageBuffer: (
@@ -134,11 +135,7 @@ export class ImageService {
     try {
       const metadata = await sharp(buffer).metadata();
       const extension = metadata.format ?? 'png';
-      const timestamp = new Date().getTime();
-
-      const fileName = agentId
-        ? `agent-${agentId}-avatar-${timestamp}.${extension}`
-        : `avatar-${timestamp}.${extension}`;
+      const fileName = avatarFileName(agentId, extension);
 
       const downloadURL = await this.saveBuffer({ userId, buffer, fileName, basePath, tenantId });
 
