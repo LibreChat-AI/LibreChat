@@ -25,13 +25,13 @@ import type { FollowChatOptions } from '../../follow';
 import type { ExtendedFile } from '../../../core';
 import { createUsageHandlers, createUsageCounters } from '../../stream/usage/handlers';
 import { activeUsageResponseIdFamily, pendingUsageFamily } from '../../usage';
+import { MAX_RETRIES, createGenerationTransport } from '../../../core';
 import { createTurnServices } from '../__fixtures__/services';
 import { showStopButtonByIndex } from '../../generation';
 import { toResumableUsage } from '../../stream/usage';
 import { isSubmittingFamily } from '../../submission';
 import { useDrivenContract } from '../driven';
 import { useFollowChat } from '../../follow';
-import { MAX_RETRIES } from '../../../core';
 import { ChatHostProvider } from '../host';
 import { filesFamily } from '../../pane';
 
@@ -1413,6 +1413,145 @@ describe('useDrivenContract', () => {
       /** The words are in the queue, so they are not also handed back to the composer. */
       expect(onWithdrawn).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['certain refusal', null, false],
+      ['uncertain by network', Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }), true],
+      [
+        'uncertain by server not ready',
+        Object.assign(new Error('not ready'), {
+          response: {
+            status: 503,
+            data: { code: 'SERVER_NOT_READY' },
+            headers: { 'retry-after': '0' },
+          },
+        }),
+        true,
+      ],
+      [
+        'server not ready with not-taken header',
+        Object.assign(new Error('not ready'), {
+          response: {
+            status: 503,
+            data: { code: 'SERVER_NOT_READY' },
+            headers: { 'retry-after': '0', 'x-lc-run-not-taken': '1' },
+          },
+        }),
+        false,
+      ],
+    ])(
+      'restores a queued row in side chat on refusal (%s), preserving recovery and predecessor mismatch',
+      async (_label, firstError, needsExplicitSend) => {
+        const queuedOrigin = {
+          item: { id: 'q-side', text: 'Queued in side chat', createdAt: 1 },
+          beforeIds: [],
+          afterIds: [],
+        };
+        const start = jest.fn();
+        if (firstError != null) {
+          start.mockRejectedValueOnce(firstError);
+        }
+        start.mockRejectedValueOnce(refusal(429, { type: 'message_limit' }));
+        const base = createTransport(2);
+        const generated = createGenerationTransport({
+          wire: () => ({
+            send: () => undefined,
+            reconnectToStream: () => ({ closed: false }),
+          }),
+          getStatus: async (id) => (await base.transport.getStatus?.(id)) ?? { active: false },
+          start,
+        });
+        const harness = {
+          ...base,
+          transport: { ...base.transport, sendMessages: generated.sendMessages },
+        };
+        const { calls, steers, named } = record();
+        const { onRunEnd, runs } = watch();
+        const view = setup({ beside: { steers }, runs, harness });
+        await view.ready();
+        calls.length = 0;
+
+        act(() => {
+          view.result.current.contract.ask(
+            { text: 'Queued in side chat' },
+            { overrideQueuedMessageOrigin: queuedOrigin },
+          );
+        });
+        await waitFor(() => expect(onRunEnd).toHaveBeenCalledTimes(1), { timeout: 5000 });
+        expect(named('restore')).toHaveLength(1);
+        if (needsExplicitSend) {
+          expect(named('restore')[0].slice(1)).toEqual([
+            expect.objectContaining({ queuedMessageOrigin: queuedOrigin }),
+            undefined,
+            undefined,
+            { needsExplicitSend: true },
+          ]);
+        } else {
+          expect(named('restore')[0].slice(1)).toEqual([
+            expect.objectContaining({ queuedMessageOrigin: queuedOrigin }),
+          ]);
+        }
+
+        if (needsExplicitSend) {
+          // Recovery steer keeps status reconciliation instead of direct restore.
+          calls.length = 0;
+          const parkedSource = [{ steerId: 'steer-parked', text: 'Parked by the server' }];
+          base.setStatus({
+            active: false,
+            generationProtocolVersion: 2,
+            unrecoveredSteers: parkedSource,
+          } as ChatStreamStatus);
+          start
+            .mockRejectedValueOnce(firstError)
+            .mockRejectedValueOnce(refusal(429, { type: 'message_limit' }));
+          act(() => {
+            view.result.current.contract.ask(
+              { text: 'Parked by the server' },
+              {
+                overrideRecoverySteerId: 'steer-parked',
+                overrideQueuedMessageOrigin: queuedOrigin,
+              },
+            );
+          });
+          await waitFor(() => expect(onRunEnd).toHaveBeenCalledTimes(2), { timeout: 5000 });
+          expect(named('restore')).toEqual([]);
+          expect(named('toQueued')).toEqual([
+            [
+              'toQueued',
+              conversationId,
+              parkedSource,
+              { generationProtocolVersion: 2, allowPreviouslyConvertedIds: ['steer-parked'] },
+            ],
+          ]);
+
+          // Predecessor mismatch after an uncertain retry still restores behind the winner.
+          calls.length = 0;
+          base.setStatus({ active: true, streamId: conversationId, createdAt: 5000 });
+          start.mockRejectedValueOnce(firstError).mockRejectedValueOnce(
+            refusal(409, {
+              status: 'predecessor_mismatch',
+              code: 'GENERATION_PREDECESSOR_MISMATCH',
+              streamId: conversationId,
+              conversationId,
+              generationCreatedAt: 5000,
+              active: true,
+            }),
+          );
+          act(() => {
+            view.result.current.contract.ask(
+              { text: 'Queued in side chat' },
+              { overrideQueuedMessageOrigin: queuedOrigin },
+            );
+          });
+          await waitFor(() => expect(view.streams).toHaveLength(1), { timeout: 5000 });
+          expect(named('restore')).toHaveLength(1);
+          expect(named('restore')[0].slice(1)).toEqual([
+            expect.objectContaining({ queuedMessageOrigin: queuedOrigin }),
+            5000,
+          ]);
+        }
+      },
+    );
 
     describe('for a turn that replays a steer the server had parked', () => {
       /** A turn from the reader's queue that is the recovery of the parked steer `steer-parked`. */

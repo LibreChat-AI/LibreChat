@@ -3092,40 +3092,117 @@ describe('GenerationJobManager startup telemetry', () => {
     await manager.destroy();
   });
 
-  it('publishes reconciliation when required error persistence fails', async () => {
-    const jobStore = new InMemoryJobStore({ ttlAfterComplete: 60_000 });
-    const manager = new GenerationJobManagerClass();
-    manager.configure({
-      jobStore,
-      eventTransport: new InMemoryEventTransport(),
-      isRedis: false,
-      cleanupOnComplete: false,
+  describe('when the failed turn cannot be stored', () => {
+    const text = 'initialization failed';
+    const unstored = async (): Promise<void> => {
+      throw new Error('message store unavailable');
+    };
+    const reconciliation = expect.objectContaining({
+      final: true,
+      reconcile: true,
+      terminalStatus: 'error',
     });
-    manager.initialize();
-    const streamId = 'stream-error-persistence-fails';
-    const job = await manager.createJob(streamId, 'user-1');
-    const onDone = jest.fn();
-    const onError = jest.fn();
-    const subscription = await manager.subscribe(streamId, () => undefined, onDone, onError);
 
-    await expect(
-      manager.completeJob(streamId, 'initialization failed', job.createdAt, {
-        beforeErrorPublication: async () => {
-          throw new Error('message store unavailable');
-        },
-      }),
-    ).resolves.toBe(true);
+    const open = async (options?: Parameters<GenerationJobManagerClass['createJob']>[3]) => {
+      const jobStore = new InMemoryJobStore({ ttlAfterComplete: 60_000 });
+      const manager = new GenerationJobManagerClass();
+      manager.configure({
+        jobStore,
+        eventTransport: new InMemoryEventTransport(),
+        isRedis: false,
+        cleanupOnComplete: false,
+      });
+      manager.initialize();
+      const streamId = 'stream-error-persistence-fails';
+      const job = await manager.createJob(streamId, 'user-1', streamId, options);
+      const attach = async () => {
+        const page = { done: jest.fn(), error: jest.fn() };
+        await manager.subscribe(streamId, () => undefined, page.done, page.error);
+        await new Promise((resolve) => setImmediate(resolve));
+        return page;
+      };
+      const fail = (beforeErrorPublication: () => Promise<void>) =>
+        manager.completeJob(streamId, text, job.createdAt, { beforeErrorPublication });
+      return { manager, jobStore, streamId, job, attach, fail };
+    };
 
-    expect(onError).not.toHaveBeenCalled();
-    expect(onDone).toHaveBeenCalledWith(
-      expect.objectContaining({
-        final: true,
-        reconcile: true,
-        terminalStatus: 'error',
-      }),
-    );
-    subscription?.unsubscribe();
-    await manager.destroy();
+    it('gives an open page the error a late page gets, once', async () => {
+      const { manager, jobStore, streamId, attach, fail } = await open();
+      const page = await attach();
+
+      await expect(fail(unstored)).resolves.toBe(true);
+      const late = await attach();
+
+      for (const { done, error } of [page, late]) {
+        expect(error.mock.calls).toEqual([[text]]);
+        expect(done).not.toHaveBeenCalled();
+      }
+      await expect(jobStore.getJob(streamId)).resolves.toMatchObject({
+        status: 'error',
+        error: text,
+        terminalPersistencePending: false,
+      });
+      await manager.destroy();
+    });
+
+    it('sends the ending another writer stored first instead', async () => {
+      const { manager, jobStore, streamId, job, attach, fail } = await open();
+      const page = await attach();
+
+      await fail(async () => {
+        const ending = JSON.stringify({ final: true, reconcile: true, terminalStatus: 'error' });
+        await jobStore.finalizeTerminalPersistence(streamId, job.createdAt, ending);
+        await unstored();
+      });
+
+      expect(page.done.mock.calls).toEqual([[reconciliation]]);
+      expect(page.error).not.toHaveBeenCalled();
+      await manager.destroy();
+    });
+
+    it.each([
+      ['the job cannot be settled either', unstored],
+      ['the turn was stored but the job cannot be settled', async () => undefined],
+    ])('ends an open page with the reconciliation when %s', async (_name, store) => {
+      const { manager, jobStore, attach, fail } = await open();
+      const page = await attach();
+      jest
+        .spyOn(jobStore, 'finalizeTerminalPersistence')
+        .mockRejectedValue(new Error('job store unavailable'));
+
+      await expect(fail(store)).resolves.toBe(true);
+
+      expect(page.done.mock.calls).toEqual([[reconciliation]]);
+      expect(page.error).not.toHaveBeenCalled();
+      await manager.destroy();
+    });
+
+    it('sends the reconciliation when the turn was stored and only the first try to settle fails', async () => {
+      const { manager, jobStore, attach, fail } = await open();
+      const page = await attach();
+      jest
+        .spyOn(jobStore, 'finalizeTerminalPersistence')
+        .mockRejectedValueOnce(new Error('job store unavailable'));
+
+      await fail(async () => undefined);
+
+      expect(page.done.mock.calls).toEqual([[reconciliation]]);
+      expect(page.error).not.toHaveBeenCalled();
+      await manager.destroy();
+    });
+
+    it('leaves the ending to an external owner', async () => {
+      const { manager, attach, fail } = await open({
+        initialMetadata: { endpoint: 'responses', terminalPersistenceOwner: 'external' },
+      });
+      const page = await attach();
+
+      await fail(unstored);
+
+      expect(page.done).not.toHaveBeenCalled();
+      expect(page.error).not.toHaveBeenCalled();
+      await manager.destroy();
+    });
   });
 
   it('runs the terminal cleanup hook after the reconciliation is stored and before cleanup', async () => {

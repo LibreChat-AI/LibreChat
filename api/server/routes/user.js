@@ -1,5 +1,8 @@
 const express = require('express');
+const { Permissions, PermissionTypes } = require('librechat-data-provider');
 const {
+  generateCheckAccess,
+  shouldCheckMCPPluginUse,
   rejectReservedPluginAuth,
   createUserPreferencesHandler,
   createDisplayNameHandler,
@@ -30,9 +33,16 @@ const {
 } = require('~/server/middleware');
 
 const settings = require('./settings');
-const { updateUserStatefulCodeEnvironment, updateUser } = require('~/models');
+const { getRoleByName, updateUserStatefulCodeEnvironment, updateUser } = require('~/models');
 
 const router = express.Router();
+
+const checkMCPPluginUse = generateCheckAccess({
+  permissionType: PermissionTypes.MCP_SERVERS,
+  permissions: [Permissions.USE],
+  skipCheck: (req) => !shouldCheckMCPPluginUse(req),
+  getRoleByName,
+});
 
 const updateUserPreferences = createUserPreferencesHandler({
   updateStatefulCodeEnvironment: updateUserStatefulCodeEnvironment,
@@ -44,7 +54,13 @@ router.patch('/preferences', requireJwtAuth, configMiddleware, updateUserPrefere
 router.patch('/name', requireJwtAuth, strictConfigMiddleware, createDisplayNameHandler(updateUser));
 router.get('/terms', requireJwtAuth, getTermsStatusController);
 router.post('/terms/accept', requireJwtAuth, acceptTermsController);
-router.post('/plugins', requireJwtAuth, rejectReservedPluginAuth, updateUserPluginsController);
+router.post(
+  '/plugins',
+  requireJwtAuth,
+  checkMCPPluginUse,
+  rejectReservedPluginAuth,
+  updateUserPluginsController,
+);
 router.delete('/delete', requireJwtAuth, canDeleteAccount, configMiddleware, deleteUserController);
 router.post(
   '/email/change',

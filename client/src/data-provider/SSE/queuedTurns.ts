@@ -43,11 +43,15 @@ export async function enqueueAgentQueuedTurn(
   return response.receipt;
 }
 
-export async function cancelAgentQueuedTurn(input: {
+export async function cancelAgentQueuedTurn({
+  queuedTurnId,
+  resend,
+}: {
   conversationId: string;
   queuedTurnId: string;
+  resend?: boolean;
 }): Promise<AgentQueuedTurnReceipt> {
-  const response = await dataService.cancelAgentQueuedTurn(input.queuedTurnId);
+  const response = await dataService.cancelAgentQueuedTurn(queuedTurnId, resend);
   return response.receipt;
 }
 

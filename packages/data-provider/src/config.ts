@@ -71,6 +71,9 @@ export const AGENT_COMPLETION_SETTLE_MS_MAX = 30_000;
 export const AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT = 5_000;
 /** Longest `check_background_task` `wait_s` hold; the model-facing schema advertises the same bound. */
 export const AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT = 300_000;
+/** Longest an agents API run waits for its background tasks once its model has answered. */
+export const AGENT_BACKGROUND_RUN_END_WAIT_MS_DEFAULT = 600_000;
+export const AGENT_BACKGROUND_RUN_END_WAIT_MS_MAX = 1_800_000;
 export const DEFAULT_SKILL_DELETION_BATCH_SIZE = 100;
 import {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -125,7 +128,15 @@ export {
 /** Legacy mark-unread writers remove this catch-up watermark too. */
 export const UNSEEN_REPLY_WATERMARK = '1970-01-01T00:00:00.000Z' as const;
 
-export const defaultSocialLogins = ['google', 'facebook', 'openid', 'github', 'discord', 'saml'];
+export const defaultSocialLogins = [
+  'google',
+  'facebook',
+  'openid',
+  'github',
+  'discord',
+  'saml',
+  'apple',
+];
 
 export const TWO_FACTOR_ENROLLMENT_REQUIRED_CODE = 'TWO_FACTOR_ENROLLMENT_REQUIRED' as const;
 /** A password reset changed the password but could not retire every earlier credential. */
@@ -282,6 +293,8 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.oauthStateTtlMs': 'startup',
   'server.readiness.checks.redis': 'startup',
   'server.readiness.checks.oidc': 'startup',
+  'server.readiness.checks.database': 'startup',
+  'server.readiness.silentMs': 'startup',
   'server.streams': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.avatarRefresh': 'operator',
@@ -4016,6 +4029,17 @@ export const agentsEndpointSchema = baseEndpointSchema
             .max(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT)
             .optional()
             .default(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT),
+          /** How long a run of the agents API waits in all for the tools it started in the
+           * background once its model has answered. The model then reads their results and
+           * finishes the same answer. What still runs at the limit is cancelled. An approval
+           * starts the time again. Defaults to 10 minutes, capped at 30. Zero cancels at once. */
+          runEndWaitMs: z
+            .number()
+            .int()
+            .min(0)
+            .max(AGENT_BACKGROUND_RUN_END_WAIT_MS_MAX)
+            .optional()
+            .default(AGENT_BACKGROUND_RUN_END_WAIT_MS_DEFAULT),
         })
         .optional(),
       skills: z
@@ -7114,8 +7138,28 @@ export const agentPluginsConfigSchema = z
     requireGuards: z.boolean().default(false),
     /** How long one hook of a portable `hooks.json` may run. That format has no limit of its own. */
     hookTimeoutMs: z.number().int().min(100).max(600_000).default(DEFAULT_PLUGIN_HOOK_TIMEOUT_MS),
+    /** Limits of the plugins people add themselves. Packages of the operator's folder have none. */
+    library: z
+      .object({
+        /** Size of one package as a ZIP file or as the archive of its GitHub repository. */
+        maxZipBytes: z.number().int().min(1024).max(1_000_000_000).default(52_428_800),
+        /** Size of the files of one package once they are unpacked. */
+        maxUnpackedBytes: z.number().int().min(1024).max(4_000_000_000).default(209_715_200),
+        /** Files in one ZIP file or repository. */
+        maxFiles: z.number().int().min(1).max(100_000).default(5000),
+        /** Plugins one person may have, their own and those others share. */
+        maxPerUser: z.number().int().min(1).max(10_000).default(50),
+        /** How long the download of a repository may take. */
+        downloadTimeoutMs: z.number().int().min(1000).max(600_000).default(30_000),
+        /** Packages one server process reads at the same time. Each is held in memory meanwhile. */
+        maxReadsAtOnce: z.number().int().min(1).max(100).default(2),
+      })
+      .strict()
+      .prefault({}),
   })
   .strict();
+
+export type TPluginLibraryConfig = z.infer<typeof agentPluginsConfigSchema>['library'];
 
 /** Regional role caching. Change streams must be enabled on the roles collection. */
 export const roleCacheConfigSchema = z.object({
@@ -7158,10 +7202,22 @@ export const persistenceConfigSchema = z
 export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
-export const serverReadinessChecksSchema = z
+const serverReadinessChecksSchema = z
   .object({
     redis: z.boolean().default(true),
     oidc: z.boolean().default(false),
+    /** Off by default: servers that share a database would all be taken out of traffic at once. */
+    database: z.boolean().default(false),
+  })
+  .strict();
+
+export const DEFAULT_READINESS_SILENT_MS = 5000;
+
+export const serverReadinessSchema = z
+  .object({
+    checks: serverReadinessChecksSchema.default({ redis: true, oidc: false, database: false }),
+    /** How long Redis or the database may leave `/readyz` without an answer before it returns 503. */
+    silentMs: z.number().int().min(3000).max(300_000).default(DEFAULT_READINESS_SILENT_MS),
   })
   .strict();
 
@@ -7176,13 +7232,18 @@ const serverConfigSchema = z
       })
       .strict()
       .optional(),
-    readiness: z
-      .object({ checks: serverReadinessChecksSchema.default({ redis: true, oidc: false }) })
-      .strict()
-      .default({ checks: { redis: true, oidc: false } }),
+    readiness: serverReadinessSchema.default({
+      checks: { redis: true, oidc: false, database: false },
+      silentMs: DEFAULT_READINESS_SILENT_MS,
+    }),
   })
   .strict()
-  .default({ readiness: { checks: { redis: true, oidc: false } } });
+  .default({
+    readiness: {
+      checks: { redis: true, oidc: false, database: false },
+      silentMs: DEFAULT_READINESS_SILENT_MS,
+    },
+  });
 
 export type TServerReadinessChecks = z.infer<typeof serverReadinessChecksSchema>;
 const localCacheLimits = z
@@ -8116,15 +8177,8 @@ const sharedOpenAIModels = [
   'gpt-5.3-codex',
   'gpt-5.2',
   'gpt-5.1',
-  'gpt-5.1-codex',
-  'gpt-5.1-codex-max',
-  'gpt-5.1-codex-mini',
-  'gpt-5',
-  'gpt-5-mini',
-  'gpt-5-nano',
   'gpt-4.1',
   'gpt-4.1-mini',
-  'gpt-4.1-nano',
   'gpt-4o-mini',
   'gpt-4o',
 ];
@@ -8143,24 +8197,10 @@ const sharedAnthropicModels = [
   'claude-sonnet-5',
   'claude-sonnet-4-6',
   'claude-opus-4-6',
-  'claude-sonnet-4-5',
-  'claude-sonnet-4-5-20250929',
   'claude-haiku-5-5',
   'claude-haiku-4-5',
   'claude-haiku-4-5-20251001',
-  'claude-opus-4-1',
-  'claude-opus-4-1-20250805',
   'claude-opus-4-5',
-  'claude-sonnet-4-20250514',
-  'claude-sonnet-4-0',
-  'claude-opus-4-20250514',
-  'claude-opus-4-0',
-  'claude-3-7-sonnet-latest',
-  'claude-3-7-sonnet-20250219',
-  'claude-3-5-haiku-20241022',
-  'claude-3-5-sonnet-20241022',
-  'claude-3-5-sonnet-20240620',
-  'claude-3-5-sonnet-latest',
 ];
 
 /**
@@ -8191,15 +8231,12 @@ export const bedrockModels = [
   'us.anthropic.claude-opus-4-1-20250805-v1:0',
   // 'cohere.command-text-v14', // no conversation history
   // 'cohere.command-light-text-v14', // no conversation history
-  'cohere.command-r-v1:0',
-  'cohere.command-r-plus-v1:0',
   'meta.llama2-13b-chat-v1',
   'meta.llama2-70b-chat-v1',
   'meta.llama3-8b-instruct-v1:0',
   'meta.llama3-70b-instruct-v1:0',
   'meta.llama3-1-8b-instruct-v1:0',
   'meta.llama3-1-70b-instruct-v1:0',
-  'meta.llama3-1-405b-instruct-v1:0',
   'mistral.mistral-7b-instruct-v0:2',
   'mistral.mixtral-8x7b-instruct-v0:1',
   'mistral.mistral-large-2402-v1:0',
@@ -8239,9 +8276,7 @@ export const defaultModels = {
     // Gemini 3.1 Models
     'gemini-3.1-pro-preview',
     'gemini-3.1-pro-preview-customtools',
-    'gemini-3.1-flash-lite-preview',
     // Gemini 3 Models
-    'gemini-3-pro-preview',
     'gemini-3-flash-preview',
     // Gemini 2.5 Models
     'gemini-2.5-pro',
@@ -8253,10 +8288,6 @@ export const defaultModels = {
     ...responsesOnlyOpenAIModels,
     ...responsesReasoningOpenAIModels,
     ...sharedOpenAIModels,
-    'chatgpt-4o-latest',
-    'gpt-4-vision-preview',
-    'gpt-3.5-turbo-instruct-0914',
-    'gpt-3.5-turbo-instruct',
   ],
   [EModelEndpoint.bedrock]: bedrockModels,
 };
@@ -9052,6 +9083,8 @@ export enum Constants {
    * is withheld for this reason because the notice already offers the way forward.
    */
   TOOL_CALL_LIMIT_FINISH_REASON = 'tool_call_limit',
+  /** The reply ended because a person stopped the run, in web chat or through the API. */
+  CANCELLED_FINISH_REASON = 'cancelled',
   CONTENT_FILTER_FINISH_REASON = 'content_filter',
   ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON = 'assistant_output_blocked',
   ASSISTANT_OUTPUT_FAILED_FINISH_REASON = 'assistant_output_failed',

@@ -58,6 +58,7 @@ const terminalReceiptSchema = new Schema(
     effectivePredecessorCreatedAt: { type: Number, min: 0 },
     lineagePredecessorId: { type: String, maxlength: 128 },
     rootPredecessor: { type: Boolean, enum: [true] },
+    resend: { type: Boolean, enum: [true] },
     failure: { type: failureSchema },
   },
   { _id: false },

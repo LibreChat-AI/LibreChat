@@ -95,26 +95,41 @@ describe('console transport level', () => {
   });
 });
 
+const capture = async (json: string | undefined) => {
+  const transport = await loadConsoleTransport({
+    LOG_TO_FILE: 'false',
+    DEBUG_CONSOLE: undefined,
+    CONSOLE_JSON: json,
+    CONSOLE_LOG_LEVEL: 'info',
+  });
+  const { default: logger } = await import('./winston');
+  const lines: string[] = [];
+  transport.log = (info: winston.Logform.TransformableInfo, next: () => void) => {
+    lines.push(String(info[Symbol.for('message')]));
+    next();
+  };
+  return { logger, lines };
+};
+
+it.each([undefined, 'true'])('prints a single log detail with CONSOLE_JSON=%s', async (json) => {
+  const { logger, lines } = await capture(json);
+  logger.error('S3:', 'Bad key sk-MADEUP0000MADEUPVALUE0000');
+  logger.info('100%% remaining:', 0);
+  expect(lines[0]).toContain('S3: Bad key sk-[REDACTED]');
+  expect(lines[0]).not.toContain('"0":');
+  expect(lines[0]).not.toContain('MADEUP');
+  expect(lines[1]).toContain('100%% remaining: 0');
+});
+
 describe('console output of a protected request', () => {
   const secret = 'ada.lovelace@example.org';
   const print = async (
     json: string | undefined,
     write: (logger: winston.Logger, mark: symbol) => void,
   ) => {
-    const transport = await loadConsoleTransport({
-      LOG_TO_FILE: 'false',
-      DEBUG_CONSOLE: undefined,
-      CONSOLE_LOG_LEVEL: undefined,
-      CONSOLE_JSON: json,
-    });
-    const { default: logger } = await import('./winston');
+    const { logger, lines } = await capture(json);
     const { FINDING_LOG, withProtectedTelemetryScope } = await import('./protectedLogs');
     const { tenantStorage } = await import('./tenantContext');
-    const lines: string[] = [];
-    transport.log = (info: winston.Logform.TransformableInfo, next: () => void) => {
-      lines.push(String(info[Symbol.for('message')]));
-      next();
-    };
     tenantStorage.run({ requestId: 'req-1' }, () =>
       withProtectedTelemetryScope({}, () => write(logger, FINDING_LOG)),
     );

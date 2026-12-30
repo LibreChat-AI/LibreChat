@@ -20,6 +20,7 @@ const permissionTypes: Partial<Record<ResourceType, PermissionTypes>> = {
   [ResourceType.SKILL]: PermissionTypes.SKILLS,
   [ResourceType.ARTIFACT]: PermissionTypes.ARTIFACTS,
   [ResourceType.PROJECT]: PermissionTypes.PROJECTS,
+  [ResourceType.PLUGIN]: PermissionTypes.PLUGINS,
   [ResourceType.SHARED_LINK]: PermissionTypes.SHARED_LINKS,
 };
 

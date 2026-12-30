@@ -81,6 +81,7 @@ import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
 import { buildRunToolSet } from '../tools';
+import { createRunTasks } from './tasks';
 import { executeAgentRun } from './host';
 
 const LOG_PREFIX = '[OpenAI API]';
@@ -306,7 +307,6 @@ export async function runRemoteChat(
     envelope,
     runId: responseId,
     conversationId,
-    writesChat: request.store === true,
     record: services.openRecord({
       runId: responseId,
       agentId,
@@ -566,6 +566,7 @@ export async function runRemoteChat(
         signal: execution.signal,
       });
       const { tracker, projection } = completion;
+      const messages = withNotes(request.messages, asked.pluginContext);
       if (isStreaming) {
         output.beginStream();
 
@@ -604,6 +605,14 @@ export async function runRemoteChat(
         conversationId,
         requestBody,
         logPrefix: LOG_PREFIX,
+        tasks: createRunTasks({
+          runId: responseId,
+          userId: principal.userId,
+          conversationId,
+          signal: execution.signal,
+          agents: runAgents,
+          appConfig,
+        }),
       };
       const toolExecuteOptions = helpers.createRemoteToolOptions(
         step,
@@ -690,12 +699,13 @@ export async function runRemoteChat(
             terminalRunError: failure,
             onTraversalFailure: reportLocatorTraversalFailure,
             resolvedFiles: modelBoundFiles,
+            onAllowed: completion.ask && (() => completion.ask?.(execution, messages)),
           }),
           collectedUsage,
           meter,
           options: { ...projection.runOptions, a2aTurn },
           sdkFiles: sdkFiles?.session,
-          settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
+          settlement: helpers.createRemoteUsageSettlement(step, services, deps, collectedUsage),
         },
         services,
       );
@@ -706,12 +716,7 @@ export async function runRemoteChat(
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(
-        usage,
-        finish,
-        run.readUsage(),
-        withNotes(request.messages, asked.pluginContext),
-      );
+      const result = await completion.complete(usage, finish, run.readUsage(), messages);
 
       // Finalize response
       const duration = Date.now() - receivedAt;

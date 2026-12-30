@@ -20,8 +20,8 @@ import {
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type { TArtifactLive, TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
+import type { AllMethods, AppConfig, ArtifactOrigin, IUser } from '@librechat/data-schemas';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { IncomingHttpHeaders } from 'http';
 import type { AddressInfo } from 'net';
 import type { OboTokenResolver, UpstreamTokenProvider } from '~/mcp/oauth/obo';
@@ -31,6 +31,7 @@ import type { AdminAuditEvent } from '~/admin/audit';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import type { LiveHandlers } from './handlers';
 import type { LiveSession } from './servers';
+import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
 import { registryStatusCache } from '~/mcp/registry/cache/RegistryStatusCache';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createLiveHandlers, createLiveLimiter } from './handlers';
@@ -396,6 +397,7 @@ async function publish(
   calls: Record<string, TLiveCall>,
   baseVersion = 1,
   user = author,
+  origin?: ArtifactOrigin,
 ): Promise<void> {
   const files = [{ path: 'index.html', content: `${baseVersion}` }];
   const done = await db.publishArtifact(
@@ -404,6 +406,7 @@ async function publish(
       baseVersion,
       artifactId: id,
       user,
+      origin,
       calls: writeCalls({ calls }),
       findLinks: async () => ({ ok: true, value: [] }),
     },
@@ -831,6 +834,61 @@ describe('nothing reaches the server', () => {
     expect(server.requests.length - length).toBeLessThanOrEqual(length - before);
     const { body }: { body: TLiveQuestion } = await ask(viewer, page).expect(200);
     expect(body.offers).toHaveLength(code === 'ok' ? 1 : 0);
+  });
+});
+
+describe('a rule that wants to know where a page comes from', () => {
+  afterEach(clearToolApprovalHooks);
+
+  it('learns the agent, and the chat only for the person whose chat it is', async () => {
+    const { author, viewer, page } = await setUp();
+    const origin = { by: 'model' as const, agentId: 'agent_1', conversationId: 'chat-1' };
+    await publish(page, { sales: report }, 1, author, origin);
+    const seen: unknown[] = [];
+    registerToolApprovalHook((context) => ({ executingAgentId, threadId }) => {
+      const { userId, conversationId, unknown } = context;
+      seen.push([userId, conversationId, executingAgentId, threadId, unknown]);
+      return {};
+    });
+    toolApproval = { enabled: true, mode: 'bypass' };
+    for (const [user, chat, unknown] of [
+      [author, 'chat-1', []],
+      [viewer, undefined, ['conversation']],
+    ]) {
+      seen.length = 0;
+      await agree(String(user), page, { version: 2 });
+      expect(await run(String(user), page, [EU], 2)).toEqual(['ok']);
+      expect(seen.length).toBeGreaterThan(1);
+      for (const told of seen) expect(told).toEqual([user, chat, 'agent_1', chat, unknown]);
+    }
+  });
+
+  it('can tell a page that a person made by hand from one it knows nothing about', async () => {
+    const { author, viewer, page } = await setUp();
+    await publish(page, { sales: report }, 1, author, { by: 'person' });
+    const seen: unknown[] = [];
+    registerToolApprovalHook(({ unknown }) => {
+      seen.push(unknown);
+      return undefined;
+    });
+    toolApproval = { enabled: true, mode: 'bypass' };
+    await run(viewer, page, [EU], 2);
+    expect(seen.pop()).toEqual([]);
+    await run(viewer, page, [EU], 1);
+    expect(seen.pop()).toEqual(['agent', 'conversation']);
+  });
+
+  it('stops a call by it', async () => {
+    const { author, viewer, page } = await setUp();
+    const origin = { by: 'model' as const, agentId: 'agent_1' };
+    await publish(page, { sales: report }, 1, author, origin);
+    expect(await run(viewer, page, [EU], 2)).toEqual(['ok']);
+    registerToolApprovalHook(() => ({ executingAgentId }) => ({
+      decision: executingAgentId === 'agent_1' ? 'deny' : 'allow',
+    }));
+    toolApproval = { enabled: true, mode: 'bypass' };
+    expect(await run(viewer, page, [EU], 2)).toEqual(['not_allowed']);
+    expect(await run(viewer, page, [EU], 1)).toEqual(['ok']);
   });
 });
 

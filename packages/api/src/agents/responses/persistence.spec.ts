@@ -11,8 +11,8 @@ import {
   projectResponseInputContent,
   resolveResponseContinuation,
 } from './persistence';
+import { responseForwards, responseInputs } from './types';
 import { buildRunToolSet } from '../tools';
-import { responseForwards } from './types';
 
 describe('Responses assistant history projection', () => {
   it('distinguishes a completed client handoff from completed, failed and cancelled execution', () => {
@@ -71,6 +71,41 @@ describe('Responses assistant history projection', () => {
     expect(content[0]).toMatchObject({
       tool_call: { id: 'call', name: 'call_tool', args, dispatched, output: 'found' },
     });
+  });
+
+  it('stores what a tool asked and what the owner answered under its call', () => {
+    const inputs = [
+      {
+        actionId: 'action',
+        form: { server: 'calendar', questions: [] },
+        answer: { replies: { day: { action: 'accept' as const, content: { day: 'Monday' } } } },
+      },
+    ];
+    const response = {
+      status: 'completed' as const,
+      output: [
+        {
+          type: 'function_call' as const,
+          id: 'fc',
+          call_id: 'call',
+          name: 'book',
+          arguments: '{}',
+          status: 'completed' as const,
+        },
+        {
+          type: 'function_call_output' as const,
+          id: 'fco',
+          call_id: 'call',
+          output: 'booked',
+          status: 'completed' as const,
+        },
+      ],
+      [responseInputs]: new Map([['call', inputs]]),
+    };
+    expect(projectResponseMessage(response).content[0]).toMatchObject({
+      tool_call: { id: 'call', inputs },
+    });
+    expect(JSON.stringify(response)).not.toContain('Monday');
   });
 
   it('adds lifecycle metadata to stored replay pairs without changing provider input or text', () => {

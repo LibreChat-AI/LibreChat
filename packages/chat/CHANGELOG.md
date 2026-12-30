@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.0-next.25
+
+- A reply that a person stopped ends with what was written so far, without a notice below it, also after a reload. It needs a LibreChat server that saves who ended the reply (`finish_reason: 'cancelled'`); replies stopped earlier keep the notice, as does a reply stopped before its first word. A reply that ended by itself, such as at the step limit, says so as before.
+- `ChatPanelPicker` shows an agent's own picture where `describe` names no `icon` for it. Pass `icon: null` for a row without one.
+- An answered question stays with its own question when a provider uses a tool call ID again. A later question could show the earlier answer, and its group could close while it was still open.
+- Tool details opened while a reply is running stay open when the reader leaves the chat and comes back to the saved reply.
+- The message jump list shows the words of a question sent over the Responses API with several parts. It showed them as JSON.
+- `cancelQueued` and `useCancelQueuedTurn` get `resend: true` when a queued message is taken back to be sent at once. A host that passes it on to the server keeps the messages behind it waiting for the reply. A host that ignores it works as before.
+- A decision, an answer or a tool's input sent while the server cannot run agents waits up to two minutes and is sent again. When that is over, the card says that nothing was sent instead of a general error, and the reader can try again.
+- A file that was deleted or cannot be read says "No longer available" in a citation, without a download. It blamed the file type and offered a broken download.
+- A tool call that was refused reads as not run everywhere: in a subagent opened from a shared chat, in the progress of a background subagent, and in the header of a group with long tool names, where the count was cut off.
+- A queued message that was not sent shows its words on narrow screens, with the reason below them.
+- `ToolInputCard` and `AnsweredInputs` are exported from `@librechat/chat/components`: what a tool asks its reader while the call waits, and what the reader answered. A host that submits decisions itself through `ResumeSubmitContext` passes `toolInputs` with the open questions and where the answers go. Without it the card only shows the question.
+
 ## 0.1.0-next.24
 
 - A command stopped at its time limit or for lack of memory counts as failed again, and its card says why. Commands whose run time or memory was measured read as successful.

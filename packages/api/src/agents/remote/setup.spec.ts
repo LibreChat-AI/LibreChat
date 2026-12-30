@@ -137,11 +137,15 @@ describe('setUpRemoteAgentRun', () => {
     );
   });
 
-  it('offers no tools in the background, though the deployment allows it', async () => {
+  it('offers tools in the background that end with the run', async () => {
     const { run, initialize } = createRun({ capabilities: ['run_in_background', 'tool_intents'] });
     await run;
     expect(initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ backgroundToolsAvailable: false, toolIntentsAvailable: true }),
+      expect.objectContaining({
+        backgroundToolsAvailable: true,
+        backgroundEndsWithRun: true,
+        toolIntentsAvailable: true,
+      }),
       expect.anything(),
     );
   });

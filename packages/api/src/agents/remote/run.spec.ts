@@ -5,9 +5,10 @@ import { GraphEvents, StepTypes, captureGeminiReplayParts } from '@librechat/age
 import type { MessageContentComplex, SubagentExecutionContext } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AddressInfo } from 'net';
+import type { RemoteRun, RemoteRunParams, RemoteRunStep, UsageSettlement } from './run';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
-import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
 import type { CodeExecutionContext } from '../execution';
+import type { KeptCallFlows } from '~/mcp/kept';
 import type { RemoteRunSetup } from './setup';
 import type { createRun } from '../run';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
@@ -17,6 +18,7 @@ import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { createRemoteExecutionContext } from '../authority/context';
 import { captureTrigger } from '../authority/trigger';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { updateChatTurnState } from '../chat/state';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
 import { createUsageMeter } from '../meter';
@@ -27,6 +29,13 @@ type RunInput = { customHandlers: RemoteRunParams['handlers'] };
 const agent = { id: 'agent-1', provider: 'openAI' } as RemoteRunStep['agent'];
 const usage = [{ input_tokens: 3, output_tokens: 2 }] as RemoteRunParams['collectedUsage'];
 const deps = { db: { spendTokens: jest.fn() } } as unknown as RemoteAgentDeps;
+
+/** Settles with `settle`, and charges nothing before the end. */
+const settling = (settle: UsageSettlement['settle'] = async () => undefined): UsageSettlement => ({
+  settle,
+  sink: (collect) => collect,
+  handlers: (handlers) => handlers,
+});
 
 function createServices(): jest.Mocked<RemoteAgentServices> {
   return {
@@ -57,6 +66,7 @@ function createStep(
     principal: { userId: 'user-1', tenantId: 'tenant-1' } as RemoteRunStep['principal'],
     execution: {
       signal,
+      isOver: async () => false,
       track: (write) => {
         tracked.push(write);
         return write;
@@ -81,14 +91,22 @@ function createStep(
 async function startRun(
   step: RemoteRunStep,
   processRun: () => Promise<undefined>,
-  settleUsage: SettleUsage,
+  settle: UsageSettlement['settle'],
   options?: RemoteRunParams['options'],
+  getInterrupt: () => object | undefined = () => undefined,
 ) {
-  const graph = { processStream: processRun } as unknown as RemoteRun['run'];
+  const graph = { processStream: processRun, getInterrupt } as unknown as RemoteRun['run'];
   const createRun = jest.fn(async () => graph);
   const services = createServices();
   const run = await createRemoteRun(
-    { ...step, messages: [], handlers: {}, collectedUsage: usage, options, settleUsage },
+    {
+      ...step,
+      messages: [],
+      handlers: {},
+      collectedUsage: usage,
+      options,
+      settlement: settling(settle),
+    },
     services,
     {
       createRun,
@@ -125,9 +143,41 @@ describe('createRemoteRun', () => {
     expect(settleUsage).not.toHaveBeenCalled();
     await expect(run.execute().catch((failure) => failure)).resolves.toBe(error);
 
-    expect(settleUsage.mock.calls).toEqual([[outcome, usage, undefined]]);
+    expect(settleUsage.mock.calls).toEqual([[outcome, undefined]]);
     expect(step.tracked).toEqual([settled]);
   });
+
+  it.each([
+    ['ends', undefined, undefined, 1, 0],
+    ['fails', undefined, new Error('provider down'), 1, 0],
+    ['pauses', { reason: 'approval' }, undefined, 0, 1],
+  ])(
+    'hands the run its background tasks, and settles them once it %s',
+    async (_, interrupt, error, cancelled, kept) => {
+      const tasks = {
+        hook: jest.fn(),
+        hookMs: 1_000,
+        isOpen: jest.fn(),
+        finish: jest.fn(),
+        cancel: jest.fn(),
+        keepUntil: jest.fn(),
+      };
+      const { run, createRun } = await startRun(
+        { ...createStep(), tasks },
+        async () => {
+          if (error) throw error;
+          return undefined;
+        },
+        async () => undefined,
+        undefined,
+        () => interrupt,
+      );
+      expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ runEnd: tasks }));
+      await run.execute().catch(() => undefined);
+      expect(tasks.cancel).toHaveBeenCalledTimes(cancelled);
+      expect(tasks.keepUntil).toHaveBeenCalledTimes(kept);
+    },
+  );
 
   it('reports whether the run thinks, uses tools or writes, and still passes reasoning on', async () => {
     const reasoned = jest.fn();
@@ -139,7 +189,7 @@ describe('createRemoteRun', () => {
         messages: [],
         handlers: { on_reasoning_delta: { handle: reasoned } },
         collectedUsage: [],
-        settleUsage: async () => undefined,
+        settlement: settling(),
         preview,
       },
       createServices(),
@@ -176,7 +226,9 @@ describe('createRemoteRun', () => {
     const controller = new AbortController();
     const step = createStep({}, controller);
     const written = jest.fn();
-    const settleUsage = jest.fn<Promise<unknown>, Parameters<SettleUsage>>(async () => undefined);
+    const settleUsage = jest.fn<Promise<unknown>, Parameters<UsageSettlement['settle']>>(
+      async () => undefined,
+    );
     let handlers: RemoteRunParams['handlers'];
     const run = await createRemoteRun(
       {
@@ -184,7 +236,7 @@ describe('createRemoteRun', () => {
         messages: [new HumanMessage('Hi')],
         handlers: { on_message_delta: { handle: written } },
         collectedUsage: [],
-        settleUsage,
+        settlement: settling(settleUsage),
         processRun: async () => {
           const emit = (event: string, data: object) =>
             handlers?.[event].handle(event, data as never);
@@ -233,7 +285,7 @@ describe('createRemoteRun', () => {
 
     await expect(run.execute()).rejects.toThrow('aborted');
     expect(written).toHaveBeenCalledTimes(2);
-    expect(settleUsage.mock.calls[0][2]?.()).toEqual({
+    expect(settleUsage.mock.calls[0][1]?.()).toEqual({
       promptTokens: 7,
       completionTokens: countFormattedMessageTokens(
         {
@@ -255,7 +307,7 @@ describe('createRemoteRun', () => {
     });
 
     await expect(run.execute()).rejects.toThrow('aborted');
-    expect(settleUsage.mock.calls[1]).toEqual(['stopped', [], undefined]);
+    expect(settleUsage.mock.calls[1]).toEqual(['stopped', undefined]);
   });
 
   describe('when the provider reports no usage', () => {
@@ -287,7 +339,7 @@ describe('createRemoteRun', () => {
           messages: resumed ? [] : [new HumanMessage('Hi')],
           handlers: {},
           collectedUsage: reported,
-          settleUsage: createRemoteUsageSettlement(step, services, deps, {
+          settlement: createRemoteUsageSettlement(step, services, deps, reported, {
             getBalanceConfig,
             getSafeErrorMetadata,
             recordCollectedUsage: jest.fn(async () => undefined),
@@ -412,7 +464,7 @@ describe('createRemoteRun', () => {
     Object.assign(services.appConfig?.endpoints?.agents ?? {}, { tokenCountCache });
 
     await createRemoteRun(
-      { ...step, messages: [], handlers: {}, collectedUsage: usage, settleUsage: jest.fn() },
+      { ...step, messages: [], handlers: {}, collectedUsage: usage, settlement: settling() },
       services,
       {
         createRun,
@@ -477,7 +529,7 @@ describe('createRemoteRun', () => {
           messages: [...messages, new HumanMessage('And now?')],
           handlers: {},
           collectedUsage: [],
-          settleUsage: jest.fn(),
+          settlement: settling(),
         },
         createServices(),
       );
@@ -518,7 +570,7 @@ describe('createRemoteRun', () => {
           messages: [new HumanMessage('Paint it')],
           handlers: {},
           collectedUsage: [],
-          settleUsage: async () => undefined,
+          settlement: settling(),
           processRun,
           ...params,
         },
@@ -592,7 +644,7 @@ describe('createRemoteRun', () => {
         messages: [new HumanMessage('Hi')],
         handlers: { on_summarize_complete: { handle: forwarded } },
         collectedUsage: [],
-        settleUsage: async () => undefined,
+        settlement: settling(),
         processRun: async () => {
           emit('on_summarize_complete', { id: 's1', summary: part('First') });
           expect(run.readSummary()).toEqual({ part: part('First') });
@@ -645,7 +697,7 @@ describe('createRemoteRun', () => {
           messages: [new HumanMessage('Hi')],
           handlers: {},
           collectedUsage: [],
-          settleUsage: async () => undefined,
+          settlement: settling(),
           meter: metered,
           processRun: async () => {
             const event = 'on_context_usage';
@@ -692,7 +744,7 @@ describe('createRemoteRun', () => {
         messages: [new HumanMessage('Look both up')],
         handlers: {},
         collectedUsage: [],
-        settleUsage: jest.fn(async () => undefined),
+        settlement: settling(),
       },
       createServices(),
       {
@@ -743,7 +795,7 @@ describe('createRemoteRun', () => {
         messages: [new HumanMessage('Check logs')],
         handlers: {},
         collectedUsage: [],
-        settleUsage: jest.fn(async () => undefined),
+        settlement: settling(),
         preview,
       },
       createServices(),
@@ -804,9 +856,11 @@ describe('createRemoteRun', () => {
 describe('createRemoteUsageSettlement', () => {
   const settle = (
     recordCollectedUsage: jest.Mock,
-    fallback: typeof recordFallbackTokenUsage = jest.fn(),
+    collected: RemoteRunParams['collectedUsage'] = [],
+    fallback: typeof recordFallbackTokenUsage = recordFallbackTokenUsage,
+    services: RemoteAgentServices = createServices(),
   ) =>
-    createRemoteUsageSettlement(createStep(), createServices(), deps, {
+    createRemoteUsageSettlement(createStep(), services, deps, collected, {
       getBalanceConfig,
       getSafeErrorMetadata,
       recordCollectedUsage,
@@ -826,7 +880,7 @@ describe('createRemoteUsageSettlement', () => {
     ['stopped', 'abort'],
   ] as const)('charges a %s run once for what was reported', async (outcome, context) => {
     const record = jest.fn(async () => undefined);
-    await settle(record, recordFallbackTokenUsage)(outcome, usage, estimate);
+    await settle(record, usage).settle(outcome, estimate);
 
     expect(estimate).not.toHaveBeenCalled();
     expect(deps.db.spendTokens).not.toHaveBeenCalled();
@@ -849,10 +903,7 @@ describe('createRemoteUsageSettlement', () => {
     ['failed', 0, 'message'],
     ['completed', 1, 'message'],
   ] as const)('estimates a %s run without a report %i times', async (outcome, times, context) => {
-    await settle(
-      jest.fn(async () => undefined),
-      recordFallbackTokenUsage,
-    )(outcome, [], estimate);
+    await settle(jest.fn(async () => undefined)).settle(outcome, estimate);
 
     expect(deps.db.spendTokens).toHaveBeenCalledTimes(times);
     if (!times) return;
@@ -871,36 +922,70 @@ describe('createRemoteUsageSettlement', () => {
     });
     step.agent.sdk_runtime = { id: 'travel', protocolVersion: 1 };
     const record = jest.fn(async () => undefined);
-    const settleUsage = createRemoteUsageSettlement(step, services, deps, {
-      getBalanceConfig,
-      getSafeErrorMetadata,
-      getTransactionsConfig,
-      recordCollectedUsage: record,
-      recordFallbackTokenUsage,
-    });
-    await settleUsage('stopped', [], estimate);
-    await settleUsage('completed', usage, estimate);
-    await settleUsage('completed', [], estimate);
+    for (const collected of [[], usage]) {
+      const { settle: end, sink } = createRemoteUsageSettlement(step, services, deps, collected, {
+        getBalanceConfig,
+        getSafeErrorMetadata,
+        getTransactionsConfig,
+        recordCollectedUsage: record,
+        recordFallbackTokenUsage,
+      });
+      await sink(jest.fn())({});
+      await end('stopped', estimate);
+      await end('completed', estimate);
+    }
     delete step.agent.sdk_runtime;
     expect(record).not.toHaveBeenCalled();
     expect(deps.db.spendTokens).not.toHaveBeenCalled();
   });
 
   it('charges nothing for a run stopped before it began', async () => {
-    await settle(
-      jest.fn(async () => undefined),
-      recordFallbackTokenUsage,
-    )('stopped', [], undefined);
+    await settle(jest.fn(async () => undefined)).settle('stopped', undefined);
     expect(deps.db.spendTokens).not.toHaveBeenCalled();
   });
 
   it('does not fail an answered run when its usage cannot be recorded', async () => {
-    const settleUsage = settle(jest.fn(async () => Promise.reject(new Error('database down'))));
-    await expect(settleUsage('completed', usage)).resolves.toBeUndefined();
+    const failing = jest.fn(async () => Promise.reject(new Error('database down')));
+    await expect(settle(failing, usage).settle('completed')).resolves.toBeUndefined();
+  });
+
+  it('charges a call when it ends, taken from what the run holds, and only the rest at a stop', async () => {
+    const record = jest.fn<Promise<undefined>, unknown[]>(async () => undefined);
+    const collected: RemoteRunParams['collectedUsage'] = [];
+    const turn = {};
+    const hold = { id: 'hold-1', amount: 100 };
+    updateChatTurnState(turn, { hold });
+    const services = Object.assign(createServices(), { turn });
+    const { handlers, settle: end } = settle(record, collected, undefined, services);
+    const { on_chat_model_end } = handlers<NonNullable<RemoteRunParams['handlers']>>({
+      on_chat_model_end: { handle: () => void collected.push(usage[0]) },
+    });
+    await on_chat_model_end.handle('on_chat_model_end', {});
+    expect(record).toHaveBeenCalledTimes(1);
+    collected.push({ input_tokens: 9, output_tokens: 1 });
+    await end('stopped', estimate);
+    expect(record.mock.calls).toEqual([
+      [
+        expect.anything(),
+        expect.objectContaining({ collectedUsage: usage, context: 'message', hold }),
+      ],
+      [
+        expect.anything(),
+        expect.objectContaining({
+          collectedUsage: [{ input_tokens: 9, output_tokens: 1 }],
+          context: 'abort',
+          hold,
+        }),
+      ],
+    ]);
+    expect(estimate).not.toHaveBeenCalled();
   });
 });
 
 describe('createRemoteToolOptions', () => {
+  const keptCalls = {} as KeptCallFlows;
+  const toolDeps = { getSkillToolDeps: () => ({}), getKeptCalls: () => keptCalls };
+
   /**
    * A channel message runs through this path with a key, and whether it may carry its user's
    * stored sign-in is checked from that key. Work that came back as a turn of its own would have
@@ -917,9 +1002,7 @@ describe('createRemoteToolOptions', () => {
       ...createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } }),
       executionContext,
     };
-    const options = createRemoteToolOptions(step, jest.fn(), createServices(), {
-      getSkillToolDeps: () => ({}),
-    });
+    const options = createRemoteToolOptions(step, jest.fn(), createServices(), toolDeps);
     const wakeUps: Array<keyof typeof options> = [
       'backgroundToolCompletion',
       'eventActorDetachedAction',
@@ -945,15 +1028,15 @@ describe('createRemoteToolOptions', () => {
     const step = createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } });
     const getToolContext = jest.spyOn(step.setup, 'getToolContext').mockReturnValue(child);
     const signal = new AbortController().signal;
-    const options = createRemoteToolOptions(step, jest.fn(), services, {
-      getSkillToolDeps: () => ({}),
-    });
+    const options = createRemoteToolOptions(step, jest.fn(), services, toolDeps);
 
     expect(options).toMatchObject({
       foregroundRunId: 'run-1',
       ordinaryToolCancellation: true,
       backgroundCompletionResultMaxChars: 9,
+      agentResourceType: 'remoteAgent',
     });
+    expect(options.keptCalls).toBe(keptCalls);
     await options.loadTools(['search'], 'agent-2', undefined, undefined, signal);
 
     expect(getToolContext).toHaveBeenCalledWith('agent-2', undefined);
@@ -999,7 +1082,7 @@ describe('createRemoteToolOptions', () => {
         { ...step, runFiles: runFiles as unknown as RemoteRunStep['runFiles'] },
         report,
         services,
-        { getSkillToolDeps: () => ({}) },
+        toolDeps,
       );
       const load = () =>
         options.loadTools(['search'], 'agent-2', undefined, undefined, undefined, child);

@@ -366,7 +366,7 @@ describe('Responses execution binding', () => {
           await service.enqueue(...args);
           throw new Error('Queue acknowledgement lost');
         },
-        authorize: async () => true,
+        authorize: async () => ({ acknowledgementTimeoutMs: 1000 }),
         execute,
       });
       const attached = await responses.attachDelivery(

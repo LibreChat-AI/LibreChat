@@ -36,8 +36,6 @@ export interface AgentExecutionEnrollmentParams {
   retainTerminalPersistence?: true;
   /** Request a rendering outcome captured before transient generation cleanup. */
   captureTerminalOutcome?: true;
-  /** Whether the answer is stored in the conversation. */
-  writesChat?: boolean;
 }
 
 export interface AgentExecutionEnrollmentDeps {
@@ -149,6 +147,14 @@ export class AgentExecutionEnrollment {
     this.trailingWrites.push(write);
     void write.catch(() => undefined);
     return write;
+  }
+
+  /** Whether the response has ended, in whatever process. A pause is not an end. */
+  async isOver(): Promise<boolean> {
+    const job = await this.manager.getJob(this.runId);
+    return (
+      job?.createdAt !== this.createdAt || ['complete', 'error', 'aborted'].includes(job.status)
+    );
   }
 
   /** Tells open pages that this run writes into its chat, once the chat can show its question. */
@@ -665,7 +671,6 @@ export async function enrollAgentExecution(
         responseMessageId: runId,
         ...(params.retainTerminalPersistence && { terminalPersistenceOwner: 'external' as const }),
         ...(runTicketId && { runTicketId }),
-        ...(params.writesChat && { writesChat: true as const }),
       },
     });
   } catch (error) {

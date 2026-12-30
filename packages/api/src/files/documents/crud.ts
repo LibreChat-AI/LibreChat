@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import yauzl from 'yauzl';
+import path from 'node:path';
 import { megabyte, excelMimeTypes, FileSources } from 'librechat-data-provider';
 import type { SpreadsheetParsing } from 'librechat-data-provider';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
@@ -95,13 +96,23 @@ function getParserForMimeType(
   return undefined;
 }
 
-/** Parses PDF, returns the text of each page. */
-export async function readPdfPages(filePath: string): Promise<string[]> {
+const findCharacterMaps = (): string =>
+  path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'cmaps');
+
+/**
+ * Parses PDF, returns the text of each page. `maps` is the folder of pdf.js with the character maps
+ * that a PDF may name without including them. Without it, their Chinese, Japanese and Korean text
+ * is dropped with no error.
+ */
+export async function readPdfPages(
+  filePath: string,
+  maps: string = findCharacterMaps(),
+): Promise<string[]> {
   // Imported inline so that Jest can test other routes without failing due to loading ESM
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
 
   const data = new Uint8Array(await fs.promises.readFile(filePath));
-  const pdf = await getDocument({ data }).promise;
+  const pdf = await getDocument({ data, cMapUrl: `${maps}/`, cMapPacked: true }).promise;
 
   const pages: string[] = [];
   for (let i = 1; i <= pdf.numPages; i++) {

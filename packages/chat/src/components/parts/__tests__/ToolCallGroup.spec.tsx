@@ -3,7 +3,7 @@
  */
 import React, { useContext } from 'react';
 import { createPortal } from 'react-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
 import type { StoredContentPart, TAttachment, TMessageContentParts } from 'librechat-data-provider';
 import type { LiveAskPauses } from '../../../react/parts/ask';
@@ -2417,5 +2417,71 @@ describe("ToolCallGroup with a remote agent's steps", () => {
     expect(label(step('weather', '21'), step('search'))).toBe(
       '2 actions, weather, search · 1 without a result',
     );
+  });
+});
+
+describe('ToolCallGroup not-run note outside the cut detail', () => {
+  const decided = (id: string, decision: 'approve' | 'reject'): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name: 'lookup',
+      args: '{}',
+      output: 'text',
+      runStepStatus: 'completed',
+      approval: { actionId: 'a', allowed_decisions: ['approve', 'reject', 'respond'], decision },
+    },
+  });
+  const empty = (id: string): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name: 'lookup',
+      args: '{}',
+      output: '[]',
+      runStepStatus: 'completed',
+      cause: 'empty',
+    },
+  });
+  const renderCalls = (...parts: TMessageContentParts[]) =>
+    renderGroup({
+      parts: parts.map((part, idx) => ({ part, idx })),
+      isSubmitting: false,
+      isLast: false,
+      showThinking: false,
+      lastContentIdx: parts.length - 1,
+      renderPart: () => null,
+    });
+
+  it('shows a single refused call outside the cut detail and once in the visible text', () => {
+    renderCalls(decided('a', 'approve'), decided('b', 'reject'));
+    const button = screen.getByRole('button', { name: '2 actions, lookup · 1 not run' });
+    /** The cut detail carries only the tool names; the note is its next sibling. */
+    const detail = within(button).getByTitle('lookup');
+    expect(detail).not.toHaveTextContent('not run');
+    const note = within(button).getByText('· 1 not run');
+    expect(note.previousElementSibling).toBe(detail);
+    expect(button.textContent?.match(/1 not run/g) ?? []).toHaveLength(1);
+  });
+
+  it('shows the empty and not-run notes together, empty first, outside the cut detail', () => {
+    renderCalls(decided('a', 'approve'), empty('e'), decided('b', 'reject'));
+    const button = screen.getByRole('button', {
+      name: '3 actions, lookup · 1 not run · 1 empty',
+    });
+    const detail = within(button).getByTitle('lookup');
+    const note = within(button).getByText('· 1 empty · 1 not run');
+    expect(note.previousElementSibling).toBe(detail);
+    expect(button.textContent?.match(/1 empty/g) ?? []).toHaveLength(1);
+    expect(button.textContent?.match(/1 not run/g) ?? []).toHaveLength(1);
+  });
+
+  it('has no not-run note when every call ran', () => {
+    renderCalls(decided('a', 'approve'), decided('b', 'approve'));
+    const button = screen.getByRole('button', { name: 'Ran 2 actions, lookup' });
+    expect(screen.queryByText(/not run/)).toBeNull();
+    expect(button.textContent).not.toContain('not run');
   });
 });

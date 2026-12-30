@@ -1,4 +1,3 @@
-import { normalizeFrame, createSSETransport, generationProtocolHeaders } from '@librechat/chat';
 import {
   chatResume,
   StepEvents,
@@ -6,6 +5,13 @@ import {
   fixedScheduleStream,
   fixedScheduleRunStream,
 } from 'librechat-data-provider';
+import {
+  sendWhenReady,
+  normalizeFrame,
+  createSSETransport,
+  isServerNotReadyError,
+  generationProtocolHeaders,
+} from '@librechat/chat';
 import type { Agents, ChatEvent, TFixedSchedulePause } from 'librechat-data-provider';
 import { postGenerationRequest } from '../../../data-provider/SSE/protocol';
 
@@ -13,12 +19,12 @@ type Resolution = Agents.ToolApprovalResolution[] | string | Record<string, stri
 export type FixedStreamState = 'complete' | 'reconcile' | 'interrupted';
 
 export class FixedPauseError extends Error {
-  constructor(status?: number) {
+  constructor(status?: number, code?: string) {
     super('Fixed pause request failed');
-    this.response = { status };
+    this.response = { status, ...(code && { data: { code } }) };
   }
 
-  readonly response: { status?: number };
+  readonly response: { status?: number; data?: { code: string } };
 }
 
 export function fixedPauseStatus(error: unknown): number | undefined {
@@ -139,30 +145,34 @@ export async function followFixedPause({
     submitting = true;
     const answer =
       typeof resolution === 'string' ? { answer: resolution } : { answers: resolution };
-    await postGenerationRequest<void>(
-      chatResume(),
-      {
-        conversationId: pause.conversationId,
-        actionId: pause.actionId,
-        generationCreatedAt: pause.generationCreatedAt,
-        agent_id: pause.agentId,
-        endpoint: EModelEndpoint.agents,
-        ...(Array.isArray(resolution) ? { decisions: resolution } : answer),
-      },
-      {
-        signal,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'x-librechat-fixed-approval-token': pause.approvalRef,
+    const send = () =>
+      postGenerationRequest<void>(
+        chatResume(),
+        {
+          conversationId: pause.conversationId,
+          actionId: pause.actionId,
+          generationCreatedAt: pause.generationCreatedAt,
+          agent_id: pause.agentId,
+          endpoint: EModelEndpoint.agents,
+          ...(Array.isArray(resolution) ? { decisions: resolution } : answer),
         },
-      },
-    );
+        {
+          signal,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-librechat-fixed-approval-token': pause.approvalRef,
+          },
+        },
+      );
+    await sendWhenReady(send, signal);
   } catch (error) {
     const status = fixedPauseStatus(error);
-    if (submitting && (status == null || status >= 500)) stop('interrupted');
+    /** The decision was not used, so the pause stays open to another try. */
+    const waiting = isServerNotReadyError(error);
+    if (submitting && !waiting && (status == null || status >= 500)) stop('interrupted');
     controller.abort();
     // React Query logs rejected requests. Do not retain a response body or request options.
-    throw new FixedPauseError(status);
+    throw new FixedPauseError(status, waiting ? 'SERVER_NOT_READY' : undefined);
   } finally {
     clearTimeout(timeout);
   }

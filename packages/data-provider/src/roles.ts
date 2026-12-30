@@ -15,6 +15,7 @@ import {
   multiConvoPermissionsSchema,
   mcpServersPermissionsSchema,
   schedulesPermissionsSchema,
+  pluginPermissionsSchema,
   projectsPermissionsSchema,
   sharedLinksPermissionsSchema,
   peoplePickerPermissionsSchema,
@@ -139,6 +140,7 @@ const defaultRolesSchema = z.object({
         [Permissions.SHARE_PUBLIC]: z.boolean().default(true),
         [Permissions.SHARE_CHATS]: z.boolean().default(true),
       }),
+      [PermissionTypes.PLUGINS]: pluginPermissionsSchema,
       [PermissionTypes.AGENT_EVENTS]: agentEventsPermissionsSchema,
     }),
   }),
@@ -259,6 +261,13 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.SHARE_PUBLIC]: true,
         [Permissions.SHARE_CHATS]: true,
       },
+      [PermissionTypes.PLUGINS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
@@ -344,6 +353,13 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.SHARE_CHATS]: false,
+      },
+      [PermissionTypes.PLUGINS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,

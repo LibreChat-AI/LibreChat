@@ -148,8 +148,8 @@ import { handoffProposalSchema, handoffConfirmationSchema, handoffReceiptSchema 
 import { parseAppRevision, reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSetup';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
+import { getClientLimit, setClientLimits } from './clientLimits';
 import * as permissions from './accessPermissions';
-import { setClientLimits } from './clientLimits';
 import { legacyFileListPage } from './file-list';
 import { failSecretRequest } from './secret';
 import * as endpoints from './api-endpoints';
@@ -755,8 +755,11 @@ export function getCodeEnvironments(): Promise<t.TCodeEnvironmentsResponse> {
   return request.get(endpoints.codeEnvironments());
 }
 
+/** A first message waits for this answer, so the request ends even if the server never answers. */
 export function getCodeEnvironmentStatus(id: string): Promise<t.TCodeEnvironmentStatusResponse> {
-  return request.get(endpoints.codeEnvironmentStatus(id));
+  return request.get(endpoints.codeEnvironmentStatus(id), {
+    timeout: getClientLimit('codeStatusMs'),
+  });
 }
 
 export function moveConversationCodeEnvironment({
@@ -1271,7 +1274,7 @@ export const getSharedFilePreview = (
   return request.get(endpoints.sharedFilePreview(shareId, fileId, projectId));
 };
 
-export const getAgentFiles = (agentId: string): Promise<f.TFile[]> => {
+export const getAgentFiles = (agentId: string): Promise<f.AgentFileEntry[]> => {
   return request.get(endpoints.agentFiles(agentId));
 };
 
@@ -2432,8 +2435,12 @@ export function listAgentQueuedTurns(
 
 export function cancelAgentQueuedTurn(
   queuedTurnId: string,
+  resend?: boolean,
 ): Promise<qt.TCancelAgentQueuedTurnResponse> {
-  return request.delete(endpoints.agentQueuedTurn(queuedTurnId));
+  return request.deleteWithOptions(
+    endpoints.agentQueuedTurn(queuedTurnId),
+    resend === true ? { params: { resend } } : undefined,
+  );
 }
 
 export function getSchedule(id: string): Promise<sch.TSchedule> {

@@ -20,6 +20,7 @@ import type { Response, ResponseResumeAdmissionResult } from './types';
 import type { JobMetadataPatch } from '~/stream/interfaces/IJobStore';
 import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponseDecisionDependencies } from './decision';
+import type { ToolInputResumeValue } from '../hitl/input';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { GenerationJob } from '~/types/stream';
 import {
@@ -191,7 +192,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
         : undefined;
     const answer = batch == null ? decision.answer : JSON.stringify({ answers: batch });
     let inspectionResolution: Parameters<typeof preflightResumeContent>[0]['resumeValue'];
-    if (resolution.type === 'tool_approval') inspectionResolution = resolution.value;
+    if (resolution.type !== 'ask_user_question') inspectionResolution = resolution.value;
     else if ('answers' in resolution.value)
       inspectionResolution = { answer: JSON.stringify({ answers: resolution.value.answers }) };
     else inspectionResolution = resolution.value;
@@ -278,7 +279,14 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       decision,
       resolution: mapped.resolution,
     });
-    return provenance ? { ok: true, provenance, toolDecisions: decision.decisions } : { ok: false };
+    if (!provenance) return { ok: false };
+    const { resolution } = mapped;
+    return {
+      ok: true,
+      provenance,
+      toolDecisions: decision.decisions,
+      ...(resolution.type === 'tool_input' && { toolInputs: resolution.value.answers }),
+    };
   };
   return { validateDecision, validateResume };
 }
@@ -303,6 +311,8 @@ export interface ResponseResumeAdmissionDependencies {
         provenance: ResumeProvenance;
         /** The decisions this resume runs, for the job's approval records and the audit log. */
         toolDecisions?: readonly Agents.ToolApprovalResolution[];
+        /** The answers this resume gives to its tools, for the job's records. */
+        toolInputs?: ToolInputResumeValue['answers'];
       }
     | { ok: false }
   >;
@@ -383,6 +393,7 @@ export function createResponseResumeAdmission(deps: ResponseResumeAdmissionDepen
           {
             ...validation.provenance,
             toolDecisions: validation.toolDecisions,
+            toolInputs: validation.toolInputs,
             providerExecutionId: intent.providerExecutionId,
             providerDrained: true,
           },

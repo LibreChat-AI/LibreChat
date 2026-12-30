@@ -1,9 +1,12 @@
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import type { PdfExtractionResult } from './pdf.helper';
+import { mappedPages } from './__tests__/maps.helper';
 
 /** Native Node preserves pdf.js's ESM import without changing the workspace's CJS Jest setup. */
-function extractPdfs(mode: 'serial' | 'concurrent' | 'errors'): Promise<PdfExtractionResult[]> {
+function extractPdfs(
+  mode: 'serial' | 'concurrent' | 'errors' | 'mapped',
+): Promise<PdfExtractionResult[]> {
   return new Promise((resolve, reject) => {
     const child = fork(path.join(__dirname, 'pdf.helper.ts'), [mode], {
       execArgv: ['-r', 'ts-node/register/transpile-only'],
@@ -58,6 +61,12 @@ describe('real PDF document extraction', () => {
     const results = await extractPdfs('concurrent');
     expect(results).toHaveLength(20);
     expectComplete(results);
+  });
+
+  it('reads Chinese, Japanese, Korean and vertical text whose character map is only named', async () => {
+    const [result] = await extractPdfs('mapped');
+    expect(result.error).toBeUndefined();
+    expect(result.text).toBe(mappedPages.map((page) => `${page}\n`).join(''));
   });
 
   it('rejects invalid, textless and oversized PDFs instead of reporting success', async () => {

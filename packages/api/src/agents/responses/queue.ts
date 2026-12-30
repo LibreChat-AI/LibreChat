@@ -90,7 +90,9 @@ export function createResponseResumeQueue(
     )
       throw invalid();
     const record = await deps.storage.read(envelope.principal, envelope.event.source.id);
-    if (!record?.resume || !(await deps.authorize(record))) throw invalid();
+    if (!record?.resume) throw invalid();
+    const policy = await deps.authorize(record);
+    if (!policy) throw invalid();
     if (
       prepareAgentTriggerDelivery(envelope).fingerprint !==
       prepareAgentTriggerDelivery(createResponseResumeEnvelope(record)).fingerprint
@@ -110,7 +112,7 @@ export function createResponseResumeQueue(
     )
       return { ...identity, status: 'settled' };
     if (!['requires_action', 'in_progress'].includes(record.status)) throw invalid();
-    const execution = await deps.resume(record, options?.signal);
+    const execution = await deps.resume(record, policy, options?.signal);
     return { ...identity, ...execution };
   };
   return {
@@ -168,15 +170,22 @@ export function backgroundResponseDeliveryKey(record: StoredResponseRecord): str
   return getAgentTriggerIdempotencyKey(createBackgroundResponseEnvelope(record));
 }
 
+/** What the settings of a response's owner say about starting it. */
+export interface ResponseStartPolicy {
+  acknowledgementTimeoutMs: number;
+}
+
 export interface BackgroundResponseQueueDependencies {
   storage: ResponseStorage;
   enqueue: AgentTriggerService['enqueue'];
-  authorize: (record: StoredResponseRecord) => Promise<boolean>;
+  /** The policy to start it by, or `false` when its owner may no longer run it. */
+  authorize: (record: StoredResponseRecord) => Promise<ResponseStartPolicy | false>;
   /** Execute the persisted Responses payload with its exact stable identity.
    * Admission MUST be idempotent: a repeated delivery attaches rather than starting a second run.
    * The runtime also owns cancellation-before-start and already terminal reconciliation. */
   execute: (
     record: StoredResponseRecord,
+    policy: ResponseStartPolicy,
     signal?: AbortSignal,
   ) => Promise<{
     status: 'started' | 'resumed' | 'settled';
@@ -208,7 +217,9 @@ export function createBackgroundResponseQueue(
     if (envelope.event.source.type !== BACKGROUND_RESPONSE_SOURCE || envelope.mode !== 'fire')
       throw invalid();
     const record = await deps.storage.read(envelope.principal, envelope.event.source.id);
-    if (!record || !(await deps.authorize(record))) throw invalid();
+    if (!record) throw invalid();
+    const policy = await deps.authorize(record);
+    if (!policy) throw invalid();
     const expected = createBackgroundResponseEnvelope(record);
     if (
       prepareAgentTriggerDelivery(envelope).fingerprint !==
@@ -226,7 +237,7 @@ export function createBackgroundResponseQueue(
         generationCreatedAt: record.generationCreatedAt,
       };
     }
-    const execution = await deps.execute(record, options?.signal);
+    const execution = await deps.execute(record, policy, options?.signal);
     return {
       mode: 'fire',
       ...execution,
