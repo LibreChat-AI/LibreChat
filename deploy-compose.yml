@@ -207,6 +207,7 @@ services:
 
   # Reads uploaded documents for LibreChat, each file in a process of its own. It holds no keys and
   # reaches no other network. To read them inside LibreChat instead, set EXTRACTION_URL= in .env.
+  # Also remove the fileConfig.extractionService block from librechat.yaml, even if it has no URL.
   extraction:
     image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.382}
     restart: always
