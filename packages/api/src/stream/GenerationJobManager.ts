@@ -4858,8 +4858,9 @@ class GenerationJobManagerClass {
       jobData.status === 'requires_action' &&
       jobData.terminalPersistencePending === true
     ) {
-      jobData = await this._approvals.waitForPausePersistence(streamId, jobData.createdAt);
-      if (!jobData || (targetCreatedAt != null && jobData.createdAt !== targetCreatedAt)) {
+      const generation = jobData.createdAt;
+      jobData = await this._approvals.waitForPausePersistence(streamId, generation);
+      if (!jobData || jobData.createdAt !== generation) {
         return null;
       }
     }
