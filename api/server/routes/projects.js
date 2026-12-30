@@ -47,7 +47,7 @@ const handlers = createProjectHandlers({
   serveFile,
   getAvailableProjectFiles: db.getAvailableProjectFiles,
 });
-const { handOver } = createProjectHandOver({ ...db, grantPermission, getAppConfig });
+const { handOver, countShared } = createProjectHandOver({ ...db, grantPermission, getAppConfig });
 const checkProjectsUse = requireProjectsPermission(Permissions.USE, db);
 const checkProjectsCreate = requireProjectsPermission(Permissions.CREATE, db);
 const checkShareChats = requireProjectsPermission(Permissions.SHARE_CHATS, db);
@@ -118,6 +118,7 @@ router.get('/:projectId/files', handlers.listProjectFiles);
 router.post('/:projectId/files', configMiddleware, handlers.addProjectFile);
 router.get('/:projectId/files/:fileId', configMiddleware, handlers.openProjectFile);
 router.delete('/:projectId/files/:fileId', handlers.removeProjectFile);
+router.get('/owned/shared', countShared);
 router.post('/:projectId/owner', handOver);
 router.get('/:projectId', handlers.getProject);
 router.patch('/:projectId', configMiddleware, handlers.updateProject);

@@ -35,6 +35,7 @@ interface AccessRolesPickerProps {
   onRoleChange: (roleId: AccessRoleIds) => void;
   disabled?: boolean;
   className?: string;
+  /** Stays reachable while `disabled` keeps the role itself as it is. */
   action?: RoleAction;
 }
 
@@ -89,6 +90,7 @@ export default function AccessRolesPicker({
     return {
       id: role.accessRoleId,
       label: localizedInfo.name,
+      disabled,
       onClick: () => {
         onRoleChange(role.accessRoleId);
         setIsOpen(false);
@@ -136,7 +138,7 @@ export default function AccessRolesPicker({
         trigger={
           <Ariakit.MenuButton
             id={id}
-            disabled={disabled}
+            disabled={disabled && !action}
             aria-label={
               ariaLabel || selectedRoleInfo?.description || localize('com_ui_role_select')
             }

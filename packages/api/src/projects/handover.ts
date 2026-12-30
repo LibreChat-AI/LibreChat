@@ -24,7 +24,10 @@ export interface ProjectHandOverDeps
   recordAuditEntry?: RecordAuditEntry;
   /** Display names by user id; somebody who is gone is left out. */
   getUserNames: (ids: string[]) => Promise<Map<string, string>>;
-  getUserById: (userId: string, fields: string) => Promise<Pick<IUser, 'role' | 'tenantId'> | null>;
+  getUserById: (
+    userId: string,
+    fields: string,
+  ) => Promise<Pick<IUser, 'role' | 'tenantId' | 'agentTriggerDeletionStartedAt'> | null>;
   /** The configuration as it holds for the new owner, whose limit counts. */
   getAppConfig: (options: {
     userId: string;
@@ -57,7 +60,12 @@ export interface ProjectHandOverHandlers {
   handOverManaged: Handler;
   listOwned: Handler;
   listPeople: Handler;
+  /** How many of the caller's own projects others would lose with them. */
+  countShared: Handler;
 }
+
+/** The mark is set before anything of an account is deleted, so whoever has it is on their way out. */
+const ACCOUNT_FIELDS = 'role tenantId +agentTriggerDeletionStartedAt';
 
 const REFUSALS: Record<HandOverErrorCode, { status: number; message: string }> = {
   not_found: { status: 404, message: 'Project not found' },
@@ -113,6 +121,29 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
     }
   }
 
+  /** The account, unless it is gone or being deleted. */
+  async function getAccount(userId: string) {
+    const account = await deps.getUserById(userId, ACCOUNT_FIELDS);
+    return account?.agentTriggerDeletionStartedAt == null ? account : null;
+  }
+
+  /**
+   * Whether the new owner still has an account after the write. Deleting one marks it, then deletes
+   * its projects, then the account. A project that arrives after the second step would have no owner
+   * once the third is done, and this read, coming later still, finds the mark or no account.
+   */
+  async function hasOwner(to: string): Promise<boolean> {
+    try {
+      return (await getAccount(to)) != null;
+    } catch (error) {
+      logger.warn(
+        '[projects] New owner not checked after a hand-over',
+        getSafeErrorMetadata(error),
+      );
+      return true;
+    }
+  }
+
   /** What keeps `to` from becoming the owner, or the limit that then holds for them. */
   async function checkRecipient(
     projectId: string,
@@ -122,7 +153,7 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
   > {
     const [people, recipient] = await Promise.all([
       deps.getChatProjectPeople(projectId),
-      deps.getUserById(to, 'role tenantId'),
+      getAccount(to),
     ]);
     if (!recipient || !people.includes(to)) {
       return { ok: false, code: 'not_member' };
@@ -208,6 +239,19 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
         return refuse(res, moved.error.code);
       }
 
+      if (!(await hasOwner(to))) {
+        await record('failure');
+        const back = await deps.moveChatProject({ projectId, from: to, to: from });
+        if (back.ok) {
+          await tidy('the grant of the owner stays', () =>
+            deps.revokePermission(grantOf(projectId, from)),
+          );
+          return refuse(res, 'not_member');
+        }
+        /** `not_found`: it went with the account before it could be given back. */
+        return refuse(res, back.error.code);
+      }
+
       await tidy('the grant of the new owner stays', () =>
         deps.revokePermission(grantOf(projectId, to)),
       );
@@ -286,7 +330,18 @@ export function createProjectHandOver(deps: ProjectHandOverDeps): ProjectHandOve
     }
   }
 
+  async function countShared(req: HandOverRequest, res: Response): Promise<Response> {
+    try {
+      const count = await deps.countOwnedSharedChatProjects(req.user?.id ?? '');
+      return res.status(200).json({ count });
+    } catch (error) {
+      logger.error('[projects] Error counting shared projects', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Error counting shared projects' });
+    }
+  }
+
   return {
+    countShared,
     handOver: (req, res) => run(req, res, { managed: false }),
     handOverManaged: (req, res) => run(req, res, { managed: true }),
     listOwned,

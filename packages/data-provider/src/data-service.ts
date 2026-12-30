@@ -1881,6 +1881,10 @@ export function deleteProject(projectId: string): Promise<t.TDeleteChatProjectRe
   return request.delete(endpoints.projectById(projectId));
 }
 
+export function getSharedProjectCount(): Promise<{ count: number }> {
+  return request.get(endpoints.sharedProjectCount());
+}
+
 export function handOverProject({
   projectId,
   ...data

@@ -75,6 +75,7 @@ export default function SelectedPrincipalsList({
         const lockOwner = isSharedLink && isOwner;
         const shareKey = principalKey(share);
         const locked = canGrant?.(share.type) === false;
+        const action = roleAction?.(share);
         const automaticInsights = share.isAdmin === true;
         const insightsId = `${shareKey}-insights`;
         return (
@@ -151,13 +152,13 @@ export default function SelectedPrincipalsList({
                 <>
                   {!!share.accessRoleId && !!onRoleChange && (
                     <RolePicker
-                      locked={locked}
+                      locked={locked && !action}
                       picker={
                         <AccessRolesPicker
                           resourceType={resourceType}
                           selectedRoleId={share.accessRoleId}
                           disabled={locked}
-                          action={roleAction?.(share)}
+                          action={action}
                           onRoleChange={(newRole) => {
                             onRoleChange?.(shareKey, newRole);
                           }}

@@ -4,7 +4,7 @@ import { createMethods, createModels, projectFileRefs } from '@librechat/data-sc
 import { AccessRoleIds, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
 import type { AllMethods, IChatProject, RecordAuditEntryInput } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import type { ProjectHandOverDeps } from './handover';
+import type { ProjectHandOverDeps, ProjectHandOverHandlers } from './handover';
 import { canOpenProject, checkProjectAccess, projectReaderFor } from './access';
 import { createProjectHandOver } from './handover';
 
@@ -98,7 +98,7 @@ interface Call {
 }
 
 async function call(
-  action: 'handOver' | 'handOverManaged' | 'listOwned' | 'listPeople',
+  action: keyof ProjectHandOverHandlers,
   request: object,
   deps: Partial<ProjectHandOverDeps> = {},
 ) {
@@ -490,6 +490,72 @@ describe('in use while it is handed over', () => {
       expect(chat?.chatProjectId ?? undefined).toBe(kept && projectId);
     },
   );
+});
+
+describe('an account that is being deleted', () => {
+  const mark = (user: string) =>
+    mongoose.models.User.updateOne(
+      { _id: user },
+      { $set: { agentTriggerDeletionStartedAt: new Date() } },
+    );
+
+  it('is no new owner', async () => {
+    await mark(milo);
+    expect(await handOver()).toMatchObject({ status: 400, body: { code: 'not_member' } });
+    expect((await stored()).user).toBe(olga);
+  });
+
+  /** What deleting an account does, stopped where a project would be left without an owner. */
+  it.each([
+    ['its projects are gone', async () => undefined],
+    ['the account is gone too', async () => mongoose.models.User.deleteOne({ _id: milo })],
+  ])('gives the project back when it arrives after %s', async (_name, rest) => {
+    await projects().updateOne({ _id: projectId }, { $set: { file_ids: ['of-olga'] } });
+    const moveChatProject: typeof methods.moveChatProject = async (move) => {
+      if (move.to === milo) {
+        await mark(milo);
+        await methods.deleteUserChatProjects(milo);
+        await rest();
+      }
+      return methods.moveChatProject(move);
+    };
+    expect(await handOver({ deps: { moveChatProject } })).toMatchObject({
+      status: 400,
+      body: { code: 'not_member' },
+    });
+    const project = await stored();
+    expect(project.user).toBe(olga);
+    expect(projectFileRefs(project)).toEqual([{ file_id: 'of-olga', user: olga }]);
+    expect(await roleOf(olga)).toBeUndefined();
+    expect(audit.map(({ outcome }) => outcome)).toEqual(['pending', 'failure']);
+  });
+
+  it('says that the project is gone when it went with the account', async () => {
+    const moveChatProject: typeof methods.moveChatProject = async (move) => {
+      const moved = await methods.moveChatProject(move);
+      if (move.to === milo) {
+        await mark(milo);
+        await methods.deleteUserChatProjects(milo);
+      }
+      return moved;
+    };
+    expect(await handOver({ deps: { moveChatProject } })).toMatchObject({ status: 404 });
+    expect(await stored()).toBeNull();
+  });
+});
+
+describe('projects others would lose', () => {
+  it('counts own projects that anybody else has access to', async () => {
+    const count = async (user: string) => (await call('countShared', { user: { id: user } })).body;
+    await methods.createChatProject(olga, { name: 'Private' });
+    expect(await count(olga)).toEqual({ count: 1 });
+    expect(await count(milo)).toEqual({ count: 0 });
+    await handOver();
+    expect(await count(olga)).toEqual({ count: 0 });
+    expect(await count(milo)).toEqual({ count: 1 });
+    await grants().updateMany({}, { $set: { expiredAt: new Date(Date.now() - 1000) } });
+    expect(await count(milo)).toEqual({ count: 0 });
+  });
 });
 
 describe('at the same moment', () => {

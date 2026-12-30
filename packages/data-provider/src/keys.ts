@@ -97,6 +97,7 @@ export enum QueryKeys {
   projects = 'projects',
   project = 'project',
   projectFiles = 'projectFiles',
+  sharedProjectCount = 'sharedProjectCount',
   projectAvailableFiles = 'projectAvailableFiles',
   projectConversations = 'projectConversations',
   projectChats = 'projectChats',

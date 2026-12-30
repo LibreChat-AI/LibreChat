@@ -1927,6 +1927,8 @@
   "com_nav_delete_cache_storage": "Delete TTS cache storage",
   "com_nav_delete_cache_storage_info": "Text-to-speech audio is stored in your browser so replaying a message does not request it from the provider again. Deleting the cache frees that space; the audio is generated again next time you play it. This button is unavailable when nothing is cached, which is the case if you have never used text-to-speech.",
   "com_nav_delete_data_info": "All your data will be deleted.",
+  "com_nav_delete_projects_shared": "{{count}} projects you share with others will be deleted. Make someone else the owner first to keep them.",
+  "com_nav_delete_projects_shared_single": "A project you share with others will be deleted. Make someone else the owner first to keep it.",
   "com_nav_delete_warning": "WARNING: This will permanently delete your account.",
   "com_nav_during_run_action": "While generating, Enter will",
   "com_nav_enable_cache_tts": "Enable cache TTS",

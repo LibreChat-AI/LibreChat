@@ -56,6 +56,8 @@ export interface ChatProjectOwnerMethods {
     owner: string,
     options: OwnedChatProjectsOptions,
   ): Promise<{ projects: OwnedChatProject[]; total: number }>;
+  /** How many projects of the owner anybody else has access to. */
+  countOwnedSharedChatProjects(owner: string): Promise<number>;
 }
 
 /** A duplicate-key error on the per-user slot index, which a concurrent capped write caused. */
@@ -114,6 +116,12 @@ export function createChatProjectOwnerMethods(
   const ensureSlotIndex = createIndexGate(
     () => mongoose.models.ChatProject as Model<IChatProjectDocument>,
   );
+
+  /** A grant an interrupted hand-over left with the owner is nobody else's. */
+  const heldByOthers = (owner: string) => ({
+    principalId: { $ne: new mongoose.Types.ObjectId(owner) },
+    $nor: [{ expiredAt: { $lte: new Date() } }],
+  });
 
   async function moveChatProject({
     projectId,
@@ -228,9 +236,7 @@ export function createChatProjectOwnerMethods(
         $match: {
           resourceType: ResourceType.PROJECT,
           resourceId: { $in: rows.map(({ _id }) => new mongoose.Types.ObjectId(_id.toString())) },
-          /** A grant an interrupted hand-over left with the owner is nobody else's. */
-          principalId: { $ne: new mongoose.Types.ObjectId(owner) },
-          $nor: [{ expiredAt: { $lte: new Date() } }],
+          ...heldByOthers(owner),
         },
       },
       {
@@ -256,5 +262,30 @@ export function createChatProjectOwnerMethods(
     };
   }
 
-  return { moveChatProject, getChatProjectPeople, listOwnedChatProjects };
+  async function countOwnedSharedChatProjects(owner: string): Promise<number> {
+    if (!isValidObjectIdString(owner)) {
+      return 0;
+    }
+    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
+    const owned = await ChatProject.find({ user: owner })
+      .select('_id')
+      .lean<Array<{ _id: { toString(): string } }>>();
+    if (owned.length === 0) {
+      return 0;
+    }
+    const shared = await AclEntry.distinct('resourceId', {
+      resourceType: ResourceType.PROJECT,
+      resourceId: { $in: owned.map(({ _id }) => new mongoose.Types.ObjectId(_id.toString())) },
+      ...heldByOthers(owner),
+    });
+    return shared.length;
+  }
+
+  return {
+    moveChatProject,
+    getChatProjectPeople,
+    listOwnedChatProjects,
+    countOwnedSharedChatProjects,
+  };
 }

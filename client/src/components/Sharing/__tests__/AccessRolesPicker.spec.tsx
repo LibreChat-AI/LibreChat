@@ -20,6 +20,7 @@ function renderPicker(
   resourceType: ResourceType,
   [selectedRoleId, ...roles]: AccessRoleIds[],
   config: Partial<TStartupConfig> = {},
+  props: Partial<React.ComponentProps<typeof AccessRolesPicker>> = {},
 ) {
   mockConfig = config;
   const client = new QueryClient();
@@ -35,6 +36,7 @@ function renderPicker(
             resourceType={resourceType}
             selectedRoleId={selectedRoleId}
             onRoleChange={onRoleChange}
+            {...props}
           />
         </OGDialogContent>
       </OGDialog>
@@ -43,6 +45,27 @@ function renderPicker(
 }
 
 describe('AccessRolesPicker', () => {
+  it('offers its action below the roles, also where the role itself is locked', async () => {
+    const onClick = jest.fn();
+    const action = { label: 'Make owner', description: 'Can share and delete', onClick };
+    const roles = [AccessRoleIds.PROJECT_VIEWER, AccessRoleIds.PROJECT_EDITOR];
+    renderPicker(ResourceType.PROJECT, roles, {}, { disabled: true, action });
+
+    await userEvent.click(screen.getByRole('button', { name: /Can open the project/ }));
+    expect(screen.getByRole('menuitem', { name: /Editor/ })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    await userEvent.click(screen.getByRole('menuitem', { name: /Make owner/ }));
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onRoleChange).not.toHaveBeenCalled();
+  });
+
+  it('stays closed where the role is locked and nothing else is offered', () => {
+    renderPicker(ResourceType.PROJECT, [AccessRoleIds.PROJECT_VIEWER], {}, { disabled: true });
+    expect(screen.getByRole('button', { name: /Can open the project/ })).toBeDisabled();
+  });
+
   it('keeps its menu within the modal focus and pointer scope', async () => {
     renderPicker(ResourceType.AGENT, [AccessRoleIds.AGENT_VIEWER, AccessRoleIds.AGENT_EDITOR]);
 
