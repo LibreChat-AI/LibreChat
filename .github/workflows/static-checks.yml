@@ -605,7 +605,6 @@ jobs:
                 raw=$(depcheck --json || true)
                 unused=$(printf '%s\n' "$raw" | jq -r '.dependencies | join("\n")')
                 unused=$(comm -23 <(printf '%s\n' "$unused" | grep -v '^$' | sort -u) <(cat "$DEPCHECK_DIR/api_used_deps.txt" "$DEPCHECK_DIR/api_used_code.txt" "$DEPCHECK_DIR/api_workspace_deps.txt" "$DEPCHECK_DIR/packages_api_used_code.txt" "$DEPCHECK_DIR/librechat_api_deps.txt" 2>/dev/null | sort -u) || true)
-                unused=$(printf '%s\n' "$unused" | grep -v '^$' || true)
                 printf '%s' "$unused" > "$DEPCHECK_DIR/api_unused.txt"
               fi
             ) >"$DEPCHECK_DIR/api.log" 2>&1 &
@@ -621,7 +620,6 @@ jobs:
                 raw=$(depcheck --ignores=react-textarea-autosize,use-sync-external-store,zod --json || true)
                 unused=$(printf '%s\n' "$raw" | jq -r '.dependencies | join("\n")')
                 unused=$(comm -23 <(printf '%s\n' "$unused" | grep -v '^$' | sort -u) <(jq -r '.scripts // {} | .[]' package.json | tr ' ' '\n' | sort -u) || true)
-                unused=$(printf '%s\n' "$unused" | grep -v '^$' || true)
                 printf '%s' "$unused" > "$DEPCHECK_DIR/chat_unused.txt"
               fi
             ) >"$DEPCHECK_DIR/chat.log" 2>&1 &
@@ -801,7 +799,7 @@ jobs:
         uses: dorny/paths-filter@v4
         with:
           predicate-quantifier: 'some-with-excludes'
-          filters: |
+          filters: &eslint-filter |
             eslint_config:
               - 'eslint.config.mjs'
               - 'scripts/eslint/**'
@@ -824,11 +822,7 @@ jobs:
         uses: dorny/paths-filter@v4
         with:
           predicate-quantifier: 'some-with-excludes'
-          filters: |
-            eslint_config:
-              - 'eslint.config.mjs'
-              - 'scripts/eslint/**'
-              - '.github/workflows/static-checks.yml'
+          filters: *eslint-filter
 
       - name: Set up Node.js 24.24.0
         if: steps.paths.outputs.eslint_config == 'true' || steps.non_pr_paths.outputs.eslint_config == 'true'

@@ -48,7 +48,6 @@ jobs:
           cd client/src/locales
           locize sync --cdn-type pro --api-key "$LOCIZE_API_KEY" --project-id "$LOCIZE_PROJECT_ID" --language en --skip-delete true --update-values true
 
-      # When triggered by repository_dispatch, skip sync step.
       - name: Skip sync step on non-push events
         if: ${{ github.event_name != 'push' }}
         run: echo "Skipping sync as the event is not a push."
@@ -62,7 +61,6 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      # 1. Check out the repository.
       - name: Checkout Repository
         uses: actions/checkout@v5
         with:

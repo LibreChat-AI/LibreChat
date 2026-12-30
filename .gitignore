@@ -52,9 +52,6 @@ __blobstorage__/**/*
 # see https://npmjs.org/doc/faq.html#Should-I-check-my-node_modules-folder-into-git
 node_modules/
 .node_modules-*
-meili_data/
-api/node_modules/
-client/node_modules/
 bower_components/
 *.d.ts
 !vite-env.d.ts
@@ -72,7 +69,6 @@ api/tsconfig.json
 # Floobits
 .floo
 .floobit
-.floo
 .flooignore
 
 #config file
@@ -85,7 +81,6 @@ my.secrets
 !**/.env.example
 !**/.env.test.example
 cache.json
-api/data/
 owner.yml
 archive
 .vscode/settings.json
@@ -186,8 +181,6 @@ claude-flow.config.json
 *.sqlite-wal
 claude-flow
 .playwright-mcp/*
-# Removed Windows wrapper files per user request
-hive-mind-prompt-*.txt
 CLAUDE.md
 .gsd
 codedb.snapshot

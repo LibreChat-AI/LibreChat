@@ -465,10 +465,7 @@ export default defineConfig(({ command }) => ({
                   ) {
                     return 'markdown-processing';
                   }
-                  if (
-                    normalizedId.includes('monaco-editor') ||
-                    normalizedId.includes('@monaco-editor')
-                  ) {
+                  if (normalizedId.includes('monaco-editor')) {
                     return 'code-editor';
                   }
                   if (
@@ -515,10 +512,7 @@ export default defineConfig(({ command }) => ({
                   ) {
                     return 'markdown_highlight';
                   }
-                  if (
-                    normalizedId.includes('katex') ||
-                    normalizedId.includes('node_modules/katex')
-                  ) {
+                  if (normalizedId.includes('katex')) {
                     return 'math-katex';
                   }
                   if (normalizedId.includes('node_modules/hast-util-raw')) {

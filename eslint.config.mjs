@@ -327,11 +327,7 @@ export default [
       // TODO: maybe later to error.
       'jsx-a11y/no-noninteractive-element-interactions': 'off',
       'jsx-a11y/label-has-associated-control': 'off',
-      'jsx-a11y/no-static-element-interactions': 'off',
-      'jsx-a11y/click-events-have-key-events': 'off',
       'jsx-a11y/interactive-supports-focus': 'off',
-      'jsx-a11y/no-noninteractive-tabindex': 'off',
-      'jsx-a11y/img-redundant-alt': 'off',
     },
   },
   // @shadcn/lint: design-system enforcement for the two client surfaces. The linter treats
@@ -685,7 +681,6 @@ export default [
           'should-validate-template': true,
         },
       ],
-      //
       'lines-between-class-members': ['error', 'always', { exceptAfterSingleLine: true }],
       '@typescript-eslint/no-unused-expressions': 'off',
       '@typescript-eslint/no-unused-vars': [

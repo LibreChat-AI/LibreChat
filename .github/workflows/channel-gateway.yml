@@ -2,7 +2,7 @@ name: Channel Gateway
 
 on:
   pull_request:
-    paths:
+    paths: &paths
       - 'packages/channel-gateway/**'
       - 'packages/data-provider/**'
       - 'package.json'
@@ -47,49 +47,7 @@ on:
       - '.github/workflows/channel-gateway.yml'
   push:
     branches: [dev]
-    paths:
-      - 'packages/channel-gateway/**'
-      - 'packages/data-provider/**'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'scripts/typecheck.mts'
-      - 'config/jest.swc.cjs'
-      - '.dockerignore'
-      - 'docker-compose.yml'
-      - 'docker-compose.channels.yml'
-      - 'docker-compose.slack-workspaces.yml'
-      - 'docker-compose.channels-build.yml'
-      - 'docker-compose.discord.yml'
-      - 'docker-compose.discord-build.yml'
-      - 'e2e/discord/**'
-      - '.github/scripts/test-channel-compose.mjs'
-      - '.github/scripts/test-channel-release.mjs'
-      - '.github/workflows/tag-images.yml'
-      - '.github/workflows/main-image-workflow.yml'
-      - '.github/workflows/retry-docker-builds.yml'
-      - '.github/workflows/docker-publish.yml'
-      - 'helm/librechat/**'
-      - 'docker-compose.mongo-replica.yml'
-      - 'utils/docker/init-replica.js'
-      - '.env.example'
-      - 'packages/api/src/channels/**'
-      - 'packages/api/src/agents/hitl/**'
-      - 'packages/data-schemas/src/methods/channel*'
-      - 'packages/data-schemas/src/methods/discord/**'
-      - 'packages/data-schemas/src/models/channel*'
-      - 'packages/data-schemas/src/models/discord/**'
-      - 'api/server/discord-worker.js'
-      - 'api/server/routes/agents/channels.js'
-      - 'api/server/routes/channels*.js'
-      - 'api/server/routes/discord.js'
-      - 'api/server/services/Channel*.js'
-      - 'api/server/services/Discord*.js'
-      - 'e2e/golden/channels/**'
-      - 'e2e/golden/config.mts'
-      - 'e2e/golden/harness.mts'
-      - 'e2e/golden/server.mts'
-      - 'e2e/golden/slack.mts'
-      - '.github/workflows/channel-gateway.yml'
+    paths: *paths
   workflow_dispatch:
 
 permissions:
