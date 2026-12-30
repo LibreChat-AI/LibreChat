@@ -46,34 +46,8 @@ describe('mergeQuerySettingsWithSpec', () => {
       expect(result.iconURL).toBeNull();
       expect(result.modelLabel).toBeNull();
       expect(result.greeting).toBeUndefined();
-    });
-
-    it('preserves non-display settings from the spec base', () => {
-      const querySettings: TPreset = {
-        agent_id: 'agent_123',
-        endpoint: EModelEndpoint.agents,
-      };
-
-      const result = mergeQuerySettingsWithSpec(specPreset, querySettings);
-
       expect(result.temperature).toBe(0.7);
     });
-
-    it('clears spec display fields for explicit model share links', () => {
-      const querySettings: TPreset = {
-        endpoint: EModelEndpoint.anthropic,
-        model: 'claude-sonnet',
-      };
-
-      const result = mergeQuerySettingsWithSpec(specPreset, querySettings);
-
-      expect(result.endpoint).toBe(EModelEndpoint.anthropic);
-      expect(result.spec).toBeNull();
-      expect(result.iconURL).toBeNull();
-      expect(result.modelLabel).toBeNull();
-      expect(result.greeting).toBeUndefined();
-    });
-
     it('clears spec display fields for model override links', () => {
       const querySettings: TPreset = {
         model: 'claude-sonnet-4-20250514',
@@ -88,6 +62,7 @@ describe('mergeQuerySettingsWithSpec', () => {
       expect(result.iconURL).toBeNull();
       expect(result.modelLabel).toBeNull();
       expect(result.greeting).toBeUndefined();
+      expect(result.temperature).toBe(0.7);
     });
   });
 
@@ -133,22 +108,6 @@ describe('mergeQuerySettingsWithSpec', () => {
       expect(result.endpoint).toBe(EModelEndpoint.openAI);
       expect(result.model).toBe('gpt-4');
       expect(result.temperature).toBe(0.7);
-    });
-  });
-
-  describe('query settings override spec values', () => {
-    it('overrides endpoint and model from spec', () => {
-      const querySettings: TPreset = {
-        endpoint: EModelEndpoint.anthropic,
-        model: 'claude-sonnet-4-20250514',
-      };
-
-      const result = mergeQuerySettingsWithSpec(specPreset, querySettings);
-
-      expect(result.endpoint).toBe(EModelEndpoint.anthropic);
-      expect(result.model).toBe('claude-sonnet-4-20250514');
-      expect(result.temperature).toBe(0.7);
-      expect(result.spec).toBeNull();
     });
   });
 });

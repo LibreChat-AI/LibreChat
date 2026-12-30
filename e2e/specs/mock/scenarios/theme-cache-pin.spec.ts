@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -12,23 +12,20 @@ import { inOneProject, repoRoot, run } from './lint.helpers';
  * reads what the pin says. Nothing is written into the tree.
  */
 
-const CLIENT_BUNDLE = resolve(repoRoot, 'packages/client/dist/index.cjs');
 /** The provider bundle requires its own chunks, so its whole output directory is copied. */
 const PROVIDER_DIST = resolve(repoRoot, 'packages/data-provider/dist');
 const JEST = resolve(repoRoot, 'node_modules/.bin/jest');
 const BUMP = /bump THEME_CACHE_EPOCH/;
 
-type Edit = { bundle: 'client' | 'provider'; from: string; to: string };
+type Edit = { bundle: 'provider'; from: string; to: string };
 
 /** Runs the pin against the built bundles with `edits` applied to scratch copies of them. */
 function runPin(edits: Edit[]): { status: number; output: string } {
   const scratch = mkdtempSync(join(tmpdir(), 'lc-theme-pin-'));
   try {
     const bundles = {
-      client: join(scratch, 'client.cjs'),
       provider: join(scratch, 'provider', 'index.js'),
     };
-    copyFileSync(CLIENT_BUNDLE, bundles.client);
     cpSync(PROVIDER_DIST, join(scratch, 'provider'), { recursive: true });
     for (const { bundle, from, to } of edits) {
       const source = readFileSync(bundles[bundle], 'utf8');
@@ -49,7 +46,6 @@ module.exports = {
   testResultsProcessor: undefined,
   moduleNameMapper: {
     ...base.moduleNameMapper,
-    '^@librechat/client$': ${JSON.stringify(bundles.client)},
     '^librechat-data-provider$': ${JSON.stringify(bundles.provider)},
   },
 };

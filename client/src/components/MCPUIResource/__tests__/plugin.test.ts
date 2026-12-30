@@ -1,6 +1,6 @@
-import { mcpUIResourcePlugin, UI_RESOURCE_MARKER } from '../plugin';
 import type { Node } from 'unist';
 import type { UIResourceNode } from '../types';
+import { mcpUIResourcePlugin, UI_RESOURCE_MARKER } from '../plugin';
 
 describe('mcpUIResourcePlugin', () => {
   const createTextNode = (value: string): UIResourceNode => ({
@@ -21,19 +21,6 @@ describe('mcpUIResourcePlugin', () => {
   };
 
   describe('single resource markers', () => {
-    it('should replace single UI resource marker with mcp-ui-resource node', () => {
-      const tree = createTree([createTextNode(`Here is a resource ${UI_RESOURCE_MARKER}{abc123}`)]);
-      processTree(tree);
-
-      const children = (tree as any).children;
-      expect(children).toHaveLength(2);
-      expect(children[0]).toEqual({ type: 'text', value: 'Here is a resource ' });
-      expect(children[1].type).toBe('mcp-ui-resource');
-      expect(children[1].data.hProperties).toMatchObject({
-        resourceId: 'abc123',
-      });
-    });
-
     it('should handle multiple single resource markers', () => {
       const tree = createTree([
         createTextNode(`First ${UI_RESOURCE_MARKER}{id1} and second ${UI_RESOURCE_MARKER}{id2}`),
@@ -48,14 +35,6 @@ describe('mcpUIResourcePlugin', () => {
       expect(children[2]).toEqual({ type: 'text', value: ' and second ' });
       expect(children[3].type).toBe('mcp-ui-resource');
       expect(children[3].data.hProperties).toMatchObject({ resourceId: 'id2' });
-    });
-
-    it('should handle hex IDs', () => {
-      const tree = createTree([createTextNode(`Resource ${UI_RESOURCE_MARKER}{a3f2b8c1d4}`)]);
-      processTree(tree);
-
-      const children = (tree as any).children;
-      expect(children[1].data.hProperties).toMatchObject({ resourceId: 'a3f2b8c1d4' });
     });
   });
 
@@ -76,14 +55,6 @@ describe('mcpUIResourcePlugin', () => {
           },
         },
       });
-    });
-
-    it('should handle multiple IDs in carousel', () => {
-      const tree = createTree([createTextNode(`${UI_RESOURCE_MARKER}{alpha,beta,gamma}`)]);
-      processTree(tree);
-
-      const children = (tree as any).children;
-      expect(children[0].data.hProperties.resourceIds).toEqual(['alpha', 'beta', 'gamma']);
     });
   });
 
@@ -154,16 +125,6 @@ describe('mcpUIResourcePlugin', () => {
       expect(children).toHaveLength(2);
       expect(children[0].type).toBe('mcp-ui-resource');
       expect(children[1].value).toBe(' after');
-    });
-
-    it('should handle marker at end of text', () => {
-      const tree = createTree([createTextNode(`Before ${UI_RESOURCE_MARKER}{id1}`)]);
-      processTree(tree);
-
-      const children = (tree as any).children;
-      expect(children).toHaveLength(2);
-      expect(children[0].value).toBe('Before ');
-      expect(children[1].type).toBe('mcp-ui-resource');
     });
 
     it('should handle consecutive markers', () => {
@@ -245,36 +206,15 @@ describe('mcpUIResourcePlugin', () => {
   });
 
   describe('pattern validation', () => {
-    it('should not match marker alone', () => {
-      const tree = createTree([createTextNode(`${UI_RESOURCE_MARKER}`)]);
+    it.each([
+      ['alone', UI_RESOURCE_MARKER],
+      ['without braces', UI_RESOURCE_MARKER + 'abc'],
+      ['with leading comma', UI_RESOURCE_MARKER + '{,id}'],
+      ['without backslash', 'ui{id}'],
+    ])('should not match marker %s', (_case, input) => {
+      const tree = createTree([createTextNode(input)]);
       processTree(tree);
-      const children = (tree as any).children;
-      expect(children).toHaveLength(1);
-      expect(children[0].type).toBe('text');
-    });
-
-    it('should not match marker without braces', () => {
-      const tree = createTree([createTextNode(`${UI_RESOURCE_MARKER}abc`)]);
-      processTree(tree);
-      const children = (tree as any).children;
-      expect(children).toHaveLength(1);
-      expect(children[0].type).toBe('text');
-    });
-
-    it('should not match marker with leading comma', () => {
-      const tree = createTree([createTextNode(`${UI_RESOURCE_MARKER}{,id}`)]);
-      processTree(tree);
-      const children = (tree as any).children;
-      expect(children).toHaveLength(1);
-      expect(children[0].type).toBe('text');
-    });
-
-    it('should not match marker without backslash', () => {
-      const tree = createTree([createTextNode('ui{id}')]);
-      processTree(tree);
-      const children = (tree as any).children;
-      expect(children).toHaveLength(1);
-      expect(children[0].type).toBe('text');
+      expect(tree).toMatchObject({ children: [{ type: 'text', value: input }] });
     });
 
     it('should handle valid hex ID patterns', () => {

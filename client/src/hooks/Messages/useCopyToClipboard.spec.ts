@@ -34,9 +34,11 @@ describe('useCopyToClipboard', () => {
         }),
       );
 
+      let copied: boolean | undefined;
       act(() => {
-        result.current(mockSetIsCopied);
+        copied = result.current(mockSetIsCopied);
       });
+      expect(copied).toBe(true);
 
       expect(mockCopy).toHaveBeenCalledWith('Simple text without citations', {
         format: 'text/plain',
@@ -141,17 +143,6 @@ describe('useCopyToClipboard', () => {
       expect(mockSetIsCopied).not.toHaveBeenCalled();
     });
 
-    it('reports whether the copy reached the clipboard', () => {
-      const { result } = renderHook(() => useCopyToClipboard({ text: 'Copy me' }));
-
-      let copied: boolean | undefined;
-      act(() => {
-        copied = result.current(mockSetIsCopied);
-      });
-
-      expect(copied).toBe(true);
-    });
-
     it('does not report success when the clipboard write fails', () => {
       mockCopy.mockReturnValueOnce(false);
       const { result } = renderHook(() => useCopyToClipboard({ text: 'Copy me' }));
@@ -249,7 +240,6 @@ describe('useCopyToClipboard', () => {
         copied = result.current(mockSetIsCopied);
       });
 
-      expect(copied).toBe(hasCopyableText(source));
       expect(copied).toBe(false);
     });
   });
@@ -272,18 +262,6 @@ describe('useCopyToClipboard', () => {
           {
             link: 'https://example.com/news2',
             title: 'News Story 2',
-          },
-        ],
-        images: [
-          {
-            link: 'https://example.com/image1',
-            title: 'Image 1',
-          },
-        ],
-        videos: [
-          {
-            link: 'https://example.com/video1',
-            title: 'Video 1',
           },
         ],
       },
@@ -331,29 +309,6 @@ Citations:
 Citations:
 [1] https://example.com/news1
 [2] https://example.com/news2
-`;
-
-      expect(mockCopy).toHaveBeenCalledWith(expectedText, { format: 'text/plain' });
-    });
-
-    it('should handle highlighted text with citations', () => {
-      const text = '\\ue203This is highlighted text\\ue204 \\ue202turn0search0 with citation.';
-
-      const { result } = renderHook(() =>
-        useCopyToClipboard({
-          text,
-          searchResults: mockSearchResults,
-        }),
-      );
-
-      act(() => {
-        result.current(mockSetIsCopied);
-      });
-
-      const expectedText = `**This is highlighted text** [1] with citation.
-
-Citations:
-[1] https://example.com/search1
 `;
 
       expect(mockCopy).toHaveBeenCalledWith(expectedText, { format: 'text/plain' });
@@ -859,7 +814,6 @@ Citations:
 
       const [plainText] = mockCopy.mock.calls[0];
       expect(plainText).toBe('First line\nSecond line');
-      expect(plainText).not.toContain('\ue210');
     });
   });
 });

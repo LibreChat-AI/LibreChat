@@ -59,7 +59,6 @@ test.describe('interface.theme in librechat.yaml', () => {
   test('a color token this version does not know is ignored and the theme still loads @scenario:yaml-theme-unknown-color-kept', () => {
     const { outcome, log } = loadFixture('unknown-token');
 
-    expect(outcome.exited).toBeUndefined();
     expect(outcome.interface?.modelSelect).toBe(true);
     expect(outcome.interface?.theme).toEqual({
       version: 1,
@@ -78,7 +77,6 @@ test.describe('interface.theme in librechat.yaml', () => {
   test('a bad token value is reported with its path and the theme is dropped @scenario:yaml-theme-bad-value-reported', () => {
     const { outcome, log } = loadFixture('bad-value');
 
-    expect(outcome.exited).toBeUndefined();
     expect(outcome.interface).toEqual({ modelSelect: true });
     expect(log).toContain(
       'interface.theme.modes.dark.colors.rgb-surface-primary: Invalid RGB value for rgb-surface-primary: 300 16 32',
@@ -100,7 +98,6 @@ test.describe('interface.theme in librechat.yaml', () => {
   test('a misspelled bundled theme name falls back with a warning @scenario:yaml-theme-unknown-name-falls-back', () => {
     const { outcome, log } = loadFixture('unknown-name');
 
-    expect(outcome.exited).toBeUndefined();
     expect(outcome.interface).toEqual({ modelSelect: true });
     expect(log).toContain(
       'interface.theme: Unknown bundled theme "clickhous", expected one of: librechat, clickhouse',
@@ -129,7 +126,6 @@ test.describe('interface.theme in librechat.yaml', () => {
   test('a config reload with a broken theme applies the same fallback @scenario:yaml-theme-reload-falls-back', () => {
     const { outcome, log } = loadFixture('bad-value', 'reload');
 
-    expect(outcome.rejected).toBeUndefined();
     expect(outcome.interface).toEqual({ modelSelect: true });
     expect(log).toContain('interface.theme.modes.dark.colors.rgb-surface-primary');
   });

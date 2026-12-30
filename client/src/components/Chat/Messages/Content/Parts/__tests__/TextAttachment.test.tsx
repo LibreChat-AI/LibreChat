@@ -9,60 +9,6 @@ jest.mock('@librechat/client', () => ({
 }));
 import Attachment, { AttachmentGroup } from '../Attachment';
 
-jest.mock('~/hooks', () => ({
-  useLocalize:
-    () =>
-    (key: string): string => {
-      const translations: Record<string, string> = {
-        com_ui_show_all: 'Show all',
-        com_ui_collapse: 'Collapse',
-      };
-      return translations[key] ?? key;
-    },
-  /* `FileAttachment` calls this hook unconditionally to bridge the
-   * deferred-preview lifecycle. Stub to a no-op for tests that
-   * don't exercise the preview flow. */
-  useAttachmentPreviewSync: () => ({ status: 'ready', previewError: undefined, isPolling: false }),
-}));
-
-const mockHandleDownload = jest.fn();
-jest.mock('../LogLink', () => ({
-  useAttachmentLink: () => ({ handleDownload: mockHandleDownload }),
-}));
-
-jest.mock('@librechat/chat/components', () => ({
-  ...jest.requireActual('@librechat/chat/components'),
-  useExpandCollapse: (isExpanded: boolean) => ({
-    style: { display: 'grid', gridTemplateRows: isExpanded ? '1fr' : '0fr' },
-    ref: { current: null },
-  }),
-  FileContainer: ({ file, onClick }: { file: { filename?: string }; onClick?: () => void }) => (
-    <button type="button" data-testid="file-container" onClick={onClick}>
-      {file.filename ?? ''}
-    </button>
-  ),
-  FilePreview: () => <div data-testid="file-preview" />,
-}));
-
-jest.mock('~/components/Chat/Messages/Content/Image', () => ({
-  __esModule: true,
-  default: ({ altText }: { altText?: string }) => <img alt={altText ?? ''} data-testid="image" />,
-}));
-
-jest.mock('~/components/Messages/Content/Mermaid/Mermaid', () => ({
-  __esModule: true,
-  default: ({ children }: { children: string }) => (
-    <div data-testid="mermaid-render">{children}</div>
-  ),
-}));
-
-jest.mock('~/utils', () => ({
-  cn: (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(' '),
-  getFileType: () => ({ paths: [], color: '', title: 'Artifact' }),
-  logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
-  isArtifactRoute: () => false,
-}));
-
 const textAttachment = (overrides: Partial<TAttachment> = {}): TAttachment =>
   ({
     file_id: 'file-1',
@@ -110,7 +56,6 @@ afterAll(() => {
 describe('TextAttachment (via Attachment default export)', () => {
   beforeEach(() => {
     mockRemScale = 1;
-    mockHandleDownload.mockReset();
     setScrollHeight(0);
   });
 
@@ -119,10 +64,6 @@ describe('TextAttachment (via Attachment default export)', () => {
     const pre = container.querySelector('pre');
     expect(pre).not.toBeNull();
     expect(pre!.textContent).toBe('{"a":1,"b":2,"c":3}');
-  });
-
-  it('renders a download chip when filepath is present', () => {
-    render(<Attachment attachment={textAttachment()} />);
     expect(screen.getByRole('button', { name: 'output.json' })).toBeInTheDocument();
   });
 
@@ -137,18 +78,12 @@ describe('TextAttachment (via Attachment default export)', () => {
     expect(screen.queryByRole('button', { name: /show all|collapse/i })).not.toBeInTheDocument();
   });
 
-  it('renders an expand button with aria-expanded=false when content overflows', () => {
-    setScrollHeight(800); // > COLLAPSED_MAX_HEIGHT (320)
-    render(<Attachment attachment={textAttachment()} />);
-    const button = screen.getByRole('button', { name: 'Show all' });
-    expect(button).toHaveAttribute('aria-expanded', 'false');
-    expect(button).toHaveAttribute('aria-controls');
-  });
-
   it('toggles aria-expanded and label when the button is clicked', () => {
     setScrollHeight(800);
     render(<Attachment attachment={textAttachment()} />);
     const button = screen.getByRole('button', { name: 'Show all' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(button).toHaveAttribute('aria-controls');
     act(() => {
       fireEvent.click(button);
     });

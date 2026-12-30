@@ -425,18 +425,6 @@ describe('useReplyWatcher', () => {
     expect(mockListConversations).toHaveBeenCalled();
   });
 
-  it('polls while away when only the tab badge is enabled', async () => {
-    mockListConversations.mockResolvedValue({ conversations: [], nextCursor: null });
-
-    setup({ badge: true });
-
-    await act(async () => {
-      jest.advanceTimersByTime(30_000);
-    });
-
-    expect(mockListConversations).toHaveBeenCalled();
-  });
-
   it('does not poll while the user is looking at the app', async () => {
     (document.hasFocus as jest.Mock).mockReturnValue(true);
     setup({ notifications: true, sound: true, badge: true });

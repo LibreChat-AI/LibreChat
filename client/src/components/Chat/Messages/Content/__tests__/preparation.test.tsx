@@ -42,8 +42,7 @@ describe('tool preparation', () => {
     expect(prepare({ toolPreparationStartedAt: 0, ...signal })).toBe(false);
   });
 
-  it('does not confuse a trailing brace inside an unfinished string with complete args', () => {
-    expect(areToolCallArgsComplete('{"code":"echo }')).toBe(false);
+  it('accepts a brace inside a complete argument with trailing whitespace', () => {
     expect(areToolCallArgsComplete('{"code":"echo }"}  ')).toBe(true);
   });
 

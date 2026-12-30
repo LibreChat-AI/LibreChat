@@ -14,7 +14,6 @@ jest.mock('~/hooks', () => ({
       com_ui_finished_chats: 'Finished',
       com_ui_date_today: 'Today',
       com_ui_date_yesterday: 'Yesterday',
-      com_ui_date_previous_7_days: 'Previous 7 days',
     };
     return translations[key] ?? key;
   },
@@ -23,7 +22,9 @@ jest.mock('~/hooks', () => ({
 describe('DateLabel', () => {
   it('provides accessible heading name via aria-label', () => {
     render(<DateLabel groupName="com_ui_date_today" />);
-    expect(screen.getByRole('heading', { level: 2, name: 'Chats from Today' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Chats from Today' })).toHaveTextContent(
+      /^Today$/,
+    );
   });
 
   it('announces the running group with its count, not as a date', () => {
@@ -40,11 +41,6 @@ describe('DateLabel', () => {
     ).toHaveTextContent('Finished · 2');
   });
 
-  it('leaves the count off date groups', () => {
-    render(<DateLabel groupName="com_ui_date_today" />);
-    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(/^Today$/);
-  });
-
   it('uses the alphabetical accessible name for title groups', () => {
     render(<DateLabel groupName="A" isAlphabetical />);
     expect(
@@ -53,11 +49,6 @@ describe('DateLabel', () => {
         name: 'Chats with titles starting with A',
       }),
     ).toBeInTheDocument();
-  });
-
-  it('renders visible text as the localized group name', () => {
-    render(<DateLabel groupName="com_ui_date_today" />);
-    expect(screen.getByText('Today')).toBeInTheDocument();
   });
 
   it('sets aria-label with the full accessible phrase', () => {
