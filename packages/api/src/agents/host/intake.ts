@@ -6,14 +6,16 @@ import type { BackgroundResponseWorkerAdmission } from '../responses/worker';
 import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
 import type { RunSecrets, RunViolationReport } from './context';
 import type { TurnDependencies } from './turn';
+import type { TicketLedger } from './ledger';
 import { openRunGrant, parseRunHandover, restoreRunRequest } from './handover';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createTicketLedger } from './ledger';
 import { isTurn, restoreTurn } from './turn';
+import { withRunTicket } from './context';
 import { acceptPlugins } from './plugins';
 import { refuseNotTaken } from './client';
-import { withRunTicket } from './context';
 
 /** The shortest service token accepted, in characters. */
 export const SERVICE_TOKEN_MIN_LENGTH = 32;
@@ -63,6 +65,7 @@ export interface RunIntakeDependencies {
   findUser: (userId: string) => Promise<IUser | null>;
   admitWorker: BackgroundResponseWorkerAdmission;
   turns: TurnDependencies;
+  tickets?: Pick<TicketLedger, 'follow'>;
   /** What a run asks the web process to open or sign. Unset: before the settings were read. */
   secrets?: () => RunSecrets | undefined;
   /** Where violations are counted. Unset: before the settings were read. */
@@ -78,6 +81,7 @@ export function createRunIntake({
   findUser,
   admitWorker,
   turns,
+  tickets = createTicketLedger(),
   report,
   secrets,
 }: RunIntakeDependencies): (protocol: RunHandoverProtocol) => RequestHandler {
@@ -105,6 +109,7 @@ export function createRunIntake({
       secrets: secrets?.(),
       report: report?.(),
       readers: handover.readers,
+      tickets,
     };
     try {
       if (worker) {
