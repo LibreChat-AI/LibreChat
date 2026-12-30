@@ -285,6 +285,23 @@ describe('SearchContent', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('reads "Stopped" for a reply that a person stopped before its first word', () => {
+    render(
+      <RecoilRoot>
+        <SearchContent
+          message={message({
+            isCreatedByUser: false,
+            unfinished: true,
+            finish_reason: 'cancelled',
+            text: '',
+          })}
+        />
+      </RecoilRoot>,
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Stopped');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('does not add an unfinished notice alongside an error part on an unfinished reply', () => {
     render(
       <RecoilRoot>

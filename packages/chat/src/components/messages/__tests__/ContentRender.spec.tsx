@@ -191,6 +191,13 @@ describe('ContentRender unfinished notice', () => {
     expect(alerts[0]).toHaveTextContent(incompleteCopy);
   });
 
+  it('reads "Stopped" in place of the notice when a person stopped it before the first word', () => {
+    renderRow({ ...assistantMessage, unfinished: true, finish_reason: 'cancelled', content: [] });
+
+    expect(screen.getByRole('status')).toHaveTextContent('Stopped');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('never shows the unfinished notice while running, resuming after reload, or editing', () => {
     const stopped = { ...assistantMessage, unfinished: true, content: [] };
 
