@@ -546,68 +546,110 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     });
     if (legacyRows.length > 0) {
       const retentionMs = (retentionDays ?? DEFAULT_TRASH_RETENTION_DAYS) * DAY_MS;
-      const candidates = legacyRows.map((row) => ({
-        row,
-        file_id: row.file_id,
-        user: String(row.user),
-        trashedAt: row.trashedAt,
-        trashUsage: row.trashUsage,
-        trashUsageAt: row.trashUsageAt,
-        expiredAt: row.expiredAt,
-        trashUploadExpiry: row.trashUploadExpiry,
-      }));
-      const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let reuseResolved = false;
-      let settled = false;
-      const budget = new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
-          controller.abort();
-          resolve();
-        }, LIST_VERIFY_BUDGET_MS);
-        timer.unref?.();
-      });
-      const verifyWork = (async () => {
-        let reused: Awaited<ReturnType<typeof findReusedFiles<(typeof candidates)[number]>>>;
-        try {
-          reused = await findReusedFiles(mongoose, candidates, scope.tenantId ?? null, {
-            signal: controller.signal,
-            maxTimeMS: LIST_VERIFY_BUDGET_MS,
-          });
-        } catch {
-          if (!settled && !controller.signal.aborted) {
-            logger.warn('[files/trash] Could not verify reuse while listing Trash');
-          }
-          return;
-        }
-        if (settled || controller.signal.aborted) return;
-        const reusedCandidates = candidates.filter(
-          (candidate) =>
-            hasUsageIncreasedSinceTrash(candidate.row) ||
-            isPurgeDeferredByReuse(candidate, reused, now, retentionMs),
-        );
-        reuseResolved = true;
-        const toVerify: StoredTrash[] = [];
-        for (const candidate of reusedCandidates) {
-          if (isPurgeIntact(candidate.row)) {
-            restorableIds.add(candidate.row.file_id);
+      const immediateVerify: StoredTrash[] = [];
+      const needsLookup: Array<{
+        row: StoredTrash;
+        file_id: string;
+        user: string;
+        trashedAt: Date;
+        trashUsage?: number;
+        trashUsageAt?: Date;
+        expiredAt?: Date;
+        trashUploadExpiry?: Date;
+      }> = [];
+      for (const row of legacyRows) {
+        if (hasUsageIncreasedSinceTrash(row)) {
+          if (isPurgeIntact(row)) {
+            restorableIds.add(row.file_id);
           } else {
-            unverifiedIds.add(candidate.row.file_id);
-            toVerify.push(candidate.row);
+            unverifiedIds.add(row.file_id);
+            immediateVerify.push(row);
           }
+        } else {
+          needsLookup.push({
+            row,
+            file_id: row.file_id,
+            user: String(row.user),
+            trashedAt: row.trashedAt,
+            trashUsage: row.trashUsage,
+            trashUsageAt: row.trashUsageAt,
+            expiredAt: row.expiredAt,
+            trashUploadExpiry: row.trashUploadExpiry,
+          });
         }
+      }
+      if (immediateVerify.length > 0 || needsLookup.length > 0) {
         const concurrency =
           typeof verifyConcurrency === 'number' &&
           Number.isInteger(verifyConcurrency) &&
           verifyConcurrency >= 1
             ? verifyConcurrency
             : LIST_VERIFY_CONCURRENCY;
-        let next = 0;
-        const workers = Array.from({ length: Math.min(concurrency, toVerify.length) }, async () => {
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let reuseResolved = needsLookup.length === 0;
+        let settled = false;
+        const budget = new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve();
+          }, LIST_VERIFY_BUDGET_MS);
+          timer.unref?.();
+        });
+        const queue: StoredTrash[] = [...immediateVerify];
+        let lookupDone = needsLookup.length === 0;
+        let wakeWorkers: Array<() => void> = [];
+        const notifyWorkers = () => {
+          const pending = wakeWorkers;
+          wakeWorkers = [];
+          for (const wake of pending) wake();
+        };
+        const lookupWork =
+          needsLookup.length === 0
+            ? Promise.resolve()
+            : (async () => {
+                try {
+                  let reused: Awaited<
+                    ReturnType<typeof findReusedFiles<(typeof needsLookup)[number]>>
+                  >;
+                  try {
+                    reused = await findReusedFiles(mongoose, needsLookup, scope.tenantId ?? null, {
+                      signal: controller.signal,
+                      maxTimeMS: LIST_VERIFY_BUDGET_MS,
+                    });
+                  } catch {
+                    if (!settled && !controller.signal.aborted) {
+                      logger.warn('[files/trash] Could not verify reuse while listing Trash');
+                    }
+                    return;
+                  }
+                  if (settled || controller.signal.aborted) return;
+                  const reusedCandidates = needsLookup.filter((candidate) =>
+                    isPurgeDeferredByReuse(candidate, reused, now, retentionMs),
+                  );
+                  reuseResolved = true;
+                  for (const candidate of reusedCandidates) {
+                    if (isPurgeIntact(candidate.row)) {
+                      restorableIds.add(candidate.row.file_id);
+                    } else {
+                      unverifiedIds.add(candidate.row.file_id);
+                      queue.push(candidate.row);
+                    }
+                  }
+                } finally {
+                  lookupDone = true;
+                  notifyWorkers();
+                }
+              })();
+        const workerCount = Math.min(concurrency, immediateVerify.length + needsLookup.length);
+        const workers = Array.from({ length: workerCount }, async () => {
           while (!settled && !controller.signal.aborted) {
-            const index = next++;
-            if (index >= toVerify.length) return;
-            const row = toVerify[index];
+            const row = queue.shift();
+            if (!row) {
+              if (lookupDone) return;
+              await new Promise<void>((resolve) => wakeWorkers.push(resolve));
+              continue;
+            }
             try {
               const intact = await verifyLegacyIntact(row, verifyIntact, controller.signal);
               if (settled || controller.signal.aborted) return;
@@ -622,18 +664,20 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             }
           }
         });
-        await Promise.all(workers);
-      })();
-      verifyWork.catch(() => undefined);
-      try {
-        await Promise.race([verifyWork, budget]);
-      } finally {
-        clearTimeout(timer);
-        settled = true;
-        controller.abort();
-        if (!reuseResolved) {
-          for (const row of legacyRows) {
-            unverifiedIds.add(row.file_id);
+        const verifyWork = Promise.all([lookupWork, ...workers]);
+        verifyWork.catch(() => undefined);
+        try {
+          await Promise.race([verifyWork, budget]);
+        } finally {
+          clearTimeout(timer);
+          settled = true;
+          lookupDone = true;
+          controller.abort();
+          notifyWorkers();
+          if (!reuseResolved) {
+            for (const candidate of needsLookup) {
+              unverifiedIds.add(candidate.row.file_id);
+            }
           }
         }
       }
@@ -824,13 +868,19 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     if (!groups.size) return null;
     const pending: TrashRecord[] = [];
     for (const [tenantId, group] of groups) {
-      let reused: Awaited<ReturnType<typeof findReusedFiles<(typeof group)[number]>>>;
-      try {
-        reused = await findReusedFiles(mongoose, group, tenantId);
-      } catch {
-        logger.error('[files/trash] Could not verify reuse. Retrying on the next sweep.');
-        await Promise.all(group.map((file) => retryTrashedFile(file, true)));
-        continue;
+      const needsLookup = group.filter((file) => !hasUsageIncreasedSinceTrash(file));
+      let reused: Awaited<ReturnType<typeof findReusedFiles<(typeof group)[number]>>> = {
+        certain: new Set(),
+        unmarkedTurnAt: new Map(),
+      };
+      if (needsLookup.length > 0) {
+        try {
+          reused = await findReusedFiles(mongoose, needsLookup, tenantId);
+        } catch {
+          logger.error('[files/trash] Could not verify reuse. Retrying on the next sweep.');
+          await Promise.all(group.map((file) => retryTrashedFile(file, true)));
+          continue;
+        }
       }
       // Start independent per-owner policy lookups and legacy backing-storage checks in parallel,
       // bounded by this batch's claim `limit`.

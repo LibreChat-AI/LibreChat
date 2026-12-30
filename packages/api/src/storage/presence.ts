@@ -276,8 +276,9 @@ export function createStoredFileChecker(
         const entities = Array.isArray(raw)
           ? raw.filter((id): id is string => typeof id === 'string' && id.length > 0)
           : [];
-        // Match createVectorFileDeleter: unscoped embeds can live in RAG's public scope too.
-        const namespaces = [...new Set(entities), undefined];
+        // Every recorded entity namespace holds an independent embedding; unscoped uploads live
+        // in RAG's public scope (`undefined`). Every required scope must still hold `file_id`.
+        const required = entities.length > 0 ? [...new Set(entities)] : [undefined];
         const configuredConcurrency = req.config?.fileConfig?.vectorDeletionConcurrency;
         const ragConcurrency =
           typeof configuredConcurrency === 'number' &&
@@ -293,13 +294,13 @@ export function createStoredFileChecker(
         } else {
           signal?.addEventListener('abort', onAbort, { once: true });
         }
-        let found = false;
+        let missing = false;
         let operational: unknown;
         try {
           await Promise.all(
-            namespaces.map((entityId) =>
+            required.map((entityId) =>
               limit(async () => {
-                if (found || probe.signal.aborted) return;
+                if (missing || operational !== undefined || probe.signal.aborted) return;
                 try {
                   const { data } = await ragHttp({
                     method: 'get',
@@ -317,15 +318,17 @@ export function createStoredFileChecker(
                   });
                   if (!Array.isArray(data) || data.some((id) => typeof id !== 'string')) {
                     operational ??= new Error('[hasStoredFile] Unexpected RAG /ids response');
+                    probe.abort();
                     return;
                   }
-                  if (data.includes(file.file_id)) {
-                    found = true;
+                  if (!data.includes(file.file_id)) {
+                    missing = true;
                     probe.abort();
                   }
                 } catch (error) {
-                  if (!found) {
+                  if (!missing) {
                     operational ??= error;
+                    probe.abort();
                   }
                 }
               }),
@@ -334,12 +337,12 @@ export function createStoredFileChecker(
         } finally {
           signal?.removeEventListener('abort', onAbort);
         }
-        if (found) return true;
+        if (missing) return false;
         if (signal?.aborted) {
           throw signal.reason ?? new Error('[hasStoredFile] Storage verification aborted');
         }
         if (operational !== undefined) throw operational;
-        return false;
+        return true;
       }
       default:
         return false;

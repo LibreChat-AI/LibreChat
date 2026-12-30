@@ -901,8 +901,41 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
     releases.forEach((release) => release());
   }
 
-  // A failing findReusedFiles in the extra step must not fail GET /trash, marks due rows
-  // unverified, and immediately closes sibling collection cursors.
+  // Rows whose loaded usage+purgeIntact already prove restorable skip findReusedFiles completely.
+  const intactAt = new Date(now - 30 * day);
+  await addFile({
+    file_id: 'intact-used',
+    filename: 'intact-used.txt',
+    embedded: false,
+    trashedAt,
+    purgeAfter: new Date(now - 30 * day),
+    purgeStartedAt: intactAt,
+    purgeRetryable: true,
+    purgeIntact: true,
+    purgeIntactAt: intactAt,
+    usage: 2,
+    trashUsage: 1,
+    trashUsageAt: trashedAt,
+  });
+  const skippedScanSpy = jest.spyOn(mongoose.models.Message, 'find');
+  try {
+    const { body: quickPage } = await request(slowServer)
+      .get('/trash?search=intact-used')
+      .expect(200);
+    expect(skippedScanSpy).not.toHaveBeenCalled();
+    expect(quickPage.files).toEqual([
+      expect.objectContaining({
+        file_id: 'intact-used',
+        deletion: 'failed',
+        restorable: true,
+      }),
+    ]);
+  } finally {
+    skippedScanSpy.mockRestore();
+  }
+
+  // A failing findReusedFiles must not fail GET /trash, marks lookup-dependent rows unverified,
+  // keeps loaded intact rows restorable, and immediately closes sibling collection cursors.
   let siblingClosed = false;
   let siblingConsumed = 0;
   let siblingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -939,10 +972,16 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
   });
   try {
     const fallbackRows = await listed(slowServer);
-    expect(fallbackRows).toHaveLength(4);
-    expect(fallbackRows.every((r) => r.restorable === undefined && r.unverified === true)).toBe(
-      true,
-    );
+    expect(fallbackRows).toHaveLength(5);
+    expect(
+      fallbackRows
+        .filter((r) => r.file_id !== 'intact-used')
+        .every((r) => r.restorable === undefined && r.unverified === true),
+    ).toBe(true);
+    expect(fallbackRows.find((r) => r.file_id === 'intact-used')).toMatchObject({
+      deletion: 'failed',
+      restorable: true,
+    });
     expect(siblingClosed).toBe(true);
     const afterSiblingFail = siblingConsumed;
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -988,10 +1027,13 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
     .mockReturnValueOnce(slowQuery as never);
   try {
     const timedOutRows = await listed(slowServer);
-    expect(timedOutRows).toHaveLength(4);
-    expect(timedOutRows.every((r) => r.restorable === undefined && r.unverified === true)).toBe(
-      true,
-    );
+    expect(timedOutRows).toHaveLength(5);
+    expect(
+      timedOutRows
+        .filter((r) => r.file_id !== 'intact-used')
+        .every((r) => r.restorable === undefined && r.unverified === true),
+    ).toBe(true);
+    expect(timedOutRows.find((r) => r.file_id === 'intact-used')?.restorable).toBe(true);
     expect(closed).toBe(true);
     const afterReturn = consumed;
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -1001,8 +1043,9 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
     clearTimeout(pendingTimer);
     releasePending?.();
   }
+  await File.deleteMany({ file_id: 'intact-used' });
 
-  // RAG namespace probes respect fileConfig.vectorDeletionConcurrency per file.
+  // RAG namespace probes respect fileConfig.vectorDeletionConcurrency and verify every required namespace.
   let ragInFlight = 0;
   let maxRagInFlight = 0;
   const ragBoundedChecker = createStoredFileChecker({
@@ -1012,7 +1055,7 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
       maxRagInFlight = Math.max(maxRagInFlight, ragInFlight);
       await new Promise((resolve) => setTimeout(resolve, 15));
       ragInFlight -= 1;
-      return { data: [], status: 200 } as never;
+      return { data: ['rag-many'], status: 200 } as never;
     },
     generateToken: async () => 'tok',
   });
@@ -1031,8 +1074,49 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
         metadata: { embeddedEntities: Array.from({ length: 10 }, (_, i) => `agent-${i}`) },
       },
     ),
-  ).toBe(false);
+  ).toBe(true);
   expect(maxRagInFlight).toBeLessThanOrEqual(2);
+
+  // Partial RAG presence (agent-a missing, agent-b present) returns false; operational failure on one namespace throws.
+  const ragPartialChecker = createStoredFileChecker({
+    ragBaseUrl: 'http://rag.invalid',
+    httpClient: async (cfg) => {
+      const entity = (cfg.params as { entity_id?: string } | undefined)?.entity_id;
+      return { data: entity === 'agent-b' ? ['rag-partial'] : [], status: 200 } as never;
+    },
+    generateToken: async () => 'tok',
+  });
+  expect(
+    await ragPartialChecker(
+      { user: { id: userId }, config: config(false) },
+      {
+        file_id: 'rag-partial',
+        source: 'vectordb',
+        metadata: { embeddedEntities: ['agent-a', 'agent-b'] },
+      },
+    ),
+  ).toBe(false);
+  const ragHalfErrorChecker = createStoredFileChecker({
+    ragBaseUrl: 'http://rag.invalid',
+    httpClient: async (cfg) => {
+      const entity = (cfg.params as { entity_id?: string } | undefined)?.entity_id;
+      if (entity === 'agent-a') {
+        throw Object.assign(new Error('rag 500'), { response: { status: 500 } });
+      }
+      return { data: ['rag-half-err'], status: 200 } as never;
+    },
+    generateToken: async () => 'tok',
+  });
+  await expect(
+    ragHalfErrorChecker(
+      { user: { id: userId }, config: config(false) },
+      {
+        file_id: 'rag-half-err',
+        source: 'vectordb',
+        metadata: { embeddedEntities: ['agent-a', 'agent-b'] },
+      },
+    ),
+  ).rejects.toThrow('rag 500');
 
   // Default Code storage probes use createAxiosInstance() so LibreChat's proxy setting applies.
   const prevProxy = process.env.proxy;
