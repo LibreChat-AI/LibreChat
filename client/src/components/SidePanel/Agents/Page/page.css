@@ -17,6 +17,7 @@
 /* The workspace search slot holds the breadcrumb here. Allow the agent name to
    shorten when Start chat changes to Save and start chat, keeping the bar level. */
 [data-workspace]:has([data-agent-page]) [data-workspace-search] {
+  flex-basis: 0;
   min-width: 0;
 }
 
@@ -50,6 +51,11 @@
   gap: 1rem;
 }
 
+/* Workspace panes reset empty states to zero. Match the file drop target here. */
+[data-agent-page] [data-agent-columns] :is([data-empty-state], [data-agent-drop]) {
+  min-height: 3.5rem;
+}
+
 [data-agent-details] input[readonly]:not(:focus) {
   text-overflow: ellipsis;
 }
@@ -60,7 +66,6 @@
 @container page-build (min-width: 47rem) {
   [data-agent-columns] {
     --agent-instructions-min: 6rem;
-    --agent-field-gap: clamp(0.375rem, 4cqh - 2.55rem, 1rem);
     min-height: 100cqh;
     grid-template-columns: clamp(21.75rem, 39cqi, 23.5rem) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -73,12 +78,6 @@
     gap: 0.625rem;
   }
 
-  /* Keep each contact field on its own row beside the shared label column. */
-  [data-agent-column='lead'],
-  [data-agent-column='rest'] {
-    --agent-field-gap: clamp(0.3125rem, 4cqh - 2.55rem, 1rem);
-  }
-
   [data-agent-column='main'] {
     grid-row: 1 / span 2;
     grid-column: 2;
@@ -89,38 +88,19 @@
     flex: 1;
   }
 
-  /* Keep the label position independent of the agent and its contents. The panes
-     fill the window below the toolbar, and their height follows the UI scale. */
-
-  [data-agent-column] > * {
-    padding-block: var(--agent-field-gap);
-    row-gap: var(--agent-field-gap);
-  }
-
-  [data-agent-column='main'] > [data-agent-grow]:has(#instructions) {
-    padding-bottom: 1rem;
-  }
-
-  [data-agent-column] > * > :is(div, section):not([data-agent-field]),
-  [data-agent-details] > section:not([data-agent-field]),
-  [data-agent-details] > section > .grid,
-  [data-agent-starters] > .grid,
-  [data-agent-column='lead'] fieldset {
-    row-gap: var(--agent-field-gap);
-  }
-
-  [data-agent-column='lead'] legend {
-    margin-bottom: var(--agent-field-gap);
-  }
-
   [data-agent-details] :is(input, [data-agent-field] > button) {
     height: 2.25rem;
   }
 
   @container page-panes (height < 62.75rem) {
+    [data-agent-avatar] {
+      display: grid;
+    }
+
+    [data-agent-avatar],
     [data-agent-field],
     [data-agent-details] > section > .grid {
-      grid-template-columns: var(--agent-label, 5.5rem) minmax(0, 1fr);
+      grid-template-columns: max(3.5rem, var(--agent-label, 5.5rem)) minmax(0, 1fr);
     }
 
     /* Measure the translated captions independently of the shared track. */
@@ -151,7 +131,6 @@
   [data-agent-field] {
     display: grid;
     align-items: center;
-    gap: 0.25rem 0.5rem;
     overflow-wrap: normal;
   }
 
@@ -159,59 +138,16 @@
     align-items: start;
   }
 
-  @container page-panes (height < 74rem) {
-    [data-agent-column] [data-empty-state] {
-      min-height: 1.25rem;
-      padding-block: 0;
-    }
-
-    [data-agent-drop] {
-      min-height: 2.5rem;
-    }
-
-    [data-agent-starters] > :first-child {
-      min-height: 1.5rem;
-    }
-  }
-
   @container page-panes (height < 58rem) {
-    [data-agent-column='main'] {
+    [data-agent-column] {
       --agent-list-rows: 3;
     }
-  }
-
-  /* Allow three automations alongside the labels. Stacking the seven labels
-     leaves one row at first. Each further 3.25rem fits another full row. */
-  [data-agent-column='rest'] {
-    --agent-list-rows: 3;
   }
 
   @container page-panes (min-height: 62.75rem) {
     [data-agent-field] {
       grid-template-columns: minmax(0, 1fr);
       align-items: stretch;
-    }
-
-    [data-agent-column='rest'] {
-      --agent-list-rows: 1;
-    }
-  }
-
-  @container page-panes (min-height: 66rem) {
-    [data-agent-column='rest'] {
-      --agent-list-rows: 2;
-    }
-  }
-
-  @container page-panes (min-height: 69.25rem) {
-    [data-agent-column='rest'] {
-      --agent-list-rows: 3;
-    }
-  }
-
-  @container page-panes (min-height: 72.5rem) {
-    [data-agent-column='rest'] {
-      --agent-list-rows: 4;
     }
   }
 }
@@ -229,41 +165,16 @@
   }
 }
 
-/* Short two-column windows have width to spare for the translated step label.
-   Keep the controls on one line and let the gaps grow back with the page. */
+/* Keep room beside the translated step label on short, wide screens. */
 @container page-build (min-width: 64rem) {
   @container page-panes (height < 51rem) {
     [data-agent-columns] {
-      --agent-field-gap: clamp(0.1875rem, 3cqh - 1.1rem, 0.375rem);
       grid-template-columns: clamp(min(40cqi, 27rem), 27cqi, 33rem) minmax(0, 1fr);
-    }
-
-    [data-agent-column='lead'],
-    [data-agent-column='rest'] {
-      --agent-field-gap: clamp(0.125rem, 3cqh - 1.15rem, 0.3125rem);
-    }
-
-    [data-agent-columns],
-    [data-agent-column] {
-      gap: 0.5rem;
     }
 
     [data-agent-column='main'],
     [data-agent-column='rest'] {
       --agent-list-rows: 2;
-    }
-
-    [data-agent-column='lead'] #description {
-      max-height: 3.125rem;
-      overflow-y: auto;
-      padding-block: 0.25rem;
-    }
-
-    [data-agent-column='lead'] :is(#name, [data-agent-field] button:not(.cursor-help)),
-    [data-agent-details] :is(input, [data-agent-field] > button),
-    [data-agent-field='identifier'] button {
-      height: 1.875rem;
-      min-height: 1.875rem;
     }
 
     [data-agent-column='lead'] [data-agent-limit] {
@@ -277,23 +188,9 @@
   }
 }
 
-/* At the shortest desktop heights fit one complete row in each list
-   and keep three attachments on one line. */
+/* Keep three attachments on one line in short windows. */
 @container page-build (min-width: 64rem) {
   @container page-panes (height < 46rem) {
-    [data-agent-column='main'],
-    [data-agent-column='rest'] {
-      --agent-list-rows: 1;
-    }
-
-    [data-agent-column='main'] {
-      --agent-instructions-min: 4rem;
-    }
-
-    [data-agent-column='main'] > [data-agent-grow]:has(#instructions) {
-      padding-bottom: var(--agent-field-gap);
-    }
-
     [data-agent-files] > div {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
