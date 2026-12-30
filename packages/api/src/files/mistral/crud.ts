@@ -141,6 +141,20 @@ function getOCRErrorMetadata(error: unknown): OCRErrorMetadata {
   };
 }
 
+function formatOCRErrorMessage(message: string, metadata: OCRErrorMetadata): string {
+  const details: string[] = [];
+  if (metadata.status !== undefined) {
+    details.push(`status=${metadata.status}`);
+  }
+  if (metadata.code !== undefined) {
+    details.push(`error_code=${metadata.code}`);
+  }
+  if (metadata.reason !== undefined) {
+    details.push(`reason=${metadata.reason}`);
+  }
+  return details.length > 0 ? `${message} (${details.join(', ')})` : message;
+}
+
 function logOCRError(
   message: string,
   error: unknown,
@@ -157,7 +171,7 @@ function logOCRError(
   } else if (timeoutMessage) {
     logger.warn(`${message} ${timeoutMessage}`);
   } else {
-    logger.error(message, metadata);
+    logger.error(formatOCRErrorMessage(message, metadata), metadata);
   }
   return { metadata, timeoutMessage, disconnected };
 }

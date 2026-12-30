@@ -261,11 +261,14 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow('Error fetching signed URL.');
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error fetching signed URL.', {
-        type: 'Error',
-        status: 502,
-        reason: 'Bad Gateway',
-      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error fetching signed URL. (status=502, reason=Bad Gateway)',
+        {
+          type: 'Error',
+          status: 502,
+          reason: 'Bad Gateway',
+        },
+      );
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
   });
@@ -338,11 +341,14 @@ describe('MistralOCR Service', () => {
         }),
       ).resolves.not.toThrow();
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error deleting Mistral file file-789.', {
-        type: 'Error',
-        status: 502,
-        reason: 'Bad Gateway',
-      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error deleting Mistral file file-789. (status=502, reason=Bad Gateway)',
+        {
+          type: 'Error',
+          status: 502,
+          reason: 'Bad Gateway',
+        },
+      );
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
   });
@@ -490,12 +496,21 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow('Error performing OCR.');
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
-        type: 'Error',
-        status: 400,
-        code: 'ERR_BAD_REQUEST',
-        reason: 'Bad Request',
-      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error performing OCR. (status=400, error_code=ERR_BAD_REQUEST, reason=Bad Request)',
+        {
+          type: 'Error',
+          status: 400,
+          code: 'ERR_BAD_REQUEST',
+          reason: 'Bad Request',
+        },
+      );
+      const { redactMessage } =
+        jest.requireActual<typeof import('@librechat/data-schemas')>('@librechat/data-schemas');
+      const [loggedMessage] = jest.mocked(mockLogger.error).mock.calls[0];
+      expect(redactMessage(String(loggedMessage))).toBe(
+        'Error performing OCR. (status=400, error_code=ERR_BAD_REQUEST, reason=Bad Request)',
+      );
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain(
         'verbose response payload',
       );
@@ -512,11 +527,14 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow('Error performing OCR.');
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
-        type: 'Error',
-        status: 502,
-        reason: 'Bad Gateway',
-      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error performing OCR. (status=502, reason=Bad Gateway)',
+        {
+          type: 'Error',
+          status: 502,
+          reason: 'Bad Gateway',
+        },
+      );
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
 
@@ -2639,14 +2657,17 @@ describe('MistralOCR Service', () => {
         uploadGoogleVertexMistralOCR({ req, file, loadOCRAuthValues: mockLoadOCRAuthValues }),
       ).rejects.toThrow('Error uploading document to Google Vertex AI Mistral OCR:');
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error calling Google Vertex AI Mistral OCR.', {
-        type: 'Error',
-        status: 429,
-        code: 'ERR_BAD_REQUEST',
-        reason: 'Too Many Requests',
-      });
       expect(mockLogger.error).toHaveBeenCalledWith(
-        'Error uploading document to Google Vertex AI Mistral OCR:',
+        'Error calling Google Vertex AI Mistral OCR. (status=429, error_code=ERR_BAD_REQUEST, reason=Too Many Requests)',
+        {
+          type: 'Error',
+          status: 429,
+          code: 'ERR_BAD_REQUEST',
+          reason: 'Too Many Requests',
+        },
+      );
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error uploading document to Google Vertex AI Mistral OCR: (status=429, error_code=ERR_BAD_REQUEST, reason=Too Many Requests)',
         {
           type: 'Error',
           status: 429,
@@ -2831,14 +2852,17 @@ describe('MistralOCR Service', () => {
         uploadAzureMistralOCR({ req, file, loadOCRAuthValues: mockLoadOCRAuthValues }),
       ).rejects.toThrow('Error uploading document to Azure Mistral OCR API:');
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
-        type: 'Error',
-        status: 503,
-        code: 'ERR_BAD_RESPONSE',
-        reason: 'Service Unavailable',
-      });
       expect(mockLogger.error).toHaveBeenCalledWith(
-        'Error uploading document to Azure Mistral OCR API:',
+        'Error performing OCR. (status=503, error_code=ERR_BAD_RESPONSE, reason=Service Unavailable)',
+        {
+          type: 'Error',
+          status: 503,
+          code: 'ERR_BAD_RESPONSE',
+          reason: 'Service Unavailable',
+        },
+      );
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error uploading document to Azure Mistral OCR API: (status=503, error_code=ERR_BAD_RESPONSE, reason=Service Unavailable)',
         {
           type: 'Error',
           status: 503,
