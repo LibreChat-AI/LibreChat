@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
 import { ask, Remote, ROUTES } from './remote.mts';
 import { COMPANY, MODELS, PROVIDER } from './config.mts';
-import { startGateway } from './channels/gateway.mts';
 import { Case, setup } from './harness.mts';
 import { Browser } from './browser.mts';
 import { at, text } from './json.mts';
@@ -13,9 +11,10 @@ import { DAILY } from './daily.mts';
 /**
  * Runs without the person who has left no sign-in for them, where one is required only when it is
  * used: they go on as long as nothing asks for it, and are refused before the model is called when
- * something does. `signin.test.mts` has the runs with a sign-in.
+ * something does. `signin.test.mts` has the runs with a sign-in, and
+ * `channels/needed.test.mts` the messages in Slack.
  */
-const harness = setup({ signIn: true, needed: true, linked: HOSTED, slack: 'webhook' });
+const harness = setup({ signIn: true, needed: true, linked: HOSTED });
 const browser = new Browser(harness);
 const remote = new Remote(harness);
 const PLAIN = 'echo_mcp_plain';
@@ -104,30 +103,6 @@ test('an event fails before the model is asked when a server does', async () => 
   assert.match(JSON.stringify(body), /background_sign_in_required/);
   assert.equal(asked(), 0);
 });
-
-/** Sends the agent a message in Slack, as the person who signed in. */
-async function slack(t: TestContext, tools: string[]) {
-  const agent = await prepare(tools);
-  const me: unknown = await (await browser.open('/api/user', { token: session })).json();
-  const channel = await startGateway(harness, agent, text(me, 'id'));
-  t.after(channel.stop);
-  assert.equal(await channel.say('100.000001', 'Hi'), 200);
-  return channel;
-}
-
-test('a message in Slack is answered when nothing in it acts as the person', async (t) => {
-  const channel = await slack(t, [PLAIN]);
-  await channel.said('Done');
-  assert.deepEqual(called(), ['echo']);
-});
-
-for (const tool of ACTING)
-  test(`a message in Slack gets a link to sign in when a server does (${tool})`, async (t) => {
-    const channel = await slack(t, [PLAIN, tool]);
-    await channel.said('Sign in, then send your message again.');
-    assert.match(JSON.stringify(channel.sent), /\|Sign in>/);
-    assert.equal(asked(), 0);
-  });
 
 async function schedule(name: string, tools: string[], mcpStrict: boolean) {
   const agent_id = await prepare(tools);
