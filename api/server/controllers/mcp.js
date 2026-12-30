@@ -217,7 +217,6 @@ const getMCPTools = async (req, res) => {
       );
     }
 
-    // Process each configured server
     for (const serverName of configuredServers) {
       try {
         const serverTools = serverToolsMap.get(serverName);
@@ -261,7 +260,6 @@ const getMCPTools = async (req, res) => {
           }
         }
 
-        // Only add server if it has tools or is configured
         if (server.tools.length > 0 || serverConfig) {
           mcpServers[serverName] = server;
         }

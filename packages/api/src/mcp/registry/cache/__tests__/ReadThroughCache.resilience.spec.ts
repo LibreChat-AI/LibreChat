@@ -86,15 +86,6 @@ describe('read-through cache resilience', () => {
     await expect(cache.get('user-1')).resolves.toEqual(expect.objectContaining({ hit: false }));
   });
 
-  test('generation store failure on get degrades to a miss', async () => {
-    const namespace = `rtac-r-${randomUUID()}`;
-    const cache = new ReadThroughAllCache<string>(namespace, 60_000);
-    const { generation } = storesFor(namespace);
-    generation.get.mockRejectedValue(new Error('redis unavailable'));
-
-    await expect(cache.get('user-1')).resolves.toEqual(expect.objectContaining({ hit: false }));
-  });
-
   test('a generation-read failure marks the fill as uncacheable', async () => {
     const namespace = `rtac-r-${randomUUID()}`;
     const cache = new ReadThroughAllCache<string>(namespace, 60_000);

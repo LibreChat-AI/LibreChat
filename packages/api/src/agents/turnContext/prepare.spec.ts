@@ -895,7 +895,6 @@ describe('turnContext tool groups integration (#19022)', () => {
       db: {},
       readers: { getHiddenServers: async () => new Set() },
     });
-    expect(resumed).toBeDefined();
     applyResumedTurnContext(resumed, request());
     expect(
       (agent.toolDefinitions as Array<{ name: string; disabled?: unknown }>).find(

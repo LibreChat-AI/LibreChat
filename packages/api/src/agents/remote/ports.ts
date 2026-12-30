@@ -408,6 +408,8 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
 type ResponseTransport = ResponseStageInput['transport'];
 
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
+  /** The sender's text on a channel run, undefined for ordinary API calls. */
+  channelMessage?: () => Promise<string | undefined>;
   /** Answers a run that failed with `message`, through `fail` once its stream is open. A run that
    *  is `spent` has used its model, so it must not be repeated. */
   executionError(

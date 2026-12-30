@@ -7,6 +7,7 @@ import { HTML5Backend } from 'react-dnd-html5-backend';
 import type { TConversation, TEndpointsConfig } from 'librechat-data-provider';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
 import PinnedSection from '../PinnedSection';
+import { markExternalHover } from '../dnd';
 
 const mockSetExpanded = jest.fn();
 let mockIsExpanded = true;
@@ -569,6 +570,49 @@ describe('PinnedSection unified list', () => {
       );
       return request;
     };
+
+    it('discards the hover order when a refresh finishes before a project drop', () => {
+      const frames: FrameRequestCallback[] = [];
+      jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => frames.push(cb));
+      const request = renderRefreshable();
+      const [target, source] = screen
+        .getAllByTestId('pinned-convo')
+        .map((row) => row.parentElement!);
+      jest.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 40));
+      const drag = (row: HTMLElement, type: string, clientY: number) => {
+        fireEvent(row, new MouseEvent(type, { bubbles: true, clientX: 10, clientY }));
+        act(() => frames.splice(0).forEach((run) => run(0)));
+      };
+      const begin = () => {
+        drag(source, 'dragstart', 60);
+        drag(source, 'dragover', 60);
+        drag(target, 'dragover', 10);
+        drag(target, 'dragover', 10);
+        expect(itemLabels()).toEqual(['Second', 'First']);
+        mockOrderFetching = true;
+        act(request.finish);
+      };
+      const finishRefresh = () => {
+        mockOrderFetching = false;
+        act(request.finish);
+      };
+
+      begin();
+      finishRefresh();
+      markExternalHover();
+      drag(source, 'dragend', 10);
+
+      const saved = () => mockUpdatePinnedOrder.mock.calls.map(([order]) => order);
+      expect(saved()).toEqual([]);
+      expect(itemLabels()).toEqual(['First', 'Second']);
+
+      begin();
+      drag(source, 'drop', 10);
+      drag(source, 'dragend', 10);
+      expect(saved()).toEqual([]);
+      finishRefresh();
+      expect(saved()).toEqual([['convo:c2', 'convo:c1']]);
+    });
 
     it('saves the order a drag shows', () => {
       const frames: FrameRequestCallback[] = [];

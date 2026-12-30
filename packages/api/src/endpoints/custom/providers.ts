@@ -1,4 +1,9 @@
-import { ProviderId, resolveProviderId } from 'librechat-data-provider';
+import {
+  ProviderId,
+  resolveProviderId,
+  extractEnvVariable,
+  getCustomFileEndpoint,
+} from 'librechat-data-provider';
 
 export const providerHosts: ReadonlyArray<readonly [string, ProviderId]> = [
   ['openrouter.ai', ProviderId.openrouter],
@@ -40,7 +45,7 @@ export const providerHosts: ReadonlyArray<readonly [string, ProviderId]> = [
  * Ollama run on operator-defined hosts. They resolve by iconURL, provider or name.
  */
 
-export function providerFromBaseURL(baseURL?: string): ProviderId | undefined {
+export function providerFromBaseURL(baseURL?: string, exact = false): ProviderId | undefined {
   if (!baseURL) {
     return undefined;
   }
@@ -53,7 +58,7 @@ export function providerFromBaseURL(baseURL?: string): ProviderId | undefined {
   }
 
   for (const [candidate, provider] of providerHosts) {
-    if (host === candidate || host.endsWith(`.${candidate}`)) {
+    if (host === candidate || (!exact && host.endsWith(`.${candidate}`))) {
       return provider;
     }
   }
@@ -84,4 +89,15 @@ export function resolveEndpointProviderId({
     resolveProviderId(name) ??
     undefined
   );
+}
+
+/** The declared dialect controls media. Only direct API hosts tell us whether to
+ * extract PDFs instead of sending OpenAI inline file parts. */
+export function customFileRouting(...args: Parameters<typeof getCustomFileEndpoint>) {
+  const config = getCustomFileEndpoint(...args);
+  const host = providerFromBaseURL(config?.baseURL && extractEnvVariable(config.baseURL), true);
+  return {
+    endpointProvider: config?.provider,
+    pdfAsText: host === ProviderId.deepseek || host === ProviderId.mistral,
+  };
 }

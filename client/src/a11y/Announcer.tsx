@@ -1,4 +1,3 @@
-// client/src/a11y/Announcer.tsx
 import React from 'react';
 
 interface AnnouncerProps {

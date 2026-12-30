@@ -12,6 +12,7 @@ import './Dropdown.css';
 export const dropdownItemSpacing = 'gap-2 px-3 py-3.5 md:px-2.5 md:py-2';
 /** A row of a dropdown, for a menu that has to build its rows itself. */
 export const dropdownRowClasses: string = `group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden ${dropdownItemSpacing}`;
+const dropdownDisabledClasses = `aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${disabledInkClasses}`;
 export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
@@ -187,7 +188,7 @@ const Menu: React.FC<MenuProps> = ({
       <Ariakit.MenuItem
         key={itemKey(item, index)}
         id={item.id}
-        className={cn(dropdownRowClasses, disabledInkClasses, itemClassName, item.className)}
+        className={cn(dropdownRowClasses, dropdownDisabledClasses, itemClassName, item.className)}
         disabled={item.disabled}
         render={
           item.render ??
@@ -317,10 +318,11 @@ const SubMenuItem: React.FC<{
           MenuButton it is not part of the parent menu's arrow-key order. */}
       <Ariakit.MenuItem
         className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-between rounded-lg text-sm outline-hidden',
-          dropdownItemSpacing,
-          disabledInkClasses,
+          dropdownRowClasses,
+          'justify-between',
+          dropdownDisabledClasses,
           itemClassName,
+          item.className,
         )}
         disabled={item.disabled}
         id={item.id}

@@ -40,9 +40,15 @@ export default function AuthSection({ isEditMode, serverName }: AuthSectionProps
   const {
     register,
     setValue,
-    formState: { errors },
+    formState: { errors, defaultValues },
   } = useFormContext<MCPServerFormData>();
 
+  const secret = useWatch<MCPServerFormData, 'auth.oauth_client_secret'>({
+    name: 'auth.oauth_client_secret',
+  });
+  const hasClientId = Boolean(defaultValues?.auth?.oauth_client_id?.trim());
+  const needsClientId =
+    !hasClientId && (defaultValues?.auth?.auth_type !== AuthTypeEnum.OAuth || !!secret);
   const methodId = useId();
   const [isCopying, setIsCopying] = useState(false);
 
@@ -203,7 +209,7 @@ export default function AuthSection({ isEditMode, serverName }: AuthSectionProps
               <FieldLabel
                 htmlFor="oauth_client_id"
                 label={localize('com_ui_client_id')}
-                required={!isEditMode}
+                required={needsClientId}
                 error={errors.auth?.oauth_client_id ? localize('com_ui_field_required') : undefined}
                 errorId="oauth-client-id-error"
               />
@@ -213,14 +219,15 @@ export default function AuthSection({ isEditMode, serverName }: AuthSectionProps
                 data-lpignore="true"
                 data-1p-ignore="true"
                 controlsOnHover
-                placeholder={isEditMode ? localize('com_ui_leave_blank_to_keep') : ''}
-                aria-required={!isEditMode}
+                placeholder={hasClientId ? localize('com_ui_leave_blank_to_keep') : ''}
+                aria-required={needsClientId}
                 aria-invalid={errors.auth?.oauth_client_id ? 'true' : 'false'}
                 aria-describedby={
                   errors.auth?.oauth_client_id ? 'oauth-client-id-error' : undefined
                 }
                 {...register('auth.oauth_client_id', {
-                  required: !isEditMode && authType === AuthTypeEnum.OAuth,
+                  validate: (value) =>
+                    authType !== AuthTypeEnum.OAuth || !needsClientId || !!value?.trim(),
                 })}
               />
             </div>

@@ -2,15 +2,8 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { clickHouseTheme } from '../../../../packages/client/src/theme/themes/clickhouse';
 import { NEW_CHAT_PATH } from '../helpers';
-import { probeStyle } from './style.helpers';
 
-/**
- * The `option` InputNumber is a borderless value beside a setting's label. rc-input-number puts
- * the focus on an input nested inside the wrapper the variant styles, so the focused fill has to
- * follow that input: a keyboard user tabbing to the value sees the field fill in
- * `surface-secondary` and the input's own outline, and both leave with the focus. The probe is
- * the external speech playback rate value on the Speech tab of the settings dialog.
- */
+/** A single focus ring surrounds the playback rate and both step buttons. */
 test.describe.configure({ timeout: 120_000 });
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -65,14 +58,12 @@ async function playbackRate(page: Page, theme: ThemeChoice, mode: Mode): Promise
   return input;
 }
 
-/** The variant's root: the nearest ancestor carrying the `rc-input-number` class token itself. */
-const wrapperOf = (input: Locator) =>
-  input.locator(
-    'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " rc-input-number ")][1]',
-  );
-
-const backgroundOf = (target: Locator) =>
-  target.evaluate((node) => getComputedStyle(node).backgroundColor);
+const ring = (input: Locator) =>
+  input.evaluate((node) => {
+    const field = node.closest('[data-number-field]')?.parentElement;
+    if (!field) throw new Error('Missing number control');
+    return getComputedStyle(field).boxShadow;
+  });
 
 /** Each tag is written out whole: the runner finds a scenario by its literal tag. */
 const CASES: Array<{ name: string; tag: string; theme: ThemeChoice; mode: Mode }> = [
@@ -104,41 +95,24 @@ const CASES: Array<{ name: string; tag: string; theme: ThemeChoice; mode: Mode }
 
 test.describe('InputNumber option variant focus', () => {
   for (const { name, tag, theme, mode } of CASES) {
-    test(`a focused option value keeps its focused fill from the keyboard and under the pointer in ${name} ${tag}`, async ({
-      page,
-    }) => {
+    test(`the entire number control shows keyboard focus in ${name} ${tag}`, async ({ page }) => {
       await installThemeBridge(page);
       const input = await playbackRate(page, theme, mode);
-      const wrapper = wrapperOf(input);
-      const focusedFill = await probeStyle(page, 'bg-surface-secondary', 'background-color');
-
       await page.mouse.move(0, 0);
-      const resting = await backgroundOf(wrapper);
-      expect(resting).not.toBe(focusedFill);
-
+      const resting = await ring(input);
       await page.getByRole('slider', { name: 'Audio playback rate' }).focus();
       await page.keyboard.press('Tab');
       await expect(input).toBeFocused();
-      await expect.poll(() => backgroundOf(wrapper)).toBe(focusedFill);
-      const outline = await input.evaluate((node) => {
-        const style = getComputedStyle(node);
-        return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) };
-      });
-      expect(outline.style).not.toBe('none');
-      expect(outline.width).toBeGreaterThanOrEqual(2);
+      await expect.poll(() => ring(input)).not.toBe(resting);
 
       await page.keyboard.press('Shift+Tab');
       await expect(input).not.toBeFocused();
-      await expect.poll(() => backgroundOf(wrapper)).toBe(resting);
+      await expect.poll(() => ring(input)).toBe(resting);
 
-      if (!test.info().project.use.isMobile) {
-        const hoverFill = await probeStyle(page, 'bg-surface-hover', 'background-color');
-        await input.hover();
-        await expect.poll(() => backgroundOf(wrapper)).toBe(hoverFill);
-      }
       await input.click();
       await expect(input).toBeFocused();
-      await expect.poll(() => backgroundOf(wrapper)).toBe(focusedFill);
+      await page.keyboard.press('ArrowDown');
+      await expect(input).toHaveValue('0.9');
     });
   }
 });

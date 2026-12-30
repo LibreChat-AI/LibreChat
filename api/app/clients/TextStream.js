@@ -39,7 +39,6 @@ class TextStream extends Readable {
       });
 
       this.on('end', () => {
-        // logger.debug('[processTextStream] Stream ended');
         resolve();
       });
 
@@ -52,7 +51,6 @@ class TextStream extends Readable {
       await streamPromise;
     } catch (err) {
       logger.error('[processTextStream] Error in text stream:', err);
-      // Handle the error appropriately, e.g., return an error message or throw an error
     }
   }
 }

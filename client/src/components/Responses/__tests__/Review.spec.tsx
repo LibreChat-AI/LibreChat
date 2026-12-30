@@ -191,6 +191,22 @@ it('sends the answers to what several tools ask in one decision', async () => {
   ).toBeInTheDocument();
 });
 
+it('names the subagent whose tool asks', async () => {
+  jest
+    .spyOn(request, 'get')
+    .mockImplementation(async (url) =>
+      String(url).includes('agent_finder')
+        ? { id: 'agent_finder', name: 'Room finder' }
+        : { calendar: { title: 'Team calendar' } },
+    );
+  const review = toolInput();
+  const { payload } = review.pendingAction!;
+  if (payload.type !== 'tool_input') throw new Error('Expected a question');
+  payload.subagent = { agent_id: 'agent_finder', parent_tool_call_id: 'one' };
+  mount(review);
+  expect(await screen.findAllByText('Room finder: Team calendar is asking')).toHaveLength(2);
+});
+
 it('keeps the form open and says why when a filter refuses an answer', async () => {
   post.mockRejectedValueOnce({
     isAxiosError: true,
@@ -229,6 +245,22 @@ it('shows saved answers to a tool as answers, not as data', () => {
   expect(screen.getByText('Monday')).toBeInTheDocument();
   expect(screen.getByText('Atlas')).toBeInTheDocument();
   expect(screen.queryByText(/replies/)).not.toBeInTheDocument();
+});
+
+it('ignores inherited prototype keys on saved tool input call ids', () => {
+  const review = toolInput();
+  const { payload } = review.pendingAction!;
+  if (payload.type !== 'tool_input') throw new Error('Expected a question');
+  payload.requests[0].tool_call_id = 'toString';
+  mount({
+    ...review,
+    canSubmitDecision: false,
+    pendingDecision: {
+      intentId: 'intent',
+      decision: { actionId, inputs: { 'call-1': accepted('Atlas') } },
+    } as ResponseReviewView['pendingDecision'],
+  });
+  expect(screen.getByText('Atlas')).toBeInTheDocument();
 });
 
 it('uses the existing batch stepper and submits all answers together', async () => {

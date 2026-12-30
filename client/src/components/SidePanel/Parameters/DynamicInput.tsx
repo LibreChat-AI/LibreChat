@@ -3,6 +3,7 @@ import { Label, Input } from '@librechat/client';
 import { OptionTypes, SettingTypes, clampSettingRange } from 'librechat-data-provider';
 import type { DynamicSettingProps } from 'librechat-data-provider';
 import { useLocalize, useDebouncedInput, useParameterEffects, TranslationKeys } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { cn, sanitizeIntegerInput } from '~/utils';
 import { useChatContext } from '~/Providers';
 import ParamInfo from './ParamInfo';
@@ -26,6 +27,7 @@ function DynamicInput({
   conversation,
 }: DynamicSettingProps) {
   const localize = useLocalize();
+  const page = useWorkspace();
   const { preset } = useChatContext();
 
   const [setInputValue, inputValue, setLocalValue, flushInputValue] = useDebouncedInput<
@@ -190,6 +192,7 @@ function DynamicInput({
           </span>
         </div>
         <Input
+          variant={page ? 'tray' : 'default'}
           id={`${settingKey}-dynamic-input`}
           disabled={readonly}
           inputMode={type === 'number' ? 'numeric' : undefined}

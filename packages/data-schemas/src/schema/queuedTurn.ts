@@ -259,6 +259,16 @@ queuedTurnSchema.index(
     partialFilterExpression: { reconciliationClaimId: { $exists: true } },
   },
 );
+/** Retention release and conversion check whether any waiting turn still references a file.
+ *  Partial on rows that carry a file, so file-less turns never write to it; the scan query
+ *  names the same `files.0` predicate. */
+queuedTurnSchema.index(
+  { tenantId: 1, 'files.file_id': 1, status: 1 },
+  {
+    name: 'agent_queued_turn_files',
+    partialFilterExpression: { 'files.0': { $exists: true } },
+  },
+);
 queuedTurnSchema.index({ tenantId: 1, user: 1, status: 1, claimUntil: 1 });
 queuedTurnSchema.index({ status: 1, createdAt: 1, _id: 1 });
 queuedTurnSchema.index({

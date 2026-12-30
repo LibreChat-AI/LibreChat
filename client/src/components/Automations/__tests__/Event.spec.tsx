@@ -283,6 +283,14 @@ describe('Event full-page route', () => {
     expect(service.runAgentEventSubscription).toHaveBeenCalledTimes(1);
   });
 
+  it('names the new automation when its connections cannot load', async () => {
+    service.getAgentEventConnections.mockRejectedValueOnce(new Error('connections down'));
+    renderRunPage({ ...linearSub, id: 'new' });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'com_ui_automations_item_load_error',
+    );
+  });
+
   it('does not ask a refused request again by itself beside one that may answer later', async () => {
     jest.useFakeTimers();
     service.getAgentEventSubscriptions.mockRejectedValue({

@@ -18,6 +18,7 @@ import type {
   CompletedPart,
   GetObjectCommandInput,
   PutObjectCommandInput,
+  S3Client,
 } from '@aws-sdk/client-s3';
 import type { AgentAvatar, TFile } from 'librechat-data-provider';
 import type {
@@ -54,6 +55,7 @@ import {
   sanitizeContentDispositionFilename,
 } from '~/storage/validation';
 import { dispatchFileDeletion } from '~/files/dispatch';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getInlineImageType } from '~/files/mime';
 import { initializeS3 } from '~/cdn/s3';
@@ -909,6 +911,57 @@ export async function uploadFileToS3({
         );
     }
     throw error;
+  }
+}
+
+export async function hasS3File(
+  req: TurnCaller,
+  file: Pick<TFile, 'filepath' | 'storageKey' | 'user' | 'tenantId'>,
+  options?: { client?: Pick<S3Client, 'send'>; signal?: AbortSignal },
+): Promise<boolean> {
+  const ownerId = file.user?.toString?.() ?? req.user?.id;
+  const fileTenantId = file.tenantId?.toString?.() ?? req.user?.tenantId ?? null;
+  if (!ownerId || !file.filepath) return false;
+  const key = resolveStoredS3Key(file);
+  const parsedKey = parseS3Key(key);
+  if (!parsedKey || parsedKey.userId !== ownerId || (parsedKey.tenantId ?? null) !== fileTenantId) {
+    return false;
+  }
+  const s3 = options?.client ?? initializeS3();
+  if (!s3) {
+    throw new Error('[hasS3File] S3 not initialized');
+  }
+  const controller = new AbortController();
+  const timeoutMs = getOutboundTimeoutMs(req.config, 'fileFetchMs');
+  const timer = setTimeout(() => controller.abort(new Error('[hasS3File] Timed out')), timeoutMs);
+  timer.unref?.();
+  const onAbort = () => controller.abort(options?.signal?.reason);
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+  try {
+    await s3.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }), {
+      abortSignal: controller.signal,
+    });
+    return true;
+  } catch (error) {
+    const err = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+    if (
+      err?.name === 'NotFound' ||
+      err?.name === 'NoSuchKey' ||
+      err?.$metadata?.httpStatusCode === 404
+    ) {
+      return false;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onAbort);
   }
 }
 

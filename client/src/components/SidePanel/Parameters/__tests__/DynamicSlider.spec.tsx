@@ -106,6 +106,15 @@ describe('DynamicSlider', () => {
     expect(commit).toHaveBeenLastCalledWith(1);
   });
 
+  it('steps directly between automatic and the first allowed budget', () => {
+    const { commit } = setupSentinel(-1);
+    const input = screen.getByRole('spinbutton');
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(commit).toHaveBeenLastCalledWith(128);
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(commit).toHaveBeenLastCalledWith(-1);
+  });
+
   /**
    * A configured sentinel range leaves a gap the track steps straight through,
    * and `generateDynamicSchema` rejects exactly those values, so the UI must not

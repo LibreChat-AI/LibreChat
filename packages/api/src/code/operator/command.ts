@@ -26,7 +26,7 @@ import {
   editSessions,
   renderAgents,
 } from './edit';
-import { getPiiRegexProgramSize } from '~/protection/programSize';
+import { measurePiiRegex } from '~/protection/programSize';
 import { checkConfigPolicyLinks } from '~/app/interface';
 import { checkSetup, normalizeBaseURL } from './check';
 import { normalizeInstance } from '../setup/instance';
@@ -120,7 +120,7 @@ function validate(source: string): { agents?: AgentSettings; places: string[] } 
   } catch {
     return { places: ['the file is not valid YAML'] };
   }
-  setPiiRegexProgramSizer(getPiiRegexProgramSize);
+  setPiiRegexProgramSizer(measurePiiRegex);
   const { config } = checkConfigPolicyLinks(checkConfigTheme(raw).config);
   const result = configSchema.strict().safeParse(config);
   if (!result.success) {

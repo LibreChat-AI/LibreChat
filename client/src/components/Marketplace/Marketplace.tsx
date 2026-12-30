@@ -149,6 +149,9 @@ export default function Marketplace() {
   }, [data, rail]);
   const truncated = data?.pages.some((page) => page.truncated) === true;
   const loading = list.isLoading || list.isPreviousData;
+  /* An agent that a listing in the list stands for is that row, not one more below. */
+  const listed = useMemo(() => new Set(items.flatMap((item) => item.agentIds ?? [])), [items]);
+  const [covered, setCovered] = useState(false);
 
   /* Categories are not their own endpoint: the filter offers every one a page has shown. */
   const categories = useMemo(() => {
@@ -248,6 +251,7 @@ export default function Marketplace() {
   }
 
   const count = items.length + rail.length;
+  const showCount = !loading && !(list.isError && !data) && count > 0;
   const moderator = config?.marketplaceModerator === true;
   const heading = 'text-text-primary mb-2 flex items-center gap-1.5 text-sm font-semibold';
 
@@ -319,11 +323,10 @@ export default function Marketplace() {
               </section>
             )}
             <div className={cn('flex flex-col gap-3', !legacy && 'flex-1')}>
-              {!loading && !(list.isError && !data) && count > 0 && (
+              {showCount && (
                 <div className="flex items-center gap-1.5">
                   <p
-                    /* The legacy agents list announces its own count under this id. */
-                    id={legacy ? undefined : 'search-results-count'}
+                    id="search-results-count"
                     className="text-text-secondary text-sm"
                     role="status"
                   >
@@ -340,11 +343,11 @@ export default function Marketplace() {
               {results}
             </div>
             {legacy && (
-              <section aria-labelledby="marketplace-shared-with-you">
+              <section aria-labelledby="marketplace-shared-with-you" hidden={covered}>
                 <h2 id="marketplace-shared-with-you" className={heading}>
                   {localize('com_marketplace_shared_with_you')}
                 </h2>
-                {/* The v1 list: agents this account can open that were never published as listings. */}
+                {/* The v1 list: agents this account can open that no listing above stands for. */}
                 <AgentGrid
                   compact
                   embedded
@@ -353,6 +356,10 @@ export default function Marketplace() {
                   searchQuery={q}
                   mine={mine ? 1 : 0}
                   scrollElementRef={scroller}
+                  exclude={listed}
+                  pending={loading && list.isFetching && list.failureCount === 0 && !loadError}
+                  hasListings={showCount}
+                  onCovered={setCovered}
                 />
               </section>
             )}

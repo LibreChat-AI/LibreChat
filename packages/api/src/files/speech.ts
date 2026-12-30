@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { logger, scopedCacheKey } from '@librechat/data-schemas';
 import {
   Time,
+  TTSProviders,
   getSpeechText,
   extractEnvVariable,
   findLastSeparatorIndex,
@@ -29,6 +30,32 @@ import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
 
 const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
+
+export function selectTTSVoice(
+  voices: string[],
+  requested: unknown,
+  provider: string,
+  pick: (choices: string[]) => string,
+): string | undefined {
+  if (voices.length === 0) {
+    return undefined;
+  }
+  const concrete = (voice: string) => voice.trim() !== '' && voice.toUpperCase() !== 'ALL';
+  if (typeof requested === 'string' && concrete(requested)) {
+    if (voices.includes(requested)) {
+      return requested;
+    }
+    // ElevenLabs uses the ID as a URL path segment.
+    if (
+      voices.includes('ALL') &&
+      (provider !== TTSProviders.ELEVENLABS || /^[a-zA-Z0-9_-]+$/.test(requested))
+    ) {
+      return requested;
+    }
+  }
+  const choices = voices.filter(concrete);
+  return choices.length ? pick(choices) : undefined;
+}
 
 type SpeechHost = { url?: string; instanceName?: string };
 

@@ -176,7 +176,6 @@ describe('Agent queued-turn HTTP admission receipts', () => {
         tenantId: 'tenant-1',
       } as unknown as IMongoFile,
     ]);
-    const updateFilesUsage = jest.fn(async () => [{ file_id: 'paste-1' }]);
     const getConvo = jest.fn(async () => ({
       agent_id: 'agent_1',
       endpoint: 'agents',
@@ -195,7 +194,6 @@ describe('Agent queued-turn HTTP admission receipts', () => {
     const deps = {
       methods: methods as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo },
       getFiles,
-      updateFilesUsage,
       lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
     } satisfies AgentQueuedTurnHttpDeps;
     const user = { id: USER_ID, tenantId: 'tenant-1' };
@@ -216,10 +214,6 @@ describe('Agent queued-turn HTTP admission receipts', () => {
       {},
       {},
     );
-    expect(updateFilesUsage).toHaveBeenCalledWith([{ file_id: 'paste-1' }], undefined, {
-      user: USER_ID,
-      tenantId: 'tenant-1',
-    });
     expect(methods.enqueueAgentQueuedTurn).toHaveBeenCalledWith(expect.objectContaining({ files }));
     for (const textPreview of [undefined, 'different snippet']) {
       await expect(
@@ -260,7 +254,6 @@ describe('Agent queued-turn HTTP admission receipts', () => {
 
   it('does not resolve file previews before conversation ownership is validated', async () => {
     const getFiles = jest.fn();
-    const updateFilesUsage = jest.fn();
     const getConvo = jest.fn(async () => ({
       agent_id: 'agent_1',
       endpoint: 'agents',
@@ -281,13 +274,11 @@ describe('Agent queued-turn HTTP admission receipts', () => {
         {
           methods: methods as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo },
           getFiles,
-          updateFilesUsage,
           lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
         },
       ),
     ).resolves.toMatchObject({ status: 404, body: { code: 'CONVERSATION_NOT_FOUND' } });
     expect(getFiles).not.toHaveBeenCalled();
-    expect(updateFilesUsage).not.toHaveBeenCalled();
     expect(methods.enqueueAgentQueuedTurn).not.toHaveBeenCalled();
   });
 

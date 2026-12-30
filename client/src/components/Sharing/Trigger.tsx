@@ -33,12 +33,26 @@ const Trigger = forwardRef<
     title: string;
     audience?: Audience;
     compact?: boolean;
+    showPeople?: boolean;
+    people?: number;
   }
->(function Trigger({ title, audience, compact = false, className, ...props }, ref) {
+>(function Trigger(
+  { title, audience, compact = false, showPeople, people, className, ...props },
+  ref,
+) {
   const localize = useLocalize();
   const shown = audience && AUDIENCES[audience];
-  const Icon = shown?.icon ?? Share2;
-  const detail = shown?.detail && localize(shown.detail);
+  const Icon = showPeople ? Share2 : (shown?.icon ?? Share2);
+  const audienceLabel = shown?.detail && localize(shown.detail);
+  const detail =
+    people == null
+      ? audienceLabel
+      : [
+          audienceLabel,
+          localize(people === 1 ? 'com_agents_people_one' : 'com_agents_people', { count: people }),
+        ]
+          .filter(Boolean)
+          .join(', ');
   return (
     <TooltipAnchor
       description={detail ? `${localize('com_ui_share')}: ${detail}` : localize('com_ui_share')}
@@ -54,7 +68,7 @@ const Trigger = forwardRef<
         >
           <Icon className="size-4 shrink-0" aria-hidden="true" />
           {shown ? (
-            <span className="max-w-28 truncate">{localize(shown.label)}</span>
+            <span className="max-w-28 truncate">{people ?? localize(shown.label)}</span>
           ) : (
             <Skeleton className="h-3 w-12" />
           )}

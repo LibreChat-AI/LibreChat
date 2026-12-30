@@ -46,7 +46,7 @@ export default function MCPServerForm({ formHook }: MCPServerFormProps) {
             collapsing the gap above the first section to zero */}
         <fieldset
           disabled={isOboLockedReadOnly}
-          className="space-y-4"
+          className="min-w-0 space-y-4"
           aria-disabled={isOboLockedReadOnly}
         >
           <ConnectionSection />

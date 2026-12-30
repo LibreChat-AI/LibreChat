@@ -35,13 +35,16 @@ export const composerSurfaceShadow = {
   within: 'shadow-md focus-within:shadow-lg',
 } as const;
 
-/** The keyboard outline of a field inside a composer surface, drawn on the surface so that it
- *  follows the rounded shape. The field gives up its own with `FIELD_OWN_FOCUS`, which leaves the
- *  contrast modes theirs, so this one stays out of them. */
+/** Draw the draft's keyboard outline on its rounded surface. Only a field that delegates
+ *  focus to this frame gives up its own outline. Keep the thicker contrast indicator and
+ *  inset the ring on phones, where the surface touches the viewport edges. */
 export const composerSurfaceOutline: string = [
-  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-theme-focus',
-  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-offset-theme-focus',
-  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-focus-control',
+  '[html[data-input-modality=keyboard]_&]:has-[textarea.lc-own-focus:focus-visible]:outline-theme-focus',
+  '[html[data-input-modality=keyboard]_&]:has-[textarea.lc-own-focus:focus-visible]:outline-offset-theme-focus',
+  '[html[data-input-modality=keyboard]_&]:has-[textarea.lc-own-focus:focus-visible]:outline-focus-control',
+  '[html[data-input-modality=keyboard].high-contrast_&]:has-[textarea.lc-own-focus:focus-visible]:outline-3',
+  '[html[data-input-modality=keyboard]_&]:max-sm:has-[textarea.lc-own-focus:focus-visible]:-outline-offset-4',
+  '[html[data-input-modality=keyboard]_&_textarea.lc-own-focus:focus-visible]:outline-none!',
 ].join(' ');
 
 /**

@@ -61,6 +61,7 @@ beforeAll(async () => {
       signingSecret: () => signing,
       tickets: { read: jest.fn(), end: jest.fn(), follow: jest.fn(), claimRenewal: jest.fn() },
       signIn: {
+        isBanned: async () => false,
         issue: jest.fn(),
         exchange: jest.fn(),
         limited: jest.fn(),

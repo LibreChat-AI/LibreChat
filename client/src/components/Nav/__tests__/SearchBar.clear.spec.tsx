@@ -18,6 +18,8 @@ let mockSearchState: SearchState = {
 };
 
 jest.mock('recoil', () => ({
+  useRecoilCallback: (callback: (context: object) => void) =>
+    callback({ snapshot: { getLoadable: () => ({ valueOrThrow: () => mockSearchState }) } }),
   useRecoilState: () => [
     mockSearchState,
     (update: SearchState | ((prev: SearchState) => SearchState)) => {

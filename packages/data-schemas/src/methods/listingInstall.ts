@@ -4,6 +4,7 @@ import type { InstallState } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IUser, IInstall, IListing, IPromptGroup, IListingVersion } from '~/types';
 import type { AclPrincipal, ListingPrincipal } from './listingBrowse';
+import type { InstalledRef, InstallRecord } from './installs';
 import type { ReadOptions } from './listing';
 import {
   toId,
@@ -22,19 +23,7 @@ import logger from '~/config/winston';
 
 type Id = string | Types.ObjectId;
 
-/** An install row with plain string ids, so callers never see the storage engine's id type. */
-export type InstallRecord = Omit<
-  IInstall,
-  '_id' | 'userId' | 'listingId' | 'versionId' | 'targetId'
-> & {
-  _id: string;
-  userId: string;
-  listingId: string;
-  versionId: string;
-  targetId: string;
-};
 type InstallRow = InstallRecord;
-export type InstalledRef = Pick<InstallRecord, 'listingId' | 'targetType' | 'targetId'>;
 type Principal = ListingPrincipal;
 
 const toRecord = (row: IInstall): InstallRecord => ({
@@ -333,13 +322,16 @@ export function createListingInstallMethods(
     const rows = await Install()
       .find(
         { userId, listingId: { $in: listingIds }, state: { $in: ['active', 'needs_auth'] } },
-        { listingId: 1, targetType: 1, targetId: 1 },
+        { listingId: 1, targetType: 1, targetId: 1, state: 1, updating: 1 },
       )
-      .lean<Array<Pick<IInstall, 'listingId' | 'targetType' | 'targetId'>>>();
+      .read('primary')
+      .lean<Array<Pick<IInstall, keyof InstalledRef>>>();
     return rows.map((row) => ({
       listingId: row.listingId.toString(),
       targetType: row.targetType,
       targetId: row.targetId.toString(),
+      state: row.state,
+      updating: row.updating,
     }));
   }
 

@@ -1,4 +1,3 @@
-// client/src/hooks/Audio/useTTSExternal.ts
 import { useRef, useEffect, useState } from 'react';
 import { useRecoilState, useRecoilValue } from 'recoil';
 import { parseTextParts } from 'librechat-data-provider';
@@ -34,6 +33,7 @@ const useTTSExternal = (props?: TUseTextToSpeech) => {
     generateSpeechExternal: generateSpeech,
     isLoading,
     voices,
+    voicesQuery,
   } = useTextToSpeechExternal({
     setIsSpeaking,
     audioRef,
@@ -97,6 +97,7 @@ const useTTSExternal = (props?: TUseTextToSpeech) => {
     isLoading,
     audioRef,
     voices,
+    voicesQuery,
   };
 };
 

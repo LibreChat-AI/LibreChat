@@ -221,6 +221,61 @@ describe('resolveAgentInferenceParameters', () => {
     },
   );
 
+  it('lets an explicit non-OpenAI defaultParamsEndpoint win over a mistral name guess', () => {
+    const parameters = { thinkingBudget: 1024, max_tokens: 2048 };
+    for (const provider of ['Mistral', 'mistral-proxy']) {
+      expect(
+        resolveAgentInferenceParameters({
+          parameters,
+          provider,
+          model: 'claude-sonnet-4-5',
+          customParams: { defaultParamsEndpoint: 'anthropic' },
+        }),
+      ).toEqual({
+        parameters: { thinkingBudget: 1024, maxOutputTokens: 2048 },
+        customParameters: {},
+        issues: [],
+      });
+    }
+  });
+
+  it('uses openrouter fields when a mistral-named endpoint sets defaultParamsEndpoint to openrouter', () => {
+    expect(
+      resolveAgentInferenceParameters({
+        parameters: { max_tokens: 1024, top_p: 0.8, reasoning_effort: 'low', promptCache: true },
+        provider: 'Mistral',
+        model: 'mistralai/mistral-large',
+        customParams: { defaultParamsEndpoint: 'openrouter' },
+      }),
+    ).toEqual({
+      parameters: { max_tokens: 1024, top_p: 0.8, reasoning_effort: 'low', promptCache: true },
+      customParameters: {},
+      issues: [],
+    });
+  });
+
+  it('keeps mistral parameters when defaultParamsEndpoint is unset, custom, or openAI', () => {
+    const parameters = { max_tokens: 1024, top_p: 0.8, reasoning_effort: 'low' };
+    for (const customParams of [
+      undefined,
+      { defaultParamsEndpoint: 'custom' },
+      { defaultParamsEndpoint: 'openAI' },
+    ]) {
+      expect(
+        resolveAgentInferenceParameters({
+          parameters,
+          provider: 'Mistral',
+          model: 'mistral-large-latest',
+          customParams,
+        }),
+      ).toEqual({
+        parameters: { maxTokens: 1024, topP: 0.8 },
+        customParameters: {},
+        issues: [{ path: ['reasoning_effort'], code: 'unsupported_parameter' }],
+      });
+    }
+  });
+
   it('honors only recognized custom provider hints without overriding native providers', () => {
     const parameters = { thinkingBudget: 1024, max_tokens: 2048 };
     expect(

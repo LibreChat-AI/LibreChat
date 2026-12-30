@@ -38,6 +38,8 @@ export interface TListingSummary {
   mine: boolean;
   /** Whether the caller has this listing installed. */
   installed?: boolean;
+  /** Agents (`_id`) this listing stands for, among those in the caller's agent list. Browse only. */
+  agentIds?: string[];
   publishedAt?: string;
   updatedAt?: string;
 }
@@ -66,6 +68,8 @@ export interface TListingVersionDetail extends TListingVersionSummary {
 }
 
 export interface TListingDetail {
+  /** Public id of the agent the caller can chat with, preferring their installed copy. */
+  agentId?: string;
   listing: TListingSummary;
   /** `null` while the listing has no approved version. */
   version: TListingVersionDetail | null;

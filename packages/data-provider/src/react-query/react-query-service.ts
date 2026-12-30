@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type {
   QueryClient,
+  InfiniteData,
   MutateOptions,
   UseQueryOptions,
   UseMutationResult,
@@ -9,6 +10,7 @@ import type {
 } from '@tanstack/react-query';
 import type { z } from 'zod';
 import type { MCPReinitializeResponse } from '../types/mcpServers';
+import type { Agent, AgentListResponse } from '../types/agents';
 import { Constants, initialModelsConfig } from '../config';
 import * as permissions from '../accessPermissions';
 import { ResourceType } from '../accessPermissions';
@@ -494,6 +496,32 @@ export const useGetResourcePermissionsQuery = (
   );
 };
 
+// Sharing uses the database id. Patch visibility in place without refetching an open draft.
+function setAgentVisibility(client: QueryClient, id: string, isPublic: boolean) {
+  const update = (agent?: Agent) =>
+    agent?._id === id && agent.isPublic !== isPublic ? { ...agent, isPublic } : undefined;
+  client.setQueriesData<Agent>([QueryKeys.agent], update);
+  const page = (list: AgentListResponse) => {
+    const index = list.data.findIndex((agent) => agent._id === id);
+    const agent = update(list.data[index]);
+    if (!agent) return list;
+    const data = [...list.data];
+    data[index] = agent;
+    return { ...list, data };
+  };
+  for (const key of [QueryKeys.agents, QueryKeys.marketplaceAgents]) {
+    client.setQueriesData<AgentListResponse | InfiniteData<AgentListResponse>>([key], (list) => {
+      if (!list) return;
+      if (!('pages' in list)) {
+        const next = page(list);
+        return next === list ? undefined : next;
+      }
+      const pages = list.pages.map(page);
+      if (pages.some((p, i) => p !== list.pages[i])) return { ...list, pages };
+    });
+  }
+}
+
 export const useUpdateResourcePermissionsMutation = (): UseMutationResult<
   permissions.TUpdateResourcePermissionsResponse,
   Error,
@@ -508,7 +536,10 @@ export const useUpdateResourcePermissionsMutation = (): UseMutationResult<
   return useMutation({
     mutationFn: ({ resourceType, resourceId, data }) =>
       dataService.updateResourcePermissions(resourceType, resourceId, data),
-    onSuccess: (_, variables) => {
+    onSuccess: ({ results }, variables) => {
+      if (variables.resourceType === ResourceType.AGENT && results.public != null) {
+        setAgentVisibility(queryClient, variables.resourceId, results.public);
+      }
       queryClient.invalidateQueries({
         queryKey: [QueryKeys.accessRoles, variables.resourceType],
       });

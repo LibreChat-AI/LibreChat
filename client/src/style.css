@@ -685,6 +685,10 @@ html {
   }
 }
 
+@utility pt-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
  * `Collapse`, `SignIn`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */

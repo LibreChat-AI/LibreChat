@@ -1,7 +1,16 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { ResourceType } from 'librechat-data-provider';
-import { Button, Spinner, TrashIcon, OGDialog, OGDialogTemplate } from '@librechat/client';
+import { ResourceType, hasPermissions, PermissionBits } from 'librechat-data-provider';
+import {
+  Button,
+  Spinner,
+  TrashIcon,
+  TooltipAnchor,
+  OGDialog,
+  OGDialogTemplate,
+  useMediaQuery,
+} from '@librechat/client';
 import type { MCPServerDefinition } from '~/hooks';
+import { CardContext } from '~/components/Workspace/Page/Section';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { useMCPServerForm } from './hooks/useMCPServerForm';
 import { useMCPShare } from './hooks/useMCPShare';
@@ -14,6 +23,7 @@ interface MCPServerDialogProps {
   onOpenChange: (open: boolean) => void;
   children?: React.ReactNode;
   triggerRef?: React.MutableRefObject<HTMLDivElement | HTMLButtonElement | null>;
+  onDelete?: () => void;
   server?: MCPServerDefinition | null;
 }
 
@@ -21,11 +31,13 @@ export default function MCPServerDialog({
   open,
   onOpenChange,
   children,
+  onDelete,
   triggerRef,
   server,
 }: MCPServerDialogProps) {
   const localize = useLocalize();
 
+  const deleteRef = useRef<HTMLButtonElement>(null);
   // State for dialogs
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [createdServerId, setCreatedServerId] = useState<string | null>(null);
@@ -44,6 +56,8 @@ export default function MCPServerDialog({
       }
     },
     onClose: () => {
+      setShowDeleteConfirm(false);
+      onDelete?.();
       onOpenChange(false);
       setTimeout(() => {
         triggerRef?.current?.focus();
@@ -53,6 +67,8 @@ export default function MCPServerDialog({
 
   const { isEditMode, isSubmitting, isDeleting, onSubmit, handleDelete, resetForm } = formHook;
 
+  const canDelete =
+    server != null && hasPermissions(server.effectivePermissions, PermissionBits.DELETE);
   const shown = useRef<string | null>(null);
   const serverName = server?.serverName ?? '';
 
@@ -66,18 +82,38 @@ export default function MCPServerDialog({
   }, [open, serverName, resetForm]);
 
   const shouldShowShareButton = useMCPShare(server);
+  const narrow = useMediaQuery('(max-width: 40rem)');
+  const share =
+    isEditMode && shouldShowShareButton && server ? (
+      <GenericGrantAccessDialog
+        resourceDbId={server.dbId}
+        resourceName={server.config.title || ''}
+        resourceType={ResourceType.MCPSERVER}
+      />
+    ) : null;
 
   return (
     <>
       {/* Delete confirmation dialog */}
-      <OGDialog open={showDeleteConfirm} onOpenChange={(isOpen) => setShowDeleteConfirm(isOpen)}>
+      <OGDialog
+        open={canDelete && showDeleteConfirm}
+        triggerRef={deleteRef}
+        onOpenChange={(isOpen) => setShowDeleteConfirm(isOpen)}
+      >
         <OGDialogTemplate
+          onCloseAutoFocus={(event) => {
+            if (deleteRef.current) {
+              event.preventDefault();
+              deleteRef.current.focus();
+            }
+          }}
           title={localize('com_ui_delete_mcp_server')}
           className="w-11/12 max-w-md"
           description={localize('com_ui_mcp_server_delete_confirm', { 0: server?.serverName })}
           selection={
             <Button
               onClick={handleDelete}
+              disabled={isDeleting}
               variant="destructive"
               aria-live="polite"
               aria-label={isDeleting ? localize('com_ui_deleting') : localize('com_ui_delete')}
@@ -114,8 +150,15 @@ export default function MCPServerDialog({
                 })
               : undefined
           }
+          onCloseAutoFocus={(event) => {
+            if (triggerRef?.current?.isConnected) {
+              event.preventDefault();
+              triggerRef.current.focus();
+            }
+          }}
           showCloseButton={false}
-          className="w-11/12 md:max-w-3xl"
+          className="w-11/12 grid-cols-1 md:max-w-3xl"
+          headerClassName="wrap-anywhere"
           /* Left to itself the dialog would start on the share button, not in the form. */
           onOpenAutoFocus={(event) => {
             const field = document.getElementById('mcp-title');
@@ -124,29 +167,33 @@ export default function MCPServerDialog({
               field.focus();
             }
           }}
-          main={<MCPServerForm formHook={formHook} />}
-          headerAction={
-            isEditMode && shouldShowShareButton && server ? (
-              <GenericGrantAccessDialog
-                resourceDbId={server.dbId}
-                resourceName={server.config.title || ''}
-                resourceType={ResourceType.MCPSERVER}
-              />
-            ) : null
+          /* Opened from a card of a page, its groups are the dialog's own and no part of that card. */
+          main={
+            <CardContext.Provider value={false}>
+              {narrow && share && <div className="mb-4">{share}</div>}
+              <MCPServerForm formHook={formHook} />
+            </CardContext.Provider>
           }
+          headerAction={narrow ? null : share}
           leftButtons={
-            isEditMode ? (
-              <Button
-                variant="destructive-soft"
-                size="icon"
-                aria-label={localize('com_ui_delete_mcp_server_name', {
-                  0: server?.config?.title || server?.serverName || '',
-                })}
-                onClick={() => setShowDeleteConfirm(true)}
-                disabled={isSubmitting || isDeleting}
-              >
-                <TrashIcon aria-hidden="true" />
-              </Button>
+            canDelete ? (
+              <TooltipAnchor
+                description={localize('com_ui_delete_mcp_server')}
+                render={
+                  <Button
+                    ref={deleteRef}
+                    variant="ghost"
+                    size="icon"
+                    aria-label={localize('com_ui_delete_mcp_server_name', {
+                      0: server?.config?.title || server?.serverName || '',
+                    })}
+                    onClick={() => setShowDeleteConfirm(true)}
+                    disabled={isSubmitting || isDeleting}
+                  >
+                    <TrashIcon aria-hidden="true" />
+                  </Button>
+                }
+              />
             ) : null
           }
           buttons={
@@ -154,7 +201,7 @@ export default function MCPServerDialog({
               type="button"
               variant={isEditMode ? 'default' : 'submit'}
               onClick={onSubmit}
-              disabled={isSubmitting || !formHook.filled}
+              disabled={isSubmitting || isDeleting || !formHook.filled}
               aria-live="polite"
               aria-label={
                 isSubmitting

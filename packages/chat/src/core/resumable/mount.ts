@@ -8,6 +8,7 @@ import { resolvePredecessorMismatch, handoffStartToReplacement } from './outcome
 import { startGeneration, isDraftSubmission } from './launch';
 import { isInitialNewConversation } from './messages';
 import { attachResumableStream } from './attach';
+import { getRecoverySteerId } from './start';
 import { settleStart } from './settled';
 
 /**
@@ -342,13 +343,14 @@ export function mountSubmission(
       isInitialNewConversation(submission) &&
       host.queue.detachFirstQueue?.(submission, firstTurn);
     startController.abort();
-    // A pending POST can still name the queue owner or refuse the departed chat's turn.
+    // A pending POST can still name the queue owner, refuse a departed chat's turn, or
+    // fail ambiguously and need its queued row restored to the departed conversation.
     const observe =
       !run.runEndPublished &&
       !resumeStreamId &&
       run.stream == null &&
-      host.trackDraft != null &&
-      isDraftSubmission(submission);
+      ((host.trackDraft != null && isDraftSubmission(submission)) ||
+        (submission.queuedMessageOrigin != null && getRecoverySteerId(submission) == null));
     if ((!detachedQueue && !observe) || firstTurn != null) transport.abort();
     // Cleanup on unmount/navigation - close connection but DO NOT abort backend
     // Reset UI state so it doesn't leak to other conversations

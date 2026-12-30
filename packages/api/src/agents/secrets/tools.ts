@@ -1,6 +1,7 @@
+import { logger } from '@librechat/data-schemas';
 import { Constants, buildServerNameAliases } from 'librechat-data-provider';
 import type { AgentSecretField, AgentSecretTool, TCustomConfig } from 'librechat-data-provider';
-import type { IUser } from '@librechat/data-schemas';
+import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentSecretRequestContext, StoredAgent } from './refusal';
 import type { ToolManifest } from '../credentials/slots';
 import type { ParsedServerConfig } from '~/mcp/types';
@@ -15,7 +16,9 @@ import {
   digestServerTarget,
 } from '../credentials/server';
 import { getCredentialSlot, getSlotFields, own } from '../credentials/slots';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { splitMCPToolKey } from '~/mcp/utils';
+import { allowsSecrets } from './refusal';
 
 export interface SecretToolDeps {
   /** The built-in tools by their key, with the fields each one takes. */
@@ -45,7 +48,7 @@ export interface SecretTools {
 }
 
 /** The tools as secrets name them. Those of one MCP server share the server's name. */
-function getAttached({ tools = [] }: StoredAgent, servers: Servers): string[] {
+function getAttachedSlots(tools: string[], servers: Servers | ReadonlySet<string>): string[] {
   const names = [...servers.keys()];
   const aliases = buildServerNameAliases(names);
   const candidates = [...names, ...aliases.keys()];
@@ -57,6 +60,34 @@ function getAttached({ tools = [] }: StoredAgent, servers: Servers): string[] {
     return getServerSlot(servers.has(name) ? name : (aliases.get(name) ?? name));
   });
   return [...new Set(slots)];
+}
+
+/** Stage only settings for the filtered copy. The agent becomes visible with its final tool list. */
+export async function withCopiedAgentSecrets<T>(
+  db: Pick<AllMethods, 'copyAgentSecrets' | 'deleteCopiedAgentSecrets'>,
+  config: Pick<AppConfig, 'endpoints'> | undefined,
+  fromAgentId: string,
+  {
+    id,
+    tools = [],
+    mcpServerNames = [],
+  }: { id: string; tools?: string[]; mcpServerNames?: string[] },
+  create: (slots?: string[]) => Promise<T>,
+): Promise<T> {
+  if (!allowsSecrets(config)) return create();
+  const attached = new Set(getAttachedSlots(tools, new Set(mcpServerNames)));
+  try {
+    const slots = await db.copyAgentSecrets(fromAgentId, id, attached);
+    return await create(slots.length ? slots : undefined);
+  } catch (error) {
+    await db.deleteCopiedAgentSecrets(id).catch((cleanupError) => {
+      logger.error(
+        '[agentSecrets] Failed to remove copied settings',
+        getSafeErrorMetadata(cleanupError),
+      );
+    });
+    throw error;
+  }
 }
 
 function describeServer(tool: string, servers: Servers): Omit<AgentSecretTool, 'attached'> {
@@ -101,7 +132,7 @@ export async function loadSecretTools(
 
   return {
     list: (agent, used) => {
-      const attached = getAttached(agent, servers);
+      const attached = getAttachedSlots(agent.tools ?? [], servers);
       return [...new Set([...attached, ...used])].flatMap((tool) => {
         const found = describe(tool);
         return found ? [{ ...found, attached: attached.includes(tool) }] : [];

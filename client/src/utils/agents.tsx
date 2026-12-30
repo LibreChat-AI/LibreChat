@@ -121,5 +121,3 @@ export const renderAgentAvatar = (
     </div>
   );
 };
-
-// All hardcoded category constants removed - now using database-driven categories

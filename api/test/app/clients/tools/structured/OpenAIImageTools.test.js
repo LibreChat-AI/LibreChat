@@ -15,6 +15,7 @@ const VALID_JPEG_B64 =
 jest.mock('axios');
 jest.mock('openai');
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     warn: jest.fn(),
     error: jest.fn(),
@@ -46,7 +47,7 @@ jest.mock('@librechat/api', () => ({
   getOutboundDispatcher: jest.requireActual('@librechat/api').getOutboundDispatcher,
   configuredRequestBudget: jest.requireActual('@librechat/api').configuredRequestBudget,
   getImageGenClientOptions: jest.requireActual('@librechat/api').getImageGenClientOptions,
-  resolveImageEditFiles: jest.requireActual('@librechat/api').resolveImageEditFiles,
+  resolveImageEdit: jest.requireActual('@librechat/api').resolveImageEdit,
   resolveImageOutputFormat: jest.requireActual('@librechat/api').resolveImageOutputFormat,
   appendImageEditOptions: jest.requireActual('@librechat/api').appendImageEditOptions,
   guardAreaEdit: jest.requireActual('@librechat/api').guardAreaEdit,
@@ -853,6 +854,7 @@ describe('OpenAIImageTools - images returned as a URL', () => {
 });
 
 describe('image_edit_oai with a selected area', () => {
+  const { getFiles } = require('~/models');
   const { restoreImageArea, getEditSource } = jest.requireActual('@librechat/api');
   const sharp = require('sharp');
 
@@ -880,6 +882,7 @@ describe('image_edit_oai with a selected area', () => {
       { file_id: 'source', shapes: [{ type: 'rect', x: 0, y: 0, width: 1, height: 0.5 }] },
       async () => [{ file_id: 'source', type: 'image/png', width: 8, height: 8 }],
     );
+    getFiles.mockResolvedValueOnce([image('source')]);
     const [, editTool] = createOpenAIImageTools({
       isAgent: true,
       req,
@@ -928,8 +931,47 @@ describe('image_edit_oai with a selected area', () => {
     expect(axios.post).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['deleted record', null, 'image_edit_source_not_found'],
+    ['database', null, 'image_edit_check_failed'],
+    ['s3', { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }, 'image_edit_check_failed'],
+    ['local', { code: 'ENOENT' }, 'image_edit_source_not_found'],
+    ['s3', { name: 'NoSuchKey' }, 'image_edit_source_not_found'],
+    ['cloudfront', { status: 404 }, 'image_edit_source_not_found'],
+    ['cloudfront', { name: 'NoSuchKey' }, 'image_edit_source_not_found'],
+    ['azure_blob', { code: 'BlobNotFound', statusCode: 404 }, 'image_edit_source_not_found'],
+    ['firebase', { response: { status: 404 } }, 'image_edit_source_not_found'],
+    ['s3', { name: 'NoSuchBucket', $metadata: { httpStatusCode: 404 } }, 'image_edit_check_failed'],
+    ['azure_blob', { code: 'ContainerNotFound', statusCode: 404 }, 'image_edit_check_failed'],
+    ['firebase', { response: { status: 503 } }, 'image_edit_check_failed'],
+  ])('reports a source failure on %s (%j)', async (source, failure, code) => {
+    process.env.IMAGE_GEN_OAI_API_KEY = 'test-api-key';
+    const agent = Promise.resolve({ tools: ['image_edit_oai'] });
+    const req = { user: { id: 'test-user' }, body: { endpointOption: { agent } } };
+    const file = { file_id: 'source', source, filepath: 'source.png', type: 'image/png' };
+    await restoreImageArea(
+      req,
+      { file_id: 'source', shapes: [{ type: 'rect', x: 0, y: 0, width: 1, height: 0.5 }] },
+      async () => [{ ...file, source: 'local', width: 8, height: 8 }],
+    );
+    if (source === 'database') {
+      getFiles.mockRejectedValueOnce(new Error('database unavailable'));
+    } else {
+      getFiles.mockResolvedValueOnce(failure ? [file] : []);
+    }
+    getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn().mockRejectedValue(failure),
+    });
+    const [, tool] = createOpenAIImageTools({ isAgent: true, req, imageFiles: [file] });
+    const [text] = await tool.func({ prompt: 'edit', image_ids: ['source'] });
+    expect(text).toContain(code);
+  });
+
   it('returns the normal error without leaking disk paths when the source file is missing', async () => {
     process.env.IMAGE_GEN_OAI_API_KEY = 'test-api-key';
+    getFiles.mockResolvedValueOnce([
+      { file_id: 'source', source: 'local', filepath: '/images/missing.png' },
+    ]);
     const secretPath = '/srv/private/uploads/user-1/missing.png';
     const enoent = Object.assign(
       new Error(`ENOENT: no such file or directory, open '${secretPath}'`),

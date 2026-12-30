@@ -276,23 +276,14 @@ describe('reasoning labels', () => {
   });
 
   it('does not delay a durable visible label while usage persistence is pending', async () => {
-    let releaseUsage: (() => void) | undefined;
-    let markUsageStarted: (() => void) | undefined;
-    let markEmitStarted: (() => void) | undefined;
-    const usageStarted = new Promise<void>((resolve) => {
-      markUsageStarted = resolve;
-    });
-    const emitStarted = new Promise<void>((resolve) => {
-      markEmitStarted = resolve;
-    });
-    const usageGate = new Promise<void>((resolve) => {
-      releaseUsage = resolve;
-    });
+    const { promise: usageStarted, resolve: markUsageStarted } = Promise.withResolvers<void>();
+    const { promise: emitStarted, resolve: markEmitStarted } = Promise.withResolvers<void>();
+    const { promise: usageGate, resolve: releaseUsage } = Promise.withResolvers<void>();
     const harness = createHarness(
       async () => ({
         label: 'Inspecting the stream',
         collectUsage: async () => {
-          markUsageStarted?.();
+          markUsageStarted();
           await usageGate;
         },
       }),
@@ -301,7 +292,7 @@ describe('reasoning labels', () => {
         updateChars: 100,
         updateIntervalMs: 0,
         emitLabelEvent: async () => {
-          markEmitStarted?.();
+          markEmitStarted();
         },
       },
     );
@@ -318,23 +309,14 @@ describe('reasoning labels', () => {
       reasoning_label_revision: 1,
     });
 
-    releaseUsage?.();
+    releaseUsage();
     await harness.settle();
   });
 
   it('does not block a terminal revision on usage persistence from the streaming revision', async () => {
-    let releaseUsage: (() => void) | undefined;
-    let markStreamingEmit: (() => void) | undefined;
-    let markTerminalEmit: (() => void) | undefined;
-    const usageGate = new Promise<void>((resolve) => {
-      releaseUsage = resolve;
-    });
-    const streamingEmit = new Promise<void>((resolve) => {
-      markStreamingEmit = resolve;
-    });
-    const terminalEmit = new Promise<void>((resolve) => {
-      markTerminalEmit = resolve;
-    });
+    const { promise: usageGate, resolve: releaseUsage } = Promise.withResolvers<void>();
+    const { promise: streamingEmit, resolve: markStreamingEmit } = Promise.withResolvers<void>();
+    const { promise: terminalEmit, resolve: markTerminalEmit } = Promise.withResolvers<void>();
     const generate = jest
       .fn()
       .mockResolvedValueOnce({
@@ -351,9 +333,9 @@ describe('reasoning labels', () => {
       updateIntervalMs: 3_000,
       emitLabelEvent: async ({ status }) => {
         if (status === 'complete') {
-          markTerminalEmit?.();
+          markTerminalEmit();
         } else {
-          markStreamingEmit?.();
+          markStreamingEmit();
         }
       },
     });
@@ -373,7 +355,7 @@ describe('reasoning labels', () => {
       status: 'complete',
     });
 
-    releaseUsage?.();
+    releaseUsage();
     await harness.settle();
   });
 
@@ -396,20 +378,14 @@ describe('reasoning labels', () => {
   });
 
   it('patches the authoritative THINK part when a delta replaces it during durable emit', async () => {
-    let releaseEmit: (() => void) | undefined;
-    let markEmitStarted: (() => void) | undefined;
-    const emitStarted = new Promise<void>((resolve) => {
-      markEmitStarted = resolve;
-    });
-    const emitGate = new Promise<void>((resolve) => {
-      releaseEmit = resolve;
-    });
+    const { promise: emitStarted, resolve: markEmitStarted } = Promise.withResolvers<void>();
+    const { promise: emitGate, resolve: releaseEmit } = Promise.withResolvers<void>();
     const harness = createHarness(async () => ({ label: 'Tracing the concurrent stream' }), {
       minChars: 5,
       updateChars: 100,
       updateIntervalMs: 0,
       emitLabelEvent: async () => {
-        markEmitStarted?.();
+        markEmitStarted();
         await emitGate;
       },
     });
@@ -418,7 +394,7 @@ describe('reasoning labels', () => {
     await emitStarted;
 
     await harness.append(' later.');
-    releaseEmit?.();
+    releaseEmit();
     await harness.settle();
 
     expect(harness.parts[0]).toMatchObject({
@@ -429,20 +405,14 @@ describe('reasoning labels', () => {
   });
 
   it('does not patch a label after another reasoning step reuses its THINK slot', async () => {
-    let releaseEmit: (() => void) | undefined;
-    let markEmitStarted: (() => void) | undefined;
-    const emitStarted = new Promise<void>((resolve) => {
-      markEmitStarted = resolve;
-    });
-    const emitGate = new Promise<void>((resolve) => {
-      releaseEmit = resolve;
-    });
+    const { promise: emitStarted, resolve: markEmitStarted } = Promise.withResolvers<void>();
+    const { promise: emitGate, resolve: releaseEmit } = Promise.withResolvers<void>();
     const harness = createHarness(async () => ({ label: 'Inspecting the old step' }), {
       minChars: 5,
       updateChars: 100,
       updateIntervalMs: 0,
       emitLabelEvent: async () => {
-        markEmitStarted?.();
+        markEmitStarted();
         await emitGate;
       },
     });
@@ -451,7 +421,7 @@ describe('reasoning labels', () => {
     await emitStarted;
 
     await harness.start('reasoning-2', 0);
-    releaseEmit?.();
+    releaseEmit();
     await harness.settle();
 
     expect(harness.parts[0]).toMatchObject({
@@ -462,21 +432,15 @@ describe('reasoning labels', () => {
   });
 
   it('does not invoke the model after an attempt reservation loses step ownership', async () => {
-    let releaseEmit: (() => void) | undefined;
-    let markEmitStarted: (() => void) | undefined;
-    const emitStarted = new Promise<void>((resolve) => {
-      markEmitStarted = resolve;
-    });
-    const emitGate = new Promise<void>((resolve) => {
-      releaseEmit = resolve;
-    });
+    const { promise: emitStarted, resolve: markEmitStarted } = Promise.withResolvers<void>();
+    const { promise: emitGate, resolve: releaseEmit } = Promise.withResolvers<void>();
     const generate = jest.fn(async () => ({ label: 'Inspecting the old step' }));
     const harness = createHarness(generate, {
       minChars: 5,
       updateChars: 100,
       updateIntervalMs: 0,
       emitAttemptEvent: async () => {
-        markEmitStarted?.();
+        markEmitStarted();
         await emitGate;
       },
     });
@@ -485,7 +449,7 @@ describe('reasoning labels', () => {
     await emitStarted;
 
     await harness.start('reasoning-2', 0);
-    releaseEmit?.();
+    releaseEmit();
     await harness.settle();
 
     expect(generate).not.toHaveBeenCalled();
@@ -496,15 +460,10 @@ describe('reasoning labels', () => {
   });
 
   it('queues one trailing final revision while a generation is in flight', async () => {
-    let resolveFirst: ((value: GeneratedReasoningLabel) => void) | undefined;
+    const first = Promise.withResolvers<GeneratedReasoningLabel>();
     const generate = jest
       .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise<GeneratedReasoningLabel>((resolve) => {
-            resolveFirst = resolve;
-          }),
-      )
+      .mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce({ label: 'Resolved the final direction' });
     const harness = createHarness(generate, { minChars: 5, updateChars: 4, updateIntervalMs: 0 });
     await harness.start();
@@ -513,7 +472,7 @@ describe('reasoning labels', () => {
     await harness.close();
     expect(generate).toHaveBeenCalledTimes(1);
 
-    resolveFirst?.({ label: 'Investigating the direction' });
+    first.resolve({ label: 'Investigating the direction' });
     await harness.settle();
 
     expect(generate).toHaveBeenCalledTimes(2);

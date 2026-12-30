@@ -50,6 +50,32 @@ describe('generation settled notifications', () => {
     await manager.destroy();
   });
 
+  it('records the outgoing generation when a new message replaces it', async () => {
+    const manager = await configureManager();
+    const ends = new Map<number, number>();
+    const now = jest.spyOn(Date, 'now');
+    manager.setGenerationEndHandler((_stream, createdAt, at = Date.now()) => {
+      ends.set(createdAt, at);
+    });
+    try {
+      const first = await manager.createJob('chat', 'user-1');
+      const next = await manager.createJob('chat', 'user-1');
+      await manager.completeJob('chat', undefined, next.createdAt);
+      expect(ends.get(first.createdAt)).toBe(next.createdAt);
+      const completedAt = (await manager.getGenerationSettlementState('chat'))?.completedAt;
+      expect(completedAt).toEqual(expect.any(Number));
+      expect(ends.get(next.createdAt)).toBe(completedAt);
+      ends.clear();
+      now.mockReturnValue(Date.now() + 5000);
+      await manager.createJob('chat', 'user-1');
+      expect(ends.get(next.createdAt)).toBe(completedAt);
+    } finally {
+      now.mockRestore();
+      manager.setGenerationEndHandler(undefined);
+      await manager.destroy();
+    }
+  });
+
   it('announces a failed generation', async () => {
     const manager = await configureManager();
     const events: GenerationSettledEvent[] = [];
@@ -70,9 +96,20 @@ describe('generation settled notifications', () => {
     manager.onGenerationSettled((event) => events.push(event));
     await manager.createJob('settled-abort', 'user-3');
 
-    const result = await manager.abortJob('settled-abort');
+    let end: number | undefined;
+    let beforePublish: number | undefined;
+    manager.setGenerationEndHandler((_stream, _createdAt, at) => {
+      end = at;
+    });
+    const result = await manager.abortJob('settled-abort', {
+      beforePublish: () => {
+        beforePublish = end;
+      },
+    });
+    manager.setGenerationEndHandler(undefined);
 
     expect(result.success).toBe(true);
+    expect(beforePublish).toEqual(expect.any(Number));
     expect(events).toEqual([
       expect.objectContaining({ streamId: 'settled-abort', userId: 'user-3', status: 'aborted' }),
     ]);

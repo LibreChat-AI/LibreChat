@@ -17,6 +17,7 @@ import type { MCPOAuthTokens } from './oauth';
 import type * as t from './types';
 import {
   toOpenIDReauthError,
+  MCPToolRateLimitError,
   MCPAuthenticationRefreshError,
   MCPAuthenticationRejectedError,
 } from './errors';
@@ -313,6 +314,7 @@ export function isDeniedAppRequest(error: unknown): boolean {
   return (
     toOpenIDReauthError(error) != null ||
     error instanceof MCPAppBudgetError ||
+    error instanceof MCPToolRateLimitError ||
     error instanceof OpenIDReauthRequiredError ||
     error instanceof MCPAuthenticationRejectedError ||
     error instanceof MCPAuthenticationRefreshError ||
@@ -329,6 +331,9 @@ export function buildAppProxyErrorResponse(
   const reauthError = toOpenIDReauthError(error);
   if (reauthError) {
     return buildAppProxyErrorResponse(reauthError, fallbackMessage);
+  }
+  if (error instanceof MCPToolRateLimitError) {
+    return { status: 429, body: { error: 'rate_limit_exceeded', message: error.message } };
   }
   if (error instanceof MCPAppBudgetError) {
     return { status: error.status, body: { error: error.code, message: error.message } };

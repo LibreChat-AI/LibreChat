@@ -2,12 +2,14 @@ import { useRef, useMemo, useState, useEffect, useCallback, useLayoutEffect } fr
 import { useStore } from 'jotai';
 import { Mic, Square, ArrowUp } from 'lucide-react';
 import {
+  cn,
   IconButton,
   ToastContext,
   useLocalize,
   TooltipAnchor,
   useToastContext,
   TextareaAutosize,
+  composerSurfaceOutline,
 } from '@librechat/client';
 import type { ReactElement, ReactNode } from 'react';
 import type { ReplyTarget } from '../../../react/replies';
@@ -244,7 +246,10 @@ function Bubble({ text, notice, field, target, dictation, onNotice, onDismiss }:
       aria-label={localize('com_ui_quote_reply')}
       data-testid="quote-reply"
       style={{ top: 0, left: 0 }}
-      className="border-border-chrome bg-surface-secondary fixed z-50 flex w-88 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-2xl border p-2.5 shadow-lg"
+      className={cn(
+        'border-border-chrome bg-surface-secondary fixed z-50 flex w-88 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-2xl border p-2.5 shadow-lg',
+        composerSurfaceOutline,
+      )}
     >
       {notice !== '' && (
         <p role="alert" className="text-text-primary px-1 text-sm">

@@ -38,18 +38,19 @@ type InferenceWrite = {
 /** Validate a request-owned patch without adding absent fields to partial updates. */
 export function applyAgentInferenceInput(
   update: InferenceWrite,
-  previous?: Pick<InferenceWrite, 'provider' | 'model'>,
+  previous?: InferenceWrite,
   appConfig?: Pick<AppConfig, 'endpoints'>,
 ): void {
-  if (update.model_parameters == null) {
+  if (update.model_parameters == null && update.provider == null && update.model == null) {
     return;
   }
-  update.model_parameters = parseAgentInferenceInput({
-    parameters: update.model_parameters,
+  const parameters = parseAgentInferenceInput({
+    parameters: update.model_parameters ?? previous?.model_parameters,
     provider: update.provider ?? previous?.provider,
     model: update.model ?? previous?.model,
     appConfig,
   });
+  if (update.model_parameters != null) update.model_parameters = parameters;
 }
 
 /** Reject unsupported new input without disclosing submitted values in validation errors. */

@@ -455,6 +455,7 @@ export class ApprovalLifecycle {
     },
     expectedCreatedAt?: number,
     expectedProviderExecutionId?: string,
+    responseReservedAt?: number,
   ): Promise<boolean> {
     if (expectedProviderExecutionId != null && this.store.providerGuardedStatusTransitions !== true)
       throw new Error('Provider-guarded approval transitions are unavailable');
@@ -491,7 +492,22 @@ export class ApprovalLifecycle {
       await this.lapse(streamId, undefined, job.createdAt);
       return false;
     }
-    if (isPendingActionExpired(job)) {
+    // A stored Responses decision met its deadline at reservation, before queue delivery.
+    if (responseReservedAt != null) {
+      if (
+        job.endpoint !== 'responses' ||
+        expectedCreatedAt == null ||
+        expectedProviderExecutionId == null ||
+        expectedActionId !== job.pendingAction.actionId ||
+        !Number.isSafeInteger(responseReservedAt) ||
+        responseReservedAt <= 0 ||
+        job.pendingAction.expiresAt == null ||
+        !Number.isSafeInteger(job.pendingAction.expiresAt) ||
+        responseReservedAt >= job.pendingAction.expiresAt
+      ) {
+        return false;
+      }
+    } else if (isPendingActionExpired(job)) {
       // Target the exact record observed as expired. If the caller didn't pin an
       // actionId, fall back to the one just read — otherwise a concurrent
       // resume + re-pause for a new action could let this expire abort it.
@@ -584,7 +600,7 @@ export class ApprovalLifecycle {
             ? job.providerExecutionId
             : expectedProviderExecutionId,
         /** The audit may have waited for its store since the expiry was checked. */
-        notAfterMs: expiresAt,
+        notAfterMs: responseReservedAt == null ? expiresAt : undefined,
       });
     } catch (error) {
       if (!(error instanceof JobStatusTransitionDeadlineError)) throw error;

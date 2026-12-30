@@ -22,12 +22,27 @@ test('a number field shows no browser stepper arrows @scenario:number-field-show
 
   const field = page.getByRole('spinbutton', { name: 'Max agent steps' });
   await expect(field).toBeVisible();
-  expect(await field.evaluate((input) => getComputedStyle(input).appearance)).toBe('textfield');
+  // Only native number inputs need the textfield appearance to suppress browser arrows.
+  const nativeStepper = await field.evaluate(
+    (input: HTMLInputElement) =>
+      input.type === 'number' && getComputedStyle(input).appearance !== 'textfield',
+  );
+  expect(nativeStepper).toBe(false);
 
-  /** The field is still a number input: the arrow keys step it and the value stays numeric. */
+  /** The arrow keys still step the value. */
   await field.fill('12');
   await field.press('ArrowUp');
   await expect(field).toHaveValue('13');
+
+  await field.fill('1');
+  await field.press('ArrowDown');
+  await expect(field).toHaveValue('1');
+  await field.fill('-3');
+  await field.blur();
+  await expect(field).toHaveValue('1');
+  await field.clear();
+  await field.blur();
+  await expect(field).toHaveValue('');
 });
 
 test.describe('over a dialog', () => {

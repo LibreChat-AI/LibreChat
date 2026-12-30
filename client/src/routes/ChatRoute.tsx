@@ -588,7 +588,6 @@ export default function ChatRoute() {
   if (conversation?.conversationId === Constants.SEARCH) {
     return null;
   }
-  // if conversationId is null
   if (!conversationId) {
     return null;
   }

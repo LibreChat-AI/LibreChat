@@ -70,6 +70,7 @@ import { getSubagentPrompt } from '../../react/subagents/prompt';
 import { useSubagentsHost } from '../../react/subagents/host';
 import { useMessagePartsHost } from '../../react/host';
 import SubagentConversation from './conversation';
+import NestedInputs from '../parts/input/Nested';
 import PendingFace from '../parts/PendingFace';
 import FollowedChildThread from './followed';
 
@@ -1682,6 +1683,15 @@ export default function SubagentThreadPanel({
           detailStateByTask={effectiveTurnDetailStates}
           onLoadTurnDetails={loadTurnDetails}
         />
+        {selection.host === 'conversation' && selection.durable == null && (
+          <div className="px-4 pb-4">
+            <NestedInputs
+              conversationId={selection.parentConversationId}
+              toolCallId={selection.toolCallId}
+              isPanel
+            />
+          </div>
+        )}
       </SubagentActivityScrollSurface>
     );
   } else if (

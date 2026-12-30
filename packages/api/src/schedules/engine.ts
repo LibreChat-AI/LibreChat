@@ -189,6 +189,20 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                     ]
                   : [],
               );
+              if (
+                status === 'requires_action' &&
+                projection.status === 'error' &&
+                !(await deps.abortScheduledJob(
+                  run.conversationId as string,
+                  {
+                    scheduleId: run.scheduleId,
+                    scheduledFor: run.scheduledFor,
+                    createdAt: jobState?.createdAt,
+                  },
+                  { preserve: true },
+                ))
+              )
+                return;
               await deps.methods.recordRunOutcome({
                 scheduleId: run.scheduleId,
                 scheduledFor: run.scheduledFor,
@@ -264,26 +278,8 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
               if (run.status === 'started' && hasResumeHandoffInFlight(run, Date.now())) {
                 continue;
               }
-              const denied =
-                projectScheduleMCPReceipt(
-                  { status: 'requires_action', mcp: run.mcp },
-                  readScheduleMCPReceipts(jobState?.scheduleOutcomeError),
-                ).status === 'error';
-              if (
-                denied &&
-                !(await deps.abortScheduledJob(
-                  run.conversationId as string,
-                  {
-                    scheduleId: run.scheduleId,
-                    scheduledFor: run.scheduledFor,
-                    createdAt: jobState?.createdAt,
-                  },
-                  { preserve: true },
-                ))
-              )
-                continue;
               const projection = await finalize('requires_action');
-              if (projection.status === 'error') await clearRetainedJob();
+              if (projection?.status === 'error') await clearRetainedJob();
               continue;
             }
             // A retained terminal job whose inline outcome hook failed transiently —

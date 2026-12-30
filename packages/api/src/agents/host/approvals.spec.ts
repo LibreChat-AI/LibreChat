@@ -9,6 +9,7 @@ import type { RunHandoverRequest } from './handover';
 import type { RunTicketClaims } from './ticket';
 import type { RunApprovals } from './context';
 import { createApprovalReader, createRunApprovals } from './approvals';
+import { FIXED_APPROVAL_HEADER } from '~/schedules/resume';
 import { createRunQueueRouter } from './queue';
 import { createRunAsker } from './question';
 import { withRunTicket } from './context';
@@ -101,6 +102,7 @@ beforeAll(async () => {
         claimRenewal: jest.fn(),
       },
       signIn: {
+        isBanned: async () => false,
         issue: jest.fn(),
         exchange: jest.fn(),
         limited: jest.fn(),
@@ -153,6 +155,19 @@ describe('what a person approved for later calls', () => {
       expect.objectContaining({ toolName: 'one', oauthEpoch: 'first', consentBinding: null }),
       expect.objectContaining({ toolName: 'two' }),
     ]);
+  });
+
+  it('remembers an always approval from the fixed schedule’s paused job', async () => {
+    getJob.mockResolvedValue(null);
+    const req = resume();
+    req.headers[FIXED_APPROVAL_HEADER] = 'schedule';
+    const readFixed = jest.fn().mockResolvedValue(paused());
+    const approved = await createApprovalReader({ getJob }, readFixed)(req);
+    await expect(
+      within(approved, () => approvals.rememberToolApprovalGrants(owned, [bindings.one])),
+    ).resolves.toBeUndefined();
+    readFixed.mockResolvedValue(null);
+    await expect(createApprovalReader({ getJob }, readFixed)(req)).resolves.toBeUndefined();
   });
 
   it('is stored where they approved it as they let the run go on', async () => {

@@ -22,6 +22,7 @@ export default function ModelSelect({
   describedBy,
   labelledBy,
   popoverClassName,
+  select,
 }: {
   /** The endpoints an agent may use, as the panel resolves them. */
   providers: AgentModelPanelProps['providers'];
@@ -32,6 +33,8 @@ export default function ModelSelect({
   labelledBy?: string;
   /** Extra classes for the selector's popovers, for a host that needs them set apart. */
   popoverClassName?: string;
+  /** Draws the field as the form's other selects. */
+  select?: boolean;
 }) {
   const localize = useLocalize();
   const requiredId = `${id}-required`;
@@ -86,6 +89,7 @@ export default function ModelSelect({
             describedBy: describedBy ?? requiredId,
             labelledBy,
             popoverClassName,
+            select,
           }}
         />
         {/* The trigger is a button, which cannot carry `aria-required`, so its description says

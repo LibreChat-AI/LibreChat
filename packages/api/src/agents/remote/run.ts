@@ -32,6 +32,7 @@ import type {
   RemoteAgentServices,
 } from './ports';
 import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
+import type { FinishedSubagent, SubagentBuffers } from '../aggregation';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
@@ -41,7 +42,6 @@ import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { RetainedAnswerSource } from '../hitl/answers';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { UsageMeter, UsageRecord } from '../meter';
-import type { SubagentBuffers } from '../aggregation';
 import type { AgentRunPrincipal } from '../envelope';
 import type { RatedCall } from '../rating/evidence';
 import type { RunLoop, RunOutcome } from '../loop';
@@ -59,9 +59,9 @@ import {
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
 } from '../hitl/answers';
+import { bufferSubagentUpdate, collectSubagents, nameSubagentServers } from '../aggregation';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
-import { bufferSubagentUpdate, nameSubagentServers } from '../aggregation';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { captureRunContextMeta, resolveRunSeeds } from '../fading';
 import { hydrateMissingIndexTokenCounts } from '~/utils/tokenMap';
@@ -338,6 +338,8 @@ export interface RemoteRun {
   readSignatures: () => GoogleThoughtSignatures | undefined;
   /** The context and the cost of the run so far, if it has a meter. */
   readUsage: () => UsageRecord | undefined;
+  /** The finished calls of the run's subagents, if it was given buffers for what they do. */
+  readSubagents: () => FinishedSubagent[];
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -780,6 +782,7 @@ export async function createRemoteRun(
         maxCountChars: agentsConfig?.maxRetainedToolCountChars,
         stoppedAtToolLimit: ending.read() === 'step_limit',
       }),
+    readSubagents: () => (subagents ? collectSubagents(answer.contentParts, subagents) : []),
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

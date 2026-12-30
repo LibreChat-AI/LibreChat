@@ -1,4 +1,4 @@
-import { useMemo, useCallback, useEffect, useRef } from 'react';
+import { useMemo, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { FieldValues, UseFormWatch } from 'react-hook-form';
 
 /**
@@ -7,8 +7,18 @@ import type { FieldValues, UseFormWatch } from 'react-hook-form';
  * typed meanwhile is not part of what was stored; the action is then dropped and the editor
  * stays open with that edit still unsaved.
  */
-export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch<T>) {
-  const action = useRef<((agentId: string) => void) | null>(null);
+export default function useQueuedSave<T extends FieldValues>(
+  watch: UseFormWatch<T>,
+  selection?: string | null,
+) {
+  const action = useRef<{ run: (id: string) => void; cancel?: () => void } | null>(null);
+  const owner = useRef(selection);
+  const created = useRef<string>();
+  // Mutation observers can receive new callbacks during a save. Associate each
+  // request with the selection that started it, including a return to the same id.
+  const generation = useRef(0);
+  const busy = useRef(false);
+  const requests = useRef(new WeakMap<object, number>());
   const edited = useRef(false);
 
   /** True for the rest of the tick a reset or a landed save runs in: the save writes what it
@@ -42,30 +52,75 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
     return () => subscription.unsubscribe();
   }, [hush, watch]);
 
-  const queue = useCallback((next: (agentId: string) => void) => {
-    action.current = next;
-    edited.current = false;
-  }, []);
-
-  /** Called first when the save's response arrives, before it writes anything back. */
-  const land = useCallback(() => {
-    /* The save writes what it stored back in the same tick, before it waits on anything. */
-    hush();
-  }, [hush]);
-
   const drop = useCallback(() => {
+    const next = action.current;
     action.current = null;
+    next?.cancel?.();
+  }, []);
+
+  const invalidate = useCallback(() => {
+    generation.current++;
+    busy.current = false;
+    drop();
+  }, [drop]);
+
+  useLayoutEffect(() => invalidate, [invalidate]);
+
+  useLayoutEffect(() => {
+    if (selection !== owner.current && (created.current == null || selection !== created.current)) {
+      invalidate();
+    }
+    created.current = undefined;
+    owner.current = selection;
+  }, [selection, invalidate]);
+
+  // Acquire before form validation. A late completion cannot release a newer selection.
+  const acquire = useCallback(() => {
+    if (busy.current) return;
+    busy.current = true;
+    const owner = generation.current;
+    const active = () => generation.current === owner;
+    return {
+      active,
+      release() {
+        if (!active()) return;
+        busy.current = false;
+        drop();
+      },
+    };
+  }, [drop]);
+
+  const begin = useCallback((request: object) => {
+    requests.current.set(request, generation.current);
+  }, []);
+  const current = useCallback(
+    (request: object) => requests.current.get(request) === generation.current,
+    [],
+  );
+
+  const queue = useCallback((run: (id: string) => void, cancel?: () => void) => {
+    action.current = { run, cancel };
     edited.current = false;
   }, []);
+
+  const land = useCallback(
+    (newId?: string) => {
+      created.current = newId;
+      hush();
+    },
+    [hush],
+  );
 
   const run = useCallback(
-    (agentId: string | null | undefined) => {
-      const next = action.current;
-      const kept = edited.current;
-      drop();
-      if (next && agentId && !kept) {
-        next(agentId);
+    (agentId: string | null | undefined, stay?: () => void) => {
+      if (!agentId || edited.current || !action.current) {
+        drop();
+        stay?.();
+        return;
       }
+      const next = action.current;
+      action.current = null;
+      next.run(agentId);
     },
     [drop],
   );
@@ -74,5 +129,18 @@ export default function useQueuedSave<T extends FieldValues>(watch: UseFormWatch
    *  what is written in the rest of this tick is not an edit. */
   const quietly = hush;
 
-  return useMemo(() => ({ queue, land, quietly, drop, run }), [queue, land, quietly, drop, run]);
+  return useMemo(
+    () => ({
+      acquire,
+      queue,
+      land,
+      quietly,
+      drop,
+      run,
+      begin,
+      current,
+      pending: () => action.current != null,
+    }),
+    [acquire, queue, land, quietly, drop, run, begin, current],
+  );
 }

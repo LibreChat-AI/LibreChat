@@ -466,6 +466,66 @@ describe('a saved chat', () => {
     expect(resumed()?.body).not.toHaveProperty('agent_id');
   });
 
+  it('shows a question once when it starts to wait for the answer', async () => {
+    routes[`GET /api/agents/chat/status/${id}`] = {
+      body: {
+        active: true,
+        streamId: id,
+        createdAt: 3000,
+        generationCreatedAt: 3000,
+        generationProtocolVersion: 2,
+      },
+    };
+    const chat = createChatController({ conversationId: id });
+    render(panel({ chat }));
+    const question = { question: 'Which quarter?', options: [{ label: 'Last', value: 'last' }] };
+    await frames(
+      {
+        created: true,
+        message: { ...prompt, messageId: 'next', parentMessageId: 'reply' },
+        turn: { responseMessageId: 'answer' },
+      },
+      {
+        event: 'on_run_step',
+        data: {
+          id: 'step',
+          runId: 'answer',
+          index: 0,
+          type: 'tool_calls',
+          stepDetails: {
+            type: 'tool_calls',
+            tool_calls: [
+              {
+                id: 'ask-once',
+                name: 'ask_user_question',
+                args: JSON.stringify(question),
+                type: 'tool_call',
+              },
+            ],
+          },
+          usage: null,
+        },
+      },
+    );
+    expect(await screen.findByText('Which quarter?')).toBeVisible();
+    expect(screen.getByText('com_ui_asking')).toBeVisible();
+    await frames({
+      event: 'on_pending_action',
+      data: {
+        actionId: 'pause-once',
+        streamId: id,
+        conversationId: id,
+        responseMessageId: 'answer',
+        createdAt: Date.now(),
+        payload: { type: 'ask_user_question', tool_call_id: 'ask-once', question },
+      },
+    });
+    await waitFor(() => expect(chat.getSnapshot().status).toBe('paused'));
+    expect(await screen.findByRole('button', { name: /Last/ })).toBeVisible();
+    expect(screen.getAllByText('Which quarter?')).toHaveLength(1);
+    expect(screen.queryByText('com_ui_asking')).toBeNull();
+  });
+
   it('is sent nothing while its agent is gone, until another is chosen', async () => {
     routes[`GET /api/convos/${id}`] = {
       body: { conversationId: id, title: 'Regions', endpoint: 'agents', agent_id: 'agent_gone' },

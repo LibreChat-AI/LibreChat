@@ -23,5 +23,15 @@ export function FormStatus({
 export function StartLabel() {
   const localize = useLocalize();
   const unsaved = useUnsaved();
-  return <>{localize(unsaved ? 'com_agents_editor_save_and_chat' : 'com_agents_start_chat')}</>;
+  // Reserve the longer label so the first edit cannot move the toolbar to a second line.
+  return (
+    <span className="inline-grid justify-items-center">
+      <span className="col-start-1 row-start-1">
+        {localize(unsaved ? 'com_agents_editor_save_and_chat' : 'com_agents_start_chat')}
+      </span>
+      <span aria-hidden="true" className="invisible col-start-1 row-start-1">
+        {localize(unsaved ? 'com_agents_start_chat' : 'com_agents_editor_save_and_chat')}
+      </span>
+    </span>
+  );
 }

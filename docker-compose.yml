@@ -65,6 +65,7 @@ services:
       - API_SERVER_URL=http://api:${PORT:-3080}
       - VITE_API_BASE_URL=${DOMAIN_CLIENT:-http://localhost:3080}
       - SESSION_COOKIE_SECURE=${ADMIN_PANEL_SESSION_COOKIE_SECURE:-false}
+      - ADMIN_PANEL_TRUST_PROXY=${ADMIN_PANEL_TRUST_PROXY-}
   mongodb:
     container_name: chat-mongodb
     image: docker.io/library/mongo:8.0.20
@@ -179,6 +180,7 @@ services:
       - TTS_API_KEY=
       - UNIFY_API_KEY=
       - XAI_API_KEY=
+      # Removed from .env.example; kept blank so older .env files do not pass it to rag_api.
       - ZAPIER_NLA_API_KEY=
     restart: always
     depends_on:
@@ -188,6 +190,7 @@ services:
 
   # Reads uploaded documents for LibreChat, each file in a process of its own. It holds no keys and
   # reaches no other network. To read them inside LibreChat instead, set EXTRACTION_URL= in .env.
+  # Also remove the fileConfig.extractionService block from librechat.yaml, even if it has no URL.
   extraction:
     image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.382}
     restart: always

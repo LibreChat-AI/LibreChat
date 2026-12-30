@@ -10,7 +10,7 @@ import {
   sendMessageAndWaitForCompletion,
 } from '../helpers';
 import { expect, test } from '../fixtures';
-import { openChatHistory } from './sidebar';
+import { clickRowMenu, openChatHistory } from './sidebar';
 
 /**
  * Stop hides its button at the click, while the server can take a while longer to end the reply.
@@ -41,8 +41,7 @@ async function startChat(page: Page, label: string): Promise<string> {
 async function openBeside(page: Page, url: string) {
   await openChatHistory(page);
   const row = conversationRow(page, url);
-  await row.hover();
-  await row.getByRole('button', { name: 'Conversation menu options' }).click();
+  await clickRowMenu(row);
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
 }
 

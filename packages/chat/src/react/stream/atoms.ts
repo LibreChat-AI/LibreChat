@@ -30,7 +30,6 @@ export const conversationAttachmentsFamily: Family<
     const attachmentsMap = get(messageAttachmentsMapAtom);
     const result: Record<string, TAttachment[]> = {};
 
-    // Filter to only include attachments for this conversation
     Object.entries(attachmentsMap).forEach(([messageId, attachments]) => {
       if (!attachments || attachments.length === 0) {
         return;

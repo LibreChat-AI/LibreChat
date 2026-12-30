@@ -501,7 +501,7 @@ describe('Code CRUD', () => {
       expect(mockAxios.post).not.toHaveBeenCalled();
     });
 
-    it('should pass dedicated keepAlive:false agents to axios', async () => {
+    it('should pass dedicated keepAlive:false agents and a timeout to axios on upload', async () => {
       mockAxios.post.mockResolvedValue({
         data: {
           message: 'success',
@@ -519,20 +519,6 @@ describe('Code CRUD', () => {
       expect(callConfig.httpsAgent).toBeInstanceOf(https.Agent);
       expect(callConfig.httpAgent.keepAlive).toBe(false);
       expect(callConfig.httpsAgent.keepAlive).toBe(false);
-    });
-
-    it('should set a timeout on upload requests', async () => {
-      mockAxios.post.mockResolvedValue({
-        data: {
-          message: 'success',
-          storage_session_id: 'sess-1',
-          files: [{ fileId: 'fid-1', filename: 'data.csv' }],
-        },
-      });
-
-      await uploadCodeEnvFile(baseUploadParams);
-
-      const callConfig = mockAxios.post.mock.calls[0][2];
       expect(callConfig.timeout).toBe(120000);
     });
 

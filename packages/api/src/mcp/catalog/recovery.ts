@@ -847,6 +847,13 @@ function runCatalogWork(
   });
 }
 
+type RecoveryParams = {
+  user: IUser;
+  servers: readonly MCPServerCatalogRecoveryInput[];
+  signal?: AbortSignal;
+  recoveryPolicy?: Partial<MCPServerCatalogRecoveryPolicy>;
+};
+
 /**
  * Passively discovers cold MCP catalogs for one request.
  *
@@ -856,12 +863,7 @@ function runCatalogWork(
  * successful ordinary catalogs remain request-local.
  */
 async function recoverMCPServerCatalogsWithState(
-  params: {
-    user: IUser;
-    servers: readonly MCPServerCatalogRecoveryInput[];
-    signal?: AbortSignal;
-    recoveryPolicy?: Partial<MCPServerCatalogRecoveryPolicy>;
-  },
+  params: RecoveryParams,
   deps: MCPServerCatalogRecoveryDeps,
 ): Promise<MCPServerCatalogRecoveryResult> {
   const { user, servers, signal } = params;
@@ -1036,12 +1038,7 @@ async function recoverMCPServerCatalogsWithState(
 
 /** Preserves the public recovery helper's Map contract for existing package consumers. */
 export async function recoverMCPServerCatalogs(
-  params: {
-    user: IUser;
-    servers: readonly MCPServerCatalogRecoveryInput[];
-    signal?: AbortSignal;
-    recoveryPolicy?: Partial<MCPServerCatalogRecoveryPolicy>;
-  },
+  params: RecoveryParams,
   deps: MCPServerCatalogRecoveryDeps,
 ): Promise<Map<string, LCAvailableTools>> {
   return (await recoverMCPServerCatalogsWithState(params, deps)).serverTools;
@@ -1049,12 +1046,7 @@ export async function recoverMCPServerCatalogs(
 
 /** Loads cached, connected, then passive MCP catalogs for a marketplace-style list request. */
 export async function loadMCPServerCatalogs(
-  params: {
-    user: IUser;
-    servers: readonly MCPServerCatalogRecoveryInput[];
-    signal?: AbortSignal;
-    recoveryPolicy?: Partial<MCPServerCatalogRecoveryPolicy>;
-  },
+  params: RecoveryParams,
   deps: MCPServerCatalogLoaderDeps,
 ): Promise<MCPServerCatalogLoaderResult> {
   const { user, servers, signal } = params;

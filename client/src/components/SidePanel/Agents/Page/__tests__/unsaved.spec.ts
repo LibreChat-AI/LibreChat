@@ -1,4 +1,4 @@
-import { hasUnsavedEdits } from '../unsaved';
+import { hasUnsavedEdits, withStarterDraft } from '../unsaved';
 
 describe('hasUnsavedEdits', () => {
   it('is false for an untouched form', () => {
@@ -27,13 +27,22 @@ describe('hasUnsavedEdits', () => {
   });
 
   it('leaves out form state that is never stored', () => {
-    const dirty = { agent: { label: true }, conversation_starter_draft: true };
-    expect(hasUnsavedEdits(dirty, { conversation_starter_draft: 'Hi' }, {})).toBe(false);
+    expect(hasUnsavedEdits({ agent: { label: true } }, { agent: { label: 'A' } }, {})).toBe(false);
   });
 
   it('counts a pending avatar upload or removal', () => {
     expect(hasUnsavedEdits({}, { avatar_action: 'upload' }, {})).toBe(true);
     expect(hasUnsavedEdits({}, { avatar_action: 'reset' }, {})).toBe(true);
     expect(hasUnsavedEdits({}, { avatar_action: null }, {})).toBe(false);
+  });
+});
+
+describe('withStarterDraft', () => {
+  it('adds the text on the free line while there is room for it', () => {
+    const line = (conversation_starter_draft: string, conversation_starters: string[] = []) =>
+      withStarterDraft({ conversation_starter_draft, conversation_starters });
+    expect(line(' Hi ', ['Hi'])).toEqual(['Hi', 'Hi']);
+    expect(line('   ')).toBeNull();
+    expect(line('Hi', ['One', 'Two', 'Three', 'Four'])).toBeNull();
   });
 });

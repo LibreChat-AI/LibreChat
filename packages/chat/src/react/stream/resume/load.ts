@@ -11,15 +11,16 @@ import {
   supportsGenerationProtocolV2,
   buildMinimalResumeSubmission,
   resumeStateMatchesSubmission,
+  pruneConfirmedQueuedMessages,
   getResumeBranchTargetMessageId,
   buildSubmissionFromResumeState,
   getBranchSiblingIndexesForTarget,
 } from '../../../core';
 import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submission';
 import { attachRunApprovalAtom, pendingApprovalActionFamily } from '../../approval';
+import { detachedRunByConvoId, queuedMessagesByConvoId } from '../../steer/queue';
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
 import { siblingIdxFamily, siblingKey } from '../../thread';
-import { detachedRunByConvoId } from '../../steer/queue';
 import { submissionStartFamily } from '../../generation';
 import { useResumeAnnouncements } from './announcements';
 import { useOwedSuccessor } from './successor';
@@ -407,8 +408,14 @@ export function useResumeOnLoad(
       return streamStatus.createdAt ?? Date.now();
     });
 
-    // Build submission from resume state if available
     if (streamStatus.resumeState) {
+      if (streamStatus.resumeState.userMessage?.messageId) {
+        jotaiStore.set(queuedMessagesByConvoId(conversationId), (prev) =>
+          pruneConfirmedQueuedMessages(prev, {
+            userMessageIds: [streamStatus.resumeState!.userMessage!.messageId],
+          }),
+        );
+      }
       restoreResumeBranch(streamStatus.resumeState, messages, conversationId);
       seedSteerChips(
         conversationId,

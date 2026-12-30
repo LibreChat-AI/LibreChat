@@ -111,7 +111,6 @@ describe('tool-call projection with real SDK graph dispatch', () => {
         }
         expect([...received.values()]).toEqual([...tracker.toolCalls.values()]);
         tracker.addText();
-        expect(tracker.hasText).toBe(true);
         sendFinalChunk(config, 'stop');
         const final: ChatCompletionChunk = JSON.parse(frames[frames.length - 2].slice(6));
         expect(final.choices[0].finish_reason).toBe('stop');

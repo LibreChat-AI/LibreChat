@@ -1,5 +1,9 @@
 import { ContentTypes, stripReasoningLabelMetadata } from 'librechat-data-provider';
-import type { PluginNote, TMessageContentParts } from 'librechat-data-provider';
+import type {
+  PluginNote,
+  TMessageContentParts,
+  MessageFilterPiiConfig,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
@@ -11,6 +15,7 @@ import type { admitSubmission, SubmissionAdmission } from '../agents/hooks/submi
 import type { mergeUserSubmittedPaths } from '../agents/hitl/protection';
 import type { isContentFilterError } from '../middleware/contentFilter';
 import type { mergeQuotedTextForCount } from '../utils/quotes';
+import { messageFilterErrorBody } from '../middleware/contentFilter';
 import { sendHistoryReadError } from './history';
 
 type EditRequest = Request<
@@ -32,6 +37,7 @@ type Row = {
   pluginContext?: PluginNote[];
 };
 type Dependencies = {
+  getLegacyPii?: (req: EditRequest) => MessageFilterPiiConfig | undefined;
   getMessages: (
     filter: { messageId: string; conversationId: string; user: string },
     select: string,
@@ -85,6 +91,8 @@ export async function handleMessageEdit(
         ? deps.updateMessage(req.user.id, input, { editPublishedTurn: true })
         : deps.updateMessage(req.user.id, input);
     const { text, index, model } = req.body;
+    const filters = req.config?.filters;
+    const legacyPii = deps.getLegacyPii?.(req);
 
     if (index !== undefined && (typeof index !== 'number' || index < 0)) {
       return res.status(400).json({ error: 'Invalid index' });
@@ -115,7 +123,7 @@ export async function handleMessageEdit(
     const reqCtx = { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig };
 
     if (index === undefined) {
-      deps.assertStoredMessageMutationAllowed(req.config?.filters, { text });
+      deps.assertStoredMessageMutationAllowed(filters, { text }, legacyPii);
 
       /** A user turn's persisted `quotes` are re-prepended into the prompt on
        *  every send, but this edit only changes `text`. Count the merged
@@ -126,10 +134,8 @@ export async function handleMessageEdit(
         message.quotes,
         message.isCreatedByUser === true,
       );
-      deps.assertChatMutationAllowed(req.config?.filters, {
-        text,
-        quotes: message.isCreatedByUser === true ? message.quotes : undefined,
-      });
+      const quotes = message.isCreatedByUser === true ? message.quotes : undefined;
+      deps.assertChatMutationAllowed(filters, { text, quotes }, legacyPii);
       const admission = await admit();
       if (!admission.ok) {
         return res.status(admission.status).json(admission.body);
@@ -167,9 +173,8 @@ export async function handleMessageEdit(
       return res.status(400).json({ error: 'Cannot update non-text content' });
     }
 
-    deps.assertStoredMessageMutationAllowed(req.config?.filters, {
-      content: [{ [currentPartType]: text }],
-    });
+    const content = [{ [currentPartType]: text }];
+    deps.assertStoredMessageMutationAllowed(filters, { content }, legacyPii);
 
     /** A text part is `string | { value, annotations }`. Historical provider messages
      *  preserve the structured form with its file citations intact, and the editor
@@ -188,7 +193,7 @@ export async function handleMessageEdit(
       currentPartType === ContentTypes.THINK ? stripReasoningLabelMetadata(editedPart) : editedPart;
     const stored = updatedContent[index];
     if (stored.type === ContentTypes.TEXT || stored.type === ContentTypes.THINK) {
-      deps.assertStoredMessageMutationAllowed(req.config?.filters, { content: [stored] });
+      deps.assertStoredMessageMutationAllowed(filters, { content: [stored] });
     }
 
     const admission = await admit();
@@ -221,7 +226,7 @@ export async function handleMessageEdit(
     return res.status(200).json({ ...result, ...(pluginContext && { pluginContext }) });
   } catch (error) {
     if (deps.isContentFilterError(error)) {
-      return res.status(error.statusCode).json(error.body);
+      return res.status(error.statusCode).json(messageFilterErrorBody(error));
     }
     return sendHistoryReadError(res, error, deps.logger, 'Error updating message:');
   }

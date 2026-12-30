@@ -1,5 +1,6 @@
 import type { Model } from 'mongoose';
 import type { FilePlace, IMongoFile } from '~/types';
+import { NOT_DELETING_FILTER } from './fileHolds';
 
 type NamedFile = Pick<
   IMongoFile,
@@ -24,8 +25,9 @@ export async function readNamedFiles(
   const files = await File.find({
     file_id: { $in: [...places.keys()] },
     user,
-    ...(tenantId && { tenantId }),
+    tenantId: tenantId ?? null,
     trashedAt: null,
+    ...NOT_DELETING_FILTER,
   })
     .select('-_id file_id filename type bytes width height llmDeliveryPath')
     .lean<Omit<NamedFile, 'parts'>[]>();

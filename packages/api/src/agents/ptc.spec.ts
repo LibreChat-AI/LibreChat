@@ -1,6 +1,6 @@
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { PtcToolCallEvent } from 'librechat-data-provider';
-import { instrumentPtcToolMap, summarizePtcArgs } from './ptc';
+import { instrumentPtcToolMap, summarizePtcArgs, traceRefusedPtcCalls } from './ptc';
 
 /**
  * Minimal stand-in for a loaded tool: `executeTools` in `@librechat/agents`
@@ -76,6 +76,57 @@ describe('summarizePtcArgs', () => {
   it('returns an empty preview for an absent input', () => {
     expect(summarizePtcArgs(undefined)).toBe('');
     expect(summarizePtcArgs({})).toBe('');
+  });
+});
+
+describe('traceRefusedPtcCalls', () => {
+  const call = {
+    id: 'inner-1',
+    name: 'write_file',
+    input: { path: '/etc/x' },
+    reason: 'Not allowed for /etc/x',
+  };
+
+  it('opens and closes a row of its own for each refused call', () => {
+    const events: PtcToolCallEvent[] = [];
+    const report = traceRefusedPtcCalls({
+      toolCallId: 'call_1',
+      runId: 'run-1',
+      emit: (event) => events.push(event),
+    });
+    report(call);
+    report(call);
+
+    const row = { tool_call_id: 'call_1', name: 'write_file', runId: 'run-1' };
+    expect(events.slice(0, 2)).toEqual([
+      { ...row, call_id: events[0].call_id, status: 'running', args: 'path=/etc/x' },
+      {
+        ...row,
+        call_id: events[0].call_id,
+        status: 'error',
+        refused: true,
+        error: 'Not allowed for /etc/x',
+      },
+    ]);
+    expect(events[2].call_id).not.toBe(events[0].call_id);
+  });
+
+  it('keeps arguments, reasons and filtered names off the stream', () => {
+    const events: PtcToolCallEvent[] = [];
+    const report = traceRefusedPtcCalls({
+      toolCallId: 'call_1',
+      includePreviews: false,
+      traceExclusions: new Set(['blocked_name_tool']),
+      emit: (event) => events.push(event),
+    });
+    report(call);
+    report({ ...call, name: 'blocked_name_tool' });
+
+    expect(events.map(({ name, status }) => [name, status])).toEqual([
+      ['write_file', 'running'],
+      ['write_file', 'error'],
+    ]);
+    expect(JSON.stringify(events)).not.toContain('/etc/x');
   });
 });
 

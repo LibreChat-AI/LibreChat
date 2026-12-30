@@ -4,6 +4,7 @@ import { ReasoningEffort } from 'librechat-data-provider';
 import { act, render, screen } from '@testing-library/react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import {
+  SIDE_CHAT_PANE,
   returnedDraftFamily,
   getReasoningStateKey,
   queuedMessagesByConvoId,
@@ -11,10 +12,12 @@ import {
   pendingManualSkillsByConvoId,
   pendingReasoningOverrideFamily,
 } from '@librechat/chat/react';
+import type { QueuedMessage } from '@librechat/chat';
 import type { ExtendedFile } from '~/common';
 import {
   getDraft,
   getParkedDrafts,
+  persistParkedDraft,
   setComposerContextDraft,
   getComposerContextDraft,
   collectDraftedAttachmentIds,
@@ -40,7 +43,15 @@ jest.mock('~/Providers', () => ({ useChatFormContext: () => mockForm }));
 jest.mock('~/data-provider', () => ({ useGetFiles: () => ({ data: [] }) }));
 jest.mock('~/hooks/Files/useFileHandling', () => ({ hasInFlightUpload: () => false }));
 
-function Box({ isSubmitting }: { isSubmitting: boolean }) {
+function Box({
+  isSubmitting,
+  index = 0,
+  conversationTemporary = false,
+}: {
+  isSubmitting: boolean;
+  index?: number;
+  conversationTemporary?: boolean;
+}) {
   const methods = useForm<{ text: string }>({ defaultValues: { text: '' } });
   mockForm = methods;
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -64,13 +75,14 @@ function Box({ isSubmitting }: { isSubmitting: boolean }) {
   });
   lastRestore = restoreReclaimedSteer;
   useReturnedDraft({
-    index: 0,
+    index,
     methods,
     textAreaRef,
     isSubmitting,
     editToComposer,
     canRestoreToComposer,
     conversationId: CHAT,
+    conversationTemporary,
     settleText,
   });
   const { ref, ...field } = methods.register('text');
@@ -337,5 +349,62 @@ describe('useReturnedDraft', () => {
     );
     expect(storeActive.get(queuedMessagesByConvoId(CHAT))).toEqual([]);
     expect(getParkedDrafts(CHAT)).toEqual([]);
+  });
+
+  it('hydrates and clears delivery-uncertain queued rows across reload in main and side chat, never in temporary chats', () => {
+    const uncertainRow: QueuedMessage = {
+      id: 'q-uncertain-1',
+      text: 'Check attached report',
+      createdAt: 10,
+      needsExplicitSend: true,
+      deliveryUncertain: true,
+      clientRequestId: 'req-1',
+      sentMessageIds: ['u-1'],
+      files: [{ file_id: 'f-report' }],
+      quotes: ['key excerpt'],
+    };
+
+    // Main chat reload restores the persisted row with files and quotes intact.
+    persistParkedDraft(CHAT, uncertainRow);
+    const reloadedMain = createStore();
+    const { unmount: unmountMain } = render(
+      <JotaiProvider store={reloadedMain}>
+        <Box isSubmitting={false} />
+      </JotaiProvider>,
+    );
+    expect(reloadedMain.get(queuedMessagesByConvoId(CHAT))).toEqual([uncertainRow]);
+    expect(collectDraftedAttachmentIds().has('f-report')).toBe(true);
+
+    // Clearing the row (e.g. after server confirmation or removal) clears sessionStorage too.
+    act(() => {
+      reloadedMain.set(queuedMessagesByConvoId(CHAT), []);
+    });
+    expect(getParkedDrafts(CHAT)).toEqual([]);
+    unmountMain();
+
+    // Side chat pane also hydrates persisted uncertain rows.
+    persistParkedDraft(CHAT, uncertainRow);
+    const reloadedSide = createStore();
+    const { unmount: unmountSide } = render(
+      <JotaiProvider store={reloadedSide}>
+        <Box isSubmitting={false} index={SIDE_CHAT_PANE} />
+      </JotaiProvider>,
+    );
+    expect(reloadedSide.get(queuedMessagesByConvoId(CHAT))).toEqual([uncertainRow]);
+    unmountSide();
+
+    // Temporary conversation never hydrates or writes parked rows to sessionStorage.
+    sessionStorage.clear();
+    const tempStore = createStore();
+    const { unmount: unmountTemp } = render(
+      <JotaiProvider store={tempStore}>
+        <Box isSubmitting={false} conversationTemporary />
+      </JotaiProvider>,
+    );
+    act(() => {
+      tempStore.set(queuedMessagesByConvoId(CHAT), [uncertainRow]);
+    });
+    expect(getParkedDrafts(CHAT)).toEqual([]);
+    unmountTemp();
   });
 });

@@ -43,7 +43,11 @@ export default function Versions({
   );
   /** One last row for what is not listed yet: it loads, failed, or is there to be asked for. */
   if (isFetching) {
-    items.push({ label: localize('com_ui_exhibit_versions_loading'), disabled: true });
+    items.push({
+      label: localize('com_ui_exhibit_versions_loading'),
+      disabled: true,
+      className: 'aria-disabled:opacity-100',
+    });
   } else if (isError) {
     items.push({
       label: localize('com_ui_exhibit_versions_error'),

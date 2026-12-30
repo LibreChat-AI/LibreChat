@@ -7,6 +7,7 @@ import {
   useUsageHandler,
   toResumableUsage,
   useEventHandlers,
+  detachedRunByConvoId,
   showStopButtonByIndex,
 } from '@librechat/chat/react';
 import {
@@ -17,8 +18,8 @@ import {
   isInitialNewConversation,
   getStreamStartFailureText,
 } from '@librechat/chat';
+import type { EventSubmission, TMessage, TSubmission } from 'librechat-data-provider';
 import type { ResumableRun, ResumableEvents, ResumableUsage } from '@librechat/chat';
-import type { EventSubmission, TSubmission } from 'librechat-data-provider';
 import type { EventHandlerParams } from '@librechat/chat/react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { TResData, TFinalResData } from '~/common';
@@ -200,6 +201,7 @@ export default function useResumableEvents({
       showStartFailure: (failedSubmission, errorData, reason, startError, startOptions) => {
         const interrupted = startOptions?.interrupted === true;
         const isCompact = failedSubmission.compact === true;
+        const isQueued = !isAddedRequest && failedSubmission.queuedMessageOrigin != null;
         const composer = !isAddedRequest && isDraftSubmission(failedSubmission);
         const canHold =
           !isAddedRequest &&
@@ -213,7 +215,11 @@ export default function useResumableEvents({
           isNewConversation: newChat,
           hadNetworkRetry: startOptions?.hadNetworkRetry,
         });
-        if ((interrupted ? composer : canHold) && !refused && reason !== 'recovery_held') {
+        if (
+          (interrupted ? composer || isQueued : canHold || isQueued) &&
+          !refused &&
+          reason !== 'recovery_held'
+        ) {
           // A lost acknowledgement can hide a saved turn. Refresh its owner, but never
           // interpret a missing row (the write could still be pending) as a refusal.
           void queryClient.invalidateQueries({
@@ -241,6 +247,25 @@ export default function useResumableEvents({
           refetchRefusedAgents(queryClient, failedSubmission, failureText);
         }
         if (interrupted) {
+          if (isQueued) {
+            if (refused && reason !== 'recovery_held') {
+              const target = conversationId || Constants.NEW_CONVO;
+              queryClient.setQueryData<TMessage[]>([QueryKeys.messages, target], (current) =>
+                current?.filter(
+                  (m) =>
+                    m.messageId !== submission.userMessage.messageId &&
+                    m.messageId !== submission.initialResponse.messageId,
+                ),
+              );
+              if (target !== Constants.NEW_CONVO) {
+                const detached = detachedRunByConvoId(target);
+                if (store.get(detached)?.userMessageId === submission.userMessage.messageId) {
+                  store.set(detached, null);
+                }
+              }
+            }
+            return;
+          }
           if (!refused || !composer || reason === 'recovery_held') return;
           const target = conversationId || Constants.NEW_CONVO;
           const id = getConversationDraftId(runIndex, conversationId);

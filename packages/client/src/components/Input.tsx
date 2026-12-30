@@ -9,7 +9,8 @@ import './Field.css';
  *  theme sizes fields and buttons apart. `floating` is the sign-in form field whose label rests
  *  inside it and lifts on focus. `flush` draws no border or ring because the surrounding frame owns
  *  the indicator, and `embedded` fills a list or popover row edge to edge. `seated` leaves room at
- *  its end for one icon Button drawn inside the field, which a phone draws larger. `tray` keeps the
+ *  its end for one icon Button drawn inside the field, which a phone draws larger, and `seated-new` is
+ *  a free place with a leading action, dashed until focused or filled. `tray` keeps the
  *  outline visible on a tray's secondary fill. `code` sets a name a machine reads, such as a
  *  variable. */
 export const INPUT_VARIANTS: Record<
@@ -21,6 +22,7 @@ export const INPUT_VARIANTS: Record<
   | 'flush'
   | 'embedded'
   | 'seated'
+  | 'seated-new'
   | 'tray'
   | 'code',
   string
@@ -33,6 +35,7 @@ export const INPUT_VARIANTS: Record<
   flush: fieldFlush,
   embedded: fieldEmbedded,
   seated: 'pe-10 max-md:pe-12',
+  'seated-new': 'ps-10 max-md:ps-12 placeholder-shown:not-focus:border-dashed',
   /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
    * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
   tray: 'lc-field-tray border-border-medium',

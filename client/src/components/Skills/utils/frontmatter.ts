@@ -1,3 +1,5 @@
+import { skillFrontmatterOpening } from 'librechat-data-provider';
+
 export interface FrontmatterField {
   key: string;
   value: string;
@@ -19,17 +21,17 @@ export interface ParsedFrontmatter {
  */
 export function parseFrontmatter(raw: string, skipKeys?: Set<string>): ParsedFrontmatter {
   const trimmed = raw.trim();
-  if (!trimmed.startsWith('---')) {
+  const opening = skillFrontmatterOpening(trimmed);
+  if (!opening) {
     return { fields: [], body: raw };
   }
-  const after = trimmed.slice(3);
-  const closingIdx = after.indexOf('\n---');
+  const closingIdx = trimmed.indexOf('\n---');
   if (closingIdx === -1) {
     return { fields: [], body: raw };
   }
 
-  const block = after.slice(0, closingIdx);
-  const body = after.slice(closingIdx + 4).trim();
+  const block = trimmed.slice(opening.length, closingIdx);
+  const body = trimmed.slice(closingIdx + 4).trim();
 
   const fields: FrontmatterField[] = [];
   const lines = block.split('\n');

@@ -1,10 +1,12 @@
 import { createContentAggregator } from '@librechat/agents';
 import { Constants, ContentTypes } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { TMessageContentParts, Agents } from 'librechat-data-provider';
 import type { SubagentActivityUpdateEvent } from './subagentActivity';
 import type { SubagentBuffer } from './aggregation';
 import {
   stampSkillId,
+  locateToolInputs,
+  collectSubagents,
   attachSubagentContent,
   feedSubagentAggregator,
   restoreSubagentContent,
@@ -205,6 +207,52 @@ describe('attachSubagentContent', () => {
   });
 });
 
+describe('collectSubagents', () => {
+  const done = (id: string, extra: object, name: string = Constants.SUBAGENT) =>
+    ({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id, name, args: '{}', progress: 1, ...extra },
+    }) as unknown as TMessageContentParts;
+
+  it('returns the finished calls of subagents with their activity, and changes nothing', () => {
+    const content = [
+      undefined,
+      text('First'),
+      done('tool', { output: 'result' }, 'calculator'),
+      done('open', {}),
+      done('outer', { args: { description: 'Look' }, output: 'child answer' }),
+      done('quiet', { output: '' }),
+      done('broken', { output: 'Error processing tool: gone' }),
+    ];
+    const buffers = new Map([
+      ['outer', buffer([call('inner'), text('child answer')], 'agent_child')],
+      ['inner', buffer([text('grandchild answer')], 'agent_grandchild')],
+    ]);
+    const before = structuredClone([content, [...buffers]]);
+
+    const [outer, ...rest] = collectSubagents(content, buffers);
+
+    expect(outer).toEqual({
+      id: 'outer',
+      name: Constants.SUBAGENT,
+      args: '{"description":"Look"}',
+      output: 'child answer',
+      runStepStatus: 'completed',
+      subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_child' },
+      subagent_content: [expect.anything(), text('child answer')],
+    });
+    expect(callOf(outer.subagent_content?.[0]).subagent_content).toEqual([
+      text('grandchild answer'),
+    ]);
+    const plain = { name: Constants.SUBAGENT, args: '{}' };
+    expect(rest).toEqual([
+      { ...plain, id: 'quiet', output: '', runStepStatus: 'completed' },
+      { ...plain, id: 'broken', output: 'Error processing tool: gone', runStepStatus: 'failed' },
+    ]);
+    expect([content, [...buffers]]).toEqual(before);
+  });
+});
+
 describe('restoreSubagentContent', () => {
   const answer = { messageId: 'answer', conversationId: 'chat', user: 'user' };
   const withChild = (id: string, ...parts: TMessageContentParts[]) => {
@@ -282,6 +330,52 @@ describe('restoreSubagentContent', () => {
       subagentIdentity: { subagentAgentId: 'agent_one' },
       subagent_content: [text('before'), text('after')],
     });
+  });
+});
+
+describe('locateToolInputs', () => {
+  const asking = (parent_tool_call_id?: string): Agents.ToolInputInterruptPayload => ({
+    type: 'tool_input',
+    id: 'pause',
+    requests: [],
+    ...(parent_tool_call_id && { subagent: { agent_id: 'agent', parent_tool_call_id } }),
+  });
+  const pathOf = (...args: Parameters<typeof locateToolInputs>) =>
+    (locateToolInputs(...args) as Agents.ToolInputInterruptPayload).subagent?.path;
+  const saved = (id: string, ...parts: TMessageContentParts[]) => {
+    const part = call(id);
+    callOf(part).subagent_content = parts;
+    return part;
+  };
+
+  it('finds the way from the reply, whether the calls are saved or still held apart', () => {
+    const live = new Map([
+      ['outer', buffer([call('middle')])],
+      ['middle', buffer([undefined, call('inner')])],
+    ]);
+    expect(pathOf(asking('outer'), [call('outer')], live)).toEqual(['outer']);
+    const way = ['outer', 'middle', 'inner'];
+    expect(pathOf(asking('inner'), [call('other'), call('outer')], live)).toEqual(way);
+    const content = [saved('outer', saved('middle', call('inner')))];
+    expect(pathOf(asking('inner'), content)).toEqual(way);
+    const deeper = new Map([['inner', buffer([call('deepest')])]]);
+    expect(pathOf(asking('deepest'), content, deeper)).toEqual([...way, 'deepest']);
+  });
+
+  it('keeps the call itself when nothing holds it, also when calls name each other', () => {
+    expect(pathOf(asking('lost'), [call('outer')])).toEqual(['lost']);
+    const circle = new Map([
+      ['one', buffer([call('two')])],
+      ['two', buffer([call('one')])],
+    ]);
+    expect(pathOf(asking('one'), [], circle)).toEqual(['two', 'one']);
+  });
+
+  it('leaves the questions of the reply itself and other pauses alone', () => {
+    const own = asking();
+    expect(locateToolInputs(own, [call('outer')])).toBe(own);
+    const approval = { type: 'tool_approval' } as Agents.HumanInterruptPayload;
+    expect(locateToolInputs(approval, [])).toBe(approval);
   });
 });
 

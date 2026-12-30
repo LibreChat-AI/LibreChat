@@ -79,7 +79,7 @@ const VALIDATION_ISSUE_MESSAGE_MAX = 250;
  * (parsing, name fallback, frontmatter cleanup, metadata shape), so every
  * mirror takes the full sync path once and records the new fingerprint.
  */
-const SYNC_FINGERPRINT_VERSION = 1;
+const SYNC_FINGERPRINT_VERSION = 2;
 
 export { GITHUB_FINE_GRAINED_TOKEN_RECOMMENDATION };
 export type { GitHubRepoAdapterConfig };

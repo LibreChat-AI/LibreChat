@@ -295,7 +295,10 @@ const toolInput: Agents.HumanInterruptPayload = {
             key: 'day',
             kind: 'form',
             message: 'Which day?',
-            fields: [{ kind: 'text', name: 'day', label: 'Day', required: true, maxLength: 10 }],
+            fields: [
+              { kind: 'text', name: 'day', label: 'Day', required: true, maxLength: 10 },
+              { kind: 'text', name: 'when', label: 'When', format: 'date-time' },
+            ],
           },
         ],
       },
@@ -320,10 +323,16 @@ it('stores the answers to what tools ask, as the form allows them', () =>
     expect(await send({ inputs: {} })).toEqual(refused);
     expect(await send({ inputs: answered({}) })).toEqual(refused);
     expect(await send({ inputs: answered({ day: 'far too long' }) })).toEqual(refused);
+    expect(
+      await send({ inputs: answered({ day: 'Monday', when: '2026-12-28T24:00:00Z' }) }),
+    ).toEqual(refused);
+    expect(
+      await send({ inputs: answered({ day: 'Monday', when: '2026-12-28T10:00:00+99:99' }) }),
+    ).toEqual(refused);
     expect(await send({ inputs: { ...answered({ day: 'Monday' }), other: {} } })).toEqual(refused);
     expect(f.enqueue).not.toHaveBeenCalled();
 
-    const inputs = answered({ day: 'Monday' });
+    const inputs = answered({ day: 'Monday', when: '2026-02-28T23:59:59+05:30' });
     expect(await send({ inputs })).toMatchObject({ ok: true });
     expect(await send({ inputs })).toMatchObject({ ok: true });
     expect(await send({ inputs: answered({ day: 'Friday' }) })).toMatchObject({ status: 409 });

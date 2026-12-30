@@ -1,8 +1,14 @@
 import { useCallback, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import { ChevronLeft } from 'lucide-react';
-import { LeaveHistoryGuard, useRegisterLeaveGuard, useUnloadGuard } from './guard';
+import {
+  useAskOtherLeaveGuards,
+  LeaveHistoryGuard,
+  useRegisterLeaveGuard,
+  useUnloadGuard,
+} from './guard';
 import { WorkspaceSearch } from '~/components/Workspace/presentation';
+import { cn } from '~/utils';
 import Leave from './Leave';
 
 /** The way back to the list, naming the item being edited. It asks before dropping
@@ -14,8 +20,10 @@ export default function Back({
   unsaved,
   onLeave,
   onSaveAndLeave,
+  isSaving,
   description,
   within,
+  centered = false,
 }: {
   /** What the list is called, shown beside the arrow. */
   parent: string;
@@ -27,21 +35,29 @@ export default function Back({
   onLeave: () => void;
   /** Saves, then calls back once the save has landed. */
   onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
+  isSaving?: boolean;
   /** What is lost by leaving, when it is not an agent's edits. */
   description?: string;
   /** A page inside the item. The way back leads to the item, whose edits stay as they are. */
   within?: { name: string; backLabel: string; onBack: () => void };
+  /** Puts the slash in the middle between the two names, without the back button's own room. */
+  centered?: boolean;
 }) {
   useUnloadGuard(unsaved);
   const [asking, setAsking] = useState(false);
   /** Where leaving goes: back to the list, or a move asked for from outside the editor. */
-  const [target, setTarget] = useState<{ go: () => void; cancel?: () => void } | null>(null);
-  const guard = useCallback((go: () => void, onCancel?: () => void) => {
-    setTarget({ go, cancel: onCancel });
+  const [target, setTarget] = useState<{
+    go: () => void;
+    cancel?: () => void;
+    reason?: 'restore';
+  } | null>(null);
+  const guard = useCallback((go: () => void, onCancel?: () => void, reason?: 'restore') => {
+    setTarget({ go, cancel: onCancel, reason });
     setAsking(true);
   }, []);
   /* Registered while unsaved, so a route change from the sidebar or browser history asks here. */
   const guardId = useRegisterLeaveGuard(unsaved, guard);
+  const askOthers = useAskOtherLeaveGuards(guardId);
   const leave = target?.go ?? onLeave;
   const backRef = useRef<HTMLButtonElement>(null);
   return (
@@ -57,25 +73,29 @@ export default function Back({
             type="button"
             variant="ghost"
             size="sm"
-            className="shrink-0"
+            className={cn('shrink-0', centered && 'md:-me-2')}
             aria-label={within?.backLabel ?? backLabel}
             onClick={() => {
               if (within != null) {
                 within.onBack();
                 return;
               }
-              setTarget(null);
-              if (unsaved) {
-                setAsking(true);
-              } else {
-                onLeave();
-              }
+              askOthers(() => {
+                if (unsaved) {
+                  guard(onLeave);
+                } else {
+                  onLeave();
+                }
+              });
             }}
           >
             <ChevronLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
             <span className="max-w-48 truncate max-md:sr-only">{within ? name : parent}</span>
           </Button>
-          <span className="text-text-secondary max-md:hidden" aria-hidden="true">
+          <span
+            className={cn('text-text-secondary max-md:hidden', centered && 'me-1')}
+            aria-hidden="true"
+          >
             /
           </span>
           <span
@@ -88,6 +108,7 @@ export default function Back({
       </WorkspaceSearch>
       <LeaveHistoryGuard guardId={guardId} />
       <Leave
+        isSaving={isSaving}
         open={asking}
         onOpenChange={(open) => {
           setAsking(open);
@@ -97,6 +118,7 @@ export default function Back({
           }
         }}
         triggerRef={backRef}
+        restoring={target?.reason === 'restore'}
         description={description}
         onDiscard={() => {
           setAsking(false);

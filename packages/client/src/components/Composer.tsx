@@ -12,10 +12,12 @@ import {
   composerSubmitClasses,
   composerSurfaceClasses,
   composerSurfaceShadow,
+  composerSurfaceOutline,
   hasCoarsePointer,
 } from '~/utils/composer';
 import { TextareaAutosize } from './TextareaAutosize';
 import { SendActions } from './SendActions';
+import { FIELD_OWN_FOCUS } from './Field';
 import { TooltipAnchor } from './Tooltip';
 import { SendIcon } from '~/svgs';
 import { cn } from '~/utils';
@@ -204,6 +206,7 @@ const Composer: ForwardRefExoticComponent<
       className={cn(
         'rounded-theme-surface-lg flex w-full flex-col gap-1.5 p-2.5',
         composerSurfaceClasses(),
+        composerSurfaceOutline,
         composerSurfaceShadow.within,
         popover != null && 'relative',
         className,
@@ -228,7 +231,10 @@ const Composer: ForwardRefExoticComponent<
         /** Main chat's own field metrics (`ChatForm`'s `baseClasses`), so the
          *  two composers stand the same height and their surfaces line up
          *  when this panel is open beside the thread. */
-        className="text-text-primary placeholder:text-text-tertiary m-0 w-full resize-none bg-transparent px-3 py-[0.8125rem] focus:outline-hidden disabled:cursor-not-allowed md:py-3.5"
+        className={cn(
+          FIELD_OWN_FOCUS,
+          'text-text-primary placeholder:text-text-tertiary m-0 w-full resize-none bg-transparent px-3 py-[0.8125rem] focus:outline-hidden disabled:cursor-not-allowed md:py-3.5',
+        )}
       />
       {/* The row holds its height whether or not it carries secondary actions,
           so the surface cannot resize as a run changes what it offers. */}

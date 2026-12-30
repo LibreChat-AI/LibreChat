@@ -66,14 +66,9 @@ describe('FavoriteItem', () => {
 
   describe('type="agent"', () => {
     it('renders the agent name and avatar', () => {
-      const onSelectEndpoint = jest.fn();
-      render(<FavoriteItem type="agent" item={baseAgent} onSelectEndpoint={onSelectEndpoint} />);
+      render(<FavoriteItem type="agent" item={baseAgent} />);
       expect(screen.getByText('Research Agent')).toBeInTheDocument();
       expect(screen.getByTestId('agent-avatar')).toBeInTheDocument();
-    });
-
-    it('has aria-label formatted as "<name> (com_ui_agent)"', () => {
-      render(<FavoriteItem type="agent" item={baseAgent} />);
       expect(
         screen.getByRole('button', { name: 'Research Agent (com_ui_agent)' }),
       ).toBeInTheDocument();
@@ -92,6 +87,7 @@ describe('FavoriteItem', () => {
       render(<FavoriteItem type="model" item={baseModel} />);
       expect(screen.getByText('gpt-5')).toBeInTheDocument();
       expect(screen.getByTestId('minimal-icon')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'gpt-5 (com_ui_model)' })).toBeInTheDocument();
     });
 
     it('renders the configured model label while retaining the model id for selection', () => {
@@ -110,11 +106,6 @@ describe('FavoriteItem', () => {
       expect(onSelectEndpoint).toHaveBeenCalledWith('openai', { model: 'gpt-5' });
     });
 
-    it('has aria-label formatted as "<model> (com_ui_model)"', () => {
-      render(<FavoriteItem type="model" item={baseModel} />);
-      expect(screen.getByRole('button', { name: 'gpt-5 (com_ui_model)' })).toBeInTheDocument();
-    });
-
     it('calls onSelectEndpoint with endpoint + model on click', () => {
       const onSelectEndpoint = jest.fn();
       render(<FavoriteItem type="model" item={baseModel} onSelectEndpoint={onSelectEndpoint} />);
@@ -128,6 +119,9 @@ describe('FavoriteItem', () => {
       render(<FavoriteItem type="spec" item={baseSpec} />);
       expect(screen.getByText('My Model Spec')).toBeInTheDocument();
       expect(screen.getByTestId('spec-icon')).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'My Model Spec (com_ui_model_spec)' }),
+      ).toBeInTheDocument();
     });
 
     /** The pinned row must show the same agent avatar as the selector row. */
@@ -139,13 +133,6 @@ describe('FavoriteItem', () => {
         'data-agent-avatar-url',
         '/images/agent-avatar.png',
       );
-    });
-
-    it('has aria-label formatted as "<label> (com_ui_model_spec)"', () => {
-      render(<FavoriteItem type="spec" item={baseSpec} />);
-      expect(
-        screen.getByRole('button', { name: 'My Model Spec (com_ui_model_spec)' }),
-      ).toBeInTheDocument();
     });
 
     it('resolves localized spec labels for display text and aria-label', () => {

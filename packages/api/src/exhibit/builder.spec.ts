@@ -157,10 +157,12 @@ describe('building an artifact', () => {
       ],
     };
     expect(await build()).toMatchObject({
-      value: { files: expect.arrayContaining([{ path: 'assets/mark.svg', content: '<svg/>' }]) },
-    });
-    expect(await build()).toMatchObject({
-      value: { files: expect.arrayContaining([{ path: 'assets/logo.png', content: PNG }]) },
+      value: {
+        files: expect.arrayContaining([
+          { path: 'assets/mark.svg', content: '<svg/>' },
+          { path: 'assets/logo.png', content: PNG },
+        ]),
+      },
     });
   });
 

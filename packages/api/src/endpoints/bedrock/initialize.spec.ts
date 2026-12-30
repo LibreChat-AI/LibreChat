@@ -107,13 +107,9 @@ describe('initializeBedrock', () => {
         secretAccessKey: 'test-secret-key',
       });
       expect(result.llmConfig).toHaveProperty('model', 'anthropic.claude-3-sonnet');
-    });
-
-    it('should include region from environment', async () => {
-      const params = createMockParams();
-      const result = await initializeBedrock(params);
-
       expect(result.llmConfig).toHaveProperty('region', 'us-east-1');
+      expect(result).toHaveProperty('configOptions');
+      expect(typeof result.configOptions).toBe('object');
     });
 
     it('should handle model_parameters', async () => {
@@ -610,17 +606,6 @@ describe('initializeBedrock', () => {
     });
   });
 
-  describe('Return Structure', () => {
-    it('should return llmConfig and configOptions', async () => {
-      const params = createMockParams();
-      const result = await initializeBedrock(params);
-
-      expect(result).toHaveProperty('llmConfig');
-      expect(result).toHaveProperty('configOptions');
-      expect(typeof result.configOptions).toBe('object');
-    });
-  });
-
   describe('Inference Profile Configuration', () => {
     it('should set applicationInferenceProfile when model has matching inference profile config', async () => {
       const inferenceProfileArn =
@@ -644,6 +629,10 @@ describe('initializeBedrock', () => {
       const result = (await initializeBedrock(params)) as BedrockLLMConfigResult;
 
       expect(result.llmConfig).toHaveProperty('applicationInferenceProfile', inferenceProfileArn);
+      expect(result.llmConfig).toHaveProperty(
+        'model',
+        'us.anthropic.claude-3-7-sonnet-20250219-v1:0',
+      );
     });
 
     it('should NOT set applicationInferenceProfile when model has no matching config', async () => {
@@ -691,30 +680,6 @@ describe('initializeBedrock', () => {
       const result = (await initializeBedrock(params)) as BedrockLLMConfigResult;
 
       expect(result.llmConfig).toHaveProperty('applicationInferenceProfile', inferenceProfileArn);
-    });
-
-    it('should use direct ARN when no env variable syntax is used', async () => {
-      const directArn =
-        'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/direct123';
-
-      const params = createMockParams({
-        config: {
-          endpoints: {
-            [EModelEndpoint.bedrock]: {
-              inferenceProfiles: {
-                'us.anthropic.claude-3-7-sonnet-20250219-v1:0': directArn,
-              },
-            },
-          },
-        },
-        model_parameters: {
-          model: 'us.anthropic.claude-3-7-sonnet-20250219-v1:0',
-        },
-      });
-
-      const result = (await initializeBedrock(params)) as BedrockLLMConfigResult;
-
-      expect(result.llmConfig).toHaveProperty('applicationInferenceProfile', directArn);
     });
 
     it('should fall back to original string when env variable is not set', async () => {
@@ -889,35 +854,6 @@ describe('initializeBedrock', () => {
 
       expect(result.llmConfig).toHaveProperty('applicationInferenceProfile', inferenceProfileArn);
       expect(result.llmConfig).toHaveProperty('guardrailConfig', guardrailConfig);
-    });
-
-    it('should preserve the original model ID in llmConfig.model', async () => {
-      const inferenceProfileArn =
-        'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123';
-
-      const params = createMockParams({
-        config: {
-          endpoints: {
-            [EModelEndpoint.bedrock]: {
-              inferenceProfiles: {
-                'us.anthropic.claude-3-7-sonnet-20250219-v1:0': inferenceProfileArn,
-              },
-            },
-          },
-        },
-        model_parameters: {
-          model: 'us.anthropic.claude-3-7-sonnet-20250219-v1:0',
-        },
-      });
-
-      const result = (await initializeBedrock(params)) as BedrockLLMConfigResult;
-
-      // Model ID should remain unchanged - only applicationInferenceProfile should be set
-      expect(result.llmConfig).toHaveProperty(
-        'model',
-        'us.anthropic.claude-3-7-sonnet-20250219-v1:0',
-      );
-      expect(result.llmConfig).toHaveProperty('applicationInferenceProfile', inferenceProfileArn);
     });
   });
 

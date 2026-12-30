@@ -274,7 +274,6 @@ export default function useArtifacts() {
    * Runs when artifact content changes
    */
   useEffect(() => {
-    // Check if we just finished submitting (transition from true to false)
     const justFinishedSubmitting = prevIsSubmittingRef.current && !isSubmitting;
     prevIsSubmittingRef.current = isSubmitting;
 

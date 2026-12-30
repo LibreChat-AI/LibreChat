@@ -87,6 +87,15 @@ test.beforeAll(async () => {
             '<svg xmlns="http://www.w3.org/2000/svg"><text y="20">drawing</text><script>document.documentElement.dataset.ran = 1</script></svg>',
         },
       },
+      circle: {
+        title: 'Circle',
+        kind: 'diagram',
+        entry: 'circle.svg',
+        files: {
+          'circle.svg':
+            '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="30" cy="30" r="20"/></svg>',
+        },
+      },
       hostile: { title: 'Hostile', kind: 'document', entry: 'bad.md', files: hostile },
       clicks: {
         title: 'Clicks',
@@ -205,6 +214,12 @@ for (const { name, id, file, shown } of [
     await expect(state(tab)).toHaveText('shown');
   });
 }
+
+test('shows an SVG diagram as an image', async ({ page: tab }) => {
+  const drawing = await open(tab, 'circle');
+  await expect(drawing.locator('svg > circle')).toBeVisible();
+  await expect(state(tab)).toHaveText('shown');
+});
 
 test('draws a diagram, and shows source and reason when it cannot', async ({ page: tab }) => {
   const reader = await open(tab, 'diagram', 'dark');

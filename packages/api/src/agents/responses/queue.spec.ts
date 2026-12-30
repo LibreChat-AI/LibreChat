@@ -7,7 +7,12 @@ import {
   tenantStorage,
   runAsSystem,
 } from '@librechat/data-schemas';
-import type { ResponseStorage, StoredResponseRecord, ResponseOwner } from '@librechat/data-schemas';
+import type {
+  IUser,
+  ResponseOwner,
+  ResponseStorage,
+  StoredResponseRecord,
+} from '@librechat/data-schemas';
 import type { AgentTriggerService, AgentTriggerDeliveryPersistence } from '../triggers/service';
 import {
   createBackgroundResponseQueue,
@@ -93,6 +98,8 @@ async function reserve(principal: ResponseOwner = owner): Promise<StoredResponse
 }
 
 const policy = { acknowledgementTimeoutMs: 1000 };
+const user = { _id: new mongoose.Types.ObjectId(owner.userId), role: 'USER' } as unknown as IUser;
+const findUser = async () => user;
 
 it('executes queued Responses through its registered runtime, never through chat HTTP', () =>
   scope(async () => {
@@ -102,6 +109,7 @@ it('executes queued Responses through its registered runtime, never through chat
     });
     const queue = createBackgroundResponseQueue({
       refuse: async () => {},
+      findUser,
       storage,
       enqueue: (...args) => service!.enqueue(...args),
       authorize: async (record) => record.sourceKeyId === 'original-api-key' && policy,
@@ -153,6 +161,7 @@ it('does not let a queue worker without the Responses capability claim the respo
     await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3088 } });
     const queue = createBackgroundResponseQueue({
       refuse: async () => {},
+      findUser,
       storage,
       enqueue: (...args) => service!.enqueue(...args),
       authorize: async () => policy,
@@ -189,6 +198,7 @@ it('rejects a tampered source envelope and revoked original authority before exe
     let authorized = true;
     const queue = createBackgroundResponseQueue({
       refuse: async () => {},
+      findUser,
       storage,
       enqueue: async () => {
         throw new Error('Not used');
@@ -206,6 +216,38 @@ it('rejects a tampered source envelope and revoked original authority before exe
     authorized = false;
     await expect(dispatch(expected)).rejects.toMatchObject({ code: 'response_authority_changed' });
     expect(execute).not.toHaveBeenCalled();
+  }));
+
+it('hands the loaded owner on to the check, and starts nothing without one', () =>
+  scope(async () => {
+    const execute = jest.fn(async () => ({ status: 'started' as const }));
+    const authorize = jest.fn(async () => policy);
+    const find = jest.fn<Promise<IUser | null>, [ResponseOwner]>().mockResolvedValueOnce(null);
+    const queue = createBackgroundResponseQueue({
+      refuse: async () => {},
+      findUser: find,
+      storage,
+      enqueue: async () => {
+        throw new Error('Not used');
+      },
+      authorize,
+      execute,
+    });
+    const record = await reserve();
+    await storage.attachDelivery(owner, record.responseId, queue.deliveryKey(record));
+    const dispatch = queue.sourceDispatchers.get('responses')!.dispatch;
+    const envelope = createBackgroundResponseEnvelope(record);
+    await expect(dispatch(envelope)).rejects.toMatchObject({ code: 'response_authority_changed' });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+
+    find.mockResolvedValueOnce(user);
+    await expect(dispatch(envelope)).resolves.toMatchObject({ status: 'started' });
+    expect(find).toHaveBeenLastCalledWith(expect.objectContaining(owner));
+    expect(authorize).toHaveBeenCalledWith(
+      expect.objectContaining({ responseId: record.responseId }),
+      user,
+    );
   }));
 
 async function reserveDecision(): Promise<StoredResponseRecord> {
@@ -260,6 +302,7 @@ it('deduplicates saved decisions in the existing queue and excludes old Response
     await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3088 } });
     const queue = createResponseResumeQueue({
       refuse: async () => {},
+      findUser,
       storage,
       enqueue: (...args) => service!.enqueue(...args),
       authorize: async () => policy,
@@ -316,6 +359,7 @@ it('rechecks exact saved decision and source grant before dispatching the resume
     let authorized = true;
     const queue = createResponseResumeQueue({
       refuse: async () => {},
+      findUser,
       storage,
       enqueue: async () => {
         throw new Error('Not used');
@@ -356,6 +400,7 @@ it('never starts a cancelled decision and does not confuse queue settlement with
     const execute = jest.fn(async () => ({ status: 'resumed' as const }));
     const queue = createResponseResumeQueue({
       refuse: async () => {},
+      findUser,
       storage,
       enqueue: async () => {
         throw new Error('Not used');
@@ -378,6 +423,7 @@ it('rejects an old delivery after a newer provider segment has paused for a diff
     const execute = jest.fn(async () => ({ status: 'resumed' as const }));
     const queue = createResponseResumeQueue({
       refuse: async () => {},
+      findUser,
       storage,
       enqueue: async () => {
         throw new Error('Not used');
@@ -424,6 +470,7 @@ it.each([null, ''])(
       const execute = jest.fn().mockResolvedValue({ status: 'started', generationCreatedAt: 100 });
       const queue = createBackgroundResponseQueue({
         refuse: async () => {},
+        findUser,
         storage,
         enqueue: (...args) => service!.enqueue(...args),
         authorize: async () => policy,

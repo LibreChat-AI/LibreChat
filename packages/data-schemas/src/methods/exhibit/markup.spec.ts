@@ -97,6 +97,17 @@ it('ends after a day when it is not sent', async () => {
   expect(await methods.getArtifactMarkup({ markupId: id, user: me })).toBeNull();
 });
 
+it('keeps only live drawings mentioned before the database removes ended rows', async () => {
+  const [expired, ended, live] = await Promise.all([save(), save(), save()]);
+  await Markup.updateOne({ markupId: expired }, { $set: { expiresAt: new Date(0) } });
+  await Markup.updateOne({ markupId: ended }, { $set: { endsAt: new Date(0) } });
+  const chat = await send([expired, ended, live].map(asking).join('\n'));
+  expect(await methods.getArtifactMarkup({ markupId: expired, user: me })).toBeNull();
+  expect((await find(ended))?.chats ?? []).toEqual([]);
+  expect((await find(live))?.chats).toEqual([chat]);
+  expect((await find(live))?.expiresAt).toBeUndefined();
+});
+
 it('is only read by the person who drew it, in their tenant', async () => {
   const id = await save();
   expect(await methods.getArtifactMarkup({ markupId: id, user: other })).toBeNull();

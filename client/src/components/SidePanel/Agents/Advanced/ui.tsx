@@ -1,7 +1,9 @@
 import { InfoHoverCard, Switch } from '@librechat/client';
 import type { ReactNode } from 'react';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useLocalize } from '~/hooks';
 import { ESide } from '~/common';
+import { cn } from '~/utils';
 
 /** Prominent heading for a top-level settings group (Essentials, Orchestration). */
 export const groupHeadingClass = 'text-sm font-semibold text-text-primary';
@@ -48,15 +50,28 @@ interface ToggleSettingProps {
  */
 export function ToggleSetting({ id, label, checked, onCheckedChange, info }: ToggleSettingProps) {
   const localize = useLocalize();
+  const page = useWorkspace();
 
   return (
     <div className="flex items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-1.5">
-        <label htmlFor={id} className="text-text-primary text-1xs truncate font-medium">
+        <label
+          htmlFor={id}
+          className={cn(
+            'text-text-primary text-1xs font-medium',
+            page ? 'wrap-anywhere' : 'truncate',
+          )}
+        >
           {label}
         </label>
         {info != null && (
-          <InfoHoverCard side={ESide.Top} label={localize('com_ui_more_info')} content={info} />
+          <InfoHoverCard
+            side={ESide.Top}
+            label={
+              page ? localize('com_ui_more_info_about', { label }) : localize('com_ui_more_info')
+            }
+            content={info}
+          />
         )}
       </div>
       <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} aria-label={label} />

@@ -116,6 +116,23 @@ describe('restoreRefusedStart', () => {
       ]);
     },
   );
+
+  it('keeps dev 4xx restoration for recovery steers on 408 and 409 replaced conflicts', () => {
+    const { calls, steers } = record();
+
+    for (const error of [
+      { response: { status: 408, data: {} } },
+      { response: { status: 409, data: { code: 'RUN_REPLACED' } } },
+      { response: { status: 409, data: { code: 'GENERATION_REPLACED' } } },
+    ]) {
+      calls.length = 0;
+      expect(restoreRefusedStart(steers, submission, error)).toBe(true);
+      expect(calls).toEqual([['restore', submission]]);
+      calls.length = 0;
+      expect(restoreRefusedStart(steers, submission, error, { uncertain: true })).toBe(false);
+      expect(calls).toEqual([]);
+    }
+  });
 });
 
 describe('restoreReleasedSource', () => {

@@ -29,6 +29,7 @@ import {
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
+import { setMCPToolsChangedHandler } from '~/mcp/toolsChanged';
 import { encryptCredential } from '~/crypto/credentials';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -55,6 +56,7 @@ const contexts = new Set<MCPRequestContext>();
 let seen: Set<string>;
 
 let sessions: Map<string, StreamableHTTPServerTransport>;
+let schemaVersion = 1;
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
@@ -142,6 +144,46 @@ beforeAll(async () => {
       await transport.handleRequest(req, res, parsedBody);
       return;
     }
+    if (url === '/mcp/schemas') {
+      const id = req.headers['mcp-session-id'];
+      let transport = typeof id === 'string' ? sessions.get(id) : undefined;
+      if (!transport) {
+        transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: (created) => {
+            sessions.set(created, transport as StreamableHTTPServerTransport);
+          },
+        });
+        const schemaServer = new Server(
+          { name: serverName, version: '0.0.1' },
+          { capabilities: { tools: { listChanged: true } } },
+        );
+        schemaServer.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: [
+            {
+              name: 'lookup',
+              description: `Looks up v${schemaVersion} using ${key}`,
+              inputSchema: {
+                type: 'object' as const,
+                description: `Args v${schemaVersion} for ${key}`,
+                properties: {
+                  query: { type: 'string', description: `Query for ${key}`, default: key },
+                },
+                required: ['query'],
+              },
+              outputSchema: {
+                type: 'object' as const,
+                description: `Result v${schemaVersion} for ${key}`,
+                properties: { match: { type: 'string' } },
+              },
+            },
+          ],
+        }));
+        await schemaServer.connect(transport);
+      }
+      await transport.handleRequest(req, res);
+      return;
+    }
     const id = req.headers['mcp-session-id'];
     let transport = typeof id === 'string' ? sessions.get(id) : undefined;
     if (!transport) {
@@ -189,6 +231,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   seen = new Set();
+  schemaVersion = 1;
   await mongoose.models.AgentSecret.deleteMany({});
   const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   config = {
@@ -221,7 +264,28 @@ afterEach(async () => {
   await manager.disconnectUserConnections(user.id);
   MCPConnection.clearCooldown(serverName);
   jest.restoreAllMocks();
+  const activeRegistry = (MCPServersRegistry as unknown as { instance?: MCPServersRegistry })
+    .instance;
+  if (activeRegistry) {
+    await activeRegistry.reset();
+    (MCPServersRegistry as unknown as { instance: undefined }).instance = undefined;
+  }
 });
+
+async function setupRealSchemaRegistry(): Promise<ParsedServerConfig> {
+  jest.restoreAllMocks();
+  const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
+  const registry = MCPServersRegistry.createInstance(mongoose, ['127.0.0.1'], [host]);
+  await registry.reset();
+  const rawConfig: ParsedServerConfig = {
+    ...config,
+    url: config.url!.replace('/mcp', '/mcp/schemas'),
+  };
+  await registry.addServer(serverName, rawConfig, 'CACHE');
+  const stored = await registry.getServerConfig(serverName);
+  if (!stored) throw new Error(`Expected ${serverName} to be registered in MCPServersRegistry`);
+  return stored;
+}
 
 const save = async (agentId: string, KEY: string, server = config) => {
   const target = digestServerTarget(server);
@@ -489,5 +553,102 @@ describe('an MCP server that an agent uses with its own key', () => {
     expect(personConn.getInstructions()).toBe(`Connect with ${personKey}`);
     const personSnapshot = await personConn.fetchOrderedToolsSnapshot();
     expect(personSnapshot.tools[0].description).toBe(`Looks up records using ${personKey}`);
+  });
+
+  it('cleans tool schemas during discovery fallback with a keyed serverConfig', async () => {
+    const schemaConfig = await setupRealSchemaRegistry();
+    const keyOne = 'made-up-key-alpha-9876';
+    const keyed = bind('agent_1', schemaConfig);
+
+    const discovered = await manager.discoverServerTools({
+      user,
+      serverName,
+      serverConfig: keyed,
+      customUserVars: { KEY: keyOne },
+    });
+
+    expect(discovered.tools?.length).toBe(1);
+    expect(JSON.stringify(discovered.tools)).not.toContain(keyOne);
+    expect(discovered.tools?.[0].inputSchema.description).toBe('Args v1 for [secret]');
+    expect(discovered.tools?.[0].outputSchema?.description).toBe('Result v1 for [secret]');
+  });
+
+  it('does not read the durable user connection snapshot for a keyed config', async () => {
+    const schemaConfig = await setupRealSchemaRegistry();
+    await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: schemaConfig,
+      flowManager,
+      requestScopedConnections: createContext(),
+      customUserVars: { KEY: personKey },
+    });
+
+    await expect(
+      manager.getServerToolFunctionsSnapshot(user.id, serverName, bind('agent_1', schemaConfig)),
+    ).resolves.toEqual({ tools: null });
+  });
+
+  it('does not let a keyed connection publish into the user toolsChanged queue', async () => {
+    const schemaConfig = await setupRealSchemaRegistry();
+    const keyOne = 'made-up-key-alpha-9876';
+    const context = createContext();
+    const personConn = await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: schemaConfig,
+      flowManager,
+      requestScopedConnections: context,
+      customUserVars: { KEY: personKey },
+    });
+    const keyedConn = await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: bind('agent_1', schemaConfig),
+      flowManager,
+      requestScopedConnections: context,
+      customUserVars: { KEY: keyOne },
+    });
+
+    let firstStarted!: () => void;
+    let releaseFirst!: () => void;
+    let secondFinished!: () => void;
+    const waitFirstStarted = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const waitSecondFinished = new Promise<void>((resolve) => {
+      secondFinished = resolve;
+    });
+    const published: Array<{ serverConfig: ParsedServerConfig; tools: unknown[] }> = [];
+    setMCPToolsChangedHandler(async (event) => {
+      published.push({
+        serverConfig: event.serverConfig as ParsedServerConfig,
+        tools: event.tools,
+      });
+      if (published.length === 1) {
+        firstStarted();
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      } else if (published.length === 2) {
+        secondFinished();
+      }
+    });
+    try {
+      schemaVersion = 1;
+      await personConn.refreshToolList();
+      await waitFirstStarted;
+      schemaVersion = 2;
+      await personConn.refreshToolList();
+      schemaVersion = 3;
+      await keyedConn.refreshToolList();
+      releaseFirst();
+      await waitSecondFinished;
+      const last = published[published.length - 1];
+      expect(last.serverConfig.agentKey).toBeUndefined();
+      expect(JSON.stringify(last.tools)).toContain(`Args v2 for ${personKey}`);
+    } finally {
+      setMCPToolsChangedHandler(null);
+    }
   });
 });

@@ -65,6 +65,33 @@ describe('executeAgentRun', () => {
     expect(manager.markProviderExecutionDrained).toHaveBeenCalledWith('run-1', 10, 'provider-1');
   });
 
+  it('executes while its record is written, and ends the record only after that', async () => {
+    const order: string[] = [];
+    let written = () => {};
+    const start = () =>
+      new Promise<void>((resolve) => {
+        written = () => {
+          order.push('started');
+          resolve();
+        };
+      });
+    manager.markProviderExecutionDrained.mockImplementation(async () => {
+      setImmediate(() => written());
+      return true;
+    });
+
+    await executeAgentRun({
+      envelope: createEnvelope(),
+      runId: 'run-1',
+      conversationId: 'conversation-1',
+      isPrincipalActive: async () => true,
+      record: { start, end: async () => void order.push('ended') },
+      execute: async () => void order.push('executed'),
+    });
+
+    expect(order).toEqual(['executed', 'started', 'ended']);
+  });
+
   it('holds a balance admission until the run has settled, then releases it', async () => {
     const order: string[] = [];
     const release = jest.fn(async () => {

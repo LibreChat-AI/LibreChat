@@ -68,6 +68,46 @@ const settling = ({ submission }: SubmittedTurn): EventSubmission | undefined =>
     : { ...submission, initialResponse: submission.initialResponse };
 
 /**
+ * The protected user row `created` already wrote onto the list for this turn, when a failure
+ * settles after `created`. Keeping it prevents error settlement from putting back the unsent
+ * plaintext row under the preliminary id.
+ */
+function adoptedProtectedUser(
+  submission: EventSubmission,
+  current: TMessage[],
+): TMessage | undefined {
+  if (submission.isRegenerate === true) {
+    return undefined;
+  }
+  const { messageId, parentMessageId } = submission.userMessage;
+  const sameId = current.find(
+    (message) =>
+      message.isCreatedByUser === true &&
+      message.messageId === messageId &&
+      Boolean(message.privacyRevision),
+  );
+  if (sameId != null) {
+    return sameId;
+  }
+  if (current.some((message) => message.messageId === messageId)) {
+    return undefined;
+  }
+  const prior = new Set(submission.messages.map((message) => message.messageId));
+  for (let index = current.length - 1; index >= 0; index -= 1) {
+    const message = current[index];
+    if (
+      message.isCreatedByUser === true &&
+      Boolean(message.privacyRevision) &&
+      !prior.has(message.messageId) &&
+      (parentMessageId == null || message.parentMessageId === parentMessageId)
+    ) {
+      return message;
+    }
+  }
+  return undefined;
+}
+
+/**
  * The list a turn leaves when it failed for good: the rows main chat's error handler writes.
  * A start the server refused leaves the turn's message with the refusal as its reply, marked as
  * a start that failed so the next message answers past it; a failure the stream reported keeps
@@ -79,10 +119,24 @@ export function failedTurnMessages(
   current: TMessage[],
   error: Error | undefined,
 ): TMessage[] | undefined {
-  const submission = settling(turn);
-  if (submission == null) {
+  const baseSubmission = settling(turn);
+  if (baseSubmission == null) {
     return undefined;
   }
+  const adopted = adoptedProtectedUser(baseSubmission, current);
+  const submission: EventSubmission =
+    adopted == null
+      ? baseSubmission
+      : {
+          ...baseSubmission,
+          userMessage: adopted,
+          ...(adopted.messageId !== baseSubmission.userMessage.messageId && {
+            initialResponse: {
+              ...baseSubmission.initialResponse,
+              parentMessageId: adopted.messageId,
+            },
+          }),
+        };
   const refused = toStartGenerationError(error)?.response;
   const data =
     refused == null

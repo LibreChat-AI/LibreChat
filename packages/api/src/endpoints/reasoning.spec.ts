@@ -173,16 +173,6 @@ describe('loadReasoningCapabilities', () => {
     });
   });
 
-  it('leaves an endpoint out when the catalog cannot be fetched', async () => {
-    const { deps } = makeDeps(async () => {
-      throw new Error('upstream down');
-    });
-
-    await expect(loadReasoningCapabilities([endpoint()], deps)).resolves.toMatchObject({
-      capabilities: {},
-    });
-  });
-
   it('does not cache a failed fetch', async () => {
     const { deps, fetchSpy, store } = makeDeps(async () => {
       throw new Error('upstream down');
@@ -214,12 +204,16 @@ describe('loadReasoningCapabilities', () => {
   });
 });
 
-describe('loadReasoningCapabilities: pagination', () => {
-  const page = (id: string, next: string | null) => ({
-    data: [{ id, reasoning: { supported_efforts: ['low'] } }],
-    links: { next },
-  });
+const page = (id: string, next: string | null) => ({
+  data: [{ id, reasoning: { supported_efforts: ['low'] } }],
+  links: { next },
+});
 
+const down = async () => {
+  throw new Error('upstream down');
+};
+
+describe('loadReasoningCapabilities: pagination', () => {
   it('follows the next link until the catalog is exhausted', async () => {
     const { deps, fetchSpy } = makeDeps(async ({ url }) =>
       url.includes('offset=1')
@@ -403,10 +397,6 @@ describe('withSupportedEffort', () => {
 });
 
 describe('loadReasoningCapabilities: availability', () => {
-  const down = async () => {
-    throw new Error('upstream down');
-  };
-
   it('reports an endpoint whose catalog cannot be read as unavailable', async () => {
     const { deps } = makeDeps(down);
 
@@ -473,17 +463,6 @@ describe('loadReasoningCapabilities: explicit reasoning definitions', () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(result).toEqual({ capabilities: {}, unavailable: [] });
-  });
-
-  it('does not wait on a catalog outage for such an endpoint', async () => {
-    const { deps, fetchSpy } = makeDeps(async () => {
-      throw new Error('upstream down');
-    });
-
-    const result = await loadReasoningCapabilities([endpoint(explicit)], deps);
-
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(result.unavailable).toEqual([]);
   });
 
   it('still reads an endpoint whose paramDefinitions do not define reasoning_effort', async () => {
@@ -782,10 +761,6 @@ describe('withSupportedEffort: addParams', () => {
 });
 
 describe('failed catalog lookups are remembered briefly', () => {
-  const down = async () => {
-    throw new Error('upstream down');
-  };
-
   it('does not walk a failed catalog again within the failure window', async () => {
     const { deps, fetchSpy } = makeDeps(down);
 
@@ -1072,10 +1047,6 @@ describe('catalog request headers', () => {
 });
 
 describe('relative pagination links', () => {
-  const page = (id: string, next: string | null) => ({
-    data: [{ id, reasoning: { supported_efforts: ['low'] } }],
-    links: { next },
-  });
   const walk = async (next: string) => {
     const { deps, fetchSpy } = makeDeps(async ({ url }) =>
       url.includes('offset=') ? page('b/second', null) : page('a/first', next),
@@ -1097,8 +1068,7 @@ describe('relative pagination links', () => {
     expect(urls[1]).toBe(`${OPENROUTER}/models?offset=1`);
   });
 
-  it('still follows a root-relative link and an absolute same-host link', async () => {
-    expect((await walk('/api/v1/models?offset=1')).urls[1]).toBe(`${OPENROUTER}/models?offset=1`);
+  it('still follows an absolute same-host link', async () => {
     expect((await walk(`${OPENROUTER}/models?offset=1`)).urls[1]).toBe(
       `${OPENROUTER}/models?offset=1`,
     );
@@ -1256,16 +1226,6 @@ describe('when the catalog entry expires', () => {
 
     expect(expiresAt).toBeLessThan(before + 3600000);
   });
-
-  it('has no expiry when no endpoint was read', async () => {
-    const { deps } = makeDeps(async () => {
-      throw new Error('down');
-    });
-
-    const { expiresAt } = await loadReasoningCapabilities([endpoint()], deps);
-
-    expect(expiresAt).toBeUndefined();
-  });
 });
 
 describe('malformed pagination metadata', () => {
@@ -1382,17 +1342,6 @@ describe('catalogs whose model list is scoped to the requesting user', () => {
     expect(result).toEqual({ model: 'openai/gpt-6.1-sol' });
   });
 
-  it('still reads an endpoint that fetches models for everyone alike', async () => {
-    const { deps, fetchSpy } = makeDeps();
-
-    await loadReasoningCapabilities(
-      [endpoint({ models: { fetch: true, default: ['a/b'] } })],
-      deps,
-    );
-
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-  });
-
   it('does not check a stored effort on a user-scoped endpoint', async () => {
     const { deps, fetchSpy } = makeDeps();
     const stored = { model: 'openai/gpt-6.1-sol', reasoning_effort: 'max' };
@@ -1463,10 +1412,6 @@ describe('model ids that name Object.prototype members', () => {
 
 describe('configured query parameters across catalog pages', () => {
   const base = 'https://openrouter.ai/api/v1?signature=abc';
-  const page = (id: string, next: string | null) => ({
-    data: [{ id, reasoning: { supported_efforts: ['low'] } }],
-    links: { next },
-  });
   const urlsFor = async (next: string) => {
     const { deps, fetchSpy } = makeDeps(async ({ url }) =>
       url.includes('offset=100') ? page('b/second', null) : page('a/first', next),

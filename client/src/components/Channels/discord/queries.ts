@@ -3,11 +3,12 @@ import axios from 'axios';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { directoryOptions } from '../directory';
 
 const isDenied = (error: unknown): boolean =>
   axios.isAxiosError(error) && [403, 404].includes(error.response?.status ?? 0);
 
-export function useDiscordApplicationsQuery(principal: string, enabled = true) {
+export function useDiscordApplicationsQuery(principal: string, enabled = true, page = false) {
   const client = useQueryClient();
   const key = [QueryKeys.discordApplications, principal];
   const query = useInfiniteQuery(
@@ -18,8 +19,7 @@ export function useDiscordApplicationsQuery(principal: string, enabled = true) {
       // One more try before a first lookup counts as failed; a list already shown says so at once.
       retry: (failures, error) =>
         failures < 1 && !isDenied(error) && client.getQueryData(key) === undefined,
-      cacheTime: 0,
-      getNextPageParam: (page) => page.next,
+      ...directoryOptions(page),
     },
   );
   const denied = isDenied(query.error);

@@ -7,6 +7,8 @@ const {
   uaParser,
 } = require('~/server/middleware');
 const {
+  agentUpload,
+  agentFormLimit,
   isFileMetadataPath,
   restoreTenantContextFromReq,
   rejectNonStringUploadFields,
@@ -74,9 +76,16 @@ const initialize = async () => {
     rejectNonStringUploadFields,
     restoreTenantContextFromReq,
   );
+  const forms = await createMulterInstance({ fieldSize: agentFormLimit });
   router.post(
     '/images/agents/:agent_id/avatar',
-    upload.single('file'),
+    agentUpload(upload.single('file')),
+    rejectNonStringUploadFields,
+    restoreTenantContextFromReq,
+  );
+  router.post(
+    ['/images/agents/save', '/images/agents/:id/save'],
+    agentUpload(forms.single('file')),
     rejectNonStringUploadFields,
     restoreTenantContextFromReq,
   );

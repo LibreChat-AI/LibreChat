@@ -38,7 +38,7 @@ const TIMEOUT = 1000;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** A server whose tool works for `ms` and reports progress every `every` ms, if it is given. */
-async function openServer() {
+async function openServer(json = false, separate = json) {
   const cancelled: string[] = [];
   let stopped = 0;
   const server = new Server({ name: 'slow', version: '1.0.0' }, { capabilities: { tools: {} } });
@@ -49,7 +49,8 @@ async function openServer() {
       await pause(Math.min(every ?? 50, end - Date.now()));
       const progressToken = params._meta?.progressToken;
       if (every == null || progressToken == null || signal.aborted) continue;
-      await extra.sendNotification({
+      const notify = separate ? server.notification.bind(server) : extra.sendNotification;
+      await notify({
         method: 'notifications/progress',
         params: { progressToken, progress },
       });
@@ -57,7 +58,10 @@ async function openServer() {
     if (signal.aborted) stopped++;
     return { content: [{ type: 'text', text: 'finished' }] };
   });
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => 'session' });
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: () => 'session',
+    enableJsonResponse: json,
+  });
   await server.connect(transport);
   const receive = transport.onmessage;
   transport.onmessage = (message, extra) => {
@@ -65,11 +69,19 @@ async function openServer() {
     if (data) cancelled.push(String(data.params.reason));
     receive?.(message, extra);
   };
-  const listener = http.createServer((req, res) => void transport.handleRequest(req, res));
+  const pending = new Set<http.ServerResponse>();
+  const listener = http.createServer((req, res) => {
+    if (req.method === 'POST') {
+      pending.add(res);
+      res.on('close', () => pending.delete(res));
+    }
+    void transport.handleRequest(req, res);
+  });
   await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
   const { port } = listener.address() as AddressInfo;
   return {
     cancelled,
+    pending,
     stopped: () => stopped,
     url: `http://127.0.0.1:${port}/mcp`,
     close: async () => {
@@ -143,6 +155,13 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
     expect(server.cancelled).toEqual([]);
   });
 
+  it.each([true, false])('waits while progress arrives on GET (JSON: %s)', async (json) => {
+    await server.close();
+    server = await openServer(json, true);
+    const [text] = await call({ ms: 2 * TIMEOUT, every: 150 }, { maxTimeout: 4 * TIMEOUT });
+    expect(text).toBe('finished');
+  });
+
   it('passes on what the tool reports, and still waits for it', async () => {
     const reports: unknown[] = [];
     const [text] = await call({ ms: 2 * TIMEOUT, every: 200 }, {}, (report) =>
@@ -152,10 +171,15 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
     expect(reports.slice(0, 2)).toEqual([{ progress: 1 }, { progress: 2 }]);
   });
 
-  it('ends a tool that reports nothing at the timeout', async () => {
+  it.each([false, true])('ends a silent tool at the timeout (JSON: %s)', async (json) => {
+    if (json) {
+      await server.close();
+      server = await openServer(true);
+    }
     await expect(call({ ms: 5 * TIMEOUT })).rejects.toThrow('Request timed out');
     await pause(200);
     expect(server.stopped()).toBe(1);
+    expect(server.pending.size).toBe(0);
   });
 
   it('ends a tool that keeps reporting at `maxTimeout` and tells the server', async () => {

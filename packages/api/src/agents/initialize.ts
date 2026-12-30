@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
   callerMay,
@@ -2109,7 +2109,7 @@ export async function initializeAgent(
       )) as IMongoFile[] | null) ?? [];
     const hydratedFilesById = new Map(
       hydratedFiles
-        .filter((file) => snapshotFileIds.includes(file.file_id))
+        .filter((file) => snapshotFileIds.includes(file.file_id) && !isFileDeleting(file))
         .map((file) => [file.file_id, file]),
     );
     requestUsageFiles = requestFileIds

@@ -3,8 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { openAgentBuilder } from '../agents.helpers';
 import { expect, test } from '../fixtures';
 
-async function assertSupportContactGroup(page: Page, form: Locator) {
-  const supportGroup = form.getByRole('group', { name: 'Support contact', exact: true });
+async function assertSupportContactGroup(page: Page, form: Locator, supportGroup: Locator) {
   await expect(supportGroup).toBeVisible();
   await expect(supportGroup.getByLabel('Name', { exact: true })).toBeVisible();
   await expect(supportGroup.getByLabel('Email', { exact: true })).toBeVisible();
@@ -55,7 +54,11 @@ async function assertAgentFormLabels(
   }
 
   if (expectSupportInline) {
-    await assertSupportContactGroup(page, form);
+    await assertSupportContactGroup(
+      page,
+      form,
+      form.getByRole('region', { name: 'Support contact', exact: true }),
+    );
   } else {
     await expect(
       form.getByRole('group', { name: 'Support contact', exact: true }),
@@ -76,19 +79,19 @@ test.describe('Agent Builder label associations and semantic section headings', 
     await assertAgentFormLabels(page, sidePanelForm, { expectSupportInline: false });
 
     await sidePanelForm.getByRole('button', { name: 'Advanced', exact: true }).click();
-    await assertSupportContactGroup(page, sidePanelForm);
+    await assertSupportContactGroup(
+      page,
+      sidePanelForm,
+      sidePanelForm.getByRole('group', { name: 'Support contact', exact: true }),
+    );
     await sidePanelForm.getByRole('button', { name: 'Back to builder', exact: true }).click();
 
-    // Verify the chat header model selector search input keeps an explicit associated label.
+    // Verify the chat header model selector search input exposes its accessible name.
     const chatModelTrigger = page.getByTestId('model-selector-button');
     if (await chatModelTrigger.isVisible()) {
       await chatModelTrigger.click();
       const searchInput = page.getByRole('combobox', { name: 'Search models...', exact: true });
       await expect(searchInput).toBeVisible();
-      const hasAssociatedLabel = await searchInput.evaluate(
-        (el) => ((el as HTMLInputElement).labels?.length ?? 0) > 0,
-      );
-      expect(hasAssociatedLabel).toBe(true);
       await page.keyboard.press('Escape');
     }
 

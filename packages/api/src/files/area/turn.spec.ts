@@ -1,3 +1,5 @@
+import sharp from 'sharp';
+import { Readable } from 'node:stream';
 import { ImageEditErrorCode } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ImageAreaConfig } from './capability';
@@ -65,6 +67,45 @@ async function admit(body: object, stored?: object) {
 }
 
 describe('image area admission', () => {
+  it.each([1, 2])('checks a %i-frame WebP before starting a model', async (pages) => {
+    const pixels = Buffer.alloc(8 * 8 * 3 * pages);
+    pixels.fill(255, 8 * 8 * 3);
+    const webp = await sharp(pixels, {
+      raw: { width: 8, height: 8 * pages, pageHeight: 8, channels: 3 },
+    })
+      .webp()
+      .toBuffer();
+    const req = {
+      user: { id: 'ana' },
+      body: { endpointOption: agent(), imageEdit: edit('mine') },
+    } as unknown as Request;
+    let download: AbortSignal | undefined;
+    const gate = createImageAreaGate({
+      getMessages: async () => [],
+      getFiles: async () => [
+        {
+          file_id: 'mine',
+          type: 'image/webp',
+          width: 8,
+          height: 8,
+          source: 'local',
+          filepath: 'mine.webp',
+        },
+      ],
+      getStrategyFunctions: () => ({
+        getDownloadStream: async (_req, _path, { signal }) => {
+          download = signal;
+          return Readable.from([webp.subarray(0, 9), webp.subarray(9)]);
+        },
+      }),
+    });
+    const sent: { code?: ImageEditErrorCode } = {};
+    await gate(req, response(sent), () => {});
+    expect(download?.aborted).toBe(true);
+    expect(sent.code).toBe(pages === 1 ? undefined : ImageEditErrorCode.unsupportedImage);
+    expect(getImageArea(req)?.ok === true).toBe(pages === 1);
+  });
+
   it('admits an area of the person’s own image', async () => {
     const { admitted, area } = await admit({ imageEdit: edit('mine') });
     expect(admitted).toBe(true);

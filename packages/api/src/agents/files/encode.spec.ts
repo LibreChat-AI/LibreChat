@@ -3,7 +3,7 @@ import type { TFile } from 'librechat-data-provider';
 import type { RunFileEncodingAgent, RunFileMessageEncoderDeps } from './encode';
 import type { ServerRequest } from '~/types';
 import { AgentAttachmentLimitError, AgentAttachmentPolicyError } from '../attachments';
-import { resolveTurnDeliveryRouting } from './delivery';
+import { resolveScopedTurnAttachments, resolveTurnDeliveryRouting } from './delivery';
 import { createRunFileMessageEncoder } from './encode';
 
 jest.mock('~/utils/tokenizer', () => ({ countTokens: (text: string) => text.length }));
@@ -286,6 +286,28 @@ describe('createRunFileMessageEncoder', () => {
       expect(harness.extractText).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps an old PDF without text from breaking a child or disappearing on handoff', async () => {
+    const agent = { provider: 'openAI', endpoint: 'Research' };
+    const deliveryRouting = resolveTurnDeliveryRouting({
+      agent,
+      config: { endpoints: { custom: [{ name: 'Research', baseURL: 'https://api.mistral.ai' }] } },
+    });
+    const child = { ...agent, deliveryRouting };
+    const harness = createRunFileMessageEncoder({ ...setup(), getAgent: () => child });
+    const upload = { ...pdf, text: undefined };
+    const scoped = resolveScopedTurnAttachments({
+      agents: [{ agentId: 'child', agent: child }],
+      sharedConversationAgentIds: ['child'],
+      messages: [],
+      requestAttachments: [upload],
+      sharedRunAttachmentIds: new Set(),
+    });
+    expect(scoped.get('child')?.[0]?.text).toContain('upload a searchable copy');
+    const messages = await harness.encode([upload], 'child');
+    expect(JSON.stringify(messages[0].content)).toContain('upload a searchable copy');
+    await expect(harness.encode([{ ...upload, embedded: true }], 'child')).resolves.toEqual([]);
+  });
 
   it('rejects a child text route without extracted text before reading any files', async () => {
     const harness = setup({

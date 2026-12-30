@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildRequest,
   cleanOutput,
   definitions,
   describe,
@@ -9,6 +10,7 @@ import {
   localizeAnchors,
   needsTranslation,
   punctuate,
+  readCompletion,
   renderSwitcher,
   reusable,
   splitChunks,
@@ -425,5 +427,83 @@ test('describeFailure prints nothing else from the answer', () => {
   }
   for (const body of [null, undefined, 'text', [], {}, { error: null }, { error: message }]) {
     assert.equal(describeFailure(502, body), 'HTTP 502');
+  }
+});
+
+const endpoint = { baseUrl: 'https://llm.example/v1', apiKey: 'test-key' };
+
+test('buildRequest calls Claude models in the shape of the Messages API', () => {
+  const { url, headers, body } = buildRequest(
+    { ...endpoint, model: 'claude-sonnet-5-5' },
+    'Russian',
+    '## Title',
+  );
+  assert.equal(url, 'https://llm.example/v1/messages');
+  assert.deepEqual(headers, {
+    'content-type': 'application/json',
+    authorization: 'Bearer test-key',
+    'anthropic-version': '2023-06-01',
+  });
+  const { system, max_tokens: limit, ...rest } = body;
+  assert.deepEqual(rest, {
+    model: 'claude-sonnet-5-5',
+    messages: [{ role: 'user', content: '## Title' }],
+  });
+  assert.match(system, /from English into Russian/);
+  assert.ok(limit >= 16_000);
+});
+
+test('buildRequest calls other models as chat completions', () => {
+  for (const model of ['gpt-6.1-terra', 'anthropic/claude-sonnet-5-5']) {
+    const { url, headers, body } = buildRequest({ ...endpoint, model }, 'Russian', '## Title');
+    assert.equal(url, 'https://llm.example/v1/chat/completions');
+    assert.deepEqual(headers, {
+      'content-type': 'application/json',
+      authorization: 'Bearer test-key',
+    });
+    assert.deepEqual(Object.keys(body), ['model', 'messages']);
+    assert.equal(body.model, model);
+    assert.deepEqual(
+      body.messages.map((message) => message.role),
+      ['system', 'user'],
+    );
+    assert.match(body.messages[0].content, /from English into Russian/);
+    assert.equal(body.messages[1].content, '## Title');
+  }
+});
+
+test('readCompletion joins the text blocks of a finished Claude answer', () => {
+  const content = [
+    { type: 'thinking', thinking: 'a plan', signature: 'x' },
+    { type: 'text', text: '## Заго' },
+    { type: 'text', text: 'ловок' },
+  ];
+  assert.equal(
+    readCompletion('claude-sonnet-5-5', { stop_reason: 'end_turn', content }),
+    '## Заголовок',
+  );
+});
+
+test('readCompletion rejects a Claude answer that is cut off, refused or empty', () => {
+  const content = [{ type: 'text', text: '## Заголовок' }];
+  const read = (data) => () => readCompletion('claude-sonnet-5-5', data);
+  assert.throws(read({ stop_reason: 'max_tokens', content }), /stop reason max_tokens$/);
+  assert.throws(read({ stop_reason: 'refusal', content }), /stop reason refusal$/);
+  assert.throws(read({ stop_reason: 'see llm.example', content }), /stop reason unknown$/);
+  assert.throws(read({ content }), /stop reason unknown$/);
+  assert.throws(read(null), /stop reason unknown$/);
+  assert.throws(read({ stop_reason: 'end_turn', content: [] }), /empty completion/);
+  assert.throws(read({ stop_reason: 'end_turn' }), /empty completion/);
+  assert.throws(
+    read({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'a plan' }] }),
+    /empty completion/,
+  );
+});
+
+test('readCompletion reads chat completions of other models', () => {
+  const answer = (content) => ({ choices: [{ message: { content } }] });
+  assert.equal(readCompletion('gpt-6.1-terra', answer('标题')), '标题');
+  for (const data of [answer(' '), answer(null), { choices: [] }, null]) {
+    assert.throws(() => readCompletion('gpt-6.1-terra', data), /empty completion/);
   }
 });

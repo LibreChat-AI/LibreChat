@@ -49,7 +49,9 @@ describe('RequestPasswordReset', () => {
   it('offers administrator recovery without accepting an address when email is disabled', () => {
     setup(false);
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Password reset is off on this server.');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Contact your administrator to reset your password.',
+    );
     expect(screen.queryByRole('form')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/login');

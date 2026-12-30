@@ -301,6 +301,7 @@ describe('File Methods', () => {
       file_id,
       usage: 2,
       trashUsage: 1,
+      trashUsageAt: now,
       trashedAt: now,
       purgeAfter: now,
       storageOperations: { deletionPending: true },
@@ -342,7 +343,14 @@ describe('File Methods', () => {
     const now = new Date();
     const recheck = new Date(+now + RECHECK_MS + 60000);
     const later = new Date(+recheck + 60000);
-    const base = { user, trashedAt: now, purgeAfter: now, usage: 2, trashUsage: 1 };
+    const base = {
+      user,
+      trashedAt: now,
+      purgeAfter: now,
+      usage: 2,
+      trashUsage: 1,
+      trashUsageAt: now,
+    };
     const permanent = uuidv4();
     const temporary = uuidv4();
     const manual = uuidv4();
@@ -383,18 +391,42 @@ describe('File Methods', () => {
     const before = new Date(now.getTime() - 60000);
     const chat = { user: String(user), conversationId: uuidv4() };
     const other = uuidv4();
-    await File.collection.insertMany(
-      [file_id, other].map((id) => ({
+    const day = 86_400_000;
+    const capped = uuidv4();
+    const textFile = uuidv4();
+    const cap = new Date(now.getTime() + 2 * day);
+    await File.collection.insertMany([
+      ...[file_id, other].map((id) => ({
         user,
         file_id: id,
         trashedAt: now,
         purgeAfter: now,
         trashUsage: 0,
+        trashUsageAt: now,
       })),
-    );
+      {
+        user,
+        file_id: capped,
+        trashedAt: now,
+        purgeAfter: now,
+        expiredAt: cap,
+        trashUsage: 0,
+        trashUsageAt: now,
+      },
+      {
+        user,
+        file_id: textFile,
+        source: FileSources.text,
+        text: 'hello',
+        trashedAt: now,
+        purgeAfter: now,
+        trashUsage: 0,
+        trashUsageAt: now,
+      },
+    ]);
     await mongoose.models.Conversation.collection.insertOne({
       ...chat,
-      files: [other],
+      files: [other, capped, textFile],
       createdAt: before,
       updatedAt: before,
       _id: mongoose.Types.ObjectId.createFromTime(Math.floor(before.getTime() / 1000)),
@@ -410,8 +442,170 @@ describe('File Methods', () => {
       },
       { ...chat, messageId: uuidv4(), createdAt: now, updatedAt: now },
     ]);
-    expect(await fileMethods.claimTrashedFile(now)).toBeNull();
-    expect(await fileMethods.getFiles({ user })).toHaveLength(2);
+    const extended = new Date(now.getTime() + 5 * day);
+    expect(
+      await fileMethods.claimTrashedFile(now, undefined, 24, {
+        limit: 4,
+        additional: [],
+        retentionDays: 5,
+      }),
+    ).toBeNull();
+    // Unmarked turns keep files restorable in Trash rather than restoring automatically.
+    expect(await fileMethods.getFiles({ user })).toEqual([]);
+    const listed = await fileMethods.listTrashedFiles({ userId: String(user) }, now);
+    expect(listed.files).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ file_id, purgeAfter: extended.toISOString() }),
+        expect.objectContaining({ file_id: other, purgeAfter: extended.toISOString() }),
+        expect.objectContaining({ file_id: capped, purgeAfter: cap.toISOString() }),
+      ]),
+    );
+    for (const entry of listed.files) expect(entry.deletion).toBeUndefined();
+    expect(await fileMethods.restoreFile({ fileId: other, userId: String(user) }, now)).toBe(true);
+
+    // Once the extra Trash period ends, the same turn never extends again and purge proceeds.
+    const dueCapped = await fileMethods.claimTrashedFile(cap, undefined, 24, {
+      limit: 1,
+      additional: [],
+      retentionDays: 5,
+    });
+    expect(dueCapped?.file_id).toBe(capped);
+    const storage = createFileStorageMethods(mongoose);
+    expect(
+      await storage.acquireFileDeletion({
+        file_id: capped,
+        userId: String(user),
+        token: uuidv4(),
+        purgeClaim: dueCapped?.purgeClaim,
+      }),
+    ).toMatchObject({ resumed: false });
+
+    const dueBatch: Awaited<ReturnType<typeof fileMethods.claimTrashedFile>>[] = [];
+    const dueFirst = await fileMethods.claimTrashedFile(extended, undefined, 24, {
+      limit: 4,
+      additional: dueBatch as never,
+      retentionDays: 5,
+    });
+    const dueIds = [dueFirst, ...dueBatch].filter(Boolean).map((entry) => entry!.file_id);
+    expect(dueIds.sort()).toEqual([file_id, textFile].sort());
+    const textClaim = [dueFirst, ...dueBatch].find((entry) => entry?.file_id === textFile)!;
+    const textDelete = await fileMethods.deleteFiles([textFile], undefined, {
+      userId: String(user),
+      files: [textClaim as never],
+    });
+    expect(textDelete.deletedFileIds).toEqual([textFile]);
+
+    // A newer unmarked turn landing mid-claim still defers storage deletion.
+    const regularClaim = [dueFirst, ...dueBatch].find((entry) => entry?.file_id === file_id)!;
+    await mongoose.models.Message.collection.insertOne({
+      ...chat,
+      messageId: uuidv4(),
+      createdAt: new Date(extended.getTime() + 1000),
+      updatedAt: new Date(extended.getTime() + 1000),
+    });
+    expect(
+      await storage.acquireFileDeletion({
+        file_id,
+        userId: String(user),
+        token: uuidv4(),
+        purgeClaim: regularClaim.purgeClaim,
+      }),
+    ).toBeNull();
+  });
+
+  it('verifies bytes before recovering legacy refused files and preserves purgeIntact on refused manual purges', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const now = new Date();
+    const trashedAt = new Date(now.getTime() - 60000);
+    const presentId = uuidv4();
+    const missingId = uuidv4();
+    const pendingId = uuidv4();
+    const manualId = uuidv4();
+    await File.collection.insertMany([
+      {
+        user,
+        file_id: presentId,
+        trashedAt,
+        purgeAfter: trashedAt,
+        purgeStartedAt: trashedAt,
+        purgeRetryable: true,
+        usage: 2,
+      },
+      {
+        user,
+        file_id: missingId,
+        trashedAt,
+        purgeAfter: trashedAt,
+        purgeStartedAt: trashedAt,
+        purgeRetryable: true,
+        usage: 2,
+      },
+      {
+        user,
+        file_id: pendingId,
+        trashedAt,
+        purgeAfter: trashedAt,
+        purgeStartedAt: trashedAt,
+        purgeRetryable: true,
+        storageOperations: { deletionPending: true },
+        usage: 2,
+      },
+      {
+        user,
+        file_id: manualId,
+        trashedAt,
+        purgeAfter: trashedAt,
+        purgeStartedAt: trashedAt,
+        purgeRetryable: true,
+        purgeIntact: true,
+        purgeIntactAt: trashedAt,
+      },
+    ]);
+    await mongoose.models.Message.collection.insertOne({
+      user: String(user),
+      messageId: uuidv4(),
+      createdAt: now,
+      files: [{ file_id: presentId }, { file_id: missingId }, { file_id: pendingId }],
+    });
+
+    const verifyIntact = async (record: { file_id: string }) => record.file_id !== missingId;
+    expect(
+      await fileMethods.claimTrashedFile(now, undefined, 24, {
+        limit: 4,
+        additional: [],
+        verifyIntact,
+      }),
+    ).toMatchObject({ file_id: manualId });
+    expect(await fileMethods.getFiles({ user })).toMatchObject([{ file_id: presentId }]);
+    expect(await File.findOne({ file_id: missingId }).lean()).toMatchObject({
+      trashedAt,
+      purgeRetryable: true,
+    });
+    expect(await File.findOne({ file_id: pendingId }).lean()).toMatchObject({
+      trashedAt,
+      purgeRetryable: true,
+    });
+
+    // Refused manual purge keeps purgeIntact; a partial failure clears it.
+    const target = { userId: String(user), fileId: manualId };
+    await fileMethods.retryTrashedFile(
+      { file_id: manualId, user: String(user), purgeStartedAt: now },
+      true,
+    );
+    const manual = await fileMethods.claimTrashedFile(new Date(now.getTime() + 1000), target);
+    expect(manual?.purgeIntact).toBe(true);
+    await fileMethods.retryTrashedFile(manual!, true);
+    expect(
+      (await File.findOne({ file_id: manualId }).lean()) as { purgeIntact?: boolean },
+    ).toMatchObject({
+      purgeIntact: true,
+    });
+    const manualFail = await fileMethods.claimTrashedFile(new Date(now.getTime() + 2000), target);
+    await fileMethods.retryTrashedFile(manualFail!, false);
+    expect(
+      ((await File.findOne({ file_id: manualId }).lean()) as { purgeIntact?: boolean })
+        ?.purgeIntact,
+    ).toBeUndefined();
   });
 
   it('expires a deliberate deletion despite copied attachments, modern replies and standing references', async () => {
@@ -426,6 +620,7 @@ describe('File Methods', () => {
       trashedAt: now,
       purgeAfter: now,
       trashUsage: 0,
+      trashUsageAt: now,
     });
     await mongoose.models.Message.collection.insertOne({
       ...chat,

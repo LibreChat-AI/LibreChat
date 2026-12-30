@@ -1,8 +1,9 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useContext, useMemo, useState } from 'react';
 import { Radio, labelVariants } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import InstructionsPromptFields, { fieldWrapperClass, LoadError } from './InstructionsPromptFields';
+import { headingClass, HeadingContext } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { VariableEditor } from '~/components/Variables';
 import { useLocalize } from '~/hooks';
@@ -65,24 +66,39 @@ export default function Instructions({
   const isReady = promptStatus === 'ready';
   const [actionsContainer, setActionsContainer] = useState<HTMLDivElement | null>(null);
   const workspace = useWorkspace();
+  const Heading = useContext(HeadingContext);
 
   return (
     <div className={workspace ? 'flex min-h-0 flex-1 flex-col gap-2' : 'mb-3 flex flex-col gap-2'}>
       {/* On a phone the choice of source takes a line of its own where a longer word needs it. The
        * room of the two actions stays while they are hidden, so the choice never moves on a tap. */}
-      <div className="flex items-center justify-between gap-3 max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
-        <h3
+      <div
+        className={cn(
+          'flex items-center justify-between gap-3 max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1',
+          workspace && 'min-h-8 flex-wrap gap-y-1',
+        )}
+      >
+        <Heading
           className={cn(
-            workspace ? labelVariants({ variant: 'field' }) : labelVariants({ variant: 'section' }),
+            workspace ? headingClass : labelVariants({ variant: 'section' }),
             'max-md:grow',
           )}
           data-testid="instructions-heading"
         >
           {localize('com_ui_instructions')}
-        </h3>
-        <div className="flex shrink-0 items-center gap-2 max-md:contents">
-          <div className="max-md:min-h-11 max-md:min-w-24">
-            <div ref={setActionsContainer} hidden={!isReady || isPromptMode} />
+        </Heading>
+        <div
+          className={cn(
+            'flex shrink-0 items-center gap-2 max-md:contents',
+            workspace && 'contents',
+          )}
+        >
+          <div className={cn('max-md:min-h-11 max-md:min-w-24', workspace && 'ms-auto')}>
+            <div
+              ref={setActionsContainer}
+              hidden={!workspace && (!isReady || isPromptMode)}
+              className={workspace && (!isReady || isPromptMode) ? 'invisible' : undefined}
+            />
           </div>
           <SourceToggle disabled={!isReady} />
         </div>
@@ -116,6 +132,7 @@ export default function Instructions({
             >
               <VariableEditor
                 id="instructions"
+                variant={workspace ? 'editor' : undefined}
                 actionsContainer={actionsContainer}
                 label={localize('com_ui_instructions')}
                 value={field.value ?? ''}
@@ -123,9 +140,14 @@ export default function Instructions({
                 onBlur={field.onBlur}
                 inputRef={field.ref}
                 placeholder={localize('com_agents_instructions_placeholder')}
-                className={workspace ? 'min-h-40 flex-1 resize-none' : 'min-h-[5.5rem] resize-y'}
+                className={
+                  /* The page's stylesheet says how low the field may get before the page scrolls. */
+                  workspace
+                    ? 'min-h-(--agent-instructions-min) flex-1 resize-none'
+                    : 'min-h-[5.5rem] resize-y'
+                }
                 containerClassName={workspace ? 'min-h-0 flex-1' : undefined}
-                labelClassName="sr-only"
+                labelClassName={workspace ? 'sr-only w-px' : 'sr-only'}
                 rows={3}
                 required={!isPromptMode}
                 invalid={error != null}

@@ -186,7 +186,13 @@ export function toMCPError(error: unknown): unknown {
   }
   if (error.code === SdkErrorCode.EraNegotiationFailed) {
     const { cause } = error;
-    const isAnswer = cause instanceof SdkError || cause instanceof SyntaxError;
+    // Undici may end a silent discovery request before the SDK's probe timer fires.
+    const timedOut =
+      cause instanceof TypeError &&
+      cause.cause instanceof Error &&
+      'code' in cause.cause &&
+      cause.cause.code === 'UND_ERR_HEADERS_TIMEOUT';
+    const isAnswer = cause instanceof SdkError || cause instanceof SyntaxError || timedOut;
     return cause instanceof Error && !isAnswer ? cause : error;
   }
   return error;

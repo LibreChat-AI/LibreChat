@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useState } from 'react';
 import { ChevronDown, Plus } from 'lucide-react';
 import {
   Button,
@@ -12,7 +12,13 @@ import type { ComponentProps, ReactNode } from 'react';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
-const headingClass = 'text-text-primary text-base font-semibold';
+export const headingClass = 'text-text-primary text-base font-semibold';
+const labelClass = 'text-text-primary text-sm font-medium';
+
+/** Set inside a card, where a row's head is the card's title instead of one row of a list. */
+export const CardContext = createContext(false);
+/** What a part's title is: the heading of a whole card it fills alone, or of one part of it. */
+export const HeadingContext = createContext<'h2' | 'h3'>('h3');
 
 /** A named group of the page. Every zone opens with one, so their first lines align. */
 export function Section({
@@ -50,21 +56,32 @@ export function Section({
 export function Disclosure({
   title,
   summary,
+  invalid = false,
   children,
 }: {
   title: string;
   summary?: string;
+  /** Something inside needs correcting, which opens the group and keeps it open. */
+  invalid?: boolean;
   children: ReactNode;
 }) {
   const headingId = useId();
-  const [open, setOpen] = useState(false);
+  /** Inside a card the group is one of its parts, so its title is one level down. */
+  const card = useContext(CardContext);
+  const Heading = card ? 'h3' : 'h2';
+  const [open, setOpen] = useState(invalid);
+  useEffect(() => {
+    if (invalid) {
+      setOpen(true);
+    }
+  }, [invalid]);
   return (
-    <Collapsible open={open} onOpenChange={setOpen} asChild>
+    <Collapsible open={open} onOpenChange={(next) => setOpen(next || invalid)} asChild>
       <section aria-labelledby={headingId} className="min-w-0">
-        <h2 id={headingId}>
+        <Heading id={headingId}>
           <CollapsibleTrigger asChild>
             <Button variant="disclosure" size="sm" className="-mx-3 w-[calc(100%+1.5rem)]">
-              <span className={headingClass}>{title}</span>
+              <span className={card ? cn(labelClass, 'shrink-0') : headingClass}>{title}</span>
               {summary != null && !open && (
                 <span className="text-text-secondary ms-auto truncate text-xs font-normal">
                   {summary}
@@ -79,7 +96,7 @@ export function Disclosure({
               />
             </Button>
           </CollapsibleTrigger>
-        </h2>
+        </Heading>
         <CollapsibleContent motion="height">
           <div className="pt-2">{children}</div>
         </CollapsibleContent>
@@ -114,12 +131,26 @@ export function RowHead({
   inline?: boolean;
   children?: ReactNode;
 }) {
+  const card = useContext(CardContext);
+  const Heading = useContext(HeadingContext);
   return (
-    <div className="flex min-h-12 items-center gap-3">
-      <div className={cn('flex min-w-0 items-center gap-1.5 py-2', !inline && 'flex-1')}>
-        <h3 id={id} className="text-text-primary text-sm font-medium">
+    <div
+      className={cn(
+        'flex items-center gap-x-3',
+        /* A card can be too narrow for its title and a wide control, which then goes below. */
+        card ? 'min-h-8 flex-wrap gap-y-1' : 'min-h-12',
+      )}
+    >
+      <div
+        className={cn(
+          'flex min-w-0 items-center gap-1.5',
+          !card && 'py-2',
+          !inline && (card ? 'flex-auto' : 'flex-1'),
+        )}
+      >
+        <Heading id={id} className={card ? headingClass : labelClass}>
           {label}
-        </h3>
+        </Heading>
         {info != null &&
           (infoContent != null ? (
             <InfoHoverCard label={info} content={infoContent} />
@@ -135,26 +166,30 @@ export function RowHead({
 /** The one way to add to a row, always at the end of its head. */
 export function AddButton({
   label,
+  showLabel = false,
   onClick,
   disabled,
 }: {
   label: string;
-  onClick?: () => void;
+  showLabel?: boolean;
+  onClick?: ComponentProps<'button'>['onClick'];
   disabled?: boolean;
 }) {
   const localize = useLocalize();
+  const card = useContext(CardContext);
   return (
     <Button
       type="button"
       variant="section-add"
-      className="shrink-0"
+      /* In a card the button's text ends on the inner edge, where the fields below it end. */
+      className={card ? 'shrink-0 last:-me-2' : 'shrink-0'}
       aria-label={label}
       data-return-focus
       disabled={disabled}
       onClick={onClick}
     >
       <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-      {localize('com_ui_add')}
+      {showLabel ? label : localize('com_ui_add')}
     </Button>
   );
 }

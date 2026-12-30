@@ -2,11 +2,12 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { TListingSummary } from 'librechat-data-provider';
+import { MarketplaceHostContext } from '~/components/Agents/MarketplaceContext';
 import { invalidate } from '~/data-provider/Marketplace/mutations';
 import en from '~/locales/en/translation.json';
 import InstallDialog from '../InstallDialog';
@@ -16,6 +17,8 @@ import Detail from '../Detail';
 let mockModerator = false;
 let mockCanShare = false;
 let mockDelays: number[] | undefined;
+/** The tests about the agents grid itself render the real one. */
+let mockGrid = true;
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
@@ -35,6 +38,7 @@ jest.mock('librechat-data-provider', () => {
       updateSkillStates: jest.fn(),
       getStartupConfig: jest.fn(),
       getAgentCategories: jest.fn(),
+      getMarketplaceAgents: jest.fn(),
     },
   };
 });
@@ -49,6 +53,7 @@ jest.mock('~/hooks', () => ({
   usePageTitle: jest.fn(),
   useHasAccess: () => true,
   useAuthContext: () => ({ user: { id: 'me' } }),
+  useAgentCategories: () => ({ categories: [] }),
   useResourcePermissions: () => ({ hasPermission: () => mockCanShare }),
   useLocalize: () => {
     const english: Record<string, string> = jest.requireActual('~/locales/en/translation.json');
@@ -79,10 +84,15 @@ jest.mock('~/components/Agents/MarketplaceAdminSettings', () => ({
   __esModule: true,
   default: () => null,
 }));
-jest.mock('~/components/Agents/AgentGrid', () => ({
-  __esModule: true,
-  default: ({ category }: { category: string }) => <p>{`v1 agents in ${category}`}</p>,
-}));
+jest.mock('~/components/Agents/AgentGrid', () => {
+  const { createElement } = jest.requireActual('react');
+  const Grid = jest.requireActual('~/components/Agents/AgentGrid').default;
+  return {
+    __esModule: true,
+    default: (props: { category: string }) =>
+      mockGrid ? <p>{`v1 agents in ${props.category}`}</p> : createElement(Grid, props),
+  };
+});
 jest.mock('~/components/MCP/MCPConfigDialog', () => () => null);
 
 const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => ({
@@ -112,7 +122,8 @@ const mockService = dataService as unknown as Record<
   | 'getSkillStates'
   | 'updateSkillStates'
   | 'getStartupConfig'
-  | 'getAgentCategories',
+  | 'getAgentCategories'
+  | 'getMarketplaceAgents',
   jest.Mock
 >;
 
@@ -131,6 +142,7 @@ describe('Marketplace browse', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockModerator = false;
+    mockGrid = true;
     mockService.getPromotedListings.mockResolvedValue({ items: [] });
     /* The install leaves the skill explicitly off on the server. */
     mockService.getSkillStates.mockResolvedValue({ 'skill-1': false });
@@ -279,6 +291,64 @@ describe('Marketplace browse', () => {
     expect(await screen.findByText(en.com_marketplace_shared_with_you)).toBeInTheDocument();
     expect(screen.getByText('v1 agents in all')).toBeInTheDocument();
   });
+
+  it('shows an agent once while a listing on the page stands for it', async () => {
+    mockGrid = false;
+    mockService.listListings.mockImplementation(async ({ q = '' }) => {
+      if (q === 'broken') {
+        throw new Error('boom');
+      }
+      return {
+        items: q === 'helper' ? [] : [{ ...listing('one', 'agent'), agentIds: ['a1'] }],
+        nextCursor: null,
+        truncated: false,
+      };
+    });
+    mockService.getMarketplaceAgents.mockImplementation(async ({ search }) => {
+      if (search === 'failed') {
+        throw Object.assign(new Error('Invalid request'), { response: { status: 400 } });
+      }
+      const data = [{ _id: 'a1', id: 'agent_1', name: 'Published helper' }];
+      if (search !== 'published') {
+        data.push({ _id: 'a2', id: 'agent_2', name: 'Other helper' });
+      }
+      return { data: search === 'empty' ? [] : data, has_more: false };
+    });
+    wrap(<Marketplace />);
+    await userEvent.click(await screen.findByRole('tab', { name: 'Agents' }));
+    const search = screen.getByRole('textbox', { name: en.com_marketplace_search });
+    const find = async (word: string) => {
+      await userEvent.clear(search);
+      await userEvent.type(search, word);
+    };
+    const heading = () => screen.getByText(en.com_marketplace_shared_with_you);
+
+    expect(await screen.findByText('Other helper')).toBeInTheDocument();
+    expect(screen.getByText('Listing one')).toBeInTheDocument();
+    expect(screen.queryByText('Published helper')).not.toBeInTheDocument();
+
+    /* Every agent found is a listing above, so there is no second group to head or call empty. */
+    await find('published');
+    await waitFor(() => expect(heading()).not.toBeVisible());
+    expect(screen.getByRole('status')).toHaveAttribute('id', 'search-results-count');
+
+    await find('empty');
+    expect(await screen.findByText(en.com_ui_no_results_found)).toBeVisible();
+    expect(document.querySelectorAll('#search-results-count')).toHaveLength(1);
+    await find('failed');
+    expect(await screen.findByText(en.com_agents_error_invalid_request)).toBeVisible();
+    expect(document.querySelectorAll('#search-results-count')).toHaveLength(1);
+
+    /* The listing is not found by this word, so the agent stands for itself. */
+    await find('helper');
+    expect(await screen.findByText('Published helper')).toBeInTheDocument();
+    expect(heading()).toBeVisible();
+
+    /* A list that failed to load names nothing, and no agent is lost with it. */
+    await find('broken');
+    expect(await screen.findByText(en.com_marketplace_error_load)).toBeInTheDocument();
+    expect(await screen.findByText('Published helper')).toBeInTheDocument();
+  });
 });
 
 describe('Marketplace failed loads', () => {
@@ -365,6 +435,56 @@ describe('Marketplace promoted rail', () => {
 });
 
 describe('Listing detail', () => {
+  it('starts a fresh chat with the agent returned by the refreshed listing', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const detail = {
+      listing: listing('guide', 'agent'),
+      version: { version: 1, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 1 }],
+    };
+    mockService.getListing.mockResolvedValue(detail);
+    mockService.getListingInstall.mockResolvedValue({ installed: false });
+    let transcript = 'Previous chat';
+    const host = {
+      resetNewConversation: () => {
+        transcript = 'New chat';
+      },
+    };
+    function Chat() {
+      const { search } = useLocation();
+      return <p>{transcript + search}</p>;
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <MarketplaceHostContext.Provider value={host}>
+          <MemoryRouter initialEntries={['/l/guide']}>
+            <Routes>
+              <Route path="/l/:slug" element={<Detail />} />
+              <Route path="/c/new" element={<Chat />} />
+            </Routes>
+          </MemoryRouter>
+        </MarketplaceHostContext.Provider>
+      </QueryClientProvider>,
+    );
+    const start = () => screen.queryByRole('button', { name: en.com_agents_start_chat });
+    expect(await screen.findByRole('button', { name: 'Install' })).toBeEnabled();
+    expect(start()).toBeNull();
+
+    mockService.getListing.mockResolvedValue({ ...detail, agentId: 'agent_copy' });
+    mockService.getListingInstall.mockResolvedValue({
+      installed: true,
+      state: 'active',
+      updateAvailable: true,
+    });
+    await act(async () => {
+      await invalidate(client, 'guide', 'agent');
+    });
+    expect(await screen.findByRole('button', { name: 'Uninstall' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: en.com_agents_start_chat }));
+    expect(await screen.findByText('New chat?endpoint=agents&agent_id=agent_copy')).toBeVisible();
+  });
+
   it('says the listing, not the marketplace, could not be loaded', async () => {
     mockService.getListing.mockRejectedValue(new Error('boom'));
     render(

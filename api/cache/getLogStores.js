@@ -131,7 +131,6 @@ async function clearExpiredFromCache(cache) {
       }
 
       const data = cache.opts.deserialize(raw);
-      // Check if the entry has expired
       if (data?.expires && data.expires <= expiryTime) {
         const deleted = await cache.opts.store.delete(key);
         if (!deleted) {

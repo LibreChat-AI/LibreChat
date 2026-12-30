@@ -11,11 +11,14 @@ import {
 import type { AllMethods, BalanceConfig, RemoteCharges } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import type { GenerationJob } from '~/types/stream';
+import type { LostRunDependencies } from '../lost';
 import type { RunTicketClaims } from './ticket';
 import { createRunCharges, RUN_CHARGE_PATH } from './charge';
 import { checkBalance } from '~/middleware/checkBalance';
 import { bulkWriteTransactions } from '../transactions';
 import { createRunQueueRouter } from './queue';
+import { createLostRunHandler } from '../lost';
 import { withRunTicket } from './context';
 import { mintRunTicket } from './ticket';
 
@@ -321,6 +324,29 @@ describe('a reservation', () => {
     });
     expect(await held()).toBe(0);
     expect(await credits()).toBe(4_100);
+  });
+
+  it('releases a lost decision once when cleanup overlaps', async () => {
+    const { ticketId } = mintRunTicket({ userId, runId: 'response', queued: true }, signing);
+    const hold = { user: userId, amount: 40, reservationId: 'decision' };
+    await web.upsertBalanceFields(userId, { tokenCredits: 100 });
+    const expiresAt = new Date(Date.now() + 60_000);
+    await web.reserveBalance({ ...hold, expiresAt });
+    await web.reserveBalance({ ...hold, reservationId: 'other', expiresAt });
+    const deps: Pick<LostRunDependencies, 'failResponse'> = {
+      failResponse: () => host.releaseBalanceReservation(hold),
+    };
+    const lose = createLostRunHandler(deps as LostRunDependencies);
+    const job = {
+      streamId: 'response',
+      metadata: { userId, terminalPersistenceOwner: 'external', runTicketId: ticketId },
+    } as GenerationJob;
+    await Promise.all([lose(job), lose(job)]);
+    expect(await held()).toBe(40);
+    expect(await credits()).toBe(100);
+    await expect(
+      withRunTicket(ticketId, () => host.reserveBalance({ ...hold, expiresAt })),
+    ).rejects.toMatchObject({ status: 403 });
   });
 
   it('is released only by who knows what it held, and never adds credits', async () => {

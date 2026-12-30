@@ -12,7 +12,7 @@ import {
   sendMessageAndWaitForCompletion,
 } from './helpers';
 import { expect, test, unroute } from './fixtures';
-import { openSidebar } from './scenarios/sidebar';
+import { clickRowMenu, openSidebar } from './scenarios/sidebar';
 import { getE2EUser } from '../../setup/user';
 import { clearUserConversations } from './db';
 
@@ -72,8 +72,7 @@ async function readTitleStream(page: Page, conversationId: string, authorization
 }
 
 async function openConversationMenu(conversation: Locator) {
-  await conversation.hover();
-  await conversation.getByRole('button', { name: 'Conversation menu options' }).click();
+  await clickRowMenu(conversation);
 }
 
 async function renameConversation(page: Page, conversation: Locator, title: string) {

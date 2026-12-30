@@ -91,9 +91,11 @@ const approval = (
 
 const renderCards = (cards: React.ReactNode) =>
   render(
-    <ApprovalProvider>
-      <ResumeHost>{cards}</ResumeHost>
-    </ApprovalProvider>,
+    <Provider>
+      <ApprovalProvider>
+        <ResumeHost>{cards}</ResumeHost>
+      </ApprovalProvider>
+    </Provider>,
   );
 
 function DecisionProbe() {

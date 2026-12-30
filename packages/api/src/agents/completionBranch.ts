@@ -55,8 +55,10 @@ export async function turnBegan(
 
 const DEFAULT_APPEND_MAX_TURNS = 16;
 
+const automaticTypes = ['subagent.completion', 'background-tool.completion'];
+
 export function isAutomaticCompletion(type?: string): boolean {
-  return type === 'subagent.completion' || type === 'background-tool.completion';
+  return type != null && automaticTypes.includes(type);
 }
 
 export function isForegroundAppend(req: { body: Record<string, unknown> }): boolean {
@@ -96,9 +98,10 @@ export async function resolveForegroundAppend(input: {
   > | null>;
 }): Promise<{ parent: string; epoch: number } | { status: 'pending' | 'ambiguous' }> {
   const epoch = await input.getEpoch();
+  const scope = { user: input.userId, conversationId: input.conversationId };
   const children = (parentMessageId: string) =>
     input.getMessages(
-      { user: input.userId, conversationId: input.conversationId, parentMessageId },
+      { ...scope, parentMessageId },
       '-_id messageId isCreatedByUser trigger.event.type',
       { sort: false, limit: 2 },
     );
@@ -115,8 +118,17 @@ export async function resolveForegroundAppend(input: {
   const max = input.maxTurns ?? DEFAULT_APPEND_MAX_TURNS;
   for (let i = 0; i <= max; i++) {
     if (parent === wakeupParent) return { status: 'pending' };
-    if (rows.length > 1 && rows.some((row) => isAutomaticCompletion(row.trigger?.event?.type))) {
-      return { status: 'ambiguous' };
+    if (rows.length > 1) {
+      if (rows.some((row) => isAutomaticCompletion(row.trigger?.event?.type))) {
+        return { status: 'ambiguous' };
+      }
+      // Two ordinary branches can fill the unsorted sample before a wake-up appears.
+      const automatic = await input.getMessages(
+        { ...scope, parentMessageId: parent, 'trigger.event.type': { $in: automaticTypes } },
+        '-_id messageId',
+        { sort: false, limit: 1 },
+      );
+      return automatic.length ? { status: 'ambiguous' } : { parent, epoch };
     }
     const row = rows[0];
     if (

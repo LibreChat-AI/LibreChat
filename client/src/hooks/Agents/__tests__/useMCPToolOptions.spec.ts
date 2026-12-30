@@ -29,6 +29,13 @@ describe('useMCPToolOptions', () => {
   });
 
   describe('with the admin Defer Loading default', () => {
+    it('clears only the override when resetting an unselected tool', () => {
+      mockGetValues.mockReturnValue({ tool1: { defer_loading: false, describe_intent: true } });
+      const { result } = renderHook(() => useMCPToolOptions({ deferByDefault: true }));
+      act(() => result.current.toggleToolDefer('tool1', true));
+      expect(mockSetValue.mock.calls[0][1]).toEqual({ tool1: { describe_intent: true } });
+    });
+
     it('stores an opt-out as false, so adding the tool again leaves it off', () => {
       mockGetValues.mockReturnValue({ tool1: { defer_loading: true } });
       const { result } = renderHook(() => useMCPToolOptions({ deferByDefault: true }));

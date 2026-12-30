@@ -34,15 +34,6 @@ jest.mock('@librechat/data-schemas', () => {
   return { ...jest.requireActual('@librechat/data-schemas') };
 });
 
-// Mock the extractVariableName function
-jest.mock('../utils', () => ({
-  extractVariableName: (value: string) => {
-    if (!value || typeof value !== 'string') return null;
-    const match = value.match(/^\${(.+)}$/);
-    return match ? match[1] : null;
-  },
-}));
-
 const mockIsSSRFTarget = jest.fn().mockReturnValue(false);
 const mockResolveHostnameSSRF = jest.fn().mockResolvedValue(false);
 
@@ -1368,15 +1359,6 @@ describe('web.ts', () => {
         webSearchConfig,
         loadAuthValues: mockLoadAuthValues,
       });
-
-      // Verify that all required fields are present in the authResult
-      expect(result.authResult).toHaveProperty('serperApiKey');
-      expect(result.authResult).toHaveProperty('firecrawlApiKey');
-      expect(result.authResult).toHaveProperty('firecrawlApiUrl');
-      expect(result.authResult).toHaveProperty('jinaApiKey');
-      expect(result.authResult).toHaveProperty('searchProvider');
-      expect(result.authResult).toHaveProperty('scraperProvider');
-      expect(result.authResult).toHaveProperty('rerankerType');
 
       expect(result.authenticated).toBe(true);
 

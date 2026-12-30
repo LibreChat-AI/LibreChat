@@ -621,6 +621,49 @@ describe('agent queued turn methods', () => {
     expect(empty.found).toBe(false);
   });
 
+  it('resolves a replay that reads the reservation before its writer publishes it', async () => {
+    const input = enqueueInput();
+    let inserted!: () => void;
+    let resume!: () => void;
+    const visible = new Promise<void>((resolve) => {
+      inserted = resolve;
+    });
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const insert = Turn.collection.insertOne.bind(Turn.collection);
+    const writer = jest
+      .spyOn(Turn.collection, 'insertOne')
+      .mockImplementationOnce(async (...args) => {
+        const result = await insert(...args);
+        inserted();
+        await paused;
+        return result;
+      });
+    const first = methods.enqueueAgentQueuedTurn(input);
+    await visible;
+    const find = Turn.collection.findOne.bind(Turn.collection);
+    const reader = jest
+      .spyOn(Turn.collection, 'findOne')
+      .mockImplementationOnce(async (...args) => {
+        const row = await find(...args);
+        resume();
+        return row;
+      });
+    try {
+      const [saved, receipt] = await Promise.all([
+        first,
+        methods.getAgentQueuedTurnByClientRequestId(input),
+      ]);
+      expect(receipt).toMatchObject({ queuedTurnId: saved.turn.queuedTurnId, status: 'queued' });
+    } finally {
+      resume();
+      writer.mockRestore();
+      reader.mockRestore();
+      await first;
+    }
+  });
+
   it('caps each conversation at 100 active turns while preserving exact replay', async () => {
     const inputs = Array.from({ length: 101 }, (_, index) =>
       enqueueInput({ clientRequestId: `capacity-${index}`, text: `turn ${index}` }),

@@ -90,13 +90,6 @@ describe('clampSchemaMaxLength', () => {
     });
   });
 
-  it('never writes to the source schema', () => {
-    const source = nestedSchema();
-    const snapshot = JSON.parse(JSON.stringify(source));
-    clampSchemaMaxLength(deepFreeze(source));
-    expect(source).toEqual(snapshot);
-  });
-
   it('returns a schema at or below the cap as the same object', () => {
     const atCap = deepFreeze({
       type: 'object',

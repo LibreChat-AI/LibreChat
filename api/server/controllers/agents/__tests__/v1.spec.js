@@ -1,5 +1,5 @@
 const { duplicateAgent } = require('../v1');
-const { getAgent, createAgent, getActions } = require('~/models');
+const { getAgent, createAgent, getActions, copyAgentSecrets } = require('~/models');
 const { nanoid } = require('nanoid');
 
 jest.mock('~/models');
@@ -18,6 +18,7 @@ describe('duplicateAgent', () => {
       json: jest.fn(),
     };
     jest.clearAllMocks();
+    copyAgentSecrets.mockResolvedValue([]);
   });
 
   it('should duplicate an agent successfully', async () => {

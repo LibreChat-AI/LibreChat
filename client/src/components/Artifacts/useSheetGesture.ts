@@ -417,10 +417,12 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
         return;
       }
 
-      /* Measure the `fixed inset-0` backdrop when available so 100% drag height,
+      /* Measure the `absolute inset-0` backdrop when available so 100% drag height,
        * offsets, and resting `%` height share the exact same containing-block height
        * even on mobile browsers where `vh` diverges from the live viewport. */
-      const backdropHeight = backdropRef.current?.getBoundingClientRect().height ?? 0;
+      const backdropRect = backdropRef.current?.getBoundingClientRect();
+      const backdropHeight = backdropRect?.height ?? 0;
+      const backdropTop = backdropHeight > 0 ? (backdropRect?.top ?? 0) : 0;
       const fallbackHeight =
         typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 844;
       const viewportHeight = backdropHeight > 0 ? backdropHeight : fallbackHeight;
@@ -437,7 +439,9 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
       const restingOffset = ((MAX_SHEET_HEIGHT - height) / MAX_SHEET_HEIGHT) * viewportHeight;
       const panelRect = panel.getBoundingClientRect();
       const startOffset =
-        panelRect.height > 0 ? clamp(panelRect.top, 0, viewportHeight) : restingOffset;
+        panelRect.height > 0
+          ? clamp(panelRect.top - backdropTop, 0, viewportHeight)
+          : restingOffset;
       const midEntrance = panelRect.height > 0 && Math.abs(startOffset - restingOffset) > 2;
 
       const rawTop =

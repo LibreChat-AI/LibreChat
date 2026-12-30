@@ -9,12 +9,19 @@ import {
   CONTENT_TRAVERSAL_MAX_NODES,
   ContentTraversalLimitError,
 } from '~/protection/adapters/nested';
-import { encodeAndFormatDocuments, dedupeDocumentNames } from './document';
+import {
+  encodeAndFormatDocuments,
+  dedupeDocumentNames,
+  collectPdfImageLimitNote,
+} from './document';
+import { limitDocumentPages } from './pages';
 
 /** Mock the validation module */
 jest.mock('~/files/validation', () => ({
   validatePdf: jest.fn(),
   validateBedrockDocument: jest.fn(),
+  pdfPages: jest.requireActual('~/files/validation').pdfPages,
+  pdfImageLimit: jest.requireActual('~/files/validation').pdfImageLimit,
   getBedrockDocumentLimit: jest.requireActual('~/files/validation').getBedrockDocumentLimit,
   getAnthropicPdfPageLimit: jest.requireActual('~/files/validation').getAnthropicPdfPageLimit,
 }));
@@ -28,7 +35,7 @@ jest.mock('./utils', () => ({
   AttachmentSizeError: jest.requireActual('./utils').AttachmentSizeError,
 }));
 
-import { validatePdf, validateBedrockDocument } from '~/files/validation';
+import { validatePdf, validateBedrockDocument, pdfPages, pdfImageLimit } from '~/files/validation';
 import {
   getFileStream,
   AttachmentSizeError,
@@ -2375,5 +2382,60 @@ describe('encodeAndFormatDocuments - agents sharing a history', () => {
     );
 
     expect(result.documents).toEqual([expect.objectContaining({ type: 'document' })]);
+  });
+});
+
+describe('collectPdfImageLimitNote', () => {
+  const markedPdf = (file_id: string, filename: string, pages?: number): PayloadContentPart =>
+    Object.assign(
+      { type: 'file', metadata: { filename } } as PayloadContentPart,
+      { [pdfImageLimit]: { file_id, filename } },
+      pages != null ? { [pdfPages]: pages } : {},
+    );
+
+  it('shows once per branch, combines multiple files, repeats on regenerate, and skips dropped PDFs', () => {
+    const payload = [{ content: [markedPdf('f1', 'scan.pdf'), markedPdf('f2', 'appendix.pdf')] }];
+    expect(collectPdfImageLimitNote(payload, [])).toEqual({
+      pdfImageLimit: [
+        { file_id: 'f1', filename: 'scan.pdf' },
+        { file_id: 'f2', filename: 'appendix.pdf' },
+      ],
+    });
+
+    const branch = [
+      {
+        messageId: 'a1',
+        isCreatedByUser: false,
+        metadata: { pdfImageLimit: [{ file_id: 'f1', filename: 'scan.pdf' }] },
+      },
+    ];
+    expect(
+      collectPdfImageLimitNote([{ content: [markedPdf('f1', 'scan.pdf')] }], branch),
+    ).toBeUndefined();
+    expect(
+      collectPdfImageLimitNote([{ content: [markedPdf('f1', 'scan.pdf')] }], branch, 'a1'),
+    ).toEqual({ pdfImageLimit: [{ file_id: 'f1', filename: 'scan.pdf' }] });
+
+    const dropped: Array<{ content: PayloadContentPart[] }> = [
+      { content: [markedPdf('old', 'old.pdf', 80)] },
+      { content: [markedPdf('new', 'new.pdf', 80)] },
+    ];
+    limitDocumentPages(dropped, 100);
+    expect(collectPdfImageLimitNote(dropped, [])).toEqual({
+      pdfImageLimit: [{ file_id: 'new', filename: 'new.pdf' }],
+    });
+  });
+
+  it('handles a paused or stopped answer without the note and shows the note on the next answer', () => {
+    const branchAfterPauseOrStop = [
+      { messageId: 'u1', isCreatedByUser: true },
+      { messageId: 'a1-paused', isCreatedByUser: false, metadata: undefined },
+      { messageId: 'u2', isCreatedByUser: true },
+      { messageId: 'a2-stopped', isCreatedByUser: false, metadata: {} },
+    ];
+    const payload = [{ content: [markedPdf('f1', 'manual.pdf')] }];
+    expect(collectPdfImageLimitNote(payload, branchAfterPauseOrStop)).toEqual({
+      pdfImageLimit: [{ file_id: 'f1', filename: 'manual.pdf' }],
+    });
   });
 });

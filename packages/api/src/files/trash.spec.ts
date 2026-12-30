@@ -78,7 +78,7 @@ it('keeps failed provider deletes retryable and returns success only after confi
     failedFileIds: ['report'],
   });
   await request(app).delete('/trash/report').expect(503);
-  expect(deps.retryTrashedFile).toHaveBeenCalledWith(file, false);
+  expect(deps.retryTrashedFile).toHaveBeenCalledWith(file, false, null);
   deps.processDeleteRequest.mockResolvedValueOnce({
     deletedFileIds: ['report'],
     failedFileIds: [],
@@ -198,6 +198,7 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 25,
     includeTotal: true,
+    retentionDays: 5,
     cursorFormat: 'opaque',
     search: 'notes',
     cursor: opaque,
@@ -213,6 +214,7 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 100,
     includeTotal: true,
+    retentionDays: 5,
     cursorFormat: 'legacy',
     cursor: '1000.' + id,
   });
@@ -224,6 +226,7 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 100,
     includeTotal: true,
+    retentionDays: 5,
     cursorFormat: 'opaque',
   });
 
@@ -234,6 +237,7 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
     tenantId: 'tenant',
     limit: 100,
     includeTotal: true,
+    retentionDays: 5,
     cursorFormat: 'legacy',
   });
 
@@ -431,6 +435,36 @@ describe('trash purge and composite file sweep shutdown lifecycle', () => {
     await jest.advanceTimersByTimeAsync(2 * 3_600_000);
     await handle.stop();
     expect(claimTrashedFile).not.toHaveBeenCalled();
+  });
+
+  it('starts both sweeps without logging a waiting line when getCleanupGraceSummary times out', async () => {
+    const claimTrashedFile = jest.fn().mockResolvedValue(null);
+    const sweepExpiredFiles = jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 });
+    const sweepLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const handle = startFileSweeps(
+      { appConfig: { fileTrashPurgeIntervalHours: 1 } as AppConfig },
+      {
+        claimTrashedFile,
+        retryTrashedFile: jest.fn(),
+        processDeleteRequest: jest.fn(),
+        sweepExpiredFiles,
+        getCleanupGraceSummary: jest
+          .fn()
+          .mockRejectedValue(new Error('operation exceeded time limit')),
+        runAsSystem,
+        isLeader: jest.fn().mockResolvedValue(true),
+        logger: sweepLogger,
+      },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await handle.stop();
+    expect(sweepLogger.warn).not.toHaveBeenCalled();
+    expect(sweepLogger.error).toHaveBeenCalledWith(
+      '[files/cleanup] Could not check waiting grace files:',
+      expect.any(Error),
+    );
+    expect(claimTrashedFile).toHaveBeenCalledTimes(1);
+    expect(sweepExpiredFiles).toHaveBeenCalledTimes(1);
   });
 });
 

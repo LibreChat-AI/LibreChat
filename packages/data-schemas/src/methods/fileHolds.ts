@@ -40,6 +40,23 @@ export const RECHECK_MS: number = 24 * 60 * 60 * 1000;
  */
 const SETTLE = 8;
 
+/** Matches files whose deletion is not running or waiting to be retried. */
+export const NOT_DELETING_FILTER = {
+  'storageOperations.deleting': { $exists: false },
+  'storageOperations.deletionPending': { $ne: true },
+} as const;
+
+/** Whether a file record has a deletion running or retained for retry. */
+export function isFileDeleting(file: unknown): boolean {
+  if (file == null || typeof file !== 'object' || !('storageOperations' in file)) {
+    return false;
+  }
+  const ops = (
+    file as { storageOperations?: { deleting?: unknown; deletionPending?: unknown } | null }
+  ).storageOperations;
+  return Boolean(ops?.deleting) || ops?.deletionPending === true;
+}
+
 /** The files a hold may touch: the owner's own, in their tenant, that nothing is deleting. */
 function guard(scope: { user: string; tenantId?: string | null }) {
   return {
@@ -47,8 +64,7 @@ function guard(scope: { user: string; tenantId?: string | null }) {
     tenantId: scope.tenantId ?? null,
     context: { $nin: UNHELD_CONTEXTS },
     trashedAt: null,
-    'storageOperations.deleting': { $exists: false },
-    'storageOperations.deletionPending': { $ne: true },
+    ...NOT_DELETING_FILTER,
   };
 }
 
@@ -114,7 +130,8 @@ export async function holdFiles(
 ): Promise<number> {
   const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))];
   if (unique.length === 0 || !mongoose.isObjectIdOrHexString(scope.user)) return 0;
-  const File = mongoose.models.File as Model<IMongoFile>;
+  const File = mongoose.models.File as Model<IMongoFile> | undefined;
+  if (!File) return 0;
   const until = holder.expiredAt;
   const hold = async (batch: string[]): Promise<number> => {
     const owned = guard(scope);
@@ -143,23 +160,31 @@ export async function holdFiles(
           { retentionHold: { $ne: null, $lt: new Date(now + RECHECK_MS / 2) } },
         ],
       })
-        .select('file_id expiredAt +retentionHold')
+        .select('file_id expiredAt +retentionHold +queuedUploadHold')
         .session(session ?? null)
-        .lean<Pick<IMongoFile, '_id' | 'expiredAt' | 'retentionHold'>[]>();
+        .lean<Pick<IMongoFile, '_id' | 'expiredAt' | 'retentionHold' | 'queuedUploadHold'>[]>();
       if (files.length === 0) return changed;
       const result = await tenantSafeBulkWrite(
         File,
-        files.map(({ _id, expiredAt, retentionHold }) => ({
+        files.map(({ _id, expiredAt, retentionHold, queuedUploadHold }) => ({
           updateOne: {
             filter: {
               ...owned,
               _id,
               expiredAt: expiredAt ?? null,
               retentionHold: retentionHold ?? null,
+              queuedUploadHold: queuedUploadHold ?? null,
             },
             update: {
               $unset: { expiredAt: 1 },
               $set: {
+                // A late retry can renew its own provisional hold. A conversion or
+                // a longer dated hold supersedes the upload marker.
+                ...(queuedUploadHold != null &&
+                  expiredAt == null &&
+                  queuedUploadHold.getTime() === retentionHold?.getTime() && {
+                    queuedUploadHold: new Date(now + RECHECK_MS),
+                  }),
                 retentionHold: new Date(
                   Math.max(
                     expiredAt?.getTime() ?? 0,

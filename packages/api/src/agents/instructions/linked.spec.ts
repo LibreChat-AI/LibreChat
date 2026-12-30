@@ -553,25 +553,8 @@ describe('createLinkedInstructionsResolver', () => {
     );
   });
 
-  it('maps unavailable_selection and blocked_content service errors', async () => {
-    const cache = new FakeCache();
+  it('maps a blocked_content service error', async () => {
     const logger = makeLogger();
-
-    const unavailableService = makePromptService({
-      resolvePrompt: jest.fn().mockResolvedValue({
-        ok: false,
-        error: { type: 'unavailable_selection', reason: 'production' },
-      }),
-    });
-    const unavailableResolver = createLinkedInstructionsResolver({
-      promptService: unavailableService,
-      cache,
-      logger,
-    });
-    await expect(unavailableResolver({ link: productionLink })).resolves.toEqual({
-      status: 'unavailable',
-      reason: 'unavailable_selection',
-    });
 
     const blockedService = makePromptService({
       resolvePrompt: jest.fn().mockResolvedValue({
@@ -617,13 +600,15 @@ describe('createLinkedInstructionsResolver', () => {
     );
   });
 
-  it('builds a native reference and maps a rejected non-native group (unsupported_source) to unavailable_selection', async () => {
+  it.each([
+    ['unsupported_source', { type: 'unsupported_source', source: 'langfuse' }],
+    ['source_unavailable', { type: 'source_unavailable', source: 'langfuse', reason: 'disabled' }],
+    ['source_not_found', { type: 'source_not_found', source: 'langfuse' }],
+    ['unsupported_content', { type: 'unsupported_content', reason: 'chat_prompt' }],
+  ] as const)('maps the service error "%s" to "unavailable_selection"', async (_name, error) => {
     const cache = new FakeCache();
     const promptService = makePromptService({
-      resolvePrompt: jest.fn().mockResolvedValue({
-        ok: false,
-        error: { type: 'unsupported_source', source: 'langfuse' },
-      }),
+      resolvePrompt: jest.fn().mockResolvedValue({ ok: false, error }),
     });
     const logger = makeLogger();
     const resolver = createLinkedInstructionsResolver({ promptService, cache, logger });
@@ -640,26 +625,11 @@ describe('createLinkedInstructionsResolver', () => {
     });
   });
 
-  it.each([
-    ['source_unavailable', { type: 'source_unavailable', source: 'langfuse', reason: 'disabled' }],
-    ['source_not_found', { type: 'source_not_found', source: 'langfuse' }],
-    ['unsupported_content', { type: 'unsupported_content', reason: 'chat_prompt' }],
-  ] as const)('maps the service error "%s" to "unavailable_selection"', async (_name, error) => {
-    const cache = new FakeCache();
-    const promptService = makePromptService({
-      resolvePrompt: jest.fn().mockResolvedValue({ ok: false, error }),
-    });
-    const logger = makeLogger();
-    const resolver = createLinkedInstructionsResolver({ promptService, cache, logger });
-
-    await expect(resolver({ link: productionLink })).resolves.toEqual({
-      status: 'unavailable',
-      reason: 'unavailable_selection',
-    });
-  });
-
   describe('Langfuse links', () => {
-    it('returns unavailable "disabled" with no cache or service call when the switch is off', async () => {
+    it.each([
+      ['missing config', { link: langfuseProductionLink }],
+      ['missing langfuse block', { link: langfuseProductionLink, config: {} }],
+    ] as const)('returns unavailable "disabled" with %s', async (_label, input) => {
       const cache = new FakeCache();
       const getSpy = jest.spyOn(cache, 'get');
       const setSpy = jest.spyOn(cache, 'set');
@@ -667,25 +637,12 @@ describe('createLinkedInstructionsResolver', () => {
       const logger = makeLogger();
       const resolver = createLinkedInstructionsResolver({ promptService, cache, logger });
 
-      await expect(resolver({ link: langfuseProductionLink })).resolves.toEqual({
+      await expect(resolver(input)).resolves.toEqual({
         status: 'unavailable',
         reason: 'disabled',
       });
       expect(getSpy).not.toHaveBeenCalled();
       expect(setSpy).not.toHaveBeenCalled();
-      expect(promptService.resolvePrompt).not.toHaveBeenCalled();
-    });
-
-    it('returns unavailable "disabled" when the config omits the langfuse block entirely', async () => {
-      const cache = new FakeCache();
-      const promptService = makePromptService();
-      const logger = makeLogger();
-      const resolver = createLinkedInstructionsResolver({ promptService, cache, logger });
-
-      await expect(resolver({ link: langfuseProductionLink, config: {} })).resolves.toEqual({
-        status: 'unavailable',
-        reason: 'disabled',
-      });
       expect(promptService.resolvePrompt).not.toHaveBeenCalled();
     });
 
