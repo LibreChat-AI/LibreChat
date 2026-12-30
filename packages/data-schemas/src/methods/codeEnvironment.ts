@@ -10,6 +10,7 @@ import type {
 import type { CodeEnvironmentDocument } from '~/types';
 import type { IAclEntry } from '~/types';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
@@ -591,16 +592,8 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
           })
         ).toObject() as CodeEnvironmentDocument;
       } catch (error) {
-        const duplicateOwnerSlot =
-          typeof error === 'object' &&
-          error != null &&
-          'code' in error &&
-          error.code === 11000 &&
-          'keyPattern' in error &&
-          typeof error.keyPattern === 'object' &&
-          error.keyPattern != null &&
-          ('_id' in error.keyPattern || 'ownerSlot' in error.keyPattern);
-        if (!duplicateOwnerSlot) {
+        const fields = duplicateKeyFields(error);
+        if (!fields?.includes('_id') && !fields?.includes('ownerSlot')) {
           throw error;
         }
       }

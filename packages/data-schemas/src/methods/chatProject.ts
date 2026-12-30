@@ -26,6 +26,7 @@ import {
 import { detachProjectChats, unshareProjectChat, unshareProjects } from './projectChatRows';
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
@@ -174,12 +175,9 @@ const projectFileRefusal = {
     new ChatProjectError('CHAT_PROJECT_STORAGE_LIMIT', 'Project storage limit reached'),
 };
 
-const DUPLICATE_KEY = 11000;
-
 /** A duplicate-key error on the per-user slot index, which a concurrent capped create caused. */
 function isSlotConflict(error: unknown): boolean {
-  const err = error as { code?: number; keyPattern?: Record<string, unknown> } | null;
-  return err?.code === DUPLICATE_KEY && err.keyPattern != null && 'slot' in err.keyPattern;
+  return duplicateKeyFields(error)?.includes('slot') === true;
 }
 
 type ProjectLean = IChatProject & { _id: Types.ObjectId };
