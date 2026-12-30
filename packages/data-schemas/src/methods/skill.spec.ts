@@ -2099,6 +2099,29 @@ describe('SkillFile methods', () => {
     expect(await methods.getSkillById(skill._id)).toMatchObject({ fileCount: 0, version: 4 });
   });
 
+  it('counts both files when two are written at the same time', async () => {
+    const { skill } = await methods.createSkill(makeSkillInput());
+    const write = (name: string) =>
+      methods.upsertSkillFile({
+        skillId: skill._id,
+        relativePath: `references/${name}.md`,
+        file_id: name,
+        filename: `${name}.md`,
+        filepath: `/tmp/${name}`,
+        source: 'local',
+        mimeType: 'text/markdown',
+        bytes: 10,
+        author: owner._id,
+      });
+    const publish = Skill.collection.findOneAndUpdate.bind(Skill.collection);
+    jest.spyOn(Skill.collection, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      await write('second');
+      return publish(...args);
+    });
+    await write('first');
+    expect(await methods.getSkillById(skill._id)).toMatchObject({ fileCount: 2 });
+  });
+
   it('allows exactly one conditional writer and rejects a stale or deleted revision', async () => {
     await mongoose.models.SkillUploadIntent.init();
     const { skill } = await methods.createSkill(makeSkillInput());
