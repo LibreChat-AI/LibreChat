@@ -321,7 +321,7 @@ enabled: true
 image:
   registry: ghcr.io
   repository: librechat-ai/code-interpreter-extraction
-  tag: "1.362"
+  tag: "1.382"
   pullPolicy: IfNotPresent
 port: 8000
 concurrency: 1
