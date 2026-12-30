@@ -17,17 +17,18 @@ import {
   selectOpenIdRole,
 } from '../auth/openidRoleSync';
 import {
-  findOpenIDUser,
-  getOpenIdEmailEvidence,
-  normalizeOpenIdIssuer,
-  confirmOpenIdEmailBinding,
-} from '../auth/openid';
-import {
+  IdTokenError,
   extractBearerToken,
   createOidcDownloader,
   verifyOidcAccessToken,
   clearOidcAccessTokenCache,
 } from '../auth/oidc';
+import {
+  findOpenIDUser,
+  getOpenIdEmailEvidence,
+  normalizeOpenIdIssuer,
+  confirmOpenIdEmailBinding,
+} from '../auth/openid';
 import { tenantContextMiddleware } from './tenant';
 
 export interface RemoteAgentAuthDeps {
@@ -88,9 +89,17 @@ function verifyRemoteOidcAccessToken(
   return verifyOidcAccessToken(token, oidcConfig, {
     downloader,
     useOpenIdJwksEnv: true,
+    refuseIdTokens: { clientId: process.env.OPENID_CLIENT_ID },
     // `config.config` is librechat.yaml itself, without the stored overrides merged over it.
     operator: config.config?.endpoints?.agents?.remoteApi?.auth?.oidc,
   });
+}
+
+function warnIdToken(error: IdTokenError): void {
+  logger.warn(
+    `[remoteAgentAuth] ${error.message}. Clients must send an access token; ` +
+      '`endpoints.agents.remoteApi.auth.oidc.tokenUse` decides which tokens are accepted.',
+  );
 }
 
 function getConfigOptions(req: Request): GetAppConfigOptions {
@@ -239,6 +248,10 @@ async function enforceOidcTenantPolicy(
       `[remoteAgentAuth] Token missing resolved tenant required scope: ${oidcConfig.scope}`,
     );
   } catch (err) {
+    if (err instanceof IdTokenError) {
+      warnIdToken(err);
+      return false;
+    }
     logger.warn('[remoteAgentAuth] OIDC token rejected by resolved tenant auth policy:', err);
   }
 
@@ -425,6 +438,7 @@ export function createRemoteAgentKeyAuth({
  *           jwksUri: <jwksUri>
  *           audience: <audience>
  *           scope: <scope>
+ *           tokenUse: <access | any>
  * ```
  */
 export function createRemoteAgentAuth({
@@ -495,12 +509,14 @@ export function createRemoteAgentAuth({
           return;
         }
       } catch (oidcErr) {
+        const isIdToken = oidcErr instanceof IdTokenError;
+        if (isIdToken) warnIdToken(oidcErr);
         if (apiKeyEnabled) {
           logger.debug('[remoteAgentAuth] OIDC verification failed; trying API key auth:', oidcErr);
           await runApiKeyAuth(req, res, next, apiKeyMiddleware, getAppConfig);
           return;
         }
-        logger.error('[remoteAgentAuth] OIDC verification failed:', oidcErr);
+        if (!isIdToken) logger.error('[remoteAgentAuth] OIDC verification failed:', oidcErr);
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }

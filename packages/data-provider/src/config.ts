@@ -1348,7 +1348,14 @@ function validateEnabledOidc(
 }
 
 const remoteApiOidcSchema = oidcAccessTokenSchema
-  .extend({ scope: remoteApiOidcScopeSchema.optional() })
+  .extend({
+    scope: remoteApiOidcScopeSchema.optional(),
+    /**
+     * Which kind of token is accepted. Unset: access tokens; a token recognized as an ID token is
+     * refused. `access`: only tokens whose `token_use` claim is `access`. `any`: no such check.
+     */
+    tokenUse: z.enum(['access', 'any']).optional(),
+  })
   .superRefine(validateEnabledOidc);
 
 const remoteApiAuthSchema = z.object({
