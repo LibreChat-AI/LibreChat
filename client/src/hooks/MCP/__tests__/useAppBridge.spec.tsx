@@ -214,6 +214,7 @@ function mountBridge(
     onToolRefused?: (toolName: string) => void;
     userId?: string;
     withoutApproval?: boolean;
+    onSizeChanged?: jest.Mock;
     withholdPostApprovalProof?: boolean;
   } = {},
 ) {
@@ -257,7 +258,7 @@ function mountBridge(
         onToolRefused: callbacks.onToolRefused,
         onRequestAction: callbacks.withoutApproval ? undefined : mockApproveAction,
         attempt: 0,
-        onSizeChanged: jest.fn(),
+        onSizeChanged: callbacks.onSizeChanged ?? jest.fn(),
         onLoaded: jest.fn(),
         onTeardown: callbacks.onTeardown ?? jest.fn(),
         onFailed: callbacks.onFailed ?? jest.fn(),
@@ -1514,6 +1515,22 @@ describe('useAppBridge', () => {
       mounted.view.unmount();
       act(() => callback([], observer));
       expect(latest().hostContextChanges).toHaveLength(1);
+      measure.mockRestore();
+    });
+
+    it('fixes the frame to a width the App asks for, not to the width it already has', async () => {
+      const measure = jest.spyOn(HTMLIFrameElement.prototype, 'getBoundingClientRect');
+      measure.mockReturnValue(new DOMRect(0, 0, 600, 320));
+      const onSizeChanged = jest.fn();
+      mountBridge(makeResource(), client, { onSizeChanged });
+      await flush();
+      for (const width of [600, 480]) {
+        act(() => latest().emit('sizechange', { width, height: 200 }));
+      }
+      expect(onSizeChanged.mock.calls).toEqual([
+        [{ width: undefined, height: 200 }],
+        [{ width: 480, height: 200 }],
+      ]);
       measure.mockRestore();
     });
 

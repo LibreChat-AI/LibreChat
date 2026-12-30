@@ -31,6 +31,7 @@ import {
   useMCPAppsPolicy,
 } from '~/Providers';
 import { buildHostStyleVariables, readHostTheme } from './styles';
+import { createWidthReader } from './width';
 import { logger } from '~/utils';
 
 type MessageContentBlock = { type?: string; text?: string };
@@ -323,9 +324,11 @@ export function useAppBridge({
       },
     );
 
+    const widths = createWidthReader(Math.round(bounds.width));
     const resizeObserver = new ResizeObserver(() => {
       if (cancelled) return;
       const width = Math.round(iframe.getBoundingClientRect().width);
+      widths.resized(width);
       if (width === hostContext.containerDimensions.width) return;
       hostContext = {
         ...hostContext,
@@ -652,7 +655,7 @@ export function useAppBridge({
 
     bridge.addEventListener('sizechange', (params) => {
       if (!cancelled) {
-        onSizeChangedRef.current(params);
+        onSizeChangedRef.current({ ...params, width: widths.read(params.width) });
       }
     });
 
