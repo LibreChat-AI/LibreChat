@@ -10,7 +10,6 @@ import {
   isResponsesApiUpload,
   getEndpointFileConfig,
   isKnownProviderIdentifier,
-  getCustomEndpointProvider,
   isSpeechProviderConfigured,
   isBedrockDocumentOrTextType,
   resolveUploadLLMDeliveryPath,
@@ -23,6 +22,7 @@ import type { CheckAccessParams } from '~/middleware/access';
 import type { CheckUploadCapability } from './code';
 import type { ServerRequest } from '~/types';
 import { UnsupportedProviderAudioError, UnsupportedProviderFileError } from './errors';
+import { customFileRouting } from '~/endpoints/custom/providers';
 import { resolveUploadCodeInterpreterEnabled } from './code';
 import { getAudioFormat } from '~/files/encode/utils';
 
@@ -160,7 +160,7 @@ export async function resolveEffectiveToolResource({
   const fileConfig = mergeFileConfig(req.config?.fileConfig);
   const endpoint = await resolveUploadEndpoint({ req, metadata, getAgent });
   const endpointConfig = getEndpointFileConfig({ fileConfig, endpoint });
-  const endpointProvider = getCustomEndpointProvider(req.config?.endpoints?.custom, endpoint);
+  const custom = customFileRouting(req.config?.endpoints?.custom, endpoint);
   const file = req.file as UploadFile;
   const codeInterpreterEnabled = await resolveUploadCodeInterpreterEnabled({
     req,
@@ -179,13 +179,14 @@ export async function resolveEffectiveToolResource({
     endpointConfig,
     fileConfig,
     endpoint,
-    endpointProvider,
+    ...custom,
     useResponsesApi: isResponsesApiUpload(metadata.useResponsesApi),
     sttConfigured: isSpeechProviderConfigured(req.config?.speech?.stt),
     codeInterpreterEnabled,
   });
   const provider =
-    endpointProvider ?? (isKnownProviderIdentifier(endpoint) ? endpoint : EModelEndpoint.openAI);
+    custom.endpointProvider ??
+    (isKnownProviderIdentifier(endpoint) ? endpoint : EModelEndpoint.openAI);
   const usesInputAudio =
     provider?.toLowerCase() === Providers.OPENROUTER ||
     (isOpenAILikeProvider(provider) &&
@@ -253,7 +254,7 @@ export function resolveGeneratedFileDeliveryPath({
     endpointConfig: resolvedEndpointConfig,
     fileConfig,
     endpoint: resolvedEndpoint,
-    endpointProvider: getCustomEndpointProvider(config?.endpoints?.custom, resolvedEndpoint),
+    ...customFileRouting(config?.endpoints?.custom, resolvedEndpoint),
     sttConfigured: isSpeechProviderConfigured(config?.speech?.stt),
     codeInterpreterEnabled,
   });

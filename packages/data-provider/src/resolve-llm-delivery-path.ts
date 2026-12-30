@@ -36,12 +36,18 @@ export function getCustomEndpointProvider(
   customEndpoints: Array<Partial<Pick<TEndpoint, 'name' | 'provider'>>> | undefined,
   endpoint?: string | null,
 ): string | undefined {
+  return getCustomFileEndpoint(customEndpoints, endpoint)?.provider;
+}
+
+export function getCustomFileEndpoint(
+  customEndpoints: Array<Partial<Pick<TEndpoint, 'name' | 'provider' | 'baseURL'>>> | undefined,
+  endpoint?: string | null,
+) {
   if (!customEndpoints || !endpoint) {
     return undefined;
   }
   const normalized = normalizeEndpointName(endpoint);
-  return customEndpoints.find((config) => normalizeEndpointName(config.name ?? '') === normalized)
-    ?.provider;
+  return customEndpoints.find((config) => normalizeEndpointName(config.name ?? '') === normalized);
 }
 
 /** A custom endpoint emits OpenAI-format media parts only for the types the admin listed
@@ -190,6 +196,7 @@ export function resolveDefaultLLMDeliveryPath(
   sttConfigured?: boolean,
   supportedMimeTypes?: RegexLike[],
   codeInterpreterEnabled?: boolean,
+  pdfAsText?: boolean,
 ): TDefaultLLMDeliveryPath {
   const wildcard = mimeType.split('/')[0] + '/*';
 
@@ -217,6 +224,10 @@ export function resolveDefaultLLMDeliveryPath(
 
   if (globalConfig?.fallback) {
     return globalConfig.fallback;
+  }
+
+  if (mimeType === 'application/pdf' && pdfAsText) {
+    return 'text';
   }
 
   const systemDefault = (SYSTEM_LLM_DELIVERY_DEFAULTS.overrides[mimeType] ??
@@ -304,6 +315,7 @@ export function resolveDefaultUploadLLMDeliveryPath({
   endpointConfig,
   fileConfig,
   endpoint,
+  pdfAsText,
   endpointProvider,
   useResponsesApi,
   sttConfigured,
@@ -313,6 +325,7 @@ export function resolveDefaultUploadLLMDeliveryPath({
   endpointConfig?: EndpointFileConfig;
   fileConfig?: FileConfig;
   endpoint?: string;
+  pdfAsText?: boolean;
   /** The provider the endpoint runs as, when the caller knows it: a custom endpoint's
    *  declared dialect at upload time, the agent's resolved provider at turn time. */
   endpointProvider?: string | null;
@@ -336,6 +349,7 @@ export function resolveDefaultUploadLLMDeliveryPath({
     sttConfigured,
     runsAsOpenAI ? endpointConfig?.supportedMimeTypes : undefined,
     codeInterpreterEnabled,
+    pdfAsText,
   );
 }
 
@@ -347,6 +361,7 @@ export function resolveUploadLLMDeliveryPath({
   fileConfig,
   endpoint,
   useResponsesApi,
+  pdfAsText,
   endpointProvider,
   sttConfigured,
   codeInterpreterEnabled,
@@ -356,6 +371,7 @@ export function resolveUploadLLMDeliveryPath({
   endpointConfig?: EndpointFileConfig;
   fileConfig?: FileConfig;
   endpoint?: string;
+  pdfAsText?: boolean;
   endpointProvider?: string | null;
   useResponsesApi?: boolean;
   sttConfigured?: boolean;
@@ -372,6 +388,7 @@ export function resolveUploadLLMDeliveryPath({
     endpointConfig,
     fileConfig,
     endpoint,
+    pdfAsText,
     endpointProvider,
     useResponsesApi,
     sttConfigured,
@@ -550,6 +567,7 @@ export interface TurnDeliveryRouting {
   /** The endpoint the file policy is configured under: a custom endpoint's own name, not
    *  the client family initialization runs it as. */
   endpoint: string;
+  pdfAsText?: boolean;
   /** The dialect a custom endpoint declares, which decides whether it receives OpenAI-format
    *  media; undefined for a built-in or OpenAI-compatible endpoint. */
   endpointProvider?: string;

@@ -3,7 +3,6 @@ import {
   hasModelReadableText,
   getEndpointFileConfig,
   resolveUseResponsesApi,
-  getCustomEndpointProvider,
   isSpeechProviderConfigured,
   resolveTurnLLMDeliveryPath,
   hasInferredLLMDeliveryPath,
@@ -16,6 +15,7 @@ import type {
 import type { AppConfig } from '@librechat/data-schemas';
 import { collectModelBoundHistoricalFileIdState } from '~/middleware/modelBoundContent';
 import { registerRuntimeDeliveryRouting } from '~/protection/metadata';
+import { customFileRouting } from '~/endpoints/custom/providers';
 
 /** The app config a turn's attachment routing reads. */
 export type TurnDeliveryConfig = Pick<AppConfig, 'fileConfig' | 'speech' | 'endpoints'>;
@@ -52,7 +52,7 @@ export function resolveTurnDeliveryRouting({
     fileConfig,
     endpointConfig: getEndpointFileConfig({ fileConfig, endpoint }),
     endpoint,
-    endpointProvider: getCustomEndpointProvider(config?.endpoints?.custom, endpoint),
+    ...customFileRouting(config?.endpoints?.custom, endpoint),
     useResponsesApi: resolveUseResponsesApi(agent.model_parameters?.useResponsesApi),
     sttConfigured: isSpeechProviderConfigured(config?.speech?.stt),
   });
@@ -72,6 +72,18 @@ export function applyTurnDelivery<T extends TurnDeliveryFile>(
       return file;
     }
     const llmDeliveryPath = resolveTurnLLMDeliveryPath(routing, file, consumers);
+    /* Older native uploads have no extracted copy. Only the turn gets this notice,
+     * so switching back to a native endpoint still delivers the original PDF. */
+    if (
+      routing.pdfAsText &&
+      llmDeliveryPath === 'text' &&
+      (file.metadata?.routingMimeType ?? file.type) === 'application/pdf' &&
+      !hasModelReadableText(file)
+    ) {
+      changed = true;
+      const text = 'PDF contents unavailable. If needed, ask the user to upload a searchable copy.';
+      return { ...file, llmDeliveryPath, text, textFormat: 'text' };
+    }
     if (llmDeliveryPath == null || llmDeliveryPath === file.llmDeliveryPath) {
       return file;
     }
