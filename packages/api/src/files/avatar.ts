@@ -1,6 +1,11 @@
+import sharp from 'sharp';
 import fetch from 'node-fetch';
+import { logger } from '@librechat/data-schemas';
+import { EImageOutputType } from 'librechat-data-provider';
 import { createSSRFSafeAgents, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
+import { sniffImageMimeType } from './mime';
+import { readImageSize } from './resize';
 
 const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
 
@@ -63,5 +68,60 @@ export async function fetchAvatarBuffer(
     return buffer;
   } finally {
     agent.destroy();
+  }
+}
+
+/**
+ * Turns an avatar upright, cuts it to a square and makes it small. A GIF keeps its frames and its
+ * format.
+ *
+ * @param input - The image, or the address to fetch it from.
+ * @param resolveProxy - The proxy that an address is fetched through, if any.
+ * @param fetchOptions - Headers for a trusted avatar address.
+ */
+export async function resizeAvatar({
+  userId,
+  input,
+  resolveProxy,
+  desiredFormat = EImageOutputType.PNG,
+  fetchOptions,
+}: {
+  userId: string;
+  input: string | Buffer;
+  resolveProxy: AvatarDownloadOptions['resolveProxy'];
+  desiredFormat?: `${EImageOutputType}`;
+  fetchOptions?: { headers?: Record<string, string> };
+}): Promise<Buffer> {
+  try {
+    if (userId === undefined) {
+      throw new Error('User ID is undefined');
+    }
+    if (typeof input !== 'string' && !Buffer.isBuffer(input)) {
+      throw new Error('Invalid input type. Expected URL or Buffer.');
+    }
+    const image =
+      typeof input === 'string'
+        ? await fetchAvatarBuffer(input, { headers: fetchOptions?.headers, resolveProxy })
+        : input;
+    const { width, height } = await readImageSize(image);
+    const side = Math.min(width, height);
+    const square = {
+      left: Math.floor((width - side) / 2),
+      top: Math.floor((height - side) / 2),
+      width: side,
+      height: side,
+    };
+    if (sniffImageMimeType(image) === 'image/gif') {
+      return await sharp(image, { animated: true })
+        .extract(square)
+        .resize(250, 250)
+        .gif()
+        .toBuffer();
+    }
+    const squared = await sharp(image).rotate().extract(square).toBuffer();
+    return await sharp(squared).resize({ width: 150 }).toFormat(desiredFormat).toBuffer();
+  } catch (error) {
+    logger.error('Error uploading the avatar:', error);
+    throw error;
   }
 }
