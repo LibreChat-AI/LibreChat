@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { MessagesSquare } from 'lucide-react';
 import { EmptyState } from '@librechat/client';
 import type { TMessage } from 'librechat-data-provider';
@@ -13,7 +12,6 @@ export default function MessagesView({
   conversationId: string;
 }) {
   const localize = useLocalize();
-  const [currentEditId, setCurrentEditId] = useState<number | string | null>(-1);
   return (
     <div className="min-h-0 flex-1 overflow-hidden" data-testid="messages-view">
       <div className="relative h-full">
@@ -28,8 +26,7 @@ export default function MessagesView({
                     key={conversationId} // avoid internal state mixture
                     messagesTree={_messagesTree}
                     messageId={conversationId ?? null}
-                    setCurrentEditId={setCurrentEditId}
-                    currentEditId={currentEditId ?? null}
+                    currentEditId={-1}
                   />
                 </div>
               </>

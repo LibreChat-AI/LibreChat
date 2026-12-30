@@ -63,8 +63,6 @@ export default function EndpointIcon({
       className={className}
       size={size}
       isCreatedByUser={false}
-      chatGptLabel={undefined}
-      modelLabel={undefined}
     />
   );
 }

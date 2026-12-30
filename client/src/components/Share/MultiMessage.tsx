@@ -11,7 +11,6 @@ export default function MultiMessage({
   messageId,
   messagesTree,
   currentEditId,
-  setCurrentEditId,
 }: TMessageProps) {
   const [siblingIdx, setSiblingIdx] = useAtom(siblingIdxFamily(siblingKey(messageId)));
 
@@ -45,7 +44,6 @@ export default function MultiMessage({
       key={message.messageId}
       message={message}
       currentEditId={currentEditId}
-      setCurrentEditId={setCurrentEditId}
       siblingIdx={messagesTree.length - siblingIdx - 1}
       siblingCount={messagesTree.length}
       setSiblingIdx={setSiblingIdxRev}

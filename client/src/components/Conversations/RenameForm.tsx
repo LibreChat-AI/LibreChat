@@ -36,8 +36,6 @@ const RenameForm: React.FC<RenameFormProps> = ({
       case 'Enter':
         onSubmit(titleInput);
         break;
-      case 'Tab':
-        break;
     }
   };
 

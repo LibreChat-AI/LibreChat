@@ -25,15 +25,7 @@ export default function Message(props: TMessageProps) {
   const localize = useLocalize();
   const agentsMap = useAgentsMapContext();
   const { hasConfiguredSender } = useShareContext();
-  const {
-    message,
-    siblingIdx,
-    siblingCount,
-    conversation,
-    setSiblingIdx,
-    currentEditId,
-    setCurrentEditId,
-  } = props;
+  const { message, siblingIdx, siblingCount, conversation, setSiblingIdx, currentEditId } = props;
 
   const { attachments, searchResults } = useAttachments({
     messageId: message?.messageId,
@@ -156,7 +148,6 @@ export default function Message(props: TMessageProps) {
         messageId={messageId}
         messagesTree={children ?? []}
         currentEditId={currentEditId}
-        setCurrentEditId={setCurrentEditId}
       />
     </>
   );
