@@ -69,6 +69,7 @@ export const BACKGROUND_SIGN_IN_UNAVAILABLE_MESSAGE =
 /** The sign-in could not be read or renewed for now. What went wrong is only in the log. */
 export class BackgroundSignInUnavailableError extends Error {
   readonly statusCode = 503 as const;
+  readonly retryable = true as const;
   readonly code: typeof BACKGROUND_SIGN_IN_UNAVAILABLE_CODE = BACKGROUND_SIGN_IN_UNAVAILABLE_CODE;
 
   constructor() {

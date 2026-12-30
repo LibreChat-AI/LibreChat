@@ -20,6 +20,8 @@ const browser = new Browser(harness);
 const remote = new Remote(harness);
 const PLAIN = 'echo_mcp_plain';
 const EXCHANGED = 'echo_mcp_exchanged';
+/** Every way in which a server gets the person's token. */
+const ACTING = [EXCHANGED, 'echo_mcp_bearing', 'echo_mcp_named'];
 let session = '';
 let key = '';
 
@@ -51,13 +53,14 @@ for (const route of ROUTES) {
     assert.deepEqual(called(), ['echo']);
   });
 
-  test(`${route}: it is refused before the model is asked when a server does`, async () => {
-    const agent = await prepare([PLAIN, EXCHANGED]);
-    const reply = await remote.post(route, ask(route, agent, 'Hi'), key);
-    assert.equal(reply.status, 401, JSON.stringify(reply.body));
-    assert.match(JSON.stringify(reply.body), /background_sign_in_required/);
-    assert.equal(asked(), 0);
-  });
+  for (const tool of ACTING)
+    test(`${route}: it is refused before the model is asked when a server does (${tool})`, async () => {
+      const agent = await prepare([PLAIN, tool]);
+      const reply = await remote.post(route, ask(route, agent, 'Hi'), key);
+      assert.equal(reply.status, 401, JSON.stringify(reply.body));
+      assert.match(JSON.stringify(reply.body), /background_sign_in_required/);
+      assert.equal(asked(), 0);
+    });
 }
 
 test("an API key's run is refused when the model itself gets the token of the person", async () => {
@@ -118,12 +121,13 @@ test('a message in Slack is answered when nothing in it acts as the person', asy
   assert.deepEqual(called(), ['echo']);
 });
 
-test('a message in Slack gets a link to sign in when a server does', async (t) => {
-  const channel = await slack(t, [PLAIN, EXCHANGED]);
-  await channel.said('Sign in, then send your message again.');
-  assert.match(JSON.stringify(channel.sent), /\|Sign in>/);
-  assert.equal(asked(), 0);
-});
+for (const tool of ACTING)
+  test(`a message in Slack gets a link to sign in when a server does (${tool})`, async (t) => {
+    const channel = await slack(t, [PLAIN, tool]);
+    await channel.said('Sign in, then send your message again.');
+    assert.match(JSON.stringify(channel.sent), /\|Sign in>/);
+    assert.equal(asked(), 0);
+  });
 
 async function schedule(name: string, tools: string[], mcpStrict: boolean) {
   const agent_id = await prepare(tools);
@@ -177,6 +181,31 @@ test('a schedule that needs every server is not saved until the person signs in'
   const { saved } = await schedule('strict', [PLAIN, EXCHANGED], true);
   assert.equal(at(saved, 'skipped'), 'sign_in_required', JSON.stringify(saved));
   assert.equal(asked(), 0);
+});
+
+test('while the provider gives no tokens only runs that need one are refused', async () => {
+  /* It has run out by the time a run wants to use it. */
+  harness.identity.lifetime = 1;
+  const begun = await browser.open('/api/background-sign-in', {
+    token: session,
+    body: { returnTo: '/' },
+  });
+  await browser.agree(text(await begun.json(), 'url'));
+  harness.identity.down = true;
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const run = async (tools: string[]) =>
+    remote.post('responses', ask('responses', await prepare(tools), 'Hi'), key);
+
+  const plain = await run([PLAIN]);
+  assert.equal(plain.status, 200, JSON.stringify(plain.body));
+  assert.deepEqual(called(), ['echo']);
+  for (const tool of ACTING) {
+    const refused = await run([PLAIN, tool]);
+    assert.equal(refused.status, 503, `${tool}: ${JSON.stringify(refused.body)}`);
+    assert.equal(asked(), 0);
+  }
+  harness.identity.down = false;
+  harness.identity.lifetime = 3600;
 });
 
 test('a schedule does what it could not once the person has signed in', async () => {

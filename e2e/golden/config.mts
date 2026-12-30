@@ -277,6 +277,11 @@ export function createConfig(
       ...(urls.identity && {
         exchanged: { ...server('exchanged'), obo: { scopes: EXCHANGE_SCOPES } },
       }),
+      /* Both get the person's own token: as the bearer, and in a header of their own. */
+      ...(needed && {
+        bearing: server('bearing', { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' }),
+        named: server('named', { 'X-Person': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' }),
+      }),
       locked: {
         ...server('locked'),
         requiresOAuth: true,

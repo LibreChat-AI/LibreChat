@@ -17,6 +17,7 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { OboTokenResolutionError } from './oauth/obo';
 import { isMCPQuestion } from './questions';
+import { BackgroundSignInUnavailableError } from '~/auth/background/errors';
 import { isOwnedAbortError } from '~/utils/errors';
 
 /** These outcomes must reach the owning run instead of hiding a tool during discovery. */
@@ -27,7 +28,8 @@ export function isMCPInitializationError(error: unknown, signal?: AbortSignal): 
     error instanceof MCPAuthenticationRejectedError ||
     error instanceof MCPAuthenticationRefreshError ||
     error instanceof OboTokenResolutionError ||
-    error instanceof OpenIDReauthRequiredError
+    error instanceof OpenIDReauthRequiredError ||
+    error instanceof BackgroundSignInUnavailableError
   );
 }
 

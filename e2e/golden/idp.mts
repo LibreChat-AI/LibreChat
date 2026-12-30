@@ -36,6 +36,8 @@ export class Identity {
   grants: Grant[] = [];
   /** Seconds an access token of a sign-in is valid. */
   lifetime = 3600;
+  /** It gives no tokens for now. */
+  down = false;
   private nonces = new Map<string, string>();
   /** When each access token of a sign-in runs out. */
   private access = new Map<string, number>();
@@ -160,6 +162,7 @@ export class Identity {
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const form = new URLSearchParams(Buffer.concat(chunks).toString());
     const type = form.get('grant_type') ?? '';
+    if (this.down) return [{ error: 'temporarily_unavailable' }, 503];
     if (!knows(req, form)) return [{ error: 'invalid_client' }, 401];
 
     const assertion = form.get('assertion') ?? undefined;
