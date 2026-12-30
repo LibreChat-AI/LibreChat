@@ -24,6 +24,7 @@ import {
 } from '~/oauth/csrf';
 import { INTEGRATION_OAUTH_CALLBACK_PATH, createIntegrationService } from './service';
 import { supportsIntegrationPulls, resolvePullRequestHost } from '~/pulls/settings';
+import { normalizeOAuthErrorCode } from '~/mcp/oauth/errors';
 import { createTermsRouteGate } from '~/middleware/terms';
 import { readPullRequestConfig } from '~/pulls/handler';
 import { resolveGitHubIntegration } from './settings';
@@ -184,7 +185,7 @@ export function createIntegrationHandlers(deps: {
         validateOAuthSession(req, claims.userId);
       if (!bound) return fail(res, 'session_required');
       if (typeof error === 'string' && error !== '') {
-        return fail(res, 'callback_failed', claims.flowId);
+        return fail(res, normalizeOAuthErrorCode(error) ?? 'callback_failed', claims.flowId);
       }
       if (typeof code !== 'string' || code === '') {
         return fail(res, 'missing_code', claims.flowId);

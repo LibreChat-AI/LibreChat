@@ -28,6 +28,19 @@ import { A2ARunError } from './a2a/errors';
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
 export const AGENT_ATTACHMENT_LIMIT_EXCEEDED = 'AGENT_ATTACHMENT_LIMIT_EXCEEDED';
 
+export class SubagentRefusal extends Error {
+  constructor(
+    id: string,
+    readonly reason: 'changed' | 'access',
+  ) {
+    super(
+      reason === 'access'
+        ? `You no longer have access to subagent ${id}.`
+        : `Subagent ${id} changed before it could be initialized.`,
+    );
+  }
+}
+
 export class AgentModelPolicyError extends Error {
   readonly status = 403;
   readonly code = 'model_not_allowed';

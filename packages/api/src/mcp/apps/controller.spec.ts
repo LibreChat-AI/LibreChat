@@ -87,7 +87,7 @@ function makeDependencies(manager: MCPAppsProxyManager) {
   const provider = jest.fn();
   const onOAuthCredentialsChanging = jest.fn(async () => async () => undefined);
   const dependencies: MCPAppsControllerDependencies = {
-    logger: { error: jest.fn() },
+    logger: { info: jest.fn(), error: jest.fn() },
     sandboxPath: '/tmp/mcp-sandbox.html',
     sandboxFrameAncestors: 'https://host.example.com',
     readSandboxFile: jest.fn(() => '<script>/*__CSP_APPLIED__*/ /*__VIEW_CSP__*/</script>'),
@@ -538,7 +538,7 @@ describe('createMCPAppsController', () => {
     });
     const response = makeResponse();
     await controller.appToolCall(asHandlerRequest(request), asHandlerResponse(response), jest.fn());
-    return { manager, response, sent };
+    return { manager, response, sent, logger: dependencies.logger };
   };
 
   it.each<[string, string, string[], boolean]>([
@@ -573,7 +573,9 @@ describe('createMCPAppsController', () => {
     ],
     ['calls a tool where rules are switched off', { enabled: false, deny: ['*'] }, true],
   ])('%s', async (_what, rules, runs) => {
-    const { manager, response } = await callUnderRules(rules);
+    const { manager, response, logger } = await callUnderRules(rules);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledTimes(runs ? 0 : 1);
     expect(manager.appToolCall).toHaveBeenCalledTimes(runs ? 1 : 0);
     if (runs) {
       expect(response.json).toHaveBeenCalledWith({ content: [] });
