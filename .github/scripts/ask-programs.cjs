@@ -1,6 +1,10 @@
 /**
  * Runs in LibreChat's container with LibreChat's own code, and has the program service start
  * programs. They say what they can reach: nothing of LibreChat, and nothing of each other.
+ *
+ * Usage: node ask-programs.cjs <round> <host:port that no program may reach>...
+ * `GROUP` is the group that programs have to be in. `OPEN` is an address that they may reach.
+ * `NO_POLICY=1` leaves out the network where a cluster does not enforce network policies.
  */
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
@@ -10,7 +14,12 @@ const api = createRequire('/app/packages/api/package.json');
 const { placePrograms } = require('/app/packages/api');
 const { Client } = api('@modelcontextprotocol/client');
 
+const { GROUP, OPEN, NO_POLICY, MCP_PROGRAMS_URL } = process.env;
 const [, , round, ...neighbours] = process.argv;
+const toTarget = (text) => {
+  const [host, port] = text.split(':');
+  return { host, port: Number(port) };
+};
 const programs = placePrograms(undefined);
 assert.equal(programs?.place, 'program service');
 
@@ -60,7 +69,7 @@ async function main() {
     assert.match(rights, /^0+$/);
     assert.equal(noNewRights, '1');
     assert.ok(user >= 10_000);
-    assert.ok(groups.includes(Number(process.env.GROUP)));
+    if (GROUP) assert.ok(groups.includes(Number(GROUP)));
     const names = ['HOME', 'LOGNAME', 'PATH', 'SECRET', 'SHELL', 'TERM', 'TMPDIR', 'USER'];
     assert.deepEqual(
       Object.keys(env).filter((name) => !names.includes(name)),
@@ -89,25 +98,31 @@ async function main() {
       '/run/mcp-programs-verifier/verifier',
       '/proc/1/environ',
       '/proc/1/mem',
+      '/var/run/secrets/kubernetes.io/serviceaccount/token',
     ],
   });
   assert.deepEqual(
     [token, env, ...rest],
-    ['ENOENT', 'ENOENT', 'ENOENT', 'EACCES', 'EACCES', 'EACCES'],
+    ['ENOENT', 'ENOENT', 'ENOENT', 'EACCES', 'EACCES', 'EACCES', 'ENOENT'],
   );
 
   /** The socket answers nobody without a token, and stays the one of the service. */
-  const socket = '/run/mcp-programs/socket';
-  assert.equal(await second.ask('service', { path: socket }), 401);
-  assert.equal(await second.ask('write', { path: '/run/mcp-programs/x' }), 'EACCES');
+  if (MCP_PROGRAMS_URL.startsWith('unix:')) {
+    const socket = MCP_PROGRAMS_URL.slice('unix:'.length);
+    assert.equal(await second.ask('service', { path: socket }), 401);
+    assert.equal(await second.ask('write', { path: '/run/mcp-programs/x' }), 'EACCES');
+  }
 
   /** No way back to LibreChat, and none to its neighbours. */
-  const targets = [
-    ...own,
-    ...neighbours.map((text) => ({ host: text.split(':')[0], port: Number(text.split(':')[1]) })),
-  ];
+  const targets = [...own, ...neighbours.map(toTarget)];
   assert.ok(neighbours.length > 0);
-  assert.ok(!(await second.ask('connect', { targets })).includes('connected'));
+  if (!NO_POLICY) {
+    const reached = await second.ask('connect', { targets });
+    assert.ok(!reached.includes('connected'), JSON.stringify([targets, reached]));
+  }
+  if (OPEN) {
+    assert.deepEqual(await second.ask('connect', { targets: [toTarget(OPEN)] }), ['connected']);
+  }
   const names = ['api', 'mongodb', 'redis', 'meilisearch', 'rag_api', 'vectordb', 'extraction'];
   const found = await second.ask('find', { names });
   assert.ok(!found.includes('found'), found.join());
@@ -135,7 +150,18 @@ async function main() {
   web.close();
 }
 
-main().then(
+/** All programs have one user, because somebody chose that. They still have no right and no token. */
+async function askShared() {
+  const first = await start('first');
+  const { user, rights, noNewRights } = await first.ask('who');
+  assert.deepEqual([user, noNewRights], [1000, '1']);
+  assert.match(rights, /^0+$/);
+  const paths = ['/run/mcp-programs-token/token', '/proc/1/environ'];
+  assert.deepEqual(await first.ask('read', { paths }), ['ENOENT', 'EACCES']);
+  await first.client.close();
+}
+
+(round === 'shared' ? askShared : main)().then(
   () => process.exit(0),
   (error) => {
     console.error(error);
