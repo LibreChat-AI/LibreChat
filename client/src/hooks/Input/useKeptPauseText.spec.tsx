@@ -347,6 +347,17 @@ describe('useKeptPauseText', () => {
     expect(store.get(approvalTextAtom)).toEqual({});
   });
 
+  it('keeps text already typed when saving drafts becomes enabled', () => {
+    const off = mount({ saveDrafts: false });
+    act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'already typed' } }));
+    off.unmount();
+    mount().unmount();
+    store = createStore();
+    store.set(pendingApprovalActionFamily('chat-1'), action);
+    mount();
+    expect(store.get(approvalTextAtom).a1?.['call:reason']).toBe('already typed');
+  });
+
   it('returns the saved note to both open tabs when the first consumes it on expiry', async () => {
     const first = mount();
     act(() => store.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } }));

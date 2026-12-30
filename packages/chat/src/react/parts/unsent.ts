@@ -31,6 +31,13 @@ export function bindPauseCardText(
   }
   let questions = store.get(form).text;
   let notes = store.get(approvalTextAtom)[actionId];
+  // Saving may have been switched on after the first edit.
+  if (
+    (questions !== initial?.questions && Object.values(questions).some(Boolean)) ||
+    (notes && notes !== initial?.notes && Object.values(notes).some(Boolean))
+  ) {
+    save({ questions, notes: notes ?? {} });
+  }
   const changed = () => {
     const next = store.get(form).text;
     const fields = store.get(approvalTextAtom)[actionId];
