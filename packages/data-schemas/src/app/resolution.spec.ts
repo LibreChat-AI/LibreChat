@@ -2579,6 +2579,49 @@ describe('getConfigFieldIssues', () => {
     }
   });
 
+  it('keeps a string watermark label as English when a role adds Dutch', () => {
+    const base = {
+      fileConfig: { imageGeneration: { watermark: { enabled: true, text: 'Company' } } },
+    };
+    const override = {
+      fileConfig: { imageGeneration: { watermark: { text: { nl: 'Bedrijf' } } } },
+    };
+    expect(getConfigOverrideIssues(override, base)).toEqual([]);
+    expect(
+      getConfigFieldIssues(
+        { 'fileConfig.imageGeneration.watermark.text': { nl: 'Bedrijf' } },
+        base,
+      ),
+    ).toEqual([]);
+    expect(
+      resolveRawConfig(base, [fakeConfig(override, 1)]).fileConfig?.imageGeneration?.watermark
+        ?.text,
+    ).toEqual({ en: 'Company', nl: 'Bedrijf' });
+  });
+
+  it('keeps English when a role adds a Dutch watermark label to a language map', () => {
+    const base = {
+      fileConfig: { imageGeneration: { watermark: { enabled: true, text: { en: 'Company' } } } },
+    };
+    const override = {
+      fileConfig: { imageGeneration: { watermark: { text: { nl: 'Bedrijf' } } } },
+    };
+    expect(getConfigOverrideIssues(override, base)).toEqual([]);
+    expect(
+      resolveRawConfig(base, [fakeConfig(override, 1)]).fileConfig?.imageGeneration?.watermark
+        ?.text,
+    ).toEqual({ en: 'Company', nl: 'Bedrijf' });
+  });
+
+  it('rejects a role watermark text map that still has no English after merge', () => {
+    const override = {
+      fileConfig: { imageGeneration: { watermark: { text: { nl: 'Bedrijf' } } } },
+    };
+    expect(getConfigOverrideIssues(override)).toContainEqual(
+      expect.objectContaining({ path: 'fileConfig.imageGeneration.watermark.text' }),
+    );
+  });
+
   it('checks each written path the way the stored override would hold it', () => {
     expect(getConfigFieldIssues({ 'registration.oauthStateTtlMs': 120_000 })).toEqual([]);
     expect(

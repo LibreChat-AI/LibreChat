@@ -550,6 +550,13 @@ function deepMerge<T extends AnyObject>(target: T, source: AnyObject, depth = 0,
       // explicitly — otherwise setting a limit on a globally-disabled feature
       // (`schedules: false`) would silently re-enable it.
       result[key] = { use: targetVal, ...(sourceVal as AnyObject) };
+    } else if (
+      currentPath === 'fileConfig.imageGeneration.watermark.text' &&
+      typeof targetVal === 'string' &&
+      isPlainObject(sourceVal)
+    ) {
+      // A string label is the English text. Keep it when a later layer adds translations.
+      result[key] = deepMerge({ en: targetVal }, sourceVal, depth + 1, currentPath);
     } else {
       result[key] = sourceVal;
     }
@@ -1468,6 +1475,15 @@ function collectOverrideIssues(
         report([section, ...toIssuePath(issue.path)], getConfigIssueCode(issue), issue);
       }
     }
+  }
+  const watermarkTextPath = ['fileConfig', 'imageGeneration', 'watermark', 'text'];
+  const mergedWatermarkText = getPath(merged, watermarkTextPath);
+  if (
+    getPath(overrides, watermarkTextPath) !== undefined &&
+    isPlainObject(mergedWatermarkText) &&
+    (typeof mergedWatermarkText.en !== 'string' || mergedWatermarkText.en.trim() === '')
+  ) {
+    report(watermarkTextPath, 'invalid_type');
   }
   /** A derived check that fails over a value the schema already faulted adds nothing to that issue. */
   const faulted = issues.map((issue) => issue.segments);
