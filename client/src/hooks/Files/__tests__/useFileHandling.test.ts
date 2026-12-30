@@ -358,7 +358,7 @@ describe('useFileHandling', () => {
       act(() => mockUploadOptions.onError?.({ response: { status, data: { message } } }, body));
       await waitFor(() =>
         expect(mockShowToast).toHaveBeenCalledWith(
-          expect.objectContaining({ message: 'What to do next', status: 'error' }),
+          expect.objectContaining({ message: 'menu.txt: What to do next', status: 'error' }),
         ),
       );
     } finally {
@@ -3010,6 +3010,14 @@ describe('useFileHandling', () => {
       const addedFile = mockAddFile.mock.calls[0][0] as { file_id: string };
       expect(mockMutate).not.toHaveBeenCalled();
       expect(mockDeleteFileById).toHaveBeenCalledWith(addedFile.file_id, expect.any(Function));
+      await waitFor(() =>
+        expect(mockShowToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'photo.png: com_error_files_invalid_image',
+            status: 'error',
+          }),
+        ),
+      );
     });
 
     it('reports the failure through the upload lifecycle when a decode fails', async () => {

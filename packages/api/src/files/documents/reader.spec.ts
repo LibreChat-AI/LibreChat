@@ -181,7 +181,10 @@ describe('documents read by the extraction service', () => {
     );
     expect(seen).toEqual([]);
     answer = refuse(422, 'EMPTY_OUTPUT');
-    await expect(parseDocument({ file })).rejects.toThrow('No text found in document');
+    await expect(parseDocument({ file })).rejects.toMatchObject({
+      message: 'com_error_files_no_readable_text',
+      userErrorStatusCode: 400,
+    });
   });
 
   it.each([

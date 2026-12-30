@@ -11,6 +11,7 @@ import type { RequestUser } from '~/types';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from '~/utils/oidc';
 import { getBlockedUninspectableFileField } from '~/protection/files';
 import { addConfiguredHeaders, getSafeErrorMetadata } from '~/utils';
+import { EmptyExtractedTextError } from './upload/errors';
 import { resolveConfigSecret } from '~/admin/secrets';
 
 const DEFAULT_OPENAI_STT_URL = 'https://api.openai.com/v1/audio/transcriptions';
@@ -177,9 +178,13 @@ export function getBlockedUninspectableSTTErrorField(
   return getBlockedUninspectableFileField(filters, ['transcript']);
 }
 
-/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for STT failures. */
+/** Sends a 401 reauth response, 400 for empty transcripts, or logs and replies 500 for STT failures. */
 export function handleSTTServiceError(error: unknown, res: Response): void {
   if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  if (error instanceof EmptyExtractedTextError) {
+    res.status(error.userErrorStatusCode).json({ message: error.message });
     return;
   }
   logger.error('[STT] An error occurred while processing the audio:', getSafeErrorMetadata(error));

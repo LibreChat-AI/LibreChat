@@ -2,6 +2,7 @@ import os from 'os';
 import path from 'path';
 import * as fs from 'fs';
 import JSZip from 'jszip';
+import { EmptyExtractedTextError, DocumentReadError } from '../upload/errors';
 import { docx, grid, paragraph } from './docx.helper';
 import * as opendocument from './odt.helper';
 import { parseDocument } from './crud';
@@ -74,8 +75,8 @@ describe('Document Parser', () => {
     );
   });
 
-  test('parseDocument() throws for a docx whose only content is an empty table', async () => {
-    await expect(parseBody(grid(['', ''], [' ', '']))).rejects.toThrow('No text found in document');
+  test('parseDocument() throws EmptyExtractedTextError for a docx whose only content is an empty table', async () => {
+    await expect(parseBody(grid(['', ''], [' ', '']))).rejects.toThrow(EmptyExtractedTextError);
   });
 
   test('parseDocument() parses text from xlsx', async () => {
@@ -212,7 +213,7 @@ describe('Document Parser', () => {
 
   test('parseDocument() throws for an odt whose only content is an empty table', async () => {
     await expect(parseOdt(opendocument.grid(['', ''], [' ', '']))).rejects.toThrow(
-      'No text found in document',
+      EmptyExtractedTextError,
     );
   });
 
@@ -223,7 +224,7 @@ describe('Document Parser', () => {
       mimetype: 'application/vnd.oasis.opendocument.text',
     } as Express.Multer.File;
 
-    await expect(parseDocument({ file })).rejects.toThrow('No text found in document');
+    await expect(parseDocument({ file })).rejects.toThrow(EmptyExtractedTextError);
   });
 
   test('parseDocument() aborts decompression when content.xml exceeds the size limit', async () => {
@@ -313,9 +314,7 @@ describe('Document Parser', () => {
     zip.file('ppt/slides/slide1.xml', '<p:sld><a:p></a:p></p:sld>');
     const buffer = await zip.generateAsync({ type: 'nodebuffer' });
 
-    await expect(parseUpload('empty.pptx', PPTX, buffer)).rejects.toThrow(
-      'No text found in document',
-    );
+    await expect(parseUpload('empty.pptx', PPTX, buffer)).rejects.toThrow(EmptyExtractedTextError);
   });
 
   test('parseDocument() throws error for unhandled document type', async () => {
@@ -337,7 +336,7 @@ describe('Document Parser', () => {
       mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     } as Express.Multer.File;
 
-    await expect(parseDocument({ file })).rejects.toThrow('No text found in document');
+    await expect(parseDocument({ file })).rejects.toThrow(EmptyExtractedTextError);
   });
 
   test('parseDocument() rejects files exceeding the pre-parse size limit', async () => {
@@ -388,13 +387,30 @@ describe('Document Parser', () => {
     expect(typeof utils?.sheet_to_csv).toBe('function');
   });
 
-  test('parseDocument() rejects a malformed xlsb with a clean message, not a raw SheetJS error', async () => {
+  test('parseDocument() throws DocumentReadError for damaged or encrypted office documents', async () => {
+    const ole2 = Buffer.from([
+      0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    const junk = Buffer.from('not a valid document');
+    await expect(parseUpload('locked.docx', DOCX, ole2)).rejects.toMatchObject({
+      name: 'DocumentReadError',
+      code: 'ENCRYPTED_DOCUMENT',
+      userErrorStatusCode: 422,
+    });
+    await expect(parseUpload('damaged.pptx', PPTX, junk)).rejects.toMatchObject({
+      name: 'DocumentReadError',
+      userErrorStatusCode: 422,
+    });
+    await expect(parseUpload('damaged.odt', ODT, junk)).rejects.toMatchObject({
+      name: 'DocumentReadError',
+      userErrorStatusCode: 422,
+    });
     const zip = new JSZip();
     zip.file('mimetype', 'application/vnd.ms-excel.sheet.binary.macroenabled.12');
     const buf = await zip.generateAsync({ type: 'nodebuffer' });
 
     await expect(
       parseUpload('malformed.xlsb', 'application/vnd.ms-excel.sheet.binary.macroenabled.12', buf),
-    ).rejects.toThrow(/^Spreadsheet processing failed\.$/);
+    ).rejects.toBeInstanceOf(DocumentReadError);
   });
 });

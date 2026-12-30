@@ -75,8 +75,8 @@ describe('real PDF document extraction', () => {
   it('rejects invalid, textless and oversized PDFs instead of reporting success', async () => {
     const results = await extractPdfs('errors');
     expect(results).toEqual([
-      { name: 'blank', pages: 1, error: 'No text found in document' },
-      { name: 'invalid', pages: 1, error: expect.stringMatching(/Invalid PDF/) },
+      { name: 'blank', pages: 1, error: 'com_error_files_no_readable_text' },
+      { name: 'invalid', pages: 1, error: 'com_error_files_document_unreadable' },
       { name: 'oversized', pages: 1, error: expect.stringMatching(/exceeds the 15MB/) },
     ]);
   });

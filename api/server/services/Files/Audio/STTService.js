@@ -19,6 +19,8 @@ const {
   getBlockedUninspectableFileField,
   getBlockedUninspectableSTTErrorField,
   handleSTTServiceError,
+  hasUsableExtractedText,
+  EmptyExtractedTextError,
   removeStagedUpload,
 } = require('@librechat/api');
 const {
@@ -290,7 +292,7 @@ class STTService {
         throw new Error('Invalid response from the STT API');
       }
 
-      if (!response.data || !response.data.text) {
+      if (!response.data || typeof response.data.text !== 'string') {
         throw new Error('Missing data in response from the STT API');
       }
 
@@ -362,6 +364,9 @@ class STTService {
       ) {
         res.status(400).json(contentFilterUninspectableResponse('transcript'));
         return;
+      }
+      if (!hasUsableExtractedText(text)) {
+        throw new EmptyExtractedTextError('STT service returned no readable text');
       }
       if (hasActiveFileFieldPolicy(req.config?.filters, ['transcript'])) {
         const finding = inspectContent(extractFileContent({ transcript: text }), {

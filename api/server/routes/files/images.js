@@ -16,6 +16,7 @@ const {
   hasActiveFilePolicy,
   sanitizeFilename,
   checkToolResourceUploadPermission,
+  UploadRefusalError,
 } = require('@librechat/api');
 const {
   hasActivePiiPatterns,
@@ -119,8 +120,10 @@ router.post('/', async (req, res) => {
       effectiveToolResource == null &&
       metadata.endpoint !== 'agents'
     ) {
-      throw new Error(
+      throw new UploadRefusalError(
         `Files of type ${req.file.mimetype} are not sent to the model here, and this conversation has no agent whose tools could read them.`,
+        415,
+        { redactedMessage: 'File type is not supported in this conversation' },
       );
     }
 

@@ -11,6 +11,7 @@ import {
   DocumentServiceError,
   EmptyExtractedTextError,
   SpreadsheetBusyError,
+  UploadRefusalError,
 } from './upload/errors';
 import { contentFilterBlockResponse } from '../middleware/contentFilter';
 import { extractFileContent } from '../protection/adapters/submissions';
@@ -235,8 +236,10 @@ export async function persistExtractedTextFile<TResult>({
   assertUsableExtractedText(text);
   const textBytes = Buffer.byteLength(text, 'utf8');
   if (textBytes > maxTextBytes) {
-    throw new Error(
+    throw new UploadRefusalError(
       `Extracted text from "${filename}" exceeds the ${maxTextBytes / megabyte}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
+      413,
+      { redactedMessage: 'Extracted text exceeds the storage size limit' },
     );
   }
   if (hasActiveFieldPolicy(filters, [isTranscript ? 'transcript' : 'extracted_text'])) {

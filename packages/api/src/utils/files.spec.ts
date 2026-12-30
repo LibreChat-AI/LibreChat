@@ -1,5 +1,7 @@
 import {
   EmptyExtractedTextError,
+  InvalidImageError,
+  UploadRefusalError,
   CodeUploadsNotConfiguredError,
   UnsupportedProviderFileError,
   UnsupportedProviderAudioError,
@@ -13,6 +15,7 @@ import {
   flattenArtifactPath,
   replaceFileExtension,
   resolveUploadErrorMessage,
+  resolveUploadErrorStatus,
 } from './files';
 import { wrapCodeApiUploadError } from './axios';
 
@@ -546,6 +549,23 @@ describe('resolveUploadErrorMessage', () => {
       ).toBe('com_error_files_no_readable_text');
     },
   );
+  it.each([false, true])('preserves the localized invalid image error (redaction=%s)', (redact) => {
+    const error = new InvalidImageError();
+    expect(resolveUploadErrorStatus(error)).toBe(422);
+    expect(resolveUploadErrorMessage(error, undefined, redact)).toBe(
+      'com_error_files_invalid_image',
+    );
+  });
+  it('uses redactedMessage for UploadRefusalError when content protection is active', () => {
+    const error = new UploadRefusalError('File uploads are disabled for openAI endpoint', 403, {
+      redactedMessage: 'com_ui_attach_error_disabled',
+    });
+    expect(resolveUploadErrorStatus(error)).toBe(403);
+    expect(resolveUploadErrorMessage(error, undefined, false)).toBe(
+      'File uploads are disabled for openAI endpoint',
+    );
+    expect(resolveUploadErrorMessage(error, undefined, true)).toBe('com_ui_attach_error_disabled');
+  });
   it.each([false, true])(
     'localizes a missing Code Interpreter without naming server settings (redaction=%s)',
     (redact) => {

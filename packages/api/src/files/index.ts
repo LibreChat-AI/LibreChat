@@ -36,6 +36,7 @@ export * from './remote';
 export * from './upload/routing';
 export * from './upload/diagnostics';
 export * from './upload/fallback';
+export * from './upload/middleware';
 export * from './rag';
 export * from './embeddingRecovery';
 export * from './codeUploadRecovery';
@@ -62,9 +63,12 @@ export * from './list';
 export * from './access';
 
 export {
+  DocumentReadError,
   EmptyExtractedTextError,
+  InvalidImageError,
   SpreadsheetBusyError,
   UnsupportedTextEncodingError,
+  UploadRefusalError,
 } from './upload/errors';
 export { decodeTextBuffer, tryDecodeTextBuffer } from './decode';
 export { SpreadsheetLimitError } from './documents/workbook';

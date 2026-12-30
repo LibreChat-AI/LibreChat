@@ -1,6 +1,7 @@
 import yauzl from 'yauzl';
 import { SaxesParser } from 'saxes';
 import { megabyte } from 'librechat-data-provider';
+import { UploadRefusalError } from '../upload/errors';
 import { quote } from './table';
 
 /**
@@ -111,8 +112,10 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
             totalBytes += chunk.byteLength;
             if (totalBytes > PPTX_MAX_ENTRY_SIZE) {
               readStream.destroy(
-                new Error(
+                new UploadRefusalError(
                   `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${PPTX_MAX_ENTRY_SIZE / megabyte}MB decompressed limit`,
+                  413,
+                  { redactedMessage: 'Document exceeds the decompressed size limit' },
                 ),
               );
               return;
@@ -356,7 +359,11 @@ export async function readSlides(buffer: Buffer): Promise<PptxSlide[]> {
 export async function pptxToText(buffer: Buffer): Promise<string> {
   const parts = await extractPptxParts(buffer);
   if (parts.truncated) {
-    throw new Error(`Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`);
+    throw new UploadRefusalError(
+      `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`,
+      413,
+      { redactedMessage: 'com_error_files_document_unreadable' },
+    );
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
   const order = slideOrder(parts) ?? [...xml.keys()];

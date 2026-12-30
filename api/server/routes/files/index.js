@@ -14,6 +14,7 @@ const {
   restoreTenantContextFromReq,
   rejectNonStringUploadFields,
   createSpeechOpenIDTokenRefresh,
+  wrapFileUploadMiddleware,
 } = require('@librechat/api');
 const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { avatar: agentAvatarRouter } = require('~/server/routes/agents/v1');
@@ -33,7 +34,7 @@ const initialize = async () => {
   const upload = await createMulterInstance();
   router.post(
     '/speech/stt',
-    upload.single('audio'),
+    wrapFileUploadMiddleware(upload.single('audio')),
     rejectNonStringUploadFields,
     restoreTenantContextFromReq,
     createSpeechOpenIDTokenRefresh({ createOpenIDSessionTokenProvider, target: 'stt' }),
@@ -64,16 +65,21 @@ const initialize = async () => {
     });
   });
 
-  router.post('/', upload.single('file'), rejectNonStringUploadFields, restoreTenantContextFromReq);
+  router.post(
+    '/',
+    wrapFileUploadMiddleware(upload.single('file')),
+    rejectNonStringUploadFields,
+    restoreTenantContextFromReq,
+  );
   router.post(
     '/images',
-    upload.single('file'),
+    wrapFileUploadMiddleware(upload.single('file')),
     rejectNonStringUploadFields,
     restoreTenantContextFromReq,
   );
   router.post(
     '/images/avatar',
-    upload.single('file'),
+    wrapFileUploadMiddleware(upload.single('file')),
     rejectNonStringUploadFields,
     restoreTenantContextFromReq,
   );

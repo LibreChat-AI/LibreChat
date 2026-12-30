@@ -652,4 +652,16 @@ describe('resizeImageBuffer', () => {
       'Invalid resolution parameter',
     );
   });
+
+  it.each([
+    ['broken png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1])],
+    ['text renamed as png', Buffer.from('plain text masquerading as an image')],
+    ['empty svg', Buffer.from('<svg></svg>')],
+  ])('throws InvalidImageError (422) for %s', async (_label, buffer) => {
+    await expect(resizeImageBuffer(buffer, 'high')).rejects.toMatchObject({
+      name: 'InvalidImageError',
+      message: 'com_error_files_invalid_image',
+      userErrorStatusCode: 422,
+    });
+  });
 });

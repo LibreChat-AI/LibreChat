@@ -86,3 +86,33 @@ export class EmptyExtractedTextError extends Error {
     this.reason = reason;
   }
 }
+
+/** Uploaded image could not be decoded as a valid image. */
+export class InvalidImageError extends Error {
+  readonly code = 'INVALID_IMAGE';
+  readonly userErrorStatusCode = 422;
+
+  constructor() {
+    super('com_error_files_invalid_image');
+    this.name = 'InvalidImageError';
+  }
+}
+
+/** Upload refused by client-facing validation, limits, or destination policy. */
+export class UploadRefusalError extends Error {
+  readonly userErrorStatusCode: number;
+  readonly code?: string;
+  readonly redactedMessage?: string;
+
+  constructor(
+    message: string,
+    statusCode: number,
+    options?: { code?: string; redactedMessage?: string },
+  ) {
+    super(message);
+    this.name = 'UploadRefusalError';
+    this.userErrorStatusCode = statusCode;
+    this.code = options?.code;
+    this.redactedMessage = options?.redactedMessage;
+  }
+}

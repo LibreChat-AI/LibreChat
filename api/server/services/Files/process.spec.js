@@ -3957,7 +3957,21 @@ describe('filterFile endpoint resolution', () => {
 
     expect(() =>
       filterFile({ req: makeFilterReq('agents'), image: true, endpoint: 'Disabled Provider' }),
-    ).toThrow(/uploads are disabled/i);
+    ).toThrow(
+      expect.objectContaining({
+        message: expect.stringMatching(/uploads are disabled/i),
+        userErrorStatusCode: 403,
+      }),
+    );
+
+    const emptyReq = makeFilterReq('agents');
+    emptyReq.file = { ...emptyReq.file, size: 0 };
+    expect(() => filterFile({ req: emptyReq, image: false, endpoint: 'Custom Provider' })).toThrow(
+      expect.objectContaining({
+        message: 'com_error_files_empty',
+        userErrorStatusCode: 400,
+      }),
+    );
   });
 
   test('does not apply an endpoint disabled flag to avatars', () => {

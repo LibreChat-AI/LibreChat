@@ -12,6 +12,8 @@ import {
   UnsupportedTextEncodingError,
   DocumentReadError,
   DocumentServiceError,
+  InvalidImageError,
+  UploadRefusalError,
 } from '~/files/upload/errors';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
@@ -131,9 +133,13 @@ export function resolveUploadErrorMessage(
     error instanceof EmptyExtractedTextError ||
     error instanceof DocumentReadError ||
     error instanceof DocumentServiceError ||
+    error instanceof InvalidImageError ||
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;
+  }
+  if (error instanceof UploadRefusalError) {
+    return redactDetails ? (error.redactedMessage ?? error.message) : redactKeys(error.message);
   }
   /* The Code API adapter wraps this one; its own message names server settings for the log. */
   if (

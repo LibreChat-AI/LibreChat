@@ -12,6 +12,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import { documentParserMimeTypes, excelMimeTypes } from 'librechat-data-provider';
 import type { TPptxMetafileConfig } from 'librechat-data-provider';
 import { DOCUMENT_PARSER_MAX_FILE_SIZE, parseDocument, readPdfPages } from './crud';
+import { DocumentReadError, EmptyExtractedTextError } from '../upload/errors';
 import { createThreadMetafileConverter } from './thread';
 import { SpreadsheetLimitError } from './workbook';
 import { ZipBombError } from './zipSafety';
@@ -63,11 +64,17 @@ function codeOf(error: unknown): DocumentErrorCode {
   if (error instanceof SpreadsheetLimitError) {
     return 'STRUCTURE_LIMIT';
   }
+  if (error instanceof DocumentReadError) {
+    return error.code === 'ENCRYPTED_DOCUMENT' ? 'ENCRYPTED_DOCUMENT' : 'INVALID_DOCUMENT';
+  }
+  if (
+    error instanceof EmptyExtractedTextError ||
+    (error instanceof Error && error.message === 'No text found in document')
+  ) {
+    return 'EMPTY_OUTPUT';
+  }
   if (error instanceof Error && error.name === 'PasswordException') {
     return 'ENCRYPTED_DOCUMENT';
-  }
-  if (error instanceof Error && error.message === 'No text found in document') {
-    return 'EMPTY_OUTPUT';
   }
   return 'INVALID_DOCUMENT';
 }
