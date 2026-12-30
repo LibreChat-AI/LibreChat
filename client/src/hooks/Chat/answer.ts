@@ -10,6 +10,9 @@ import { useAnsweringRun, fetchStreamStatus } from '~/data-provider';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 
+/** The end of a failed run is told before its error is stored, so that is looked for again. */
+const READ_AGAIN_MS = [0, 300, 900];
+
 const isQuestion = (frame: object): boolean =>
   'event' in frame && frame.event === ApprovalEvents.ON_PENDING_ACTION;
 
@@ -31,6 +34,11 @@ function withoutQuestions(event: ChatEvent): ChatEvent | null {
     },
   };
 }
+
+const isAnswerTo =
+  ({ messageId }: TMessage) =>
+  (message: TMessage): boolean =>
+    !message.isCreatedByUser && message.parentMessageId === messageId;
 
 function readOnly(transport: ChatTransport): ChatTransport {
   return {
@@ -78,10 +86,17 @@ export default function useAnswer(question: TMessage): LiveAnswer | undefined {
   const loadMessages = useCallback(async () => {
     const messages = [QueryKeys.messages, question.conversationId];
     if (over.current !== run) return [question];
-    /** A failed read throws, and the follower then keeps what it has shown. */
-    await queryClient.invalidateQueries(messages, undefined, { throwOnError: true });
-    void queryClient.refetchQueries([QueryKeys.activeJobs]);
-    return queryClient.getQueryData<TMessage[]>(messages) ?? [question];
+    for (const delay of READ_AGAIN_MS) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      await queryClient.invalidateQueries(messages, undefined, { throwOnError: true });
+      const stored = queryClient.getQueryData<TMessage[]>(messages);
+      if (stored?.some(isAnswerTo(question))) {
+        void queryClient.refetchQueries([QueryKeys.activeJobs]);
+        return stored;
+      }
+    }
+    /** As after a failed read, the follower then keeps what it has shown. */
+    throw new Error('The answer is not stored yet');
   }, [question, queryClient, run]);
   const onFinish = useCallback(
     ({ isDisconnect }: ChatFinishResult) => {
@@ -100,10 +115,7 @@ export default function useAnswer(question: TMessage): LiveAnswer | undefined {
       if (generation) setStartedAt(generation.createdAt);
     },
   });
-  const answer = messages.find(
-    ({ isCreatedByUser, parentMessageId }) =>
-      !isCreatedByUser && parentMessageId === question.messageId,
-  );
+  const answer = messages.find(isAnswerTo(question));
   /** The answer is stored under the run's id, which what is opened from the row refers to. */
   return answer && run ? { messageId: run, content: answer.content, startedAt } : undefined;
 }

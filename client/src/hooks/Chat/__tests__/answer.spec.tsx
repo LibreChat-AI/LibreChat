@@ -162,19 +162,37 @@ it("reads the chat's messages when the run is over, and keeps the answer until t
     expect(messages.length > 1 || answer?.content?.length === 1).toBe(true);
 });
 
-it('keeps the answer when the messages cannot be read at the end', async () => {
+it.each([
+  ['cannot be read', async () => Promise.reject(new Error('offline'))],
+  ['do not hold it yet', async () => [QUESTION]],
+])('keeps the answer when the messages %s at the end', async (_when, answer) => {
   const { result, streams, read, send } = follow({ [CHAT]: [RUN] });
   await waitFor(() => expect(streams).toHaveLength(1));
   await send({ type: 'open' } as ChatEvent);
   await send(snapshot);
   await waitFor(() => expect(result.current?.content).toHaveLength(1));
   jest.spyOn(console, 'error').mockImplementation();
-  read.mockRejectedValue(new Error('offline'));
+  read.mockImplementation(answer);
   await send({
     type: 'final',
     data: { final: true, reconcile: true, terminalStatus: 'complete', generationCreatedAt: 1_000 },
   } as unknown as ChatEvent);
   await waitFor(() => expect(read).toHaveBeenCalled());
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 1_300)));
   expect(result.current?.content).toHaveLength(1);
+});
+
+it('looks again for the error of a failed run, which is stored after its end is told', async () => {
+  const { streams, read, send, drawn } = follow({ [CHAT]: [RUN] });
+  await waitFor(() => expect(streams).toHaveLength(1));
+  await send({ type: 'open' } as ChatEvent);
+  await send(snapshot);
+  await waitFor(() => expect(drawn.at(-1)?.answer?.content).toHaveLength(1));
+  drawn.length = 0;
+  read.mockResolvedValueOnce([QUESTION]);
+  await send({ type: 'error', data: { error: 'failed' } } as unknown as ChatEvent);
+  await waitFor(() => expect(drawn.at(-1)?.messages).toEqual([QUESTION, STORED]));
+  expect(read).toHaveBeenCalledTimes(2);
+  for (const { answer, messages } of drawn)
+    expect(messages.length > 1 || answer?.content?.length === 1).toBe(true);
 });
