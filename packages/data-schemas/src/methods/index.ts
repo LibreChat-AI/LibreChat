@@ -329,6 +329,7 @@ import {
   type AgentMethods,
   type AgentDeps,
   type AgentGraphNode,
+  type AgentPluginSource,
   type AgentGraphAccess,
   type AgentGraphAccessContext,
 } from './agent';
@@ -969,6 +970,7 @@ export type {
   UpdateScheduleOptions,
   AgentMethods,
   AgentGraphNode,
+  AgentPluginSource,
   AgentGraphAccess,
   AgentGraphAccessContext,
   ConfigMethods,

@@ -195,6 +195,7 @@ function createAgentDeps(): CreateAgentDeps {
     replaceSubagentGraphAgentId: (subagents) => subagents,
     classifyAgentReferences: async () => ({ missing: [], unauthorized: [] }),
     checkSubagentReferences: async () => null,
+    checkPlugins: async () => null,
     instructionsPromptAccess: { validateLinkWrite: jest.fn().mockResolvedValue({ ok: true }) },
     getCachedTools: async () => ({ web_search: true, calculator: true }),
     resolveConfigServers: async () => undefined,

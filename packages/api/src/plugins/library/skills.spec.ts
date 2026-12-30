@@ -196,7 +196,7 @@ afterEach(async () => {
   mayUseServers = true;
   jest.clearAllMocks();
   await Promise.all(
-    ['Plugin', 'PluginVersion', 'PluginInstall', 'AclEntry', 'Skill', 'User'].map((name) =>
+    ['Plugin', 'PluginVersion', 'PluginInstall', 'AclEntry', 'Skill', 'User', 'Agent'].map((name) =>
       mongoose.models[name].deleteMany({}),
     ),
   );
@@ -849,9 +849,9 @@ describe('using such a skill', () => {
   it('keeps its saved switch for as long as the person has the plugin', async () => {
     const who = await makeUser();
     const pluginId = await add(who);
-    const { findSkillIds } = start();
+    const { findSkillIds, findSwitchableSkillIds } = start();
     const [id] = (await findSkillIds(userOf(who))).map(String);
-    const findPluginSkillIds = jest.fn(() => findSkillIds(userOf(who), { withOff: true }));
+    const findPluginSkillIds = jest.fn(() => findSwitchableSkillIds(userOf(who)));
     const save = (states: Record<string, boolean>) =>
       pruneOrphanSkillStates(states, {
         findPluginSkillIds,
@@ -902,6 +902,393 @@ describe('using such a skill', () => {
     expect(await accepts()).toBe(false);
     /** An entry for a skill with this id would mean nothing. */
     expect(hasPermission).not.toHaveBeenCalled();
+  });
+});
+
+describe('the plugins of an agent', () => {
+  const makeUser = async () => {
+    const user = await mongoose.models.User.create({
+      email: `${newId()}@example.com`,
+      provider: 'local',
+      role: 'USER',
+    });
+    return caller(user._id.toString());
+  };
+  const server = (url: string, headers?: Record<string, string>): Files => ({
+    'mcp.json': JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+      mcpServers: { docs: { type: 'streamable-http', url, headers } },
+    }),
+  });
+  const files = kit(server('https://docs.example.com/mcp'));
+  const nothing = { skillIds: [], servers: [], withSkills: true };
+  const source = (author: PluginCaller, id: string, version = 1) => ({
+    author: author.user.id,
+    plugins: [{ id, version }],
+  });
+  async function saveAgent(
+    author: PluginCaller,
+    id: string,
+    users: PluginCaller[] = [],
+    version = 1,
+  ) {
+    const agent = await db.createAgent({
+      id: `agent_${newId()}`,
+      provider: 'openAI',
+      model: 'a-model',
+      author: new mongoose.Types.ObjectId(author.user.id),
+      plugins: [{ id, version }],
+    });
+    for (const { user } of users) {
+      await db.grantPermission(
+        PrincipalType.USER,
+        user.id,
+        ResourceType.AGENT,
+        agent._id,
+        RoleBits.VIEWER,
+        user.id,
+      );
+    }
+    return agent.id;
+  }
+
+  it('work for somebody who does not have them, for as long as the author does', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const owner = await makeUser();
+    const pluginId = await add(owner, files);
+    await share(pluginId, author);
+    const { agents, methods } = start();
+    const parts = () => agents.addParts(source(author, pluginId), userOf(reader), nothing);
+    const found = await parts();
+    expect(found.added).toEqual(found.skillIds.map(String));
+    expect(found).toMatchObject({ servers: [expect.stringMatching(/^kit-docs-/)] });
+    const [id] = found.skillIds;
+    expect(await methods.getSkillByName('kit-report', [id])).toMatchObject({ _id: id });
+    expect(warnings).not.toHaveBeenCalled();
+
+    await db.revokePermission({
+      principalType: PrincipalType.USER,
+      principalId: author.user.id,
+      resourceType: ResourceType.PLUGIN,
+      resourceId: pluginId,
+    });
+    expect(await parts()).toEqual({ skillIds: [], servers: [], added: [] });
+    expect(warnings).toHaveBeenCalledWith(expect.stringContaining('without plugins'), {
+      pluginIds: [pluginId],
+    });
+    await share(pluginId, author);
+    expect((await parts()).added).toHaveLength(1);
+    await service().remove(owner, pluginId);
+    expect((await parts()).added).toEqual([]);
+  });
+
+  it('give nothing that the role of the person who uses the agent does not allow', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const pluginId = await add(author, files);
+    const { agents } = start();
+    const parts = (own = nothing) => agents.addParts(source(author, pluginId), userOf(reader), own);
+    mayUseServers = false;
+    expect(await parts()).toMatchObject({ servers: [], added: [expect.any(String)] });
+    mayUseServers = true;
+    expect(await parts({ ...nothing, withSkills: false })).toMatchObject({
+      servers: [expect.any(String)],
+      added: [],
+    });
+    mayUse = false;
+    expect(await parts()).toEqual({ skillIds: [], servers: [], added: [] });
+  });
+
+  it('stay in the version that was agreed to, also for a person who has a newer one', async () => {
+    const author = await makeUser();
+    const pluginId = await add(author, files);
+    /** The new address is what needs a new agreement. */
+    await update(author, pluginId, {
+      ...kit(server('https://new.example.com/mcp')),
+      'skills/new/SKILL.md': skill('new'),
+    });
+    const { agents, findSkillIds, methods } = start();
+    const own = await findSkillIds(userOf(author));
+    expect(own).toHaveLength(2);
+    const other = new mongoose.Types.ObjectId();
+    const found = await agents.addParts(source(author, pluginId), userOf(author), {
+      ...nothing,
+      skillIds: [other, ...own],
+    });
+    expect(found.skillIds).toHaveLength(2);
+    expect(found.skillIds[0]).toBe(other);
+    expect(await methods.getSkillByName('kit-new', found.skillIds)).toBeNull();
+    expect(await methods.getSkillByName('kit-report', found.skillIds)).toMatchObject({
+      version: 1,
+    });
+  });
+
+  it('give their servers only to who may use the agent, and say which agent does', async () => {
+    const [author, reader, stranger] = [await makeUser(), await makeUser(), await makeUser()];
+    const pluginId = await add(author, files);
+    const agentId = await saveAgent(author, pluginId, [author, reader]);
+    const { findServers, findServerNames } = start();
+    const found = await findServers(userOf(reader));
+    const [name] = Object.keys(found);
+    expect(found[name]).toMatchObject({ pluginId, consumeOnly: true, conveyedBy: [agentId] });
+    expect(await findServers({ ...userOf(reader), name })).toEqual(found);
+    expect(await findServers(userOf(stranger))).toEqual({});
+    /** Only the agent has it: it is not in the person's other chats. */
+    expect(await findServerNames(userOf(reader))).toEqual([]);
+    /** Their own counts more, and is theirs to use anywhere. */
+    expect((await findServers(userOf(author)))[name]).not.toHaveProperty('consumeOnly');
+    await service().remove(author, pluginId);
+    expect(await findServers(userOf(reader))).toEqual({});
+  });
+
+  it('keep the servers of two versions apart that differ only in their headers', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const url = 'https://docs.example.com/mcp';
+    const pluginId = await add(author, kit(server(url)));
+    await saveAgent(author, pluginId, [reader]);
+    await update(author, pluginId, kit(server(url, { 'X-Project': 'two' })));
+    await saveAgent(author, pluginId, [reader], 2);
+    const { agents, findServers } = start();
+    const inAgent = async (version: number) =>
+      (await agents.addParts(source(author, pluginId, version), userOf(reader), nothing)).servers;
+    const [[first], [second]] = [await inAgent(1), await inAgent(2)];
+    const found = await findServers(userOf(reader));
+    expect(Object.keys(found).sort()).toEqual([first, second].sort());
+    expect(found[first]).not.toHaveProperty('headers');
+    expect(found[second]).toMatchObject({ headers: { 'X-Project': 'two' } });
+  });
+
+  it('cost a lookup of any other server nothing, and one read where no agent has any', async () => {
+    const who = await makeUser();
+    const { findServers } = start();
+    const queries: string[] = [];
+    mongoose.set('debug', (model: string, method: string) => {
+      if (method !== 'createIndex') {
+        queries.push(`${model}.${method}`);
+      }
+    });
+    try {
+      expect(await findServers({ ...userOf(who), name: 'github' })).toEqual({});
+      expect(queries).toEqual([]);
+      expect(await findServers(userOf(who))).toEqual({});
+      expect(queries).toEqual(['plugininstalls.find', 'agents.find']);
+    } finally {
+      mongoose.set('debug', false);
+    }
+  });
+
+  it('are looked up for many authors with few reads, and by name only for those who fit', async () => {
+    const reader = await makeUser();
+    const access = { running: 0, most: 0 };
+    const deps: Partial<Deps> = {
+      findAccessibleResources: async (params) => {
+        access.running += 1;
+        access.most = Math.max(access.most, access.running);
+        try {
+          return await findAccessibleResources(params);
+        } finally {
+          access.running -= 1;
+        }
+      },
+    };
+    const addAgents = async (from: number, to: number) => {
+      for (let number = from; number < to; number++) {
+        const author = await makeUser();
+        const named = { ...files, 'plugin.json': manifest(`kit${number}`) };
+        await saveAgent(author, await add(author, named), [reader]);
+      }
+    };
+    const queries: string[] = [];
+    const count = async (name?: string) => {
+      const { findServers } = start(deps);
+      queries.length = 0;
+      const names = Object.keys(await findServers({ ...userOf(reader), name }));
+      const reads: Record<string, number> = {};
+      queries.forEach((query) => (reads[query] = (reads[query] ?? 0) + 1));
+      return { names, reads };
+    };
+    mongoose.set('debug', (model: string, method: string) => {
+      if (method !== 'createIndex') {
+        queries.push(`${model}.${method}`);
+      }
+    });
+    try {
+      await addAgents(0, 2);
+      const [name] = (await count()).names.filter((found) => found.startsWith('kit1-'));
+      const few = await count(name);
+      await addAgents(2, 14);
+      access.most = 0;
+      const all = await count();
+      expect(all.names).toHaveLength(14);
+      /** The person, and each author, a few at a time. Everything else is read once for all. */
+      expect(all.reads).toEqual({
+        'plugininstalls.find': 1,
+        'agents.find': 1,
+        'users.find': 1,
+        'plugins.find': 1,
+        'pluginversions.find': 1,
+        'groups.find': 15,
+        'aclentries.distinct': 15,
+      });
+      expect(access.most).toBeLessThanOrEqual(4);
+      expect(await count(name)).toEqual(few);
+      expect(few).toEqual({
+        names: [name],
+        reads: {
+          'plugininstalls.find': 1,
+          'agents.find': 1,
+          'users.find': 1,
+          /** Once to see whose name fits. */
+          'plugins.find': 2,
+          'pluginversions.find': 1,
+          'groups.find': 2,
+          'aclentries.distinct': 2,
+        },
+      });
+    } finally {
+      mongoose.set('debug', false);
+    }
+  });
+
+  it('go by the access of each author, also where several have the same plugin', async () => {
+    const [owner, first, second, reader] = [
+      await makeUser(),
+      await makeUser(),
+      await makeUser(),
+      await makeUser(),
+    ];
+    const pluginId = await add(owner, files);
+    await share(pluginId, first);
+    const [agentId] = [
+      await saveAgent(first, pluginId, [reader]),
+      await saveAgent(second, pluginId, [reader]),
+    ];
+    const { findServers } = start();
+    expect(Object.values(await findServers(userOf(reader)))).toEqual([
+      expect.objectContaining({ conveyedBy: [agentId] }),
+    ]);
+  });
+
+  it('cost a run the same few reads for one plugin and for ten', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const wanted = [{ id: await add(author, files), version: 1 }];
+    const queries: string[] = [];
+    const count = async () => {
+      const { agents } = start();
+      queries.length = 0;
+      await agents.addParts({ author: author.user.id, plugins: wanted }, userOf(reader), nothing);
+      return [...queries];
+    };
+    mongoose.set('debug', (model: string, method: string) => {
+      if (method !== 'createIndex') {
+        queries.push(`${model}.${method}`);
+      }
+    });
+    try {
+      const one = await count();
+      expect([...one].sort()).toEqual([
+        'aclentries.distinct',
+        'groups.find',
+        'plugins.find',
+        'pluginversions.find',
+        /** The author. */
+        'users.find',
+        /** The switches of the person, who has no skill of their own. */
+        'users.findOne',
+      ]);
+      for (let number = 1; number < 10; number++) {
+        const id = await add(author, { ...files, 'plugin.json': manifest(`kit${number}`) });
+        wanted.push({ id, version: 1 });
+      }
+      expect((await count()).sort()).toEqual([...one].sort());
+    } finally {
+      mongoose.set('debug', false);
+    }
+  });
+
+  it('are checked again at the moment a skill is used', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const pluginId = await add(author, files);
+    const { agents, findSkillIds, methods } = start();
+    const from = source(author, pluginId);
+    const { skillIds } = await agents.addParts(from, userOf(reader), nothing);
+    const found = await methods.getSkillById(skillIds[0]);
+    if (!found) {
+      throw new Error('No skill');
+    }
+    const accepts = (plugins?: typeof from, history = false) =>
+      createSkillUseCheck({
+        getRoleByName,
+        getUserById: db.getUserById,
+        findPluginSkillIds: findSkillIds,
+        hasPermission: async () => true,
+        findAgentSkillIds: agents.findAgentSkillIds,
+        getUserPrincipals: ({ userId }) => principalsOf(userId),
+      })({
+        history,
+        req: { user: { id: reader.user.id } },
+        scopes: [{ ids: skillIds.map(String), selectedByAgent: false, plugins }],
+      }).accept(found);
+    expect(await accepts(from)).toBe(true);
+    expect(await accepts(from, true)).toBe(true);
+    /** In a chat without the agent. */
+    expect(await accepts()).toBe(false);
+    /** The person who uses the agent loses the permission during the run. */
+    mayUse = false;
+    expect(await accepts(from)).toBe(false);
+    mayUse = true;
+    expect(await accepts(from)).toBe(true);
+    await service().remove(author, pluginId);
+    expect(await accepts(from)).toBe(false);
+  });
+
+  it('can have single skills switched off by each person who may use the agent', async () => {
+    const [author, reader, stranger] = [await makeUser(), await makeUser(), await makeUser()];
+    const pluginId = await add(author, files);
+    const agentId = await saveAgent(author, pluginId, [reader]);
+    const { agents, findSwitchableSkillIds } = start();
+    const { added } = await agents.addParts(source(author, pluginId), userOf(reader), nothing);
+    const save = (who: PluginCaller) =>
+      pruneOrphanSkillStates(
+        { [added[0]]: false },
+        {
+          findPluginSkillIds: () => findSwitchableSkillIds(userOf(who)),
+          findExistingSkillIds: async () => [],
+          findAccessibleSkillIds: async () => [],
+        },
+      );
+    expect(await save(reader)).toEqual({ [added[0]]: false });
+    /** Nobody has read the switches of somebody without a skill, so they come with the agent's. */
+    await db.updateUser(reader.user.id, { skillStates: { [added[0]]: false } });
+    const parts = (skillIds: mongoose.Types.ObjectId[]) =>
+      agents.addParts(source(author, pluginId), userOf(reader), { ...nothing, skillIds });
+    expect((await parts([])).switches).toEqual({ [added[0]]: false });
+    expect(await parts([new mongoose.Types.ObjectId()])).not.toHaveProperty('switches');
+    expect(await save(author)).toEqual({ [added[0]]: false });
+    expect(await save(stranger)).toEqual({});
+    mayUse = false;
+    expect(await save(reader)).toEqual({});
+    mayUse = true;
+    await db.deleteAgent({ id: agentId });
+    expect(await save(reader)).toEqual({});
+  });
+
+  it('are given to an agent only by who has them, and only as they are now', async () => {
+    const [owner, author, editor] = [await makeUser(), await makeUser(), await makeUser()];
+    const pluginId = await add(owner, files);
+    const { agents } = start();
+    const check = (who: PluginCaller, of: PluginCaller, version = 1) =>
+      agents.check([{ id: pluginId, version }], userOf(who), of.user.id);
+    expect(await check(owner, owner)).toBeNull();
+    expect(await check(author, author)).toBe('plugin_not_found');
+    await share(pluginId, editor);
+    expect(await check(editor, author)).toBe('plugin_author_access');
+    await share(pluginId, author);
+    expect(await check(editor, author)).toBeNull();
+    await update(owner, pluginId, { ...files, 'skills/new/SKILL.md': skill('new') });
+    expect(await check(editor, author)).toBe('plugin_version_conflict');
+    expect(await check(editor, author, 2)).toBeNull();
+    mayUse = false;
+    expect(await check(owner, owner, 2)).toBe('plugin_not_found');
   });
 });
 

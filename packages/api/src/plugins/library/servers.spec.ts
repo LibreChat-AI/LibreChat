@@ -128,14 +128,19 @@ describe('the name of such a server', () => {
     expect(generateServerNameFromTitle(name)).not.toContain('_');
   });
 
-  it('stands for one server of one plugin at one address', () => {
+  it('stands for one server of one plugin at one address with the same headers', () => {
     const names = [
       namePluginServer(stored, docs),
       namePluginServer(stored, { ...docs, name: 'docs ' }),
       namePluginServer(stored, { ...docs, url: 'https://docs.example.com/' }),
       namePluginServer(stored, { ...docs, type: 'streamable-http' }),
       namePluginServer({ ...stored, pluginId: 'another' }, docs),
+      namePluginServer(stored, { ...docs, headers: { 'X-Project': 'one' } }),
+      namePluginServer(stored, { ...docs, headers: { 'X-Project': 'two' } }),
     ];
     expect(new Set(names).size).toBe(names.length);
+    const named = (headers: Record<string, string>) =>
+      namePluginServer(stored, { ...docs, headers });
+    expect(named({ a: '1', b: '2' })).toBe(named({ b: '2', a: '1' }));
   });
 });

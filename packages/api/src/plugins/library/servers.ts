@@ -4,8 +4,8 @@ import {
   MCPServerUserInputSchema,
   MCP_SERVER_TITLE_PATTERN,
 } from 'librechat-data-provider';
-import type { FindInstalledPlugins, PluginUser } from './installed';
 import type { StoredPackage, PackageCache } from './packages';
+import type { PluginFinder, PluginUser } from './installed';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { loadPluginServers } from '../load';
 
@@ -38,7 +38,8 @@ const cut = (text: string): string =>
 
 /**
  * The name of a server in LibreChat and in its tools. Sign-ins and keys are kept under it, so a
- * server with another address has another name and never gets what a person gave to the first one.
+ * server with another address or other headers has another name and never gets what a person gave to
+ * the first one. So two versions of a plugin, each in its own agent, never share a connection either.
  * It depends on nothing else a person has.
  *
  * It ends with `-_` and 64 bits of the hash. A server that a person names has only letters, digits
@@ -48,9 +49,17 @@ const cut = (text: string): string =>
  */
 export function namePluginServer(
   { pluginId, name: plugin }: Pick<StoredPackage, 'pluginId' | 'name'>,
-  { name, url, type }: { name: string; url: string; type?: string },
+  {
+    name,
+    url,
+    type,
+    headers = {},
+  }: { name: string; url: string; type?: string; headers?: Record<string, string> },
 ): string {
-  const hash = createHash('sha256').update(JSON.stringify([pluginId, name, type, url]));
+  const sent = Object.keys(headers)
+    .sort()
+    .map((key) => [key, headers[key]]);
+  const hash = createHash('sha256').update(JSON.stringify([pluginId, name, type, url, sent]));
   const words = name === plugin ? name : `${plugin}-${name}`;
   return `${cut(words)}-_${hash.digest('hex').slice(0, 16)}`;
 }
@@ -83,27 +92,62 @@ export async function readServers(root: string, stored: StoredPackage): Promise<
       oauthPrompt: 'on_use',
       pluginId: stored.pluginId,
     };
-    return [{ options, name: namePluginServer(stored, { name, type, url }) }];
+    return [{ options, name: namePluginServer(stored, { name, type, url, headers }) }];
   });
 }
 
-export interface PluginServersDeps {
-  findPlugins: FindInstalledPlugins;
+/** Whether a server with this name can be one of the plugin, without reading its package. */
+export const mayHaveServer = (plugin: string, server: string): boolean => {
+  const start = cut(plugin);
+  return start === '' || server.startsWith(`${start}-`);
+};
+
+/** What a name of `namePluginServer` looks like. */
+const isPluginServerName = (name: string): boolean => /-_[0-9a-f]{16}$/.test(name);
+
+export interface PluginServersDeps extends Pick<PluginFinder, 'findInstalled' | 'mayUse'> {
+  /** The agents with plugins that this person may use, or only those that can have this server. */
+  findAgents: (
+    user: PluginUser,
+    server?: string,
+  ) => Promise<{ id: string; versions: StoredPackage[] }[]>;
   packages: PackageCache<{ servers: readonly PluginServer[] }>;
   logger: { error: (...args: unknown[]) => void };
 }
 
-/** The remote servers of the plugins a person has switched on, by name. */
-export type FindPluginServers = (user: PluginUser) => Promise<Record<string, PluginServerOptions>>;
+/** A server that a person has only through the agents in `conveyedBy`. */
+export interface AgentServerOptions extends PluginServerOptions {
+  consumeOnly?: true;
+  conveyedBy?: string[];
+}
+
+export interface PluginServers {
+  /** The remote servers of these versions, by name. */
+  listServers: (versions: readonly StoredPackage[]) => Promise<Record<string, PluginServerOptions>>;
+  /** Those of the plugins a person has switched on. */
+  findOwnServers: (user: PluginUser) => Promise<Record<string, PluginServerOptions>>;
+  /** All a person can reach, their own and those of agents, or only the one with this name. */
+  findServers: (
+    user: PluginUser & { name?: string },
+  ) => Promise<Record<string, AgentServerOptions>>;
+}
 
 export function createPluginServers({
-  findPlugins,
+  findInstalled,
+  findAgents,
   packages,
+  mayUse,
   logger,
-}: PluginServersDeps): FindPluginServers {
-  return async (user) => {
-    const plugins = (await findPlugins(user, { uses: PermissionTypes.MCP_SERVERS })).filter(
-      ({ summary }) => summary.servers > 0,
+}: PluginServersDeps): PluginServers {
+  const uses = PermissionTypes.MCP_SERVERS;
+
+  async function listServers(
+    versions: readonly StoredPackage[],
+    only?: string,
+  ): Promise<Record<string, PluginServerOptions>> {
+    const plugins = versions.filter(
+      ({ name, summary }) =>
+        summary.servers > 0 && (only === undefined || mayHaveServer(name, only)),
     );
     const found = await Promise.all(
       plugins.map(async (stored): Promise<readonly PluginServer[]> => {
@@ -119,6 +163,49 @@ export function createPluginServers({
         }
       }),
     );
-    return Object.fromEntries(found.flat().map(({ name, options }) => [name, options]));
+    return Object.fromEntries(
+      found
+        .flat()
+        .filter(({ name }) => only === undefined || name === only)
+        .map(({ name, options }) => [name, options]),
+    );
+  }
+
+  async function findConveyed(
+    user: PluginUser,
+    only?: string,
+  ): Promise<Record<string, AgentServerOptions>> {
+    if (!(await mayUse(user, uses))) {
+      return {};
+    }
+    const agents = await Promise.all(
+      (await findAgents(user, only)).map(async ({ id, versions }) => ({
+        id,
+        servers: await listServers(versions, only),
+      })),
+    );
+    const conveyed: Record<string, AgentServerOptions> = {};
+    for (const { id, servers } of agents) {
+      for (const [name, options] of Object.entries(servers)) {
+        const conveyedBy = [...(conveyed[name]?.conveyedBy ?? []), id];
+        conveyed[name] = { ...options, consumeOnly: true, conveyedBy };
+      }
+    }
+    return conveyed;
+  }
+
+  return {
+    listServers: (versions) => listServers(versions),
+    findOwnServers: async (user) => listServers(await findInstalled(user, { uses })),
+    findServers: async ({ name, ...user }) => {
+      if (name !== undefined && !isPluginServerName(name)) {
+        return {};
+      }
+      const own = await listServers(await findInstalled(user, { uses }), name);
+      if (name !== undefined && own[name]) {
+        return own;
+      }
+      return { ...(await findConveyed(user, name)), ...own };
+    },
   };
 }

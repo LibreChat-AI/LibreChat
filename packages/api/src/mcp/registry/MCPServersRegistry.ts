@@ -289,6 +289,14 @@ interface ReinspectionTarget {
   userId?: string;
 }
 
+/** What everybody who has the server shares, apart from how this person comes to have it. */
+function splitReach({ consumeOnly, conveyedBy, ...config }: t.AddedServer): {
+  config: t.MCPOptions & Pick<t.AddedServer, 'source' | 'pluginId'>;
+  reach: Pick<t.AddedServer, 'consumeOnly' | 'conveyedBy'>;
+} {
+  return { config, reach: consumeOnly ? { consumeOnly, conveyedBy } : {} };
+}
+
 /**
  * Central registry for managing MCP server configurations.
  * Authoritative source of truth for all MCP servers provided by LibreChat.
@@ -924,7 +932,7 @@ export class MCPServersRegistry {
     if (!userId || !this.findAddedServers) {
       return {};
     }
-    const found = Object.entries(await this.findAddedServers({ userId, role })).filter(
+    const found = Object.entries(await this.findAddedServers({ userId, role, name: only })).filter(
       ([name]) => only === undefined || name === only,
     );
     if (found.length === 0) {
@@ -933,7 +941,8 @@ export class MCPServersRegistry {
     const { allowedDomains, allowedAddresses } = await this.resolveAllowlists({ userId, role });
     const allowlists = { allowedDomains, allowedAddresses };
     const servers = await Promise.all(
-      found.map(async ([name, config]): Promise<[string, t.ParsedServerConfig]> => {
+      found.map(async ([name, added]): Promise<[string, t.ParsedServerConfig]> => {
+        const { config, reach } = splitReach(added);
         const inspected = this.ensureSingleConfigServer(
           name,
           config,
@@ -944,10 +953,10 @@ export class MCPServersRegistry {
         const known = await this.configCacheRepo.get(this.configCacheKey(name, config, allowlists));
         if (known) {
           inspected.catch(() => logger.error('[MCP][added] Unexpected initialization error'));
-          return [name, known];
+          return [name, { ...known, ...reach }];
         }
         const parsed = await inspected.catch(() => undefined);
-        return [name, parsed ?? { ...config, inspectionFailed: true }];
+        return [name, { ...(parsed ?? { ...config, inspectionFailed: true }), ...reach }];
       }),
     );
     return Object.fromEntries(servers);
@@ -1221,11 +1230,14 @@ export class MCPServersRegistry {
     userId?: string,
     role?: string,
   ): Promise<t.ParsedServerConfig | undefined> {
-    const added = userId ? await this.findAddedServers?.({ userId, role }) : undefined;
-    const config = added?.[serverName];
-    if (!config) {
+    const servers = userId
+      ? await this.findAddedServers?.({ userId, role, name: serverName })
+      : undefined;
+    const added = servers?.[serverName];
+    if (!added) {
       return undefined;
     }
+    const { config, reach } = splitReach(added);
     const { allowedDomains, allowedAddresses } = await this.resolveAllowlists({ userId, role });
     const allowlists = { allowedDomains, allowedAddresses };
     const found = isAsked
@@ -1235,7 +1247,7 @@ export class MCPServersRegistry {
       return undefined;
     }
     await this.invalidateAddedServers();
-    return found;
+    return { ...found, ...reach };
   }
 
   /**

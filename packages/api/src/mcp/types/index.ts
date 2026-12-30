@@ -311,7 +311,14 @@ export interface ProgramStart {
 export type FindAddedServers = (user: {
   userId: string;
   role?: string;
-}) => Promise<Record<string, MCPOptions & { source: 'user'; pluginId: string }>>;
+  /** Only the server with this name is wanted. */
+  name?: string;
+}) => Promise<Record<string, AddedServer>>;
+
+export type AddedServer = MCPOptions & { source: 'user'; pluginId: string } & Pick<
+    ParsedServerConfig,
+    'consumeOnly' | 'conveyedBy'
+  >;
 
 /** Makes the connection to a program that runs somewhere else than in this process. */
 export type ProgramStarter = (start: ProgramStart) => Transport;

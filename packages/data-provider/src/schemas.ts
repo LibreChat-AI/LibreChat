@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
 import type { StoredContentPart } from './types/content';
 import type { SearchResultData } from './types/web';
+import type { AgentPlugin } from './types/agents';
 import type { A2ADroppedFileReason } from './a2a';
 import type { FunctionTool } from './types/tools';
 import type { PlacedFile } from './placeholders';
@@ -523,6 +524,7 @@ export const defaultAgentFormValues = {
   allow_caller_instructions: undefined as boolean | null | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
+  plugins: undefined as AgentPlugin[] | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
   subagents: undefined as
     | {

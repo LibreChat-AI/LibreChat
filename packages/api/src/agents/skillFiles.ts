@@ -15,6 +15,7 @@ import type { SkillInstructionLocation, ResolvedSkillPrime } from './skills';
 import type { SkillCandidate, SkillUseCheck } from '~/skills/access';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
+import type { SkillScope } from './skills';
 import {
   createCodeApiRateLimitBudget,
   disposeCodeApiUploadSource,
@@ -789,6 +790,8 @@ export interface PrimeInvokedSkillsDeps {
   accessibleSkillIds: Types.ObjectId[];
   /** The same check a call to a skill asks. */
   checkSkillUse: SkillUseCheck;
+  /** The scopes of the agents whose plugins some of these skills come from. */
+  scopes?: readonly SkillScope[];
   /** `execute_code` capability flag for the run. When false, the batch-upload
    *  path is skipped entirely — skill bodies still reconstruct for history
    *  rebuilds, but no sandbox traffic is generated. */
@@ -974,7 +977,7 @@ export async function primeInvokedSkills(
     }
   }
 
-  const use = deps.checkSkillUse({ req: deps.req, history: true });
+  const use = deps.checkSkillUse({ req: deps.req, scopes: deps.scopes, history: true });
   const lookup = (name: string) => {
     if (picked.has(name)) {
       return { preferUserInvocable: true, accept: use.accept };
