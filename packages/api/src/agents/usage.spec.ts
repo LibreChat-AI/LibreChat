@@ -2846,24 +2846,6 @@ describe('buildAbortedResponseMetadata', () => {
     });
     expect(result?.summaryUsedTokens).toBe(300);
   });
-
-  it('preserves pdfImageLimit alone and alongside usage, and omits it when empty', () => {
-    const pdfImageLimit = [{ file_id: 'f1', filename: 'scan.pdf' }];
-    expect(buildAbortedResponseMetadata({ pdfImageLimit })).toEqual({ pdfImageLimit });
-    expect(buildAbortedResponseMetadata({ pdfImageLimit: [] })).toBeUndefined();
-    expect(buildAbortedResponseMetadata({ pdfImageLimit: null })).toBeUndefined();
-    expect(
-      buildAbortedResponseMetadata({
-        tokenUsage: JSON.stringify([
-          { input_tokens: 50, output_tokens: 10, total_tokens: 60, provider: 'openAI' },
-        ]),
-        pdfImageLimit,
-      }),
-    ).toEqual({
-      usage: { input: 50, output: 10, cacheWrite: 0, cacheRead: 0 },
-      pdfImageLimit,
-    });
-  });
 });
 
 describe('resolveAgentTokenConfig', () => {

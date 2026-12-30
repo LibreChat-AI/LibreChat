@@ -63,7 +63,6 @@ const {
   isSteerPreemptSupported,
   buildRecoveredSteerPayload,
   getSteerRecoveryFailure,
-  persistPdfImageLimitMetadata,
   deleteAgentCheckpoint,
   createMCPRuntimeRequestBody,
   resolveRunCodeWorkspaces,
@@ -3105,15 +3104,6 @@ async function continueRequest({
               await recoverMessageReference(
                 savedResponseMessage,
                 'api/server/controllers/agents/request.js - recovered paused response reference',
-              );
-              await persistPdfImageLimitMetadata(
-                GenerationJobManager,
-                streamId,
-                {
-                  pdfImageLimit: response.metadata?.pdfImageLimit,
-                  pdfImageLimitNoted: client?.pdfImageLimitNoted,
-                },
-                pauseCreatedAt,
               );
               await commitRecoveredSteer();
             } catch (pausePersistenceError) {

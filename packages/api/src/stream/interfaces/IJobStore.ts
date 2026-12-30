@@ -26,7 +26,6 @@ import type { ResolvedAskUserQuestion, ResolvedToolApproval } from '~/agents/hit
 import type { AgentEventDetachedTerminalEvidence } from '~/agents/triggers/types';
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
-import type { EventProjectBinding, PdfImageLimitFile } from '~/types/stream';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { LostProviderStore } from '../internal/lostProvider';
@@ -37,6 +36,7 @@ import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { ResolvedToolInput } from '~/agents/hitl/input';
 import type { RunTrigger } from '~/agents/authority/trigger';
+import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
 import type { WrittenArgs } from '../internal/args';
 import type { StreamEvent } from '~/types/events';
@@ -290,10 +290,6 @@ export interface SerializableJobData {
   turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
-  /** OpenAI PDFs over 150 pages noted before a HITL pause, restored onto the resumed client. */
-  pdfImageLimit?: PdfImageLimitFile[];
-  /** Branch ancestor PDF keys already noted before this turn, kept across HITL pause/resume. */
-  pdfImageLimitNoted?: string[];
   /** This generation requires an assistant output policy even after reattachment. */
   assistantProtected?: true;
   /** Partial output from this generation is display-only. */
@@ -681,8 +677,6 @@ export type JobMetadataPatch = Partial<
     | 'compactionSemanticIndex'
     | 'turnContextPin'
     | 'contextMeta'
-    | 'pdfImageLimit'
-    | 'pdfImageLimitNoted'
     | 'assistantProtected'
     | 'assistantBatch'
     | 'assistantPolicyDigest'

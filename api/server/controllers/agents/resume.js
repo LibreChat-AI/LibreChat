@@ -63,9 +63,6 @@ const {
   assertCodeExecutionApprovalBinding,
   collectReachableAgents,
   rejectChangedResumeProjectContext,
-  persistPdfImageLimitMetadata,
-  restorePdfImageLimitMetadata,
-  resolveRePausePdfImageLimitMetadata,
   projectsAccessFor,
   requestProjectReader,
   PROJECT_CONTEXT_CHANGED_REASON,
@@ -346,14 +343,7 @@ async function persistRePauseProgress({
     conversationId,
     messageId: responseMessageId,
   });
-  const rePauseMetadata = await resolveRePausePdfImageLimitMetadata({
-    client,
-    persisted: meta.pdfImageLimit,
-    getMessages,
-    messageId: responseMessageId,
-    userId,
-  });
-  if (content.length === 0 && attachments.length === 0 && !rePauseMetadata) {
+  if (content.length === 0 && attachments.length === 0) {
     return;
   }
   const savedResponseMessage = await saveMessage(
@@ -374,7 +364,6 @@ async function persistRePauseProgress({
         ...resumedTokenCount(client, content),
       }),
       ...(attachments.length > 0 && { attachments }),
-      ...(rePauseMetadata && { metadata: rePauseMetadata }),
       ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
       ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
       unfinished: true,
@@ -399,12 +388,6 @@ async function persistRePauseProgress({
   await recoverResumedResponseReference(
     { userId, conversationId, client, savedResponseMessage },
     'api/server/controllers/agents/resume.js - recovered re-paused response reference',
-  );
-  await persistPdfImageLimitMetadata(
-    GenerationJobManager,
-    streamId,
-    rePauseMetadata,
-    job.createdAt,
   );
 }
 
@@ -1920,7 +1903,6 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       // Seed the rebuilt pruner from the tier and calibration captured at the pause, so the
       // resumed segment keeps historical tool results byte-identical to the paused one.
       client.seedContextMeta?.(job.metadata?.contextMeta);
-      restorePdfImageLimitMetadata(client, job.metadata);
       if (client.contentParts) {
         GenerationJobManager.setContentParts(streamId, client.contentParts, job.createdAt);
       }

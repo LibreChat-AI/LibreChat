@@ -313,8 +313,6 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').authorizeAssistantFailureContent(...args),
   persistPausedUserMessage: (...args) =>
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
-  persistPdfImageLimitMetadata: (...args) =>
-    jest.requireActual('@librechat/api').persistPdfImageLimitMetadata(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   withContextAnchorRead: jest.requireActual('@librechat/api').withContextAnchorRead,

@@ -179,7 +179,7 @@ const {
   collectFileIds,
   dedupeDocumentNames,
   limitRequestPages,
-  initializePdfImageLimitNote,
+  collectPdfImageLimitNote,
   processTextWithTokenLimit,
   logAgentMemorySnapshot,
   createAgentMemoryCallback,
@@ -768,7 +768,6 @@ class AgentClient extends BaseClient {
   buildSteerWiring(streamId) {
     return wireSteering(this, streamId, {
       getFiles: db.getFiles,
-      jobManager: GenerationJobManager,
       support: {
         steering: isSteeringSupported,
         preempt: isSteerPreemptSupported,
@@ -2620,11 +2619,11 @@ class AgentClient extends BaseClient {
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
     limitRequestPages(payload, agentsById.values());
-    const pdfImageLimitPromise = initializePdfImageLimitNote(this, payload, orderedMessages, {
-      manager: GenerationJobManager,
-      streamId: readChatTurnState(this.options?.req).streamId,
-      createdAt: this.jobCreatedAt,
-    });
+    this.pdfImageLimitMetadata = collectPdfImageLimitNote(
+      payload,
+      orderedMessages,
+      this.responseMessageId,
+    );
     const memoryPayload = history.memory(payload);
     if (memoryPayload != null) {
       /** The memory copy feeds `processMemory` through the same
@@ -2664,7 +2663,6 @@ class AgentClient extends BaseClient {
       earlySharedContextPromise,
       agentScopedContextPromise,
       turnContextPromise,
-      pdfImageLimitPromise,
     ]);
     promptTokens += history.complete(
       payload,
@@ -3233,7 +3231,7 @@ class AgentClient extends BaseClient {
       metadata,
       this.turnContextMetadata,
       getMCPNote(this.options?.req),
-      this.pdfImageLimitMetadata,
+      !this.pendingApproval && !this.abortController?.signal?.aborted && this.pdfImageLimitMetadata,
     );
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }

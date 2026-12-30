@@ -1337,64 +1337,6 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
     });
 
-    it('persists newly steered PDF image-limit notices on re-pause', async () => {
-      configureEventActorResume();
-      const job = makeToolApprovalJob({
-        metadata: {
-          pdfImageLimit: [{ file_id: 'f1', filename: 'initial.pdf' }],
-          pdfImageLimitNoted: ['id:f0'],
-        },
-      });
-      mockGenerationJobManager.getJob.mockResolvedValue(job);
-      mockGetMessages.mockImplementation(async (filter) =>
-        filter?.messageId === job.metadata.responseMessageId
-          ? [{ metadata: { mcpRefused: ['Calendar'] } }]
-          : [],
-      );
-      const resumedClient = makeClient({
-        pendingApproval: { actionId: NEXT_ACTION_ID },
-        contentParts: [{ type: 'text', text: 'partial' }],
-        resumeCompletion: jest.fn(async () => {
-          expect(resumedClient.pdfImageLimitNoted).toEqual(['id:f0']);
-          resumedClient.pdfImageLimitMetadata = {
-            pdfImageLimit: [
-              ...resumedClient.pdfImageLimitMetadata.pdfImageLimit,
-              { file_id: 'f2', filename: 'steered.pdf' },
-            ],
-          };
-        }),
-      });
-      mockInitializeClient.mockResolvedValue({
-        client: resumedClient,
-        userMCPAuthMap: {},
-      });
-
-      const res = await post(approveBody());
-      expect(res.status).toBe(200);
-      await settled;
-      await flush();
-
-      const expectedLimit = [
-        { file_id: 'f1', filename: 'initial.pdf' },
-        { file_id: 'f2', filename: 'steered.pdf' },
-      ];
-      expect(mockSaveMessage).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          unfinished: true,
-          metadata: { mcpRefused: ['Calendar'], pdfImageLimit: expectedLimit },
-        }),
-        expect.objectContaining({
-          context: 'api/server/controllers/agents/resume.js - re-pause progress persist',
-        }),
-      );
-      expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
-        CONVO_ID,
-        { pdfImageLimit: expectedLimit },
-        job.createdAt,
-      );
-    });
-
     it('defers a resume when the owner admission fence is temporarily closed', async () => {
       configureEventActorResume();
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());

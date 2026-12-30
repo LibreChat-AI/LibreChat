@@ -8,7 +8,6 @@ import {
   pdfPageCountSchema,
 } from 'librechat-data-provider';
 import type { PdfPageCountConfig, PdfPageCountLimits } from 'librechat-data-provider';
-import type { PdfImageLimitFile } from '~/types/stream';
 import type { ProviderRoute } from './route';
 import { DocumentServiceError } from './upload/errors';
 import { readPdfPageCount } from './documents/reader';
@@ -54,7 +53,10 @@ export const pdfImageLimit: unique symbol = Symbol('pdfImageLimit');
 /** Direct OpenAI drops rendered PDF page images past page 150 while still reading text. */
 export const OPENAI_PDF_IMAGE_PAGE_LIMIT = 150;
 
-export type { PdfImageLimitFile };
+export interface PdfImageLimitFile {
+  file_id?: string;
+  filename: string;
+}
 
 export interface PDFValidationResult {
   pageCount?: number;

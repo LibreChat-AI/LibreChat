@@ -27,12 +27,6 @@ import type { CreatedEvent, ServerSentEvent } from './events';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '../mcp/types';
 
-/** An OpenAI PDF longer than 150 pages noted on a reply and preserved across HITL pause/resume. */
-export interface PdfImageLimitFile {
-  file_id?: string;
-  filename: string;
-}
-
 /** The insert intent only. Owner, tenant, agent, and subscription come from the same job. */
 export interface EventProjectBinding {
   id: string | null;
@@ -182,10 +176,6 @@ export interface GenerationJobMetadata {
   turnContextPin?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
-  /** OpenAI PDFs over 150 pages noted before a HITL pause, restored onto the resumed client. */
-  pdfImageLimit?: PdfImageLimitFile[];
-  /** Branch ancestor PDF keys already noted before this turn, kept across HITL pause/resume. */
-  pdfImageLimitNoted?: string[];
   /** This generation requires an assistant output policy even after reattachment. */
   assistantProtected?: true;
   /** Partial output from this generation is display-only. */

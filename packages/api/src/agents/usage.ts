@@ -30,7 +30,6 @@ import type { CollectedMetadataEntry } from './activityLabels/host';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { BalanceHold } from '~/middleware/checkBalance';
 import type { EndpointTokenConfig } from '~/types/tokens';
-import type { PdfImageLimitFile } from '~/types/stream';
 import {
   getTokenConfigKey,
   toBillingTokenConfig,
@@ -892,22 +891,9 @@ function parseUsageEvents(value?: string | null): TTokenUsageEvent[] {
  * NOTHING: the full pre-invoke baseline is correct, and the client adds only the
  * partial answer text on top (no overlap to cancel).
  */
-type AbortedResponseMetadata = {
-  usage?: TResponseUsage;
-  summaryUsedTokens?: number;
-  pdfImageLimit?: PdfImageLimitFile[];
-};
-
 export function buildAbortedResponseMetadata(
-  job:
-    | {
-        tokenUsage?: string | null;
-        contextUsage?: string | null;
-        pdfImageLimit?: PdfImageLimitFile[] | null;
-      }
-    | null
-    | undefined,
-): AbortedResponseMetadata | undefined {
+  job: { tokenUsage?: string | null; contextUsage?: string | null } | null | undefined,
+): { usage?: TResponseUsage; summaryUsedTokens?: number } | undefined {
   const events = parseUsageEvents(job?.tokenUsage);
   const usage = aggregateEmittedUsage(events);
 
@@ -924,15 +910,12 @@ export function buildAbortedResponseMetadata(
    *  marker and the client's partial-text addition has no overlap to cancel. */
   const summaryUsedTokens = computeSummaryUsedTokens(snapshot);
 
-  const metadata: AbortedResponseMetadata = {};
+  const metadata: { usage?: TResponseUsage; summaryUsedTokens?: number } = {};
   if (usage) {
     metadata.usage = usage;
   }
   if (summaryUsedTokens != null) {
     metadata.summaryUsedTokens = summaryUsedTokens;
-  }
-  if (Array.isArray(job?.pdfImageLimit) && job.pdfImageLimit.length > 0) {
-    metadata.pdfImageLimit = job.pdfImageLimit;
   }
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
