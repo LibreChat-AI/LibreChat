@@ -443,6 +443,145 @@ describe('resolveOboToken', () => {
     });
   });
 
+  describe('when the provider has ended the sign-in token before its time', () => {
+    const invalidGrant = () =>
+      Object.assign(new Error('server responded with an error'), {
+        error: 'invalid_grant',
+        status: 400,
+      });
+    /** The sign-in as a source holds it: it gives out the same token until it is told to renew. */
+    const signIn = () => {
+      let count = 1;
+      let renewal: Promise<void> | undefined;
+      const renew = jest.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        count += 1;
+        renewal = undefined;
+      });
+      const source = jest.fn<ReturnType<UpstreamTokenProvider>, Parameters<UpstreamTokenProvider>>(
+        async (options) => {
+          if (options?.forceRefresh) await (renewal ??= renew());
+          return { ...liveTokens, access_token: `sign-in-${count}` };
+        },
+      );
+      return { source, renew };
+    };
+    const takesFrom = (first: number) =>
+      jest.fn<ReturnType<OboTokenResolver>, Parameters<OboTokenResolver>>(async (_user, token) => {
+        if (Number(token.split('-').pop()) < first) throw invalidGrant();
+        return { access_token: `for ${token}`, expires_in: 3600 };
+      });
+
+    it.each([false, true])('renews it and exchanges once more (forced: %s)', async (forced) => {
+      const { source, renew } = signIn();
+      const resolver = takesFrom(2);
+
+      const tokens = await resolveOboToken(
+        mockUser as IUser,
+        oboConfig,
+        resolver,
+        source,
+        undefined,
+        forced,
+      );
+
+      expect(tokens.access_token).toBe('for sign-in-2');
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(resolver.mock.calls.map(([, token, , fromCache]) => [token, fromCache])).toEqual([
+        ['sign-in-1', !forced],
+        ['sign-in-2', true],
+      ]);
+    });
+
+    it('takes a second refusal as final', async () => {
+      const { source, renew } = signIn();
+      const resolver = takesFrom(9);
+
+      await expect(
+        resolveOboToken(mockUser as IUser, oboConfig, resolver, source),
+      ).rejects.toMatchObject({ reason: 'exchange_failed', retryable: false });
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
+    it('renews it once for calls that are refused together', async () => {
+      const { source, renew } = signIn();
+      const calls = Array.from({ length: 4 }, () =>
+        resolveOboToken(mockUser as IUser, oboConfig, takesFrom(2), source, undefined, true),
+      );
+
+      for (const { access_token } of await Promise.all(calls)) {
+        expect(access_token).toBe('for sign-in-2');
+      }
+      expect(renew).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the token another call has renewed meanwhile', async () => {
+      const { source, renew } = signIn();
+      const resolver = takesFrom(2);
+      resolver.mockImplementationOnce(async () => {
+        await source({ forceRefresh: true });
+        throw invalidGrant();
+      });
+
+      const tokens = await resolveOboToken(mockUser as IUser, oboConfig, resolver, source);
+
+      expect(tokens.access_token).toBe('for sign-in-2');
+      expect(renew).toHaveBeenCalledTimes(1);
+    });
+
+    it('says sign in again when it cannot be renewed', async () => {
+      const source: UpstreamTokenProvider = async (options) => {
+        if (options?.forceRefresh) throw invalidGrant();
+        return liveTokens;
+      };
+      const resolver: OboTokenResolver = jest.fn().mockRejectedValue(invalidGrant());
+
+      await expect(
+        resolveOboToken(mockUser as IUser, oboConfig, resolver, source),
+      ).rejects.toMatchObject({ reason: 'session_refresh_failed', retryable: false });
+      expect(resolver).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not exchange the same token again when the source has no other', async () => {
+      const resolver: OboTokenResolver = jest.fn().mockRejectedValue(invalidGrant());
+
+      await expect(
+        resolveOboToken(mockUser as IUser, oboConfig, resolver, liveProvider),
+      ).rejects.toMatchObject({ reason: 'exchange_failed' });
+      expect(resolver).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves an API caller's own bearer alone", async () => {
+      mockExtractOpenIDTokenInfo.mockReturnValue({
+        accessToken: 'bearer',
+        expiresAt: farFutureExp,
+      });
+      const resolver: OboTokenResolver = jest.fn().mockRejectedValue(invalidGrant());
+
+      await expect(
+        resolveOboToken(mockUser as IUser, oboConfig, resolver, nullProvider),
+      ).rejects.toMatchObject({ reason: 'exchange_failed' });
+      expect(nullProvider).toHaveBeenCalledTimes(1);
+      expect(resolver).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['invalid_scope', 'invalid_client', 'interaction_required'])(
+      'does not renew it for %s, which a new token would not change',
+      async (error) => {
+        const { source, renew } = signIn();
+        const resolver: OboTokenResolver = jest
+          .fn()
+          .mockRejectedValue(Object.assign(new Error('refused'), { error, status: 400 }));
+
+        await expect(
+          resolveOboToken(mockUser as IUser, oboConfig, resolver, source),
+        ).rejects.toMatchObject({ reason: 'exchange_failed' });
+        expect(renew).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('uses the scopes from oboConfig and names the server they are for', async () => {
     const customConfig = {
       mcpServer: 'other-app',

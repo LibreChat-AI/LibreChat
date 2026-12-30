@@ -217,6 +217,21 @@ export class OboTokenResolutionError extends Error {
   }
 }
 
+/** The answer of the protocol to a token that the provider no longer takes (RFC 6749, 5.2). */
+export const REFUSED_GRANT = 'invalid_grant';
+
+/**
+ * Whether the identity provider turned down the sign-in token itself. The client keeps the code of
+ * the answer in `error`. In a process that asks the web process it is what that one passed on.
+ */
+export function isRefusedGrant(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  return (
+    ('error' in error && error.error === REFUSED_GRANT) ||
+    ('oboFailureReason' in error && error.oboFailureReason === REFUSED_GRANT)
+  );
+}
+
 export function isRetryableOboExchangeError(error: unknown): boolean {
   const taggedRetryable = getErrorRetryableFlag(error);
   if (taggedRetryable != null) {
@@ -275,6 +290,48 @@ function buildUpstreamTokenInfo(
   return extractOpenIDTokenInfo(user);
 }
 
+/** The tokens of the sign-in as they are now. Every failure to renew them is typed here. */
+async function readUpstreamTokens(
+  provide: UpstreamTokenProvider,
+  options?: { forceRefresh: true },
+): Promise<OIDCTokens | null> {
+  try {
+    return await provide(options);
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
+      throw error;
+    }
+    logger.error('[OBO] Upstream session refresh failed:', getSafeErrorMetadata(error));
+    const retryable = isRetryableOboExchangeError(error);
+    throw new OboTokenResolutionError(
+      'session_refresh_failed',
+      retryable
+        ? 'Temporary sign-in session refresh failure.'
+        : 'Your sign-in session expired and could not be refreshed. Please sign in again.',
+      retryable,
+      error,
+    );
+  }
+}
+
+/**
+ * What to use instead of a sign-in token that the provider has ended before its time. Another call
+ * may have renewed it already, so the source is read before it is told to renew. Undefined when
+ * there is no other token, as for an API caller, whose bearer only the caller can replace.
+ */
+async function replaceUpstreamToken(
+  provide: UpstreamTokenProvider,
+  refused: string,
+): Promise<string | undefined> {
+  const held = await readUpstreamTokens(provide);
+  const tokens =
+    held?.access_token === refused
+      ? await readUpstreamTokens(provide, { forceRefresh: true })
+      : held;
+  return tokens?.access_token === refused ? undefined : tokens?.access_token;
+}
+
 /**
  * Performs an OBO token exchange for the given user and MCP server OBO config.
  * Returns MCPOAuthTokens suitable for injection into the MCP connection.
@@ -293,6 +350,9 @@ function buildUpstreamTokenInfo(
  * whose Express session was cleared reject in the provider instead of reaching
  * this fallback with a stale strategy-time snapshot.
  *
+ * A provider can end the upstream token before its time. When it refuses the exchange for that
+ * reason, the token is renewed and exchanged once more; a second refusal is final.
+ *
  * @param forceRefresh Bypasses the resolver's token cache. Set it when the downstream
  * server has rejected the current credential: a revoked or scope-invalidated token is
  * still inside its cached lifetime, so a cached read would hand back the same rejected
@@ -306,26 +366,7 @@ export async function resolveOboToken(
   identityContext?: AuthIdentityContext,
   forceRefresh = false,
 ): Promise<MCPOAuthTokens> {
-  let liveTokens: OIDCTokens | null;
-  try {
-    liveTokens = await upstreamTokenProvider();
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
-      throw error;
-    }
-    logger.error('[OBO] Upstream session refresh failed:', getSafeErrorMetadata(error));
-    const retryable = isRetryableOboExchangeError(error);
-    throw new OboTokenResolutionError(
-      'session_refresh_failed',
-      retryable
-        ? 'Temporary sign-in session refresh failure.'
-        : 'Your sign-in session expired and could not be refreshed. Please sign in again.',
-      retryable,
-      error,
-    );
-  }
-
+  const liveTokens = await readUpstreamTokens(upstreamTokenProvider);
   const tokenInfo = buildUpstreamTokenInfo(user, liveTokens);
 
   if (!tokenInfo || !isOpenIDTokenValid(tokenInfo)) {
@@ -346,15 +387,25 @@ export async function resolveOboToken(
     );
   }
 
-  try {
-    const response = await oboTokenResolver(
+  const exchange = (accessToken: string, fromCache: boolean) =>
+    oboTokenResolver(
       user,
-      tokenInfo.accessToken,
+      accessToken,
       oboConfig.scopes,
-      !forceRefresh,
+      fromCache,
       identityContext,
       oboConfig.mcpServer,
     );
+
+  try {
+    const { accessToken } = tokenInfo;
+    const response = await exchange(accessToken, !forceRefresh).catch(async (error: unknown) => {
+      if (!liveTokens || !isRefusedGrant(error)) throw error;
+      const renewed = await replaceUpstreamToken(upstreamTokenProvider, accessToken);
+      if (!renewed) throw error;
+      /** Nothing made from the renewed token has been rejected, so calls that wait share one. */
+      return exchange(renewed, true);
+    });
 
     if (!response?.access_token) {
       logger.warn('[OBO] Token exchange did not return an access token');
