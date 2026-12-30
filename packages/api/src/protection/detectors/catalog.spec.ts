@@ -77,6 +77,11 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['oʼconnor@example.com', 'oʼconnor@example.com'],
     ['user@グーグル.jp'.normalize('NFD'), 'user@グーグル.jp'.normalize('NFD')],
     ['user@𠮷野家.jp', 'user@𠮷野家.jp'],
+    ['user@nic.한국'.normalize('NFD'), 'user@nic.한국'.normalize('NFD')],
+    ['user²@example.com', 'user²@example.com'],
+    ['userⅫ@example.com', 'userⅫ@example.com'],
+    ['²user@example.com', '²user@example.com'],
+    [`user@${'𠮷'.repeat(33)}.jp`, `user@${'𠮷'.repeat(33)}.jp`],
   ],
   phone_international: [
     ['tel:+4917012345678', '+4917012345678'],
