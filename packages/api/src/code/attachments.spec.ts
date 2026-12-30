@@ -673,7 +673,10 @@ describe('primeWorkspaceAttachments', () => {
     await primeWorkspaceAttachments({ agents: [root], deps });
 
     const imports = worker.requests.filter((request) => request.operation === 'import_file');
-    expect(imports.map((request) => request.workspaceInstanceId)).toEqual([instance, undefined]);
+    expect(imports.map((request) => request.workspaceInstanceId)).toStrictEqual([
+      instance,
+      undefined,
+    ]);
     expect(worker.files.get(`${instance}:.librechat/attachments/lane.txt`)).toBe('lane');
     expect(worker.files.get('root:.librechat/attachments/lane.txt')).toBe('lane');
     expect(new Set(records.map((record) => record.copy?.key)).size).toBe(2);
@@ -863,7 +866,7 @@ describe('primeWorkspaceAttachments', () => {
     await primeWorkspaceAttachments({ agents: [agent], deps: { ...deps, timeoutMs: 100 } });
 
     expect(Date.now() - startedAt).toBeLessThan(2_000);
-    expect(records.map((record) => record.copy)).toEqual([undefined]);
+    expect(records.map((record) => record.copy)).toStrictEqual([undefined]);
     expect(agent.dynamicToolContextMap?.[Tools.execute_code]).toContain(
       'big.zip (attached by user): copying it to this machine did not finish in time',
     );

@@ -1478,7 +1478,9 @@ describe('role-addressed operations stay in one tenant partition', () => {
       registration: { allowedDomains: ['deployment-base'] },
     });
     expect(tenant?.overrides).toEqual({ registration: { allowedDomains: ['a-base'] } });
-    expect((await methods.listAllConfigs()).map((config) => config.tenantId)).toEqual([undefined]);
+    expect((await methods.listAllConfigs()).map((config) => config.tenantId)).toStrictEqual([
+      undefined,
+    ]);
   });
 
   it("writes the deployment's own document instead of a tenant's", async () => {
@@ -1616,7 +1618,7 @@ describe('role-addressed operations stay in one tenant partition', () => {
     const store = createConfigStore(mongoose);
     const tenants = (records: ConfigRecord[]) => records.map((record) => record.tenantId);
 
-    expect(tenants(await store.list())).toEqual([undefined]);
+    expect(tenants(await store.list())).toStrictEqual([undefined]);
     expect(tenants(await store.list({ acrossTenants: true })).sort()).toEqual([
       'tenant-a',
       undefined,

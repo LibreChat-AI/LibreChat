@@ -777,7 +777,7 @@ describe('a run on a host', () => {
     const target = { url, token };
     await post(await web(target, undefined, { listReaders: () => readers }), { model: 'agent-1' });
     await post(await web(target, undefined, { listReaders: () => undefined }), {});
-    expect(seen).toEqual([readers, undefined]);
+    expect(seen).toStrictEqual([readers, undefined]);
 
     const input = {
       protocol: 'chat.completions' as const,
