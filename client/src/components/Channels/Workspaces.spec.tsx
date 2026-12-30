@@ -25,9 +25,6 @@ jest.mock('librechat-data-provider', () => {
       removeSlackWorkspace: jest.fn(),
       cancelSlackWorkspaceInstall: jest.fn(),
       getSlackWorkspace: jest.fn(),
-      getSlackBotManagers: jest.fn(),
-      searchSlackBotManagers: jest.fn(),
-      setSlackBotManagers: jest.fn(),
       sendSlackWorkspaceTest: jest.fn(),
       removeSlackApp: jest.fn(),
       configureSlackApp: jest.fn(),
@@ -43,6 +40,12 @@ jest.mock('librechat-data-provider', () => {
     },
   };
 });
+
+/* The dialog is the app's own and has its own tests; here only who is offered it matters. */
+jest.mock('~/components/Sharing/GenericGrantAccessDialog', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
 
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => true }));
 
@@ -194,10 +197,6 @@ beforeEach(() => {
     workspace,
     gatewaySeen: true,
   }));
-  jest
-    .spyOn(dataService, 'getSlackBotManagers')
-    .mockResolvedValue({ managers: [], revision: 'm1', maxManagers: 20 });
-  jest.spyOn(dataService, 'searchSlackBotManagers').mockResolvedValue([]);
   jest.spyOn(dataService, 'getSlackWorkspaceRoutes').mockResolvedValue({ routes: [], agents: [] });
   jest.spyOn(dataService, 'listAgents').mockResolvedValue({
     object: 'list',
@@ -347,25 +346,21 @@ test('the workspace view stays open while its test DM is still sending', async (
   await waitFor(() => expect(back).toBeEnabled());
 });
 
-test('bot access stops taking edits when the list cannot be read again after a conflict', async () => {
-  const user = userEvent.setup();
-  const ana = { id: 'u-ana', name: 'Ana', email: 'ana@example.com' };
-  jest
-    .mocked(dataService.getSlackBotManagers)
-    .mockResolvedValueOnce({ managers: [ana], revision: 'm1', maxManagers: 20 })
-    .mockRejectedValue(new Error('offline'));
-  jest.mocked(dataService.setSlackBotManagers).mockRejectedValue(
-    Object.assign(new Error('Request failed'), {
-      isAxiosError: true,
-      response: { status: 409, data: { error: 'stale_revision' } },
-    }),
-  );
-  await page();
-  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_bot_managers_remove' }));
-  expect(await screen.findByText('com_ui_slack_bot_managers_error')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'com_ui_slack_bot_managers_remove' })).toBeNull();
-  expect(screen.queryByRole('combobox', { name: 'com_ui_slack_bot_managers_search' })).toBeNull();
-});
+test.each([
+  ['may', true, 1],
+  ['may not', false, 0],
+])(
+  'when the server says this person %s share, Share is there accordingly',
+  async (_, canShare, count) => {
+    jest
+      .mocked(dataService.getSlackWorkspace)
+      .mockResolvedValue({ configured: true, canManage: true, canShare, workspace });
+    const { client } = await page();
+    await screen.findByRole('list', { name: 'com_ui_slack_routing' });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryAllByRole('button', { name: 'com_ui_share_var' })).toHaveLength(count);
+  },
+);
 
 test.each([
   ['direct messages have an agent', directRoute, 'com_ui_slack_test_not_linked'],

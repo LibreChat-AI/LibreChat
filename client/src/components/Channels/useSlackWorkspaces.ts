@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
+import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
 
 /** How often a setup waiting for Slack asks again. */
 const WATCH_MS = 4000;
@@ -59,5 +59,14 @@ export function useSlackRoutes(principalKey: string, workspaceId: string) {
       retry: false,
       refetchOnWindowFocus: false,
     },
+  );
+}
+
+/** One workspace as the caller may see it, one entry shared by the page and its title. */
+export function useSlackWorkspaceDetail(principalKey: string, workspaceId: string) {
+  return useQuery(
+    [QueryKeys.slackWorkspaces, principalKey, 'detail', workspaceId],
+    () => dataService.getSlackWorkspace(workspaceId),
+    { retry: false, refetchOnWindowFocus: false },
   );
 }

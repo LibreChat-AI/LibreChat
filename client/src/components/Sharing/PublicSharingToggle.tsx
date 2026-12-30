@@ -28,7 +28,7 @@ export default function PublicSharingToggle({
 
   return (
     <div className={className}>
-      <div className="flex min-h-10 items-center justify-between gap-3 px-2">
+      <div className="flex min-h-10 items-center justify-between gap-3">
         <Label htmlFor="share-everyone-toggle" variant="row" className="cursor-pointer">
           {label}
         </Label>

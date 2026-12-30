@@ -132,18 +132,32 @@ describe('AccessRolesPicker', () => {
   });
 
   it('is still shown for a person who has the role to leave notes', () => {
-    renderPicker(ResourceType.ARTIFACT, [AccessRoleIds.ARTIFACT_COMMENTER]);
+    renderPicker(ResourceType.ARTIFACT, [
+      AccessRoleIds.ARTIFACT_COMMENTER,
+      AccessRoleIds.ARTIFACT_VIEWER,
+      AccessRoleIds.ARTIFACT_EDITOR,
+    ]);
     expect(
       screen.getByRole('button', { name: 'Can view the artifact and leave notes on it' }),
     ).toHaveTextContent('Commenter');
   });
 
   it('keeps the fallback for an unrecognized custom role', async () => {
-    renderPicker(ResourceType.EVENT_CONNECTION, ['custom_role' as AccessRoleIds]);
+    renderPicker(ResourceType.EVENT_CONNECTION, [
+      'custom_role' as AccessRoleIds,
+      AccessRoleIds.EVENT_CONNECTION_VIEWER,
+    ]);
 
     const trigger = screen.getByRole('button', { name: 'Unknown' });
     expect(trigger).toHaveTextContent('Unknown');
     await userEvent.click(trigger);
-    expect(screen.getByRole('menuitem')).toHaveAccessibleName('Unknown Unknown');
+    expect(screen.getByRole('menuitem', { name: 'Unknown Unknown' })).toBeInTheDocument();
+  });
+
+  it('states the only role there is instead of offering a menu', () => {
+    renderPicker(ResourceType.SLACK_BOT, [AccessRoleIds.SLACK_BOT_MANAGER]);
+
+    expect(screen.getByText('Can manage')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /manage/i })).not.toBeInTheDocument();
   });
 });

@@ -34,18 +34,66 @@ for (const theme of ['light', 'dark'] as const) {
     let attempt = 0;
     let cancelled = 0;
     let disconnected = 0;
-    let searches = 0;
-    let legacySearches = 0;
-    await page.route('**/api/permissions/search-principals**', (route) => {
-      legacySearches++;
-      return route.fulfill({ status: 403, json: { error: 'forbidden' } });
-    });
     let managers: Array<{ id: string; name: string; email: string }> = [];
     const manager = {
       id: '000000000000000000000002',
       name: 'Alex Morgan',
       email: 'alex@example.com',
     };
+    const person = {
+      ...manager,
+      idOnTheSource: manager.id,
+      type: 'user',
+      source: 'local',
+    };
+    await page.route('**/api/permissions/search-principals**', (route) =>
+      route.fulfill({ json: { query: 'alex', limit: 30, results: [person], count: 1 } }),
+    );
+    await page.route('**/api/permissions/slackBot/**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/roles')) {
+        await route.fulfill({
+          json: [
+            {
+              accessRoleId: 'slackBot_manager',
+              name: 'com_ui_slack_bot_role_manager',
+              description: 'com_ui_slack_bot_role_manager_desc',
+              permBits: 3,
+            },
+          ],
+        });
+        return;
+      }
+      if (route.request().method() === 'PUT') {
+        expect(route.request().postDataJSON()).toMatchObject({
+          revision: 'installed',
+          updated: [{ id: manager.id, type: 'user', accessRoleId: 'slackBot_manager' }],
+          removed: [],
+        });
+        managers = [manager];
+        workspaces = workspaces.map((workspace) => ({
+          ...workspace,
+          revision: 'managers-updated',
+        }));
+        await route.fulfill({
+          json: {
+            message: 'Permissions updated successfully',
+            revision: 'managers-updated',
+            results: { principals: [] },
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          resourceType: 'slackBot',
+          resourceId: 'workspace-browser',
+          revision: workspaces[0]?.revision,
+          principals: managers.map(() => ({ ...person, accessRoleId: 'slackBot_manager' })),
+          public: false,
+        },
+      });
+    });
     await page.addInitScript((mode) => localStorage.setItem('color-theme', mode), theme);
     if (theme === 'light')
       await context.addInitScript(() =>
@@ -56,33 +104,6 @@ for (const theme of ['light', 'dark'] as const) {
     );
     await page.route('**/api/channels/workspaces**', async (route) => {
       const url = new URL(route.request().url());
-      if (url.pathname.endsWith('/managers/search')) {
-        expect(url.searchParams.get('q')).toBe('alex');
-        if (searches++ === 0) {
-          await route.fulfill({ status: 503, json: { error: 'unavailable' } });
-          return;
-        }
-        await route.fulfill({ json: [manager] });
-        return;
-      }
-      if (url.pathname.endsWith('/managers')) {
-        if (route.request().method() === 'PUT') {
-          expect(route.request().postDataJSON()).toEqual({
-            revision: 'installed',
-            userIds: [manager.id],
-          });
-          managers = [manager];
-          workspaces = workspaces.map((workspace) => ({
-            ...workspace,
-            revision: 'managers-updated',
-          }));
-          await route.fulfill({ json: { revision: 'managers-updated' } });
-        } else
-          await route.fulfill({
-            json: { revision: workspaces[0].revision, managers, maxManagers: 50 },
-          });
-        return;
-      }
       if (url.pathname.endsWith('/apps')) {
         if (route.request().method() === 'PUT') {
           expect(route.request().postDataJSON()).toMatchObject({
@@ -129,7 +150,13 @@ for (const theme of ['light', 'dark'] as const) {
       }
       if (route.request().method() === 'GET' && url.pathname.endsWith('/workspace-browser')) {
         await route.fulfill({
-          json: { configured: true, canManage: true, workspace: workspaces[0], gatewaySeen: true },
+          json: {
+            configured: true,
+            canManage: true,
+            canShare: true,
+            workspace: workspaces[0],
+            gatewaySeen: true,
+          },
         });
         return;
       }
@@ -246,34 +273,22 @@ for (const theme of ['light', 'dark'] as const) {
       });
     await manageWorkspace.click();
     const workspacePanel = page.getByRole('dialog', { name: 'Example engineering', exact: true });
-    const search = workspacePanel.getByRole('combobox', { name: 'Add a bot manager' });
-    await search.fill('alex');
-    await expect(workspacePanel.getByText('Could not search users. Try again.')).toBeVisible();
-    await expect(workspacePanel.getByText('No results found', { exact: true })).toHaveCount(0);
-    if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX)
-      await page.screenshot({
-        animations: 'disabled',
-        path: `${process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX}-search-error-${theme}.png`,
-      });
-    await workspacePanel.getByRole('button', { name: 'Retry', exact: true }).click();
-    const option = page.getByRole('listbox').getByRole('option', { name: /Alex Morgan/ });
-    await expect(option).toBeVisible();
-    // The field sits low in the dialog; picking by keyboard keeps the anchored list still.
-    await search.focus();
-    await search.press('ArrowDown');
-    await search.press('Enter');
-    // Picking a manager saves at once; the chip offers removal once the save lands.
-    await expect(
-      workspacePanel.getByRole('button', { name: 'Remove Alex Morgan as a bot manager' }),
-    ).toBeVisible();
-    expect(managers).toEqual([manager]);
-    expect(legacySearches).toBe(0);
-    expect(searches).toBe(2);
+    await workspacePanel
+      .getByRole('button', { name: 'Share Example engineering', exact: true })
+      .click();
+    const share = page.getByRole('dialog', { name: 'Share Example engineering', exact: true });
+    await share.getByRole('combobox', { name: /^Search people/ }).fill('alex');
+    await page.getByRole('option', { name: /Alex Morgan/ }).click();
+    await expect(share.getByText('Can manage', { exact: true })).toBeVisible();
     if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX)
       await page.screenshot({
         animations: 'disabled',
         path: `${process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX}-managers-${theme}.png`,
       });
+    await share.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => managers).toEqual([manager]);
+    await page.keyboard.press('Escape');
+    await expect(share).not.toBeVisible();
     await workspacePanel
       .getByRole('button', { name: 'Disconnect Example engineering (workspace-browser)' })
       .click();

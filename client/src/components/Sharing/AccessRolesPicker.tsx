@@ -74,6 +74,18 @@ export default function AccessRolesPicker({
     return <Skeleton className="h-10 w-24 rounded-lg" />;
   }
 
+  /* With one role to give there is nothing to choose: it is said, not offered as a menu. */
+  if (filteredRoles.length === 1 && filteredRoles[0].accessRoleId === selectedRoleId) {
+    return (
+      <span
+        id={id}
+        className={cn('text-text-secondary px-3 py-2 text-sm whitespace-nowrap', className)}
+      >
+        {selectedRoleInfo?.name}
+      </span>
+    );
+  }
+
   const dropdownItems: t.MenuItemProps[] = filteredRoles.map((role: AccessRole) => {
     const localizedInfo = getLocalizedRoleInfo(role.accessRoleId);
     return {
