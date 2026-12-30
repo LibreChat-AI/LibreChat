@@ -53,7 +53,7 @@ type MenuProps = Omit<
 > &
   Ariakit.MenuProps & {
     /** Closes the outermost menu, so a pick made inside a submenu does not leave its parent open. */
-    hideAll?: () => void;
+    hideAll: () => void;
   };
 
 const DropdownPopup: React.FC<DropdownProps> = ({
@@ -76,18 +76,12 @@ const DropdownPopup: React.FC<DropdownProps> = ({
     }
   }, [isOpen, takesFocus, menu]);
   const hideAll = () => menu.hide();
-  if (mountByState) {
-    return (
-      <Ariakit.MenuProvider store={menu}>
-        {trigger}
-        {isOpen && <Menu {...props} hideAll={hideAll} autoFocusOnShow={autoFocusOnShow} />}
-      </Ariakit.MenuProvider>
-    );
-  }
   return (
     <Ariakit.MenuProvider store={menu}>
       {trigger}
-      <Menu {...props} hideAll={hideAll} autoFocusOnShow={autoFocusOnShow} />
+      {(!mountByState || isOpen) && (
+        <Menu {...props} hideAll={hideAll} autoFocusOnShow={autoFocusOnShow} />
+      )}
     </Ariakit.MenuProvider>
   );
 };
@@ -177,7 +171,7 @@ const Menu: React.FC<MenuProps> = ({
           item={item}
           subItems={subItems}
           menuId={`${parent}-${index}`}
-          hideAll={hideAll ?? (() => menu?.hide())}
+          hideAll={hideAll}
           iconClassName={iconClassName}
           itemClassName={itemClassName}
         />
@@ -209,11 +203,7 @@ const Menu: React.FC<MenuProps> = ({
           if (item.hideOnClick === false) {
             return;
           }
-          if (hideAll) {
-            hideAll();
-            return;
-          }
-          menu?.hide();
+          hideAll();
         }}
       >
         {item.icon != null && (

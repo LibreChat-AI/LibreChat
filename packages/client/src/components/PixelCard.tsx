@@ -95,21 +95,7 @@ class Pixel {
       this.isIdle = true;
       return;
     }
-    if (this.counter <= this.delay) {
-      this.counter += this.counterStep;
-      this.isIdle = false;
-      return;
-    }
-    if (this.size >= this.maxSize) {
-      this.isShimmer = true;
-    }
-    if (this.isShimmer) {
-      this.shimmer();
-    } else {
-      this.size += this.sizeStep;
-    }
-    this.isIdle = false;
-    this.draw();
+    this.appear();
   }
 
   disappear() {
@@ -307,11 +293,6 @@ export default function PixelCard({
    *  without scheduling a continuous 60fps `requestAnimationFrame` shimmer loop. */
   const drawStatic = useCallback(
     (method: 'appear' | 'appearWithProgress' | 'disappear') => {
-      if (animationRef.current !== undefined) {
-        cancelAnimationFrame(animationRef.current);
-        animationRef.current = undefined;
-      }
-
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext('2d');
       if (!ctx || !canvas) {

@@ -65,18 +65,9 @@
   animation: slowPulse 2.5s ease-in-out infinite;
 }
 
-/* Base wrapper for both preview and editor */
-.sp-wrapper {
-  @apply flex h-full w-full grow flex-col;
-}
-
-/* Stack containers (sp-preview and sp-editor) */
+.sp-wrapper,
 .sp-preview,
-.sp-editor {
-  @apply flex h-full w-full grow flex-col;
-}
-
-/* Inner containers */
+.sp-editor,
 .sp-preview-container,
 .sp-code-editor {
   @apply flex h-full w-full grow flex-col;

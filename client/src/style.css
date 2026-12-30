@@ -496,11 +496,6 @@ html.high-contrast.dark .btn-neutral:hover {
   );
 }
 
-body,
-html {
-  height: 100%;
-}
-
 /* Scoped to drawer mode rather than a fixed viewport width: that breakpoint is
    scale-aware and a media query cannot read the scaled root font size, so Root
    stamps this attribute from the same predicate. In drawer mode the app never
@@ -511,11 +506,6 @@ html {
 html[data-drawer-nav],
 html[data-drawer-nav] body {
   overscroll-behavior: none;
-}
-
-#__next,
-#root {
-  height: 100%;
 }
 
 .group:hover .group-hover\:visible {

@@ -9,8 +9,6 @@ export default function PaLMIcon({
 }): JSX.Element {
   return (
     <svg
-      // width="100%"
-      // height="100%"
       width={size}
       height={size}
       className={className}
