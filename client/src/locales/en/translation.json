@@ -4829,7 +4829,7 @@
   "com_ui_search_error": "Search failed",
   "com_ui_search_filters": "Search filters",
   "com_ui_search_language": "Search languages...",
-  "com_ui_search_off": "Message search is off on this server.",
+  "com_ui_search_off": "Message search is off on this server",
   "com_ui_search_projects": "Search projects",
   "com_ui_search_query": "Query",
   "com_ui_search_result_count": "{{count}} result found",
