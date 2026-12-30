@@ -247,7 +247,7 @@ export default function UploadSkillDialog({
               <div>
                 <p className="font-medium">{localize('com_ui_skill_upload_requirements')}</p>
                 <ul className="mt-1 list-disc ps-4">
-                  <li>{localize('com_ui_skill_upload_req_md')}</li>
+                  <li>{localize('com_ui_skill_upload_md_hint')}</li>
                   <li>{localize('com_ui_skill_upload_req_zip')}</li>
                   <li>{localize('com_ui_skill_upload_req_size', { 0: displayedSizeLimit })}</li>
                 </ul>
