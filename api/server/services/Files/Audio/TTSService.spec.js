@@ -10,6 +10,7 @@ jest.mock('@librechat/api', () => ({
   getSpeechTransport: jest.fn(),
   applySpeechTransport: jest.fn(),
   resolveConfigSecret: jest.fn(),
+  selectTTSVoice: jest.requireActual('@librechat/api').selectTTSVoice,
   prepareOpenAITTSRequest: jest.requireActual('@librechat/api').prepareOpenAITTSRequest,
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
   streamSpeech: jest.fn(async ({ synthesize }) => {
@@ -36,7 +37,7 @@ jest.mock('librechat-data-provider', () => ({
   },
 }));
 jest.mock('./streamAudio', () => ({
-  getRandomVoiceId: jest.fn(),
+  getRandomVoiceId: (voices) => voices[0],
   createChunkProcessor: jest.fn(),
   splitTextIntoChunks: jest.fn(),
 }));
@@ -45,6 +46,32 @@ jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 const axios = require('axios');
 const { resolveConfigSecret } = require('@librechat/api');
 const { TTSService, getProvider } = require('./TTSService');
+
+it.each(['openai', 'azureOpenAI', 'elevenlabs', 'localai'])(
+  'uses the requested %s voice under ALL and falls back only to configured voices',
+  async (provider) => {
+    const service = new TTSService();
+    const select = async (voices, requested) => {
+      const schema = { voices, model: 'tts' };
+      const voice = await service.getVoice(schema, requested, provider);
+      const [url, data] = service.providerStrategies[provider](schema, 'hello', voice, true);
+      if (provider === 'elevenlabs') {
+        return new URL(url).pathname.split('/').at(-2);
+      }
+      return provider === 'localai' ? data.model : data.voice;
+    };
+
+    await expect(select(['ALL'], 'chosen')).resolves.toBe('chosen');
+    await expect(select(['fallback', 'ALL'], 'chosen')).resolves.toBe('chosen');
+    await expect(select(['fallback', 'ALL'], 'ALL')).resolves.toBe('fallback');
+    await expect(select(['fallback'], 'chosen')).resolves.toBe('fallback');
+    await expect(select(['ALL'], undefined)).rejects.toThrow(/voice/i);
+    await expect(select(['ALL'], 'ALL')).rejects.toThrow(/voice/i);
+    if (provider === 'elevenlabs') {
+      await expect(select(['ALL'], 'invalid/voice')).rejects.toThrow(/voice/i);
+    }
+  },
+);
 
 describe('TTSService provider header construction with an undecryptable apiKey', () => {
   let service;

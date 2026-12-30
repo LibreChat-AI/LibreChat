@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import type { DistributedLock } from '~/cache/lock';
 import { sendOpenIDReauthResponse } from '~/utils/oidc';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { sendVoiceSelectionError } from './speech';
 
 interface PlaybackRequest extends Request {
   user?: { id?: string; tenantId?: string };
@@ -92,7 +93,7 @@ export function createPlaybackHandler(
           res.destroy();
           return;
         }
-        if (sendOpenIDReauthResponse(error, res)) {
+        if (sendVoiceSelectionError(error, res) || sendOpenIDReauthResponse(error, res)) {
           return;
         }
         logger.error('[TTS] Failed to stream audio', getSafeErrorMetadata(error));

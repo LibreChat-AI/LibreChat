@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { logger, scopedCacheKey } from '@librechat/data-schemas';
 import {
   Time,
+  TTSProviders,
   getSpeechText,
   extractEnvVariable,
   findLastSeparatorIndex,
@@ -29,6 +30,52 @@ import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
 
 const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
+
+class VoiceSelectionError extends Error {
+  constructor() {
+    super('Choose an available voice for text-to-speech.');
+  }
+}
+
+export function selectTTSVoice(
+  voices: string[],
+  requested: unknown,
+  provider: string,
+  pick: (choices: string[]) => string,
+): string | undefined {
+  if (voices.length === 0) {
+    return undefined;
+  }
+  const concrete = (voice: string) => voice.trim() !== '' && voice.toUpperCase() !== 'ALL';
+  if (typeof requested === 'string' && concrete(requested)) {
+    if (voices.includes(requested)) {
+      return requested;
+    }
+    // ElevenLabs uses the ID as a URL path segment.
+    if (
+      voices.includes('ALL') &&
+      (provider !== TTSProviders.ELEVENLABS || /^[a-zA-Z0-9_-]+$/.test(requested))
+    ) {
+      return requested;
+    }
+  }
+  const choices = voices.filter(concrete);
+  if (!choices.length) {
+    throw new VoiceSelectionError();
+  }
+  return pick(choices);
+}
+
+export function sendVoiceSelectionError(error: unknown, res: Response): boolean {
+  if (!(error instanceof VoiceSelectionError) || res.headersSent) {
+    return false;
+  }
+  res
+    .status(400)
+    .type('application/json')
+    .json({ code: 'TTS_VOICE_REQUIRED', error: error.message });
+  return true;
+}
 
 type SpeechHost = { url?: string; instanceName?: string };
 
@@ -124,9 +171,9 @@ export function prepareOpenAITTSRequest(
   return [url, data, headers];
 }
 
-/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for TTS failures. */
+/** Handles invalid voices, expired OpenID tokens and operational TTS failures. */
 export function handleTTSServiceError(error: unknown, res: Response, message: string): void {
-  if (sendOpenIDReauthResponse(error, res)) {
+  if (sendVoiceSelectionError(error, res) || sendOpenIDReauthResponse(error, res)) {
     return;
   }
   logAxiosError({ message, error });
