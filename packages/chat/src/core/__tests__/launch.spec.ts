@@ -312,19 +312,31 @@ describe('startGeneration', () => {
       },
     } as unknown as TSubmission;
 
-    // Mid-POST reload fires pagehide before the POST resolves.
+    // Mid-POST reload fires pagehide before the POST resolves; if bfcache restores and the
+    // same start succeeds after signal aborts, refresh status/messages to clear card and row.
     let onPageHide: (() => void) | undefined;
     const hideUnsubscribe = jest.fn();
     const reloadSetup = setup();
+    const reloadView = new AbortController();
+    const reloadTransport = new AbortController();
     reloadSetup.host.visibility.onPageHide = (fn) => {
       onPageHide = fn;
       return hideUnsubscribe;
     };
+    (reloadSetup.host.pane.setSubmission as jest.Mock).mockImplementation((value) => {
+      if (value === null) reloadView.abort();
+    });
     let resolveStart!: (value: unknown) => void;
     (reloadSetup.host.start as jest.Mock).mockImplementationOnce(
       () => new Promise((resolve) => (resolveStart = resolve)),
     );
-    const pendingReload = startGeneration(reloadSetup.run, reloadSetup.host, queued);
+    const pendingReload = startGeneration(
+      reloadSetup.run,
+      reloadSetup.host,
+      queued,
+      reloadView.signal,
+      reloadTransport.signal,
+    );
     onPageHide?.();
     expect(reloadSetup.host.steers.restoreQueued).toHaveBeenCalledWith(
       queued,
@@ -334,6 +346,9 @@ describe('startGeneration', () => {
     );
     resolveStart({ streamId: 's-1', generationCreatedAt: 1000, generationProtocolVersion: 2 });
     await pendingReload;
+    expect(reloadSetup.host.cache.addActiveJob).toHaveBeenCalledWith('s-1');
+    expect(reloadSetup.host.cache.invalidateStreamStatus).toHaveBeenCalledWith('s-1');
+    expect(reloadSetup.host.cache.invalidateMessages).toHaveBeenCalledWith('s-1', 'all');
     expect(hideUnsubscribe).toHaveBeenCalled();
 
     // Another chat opened meanwhile: POST fails with 502 while transport stays alive.

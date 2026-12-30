@@ -151,11 +151,12 @@ export function settleFinishedRun({
   // Legacy or expired outcomes can only be inferred from rows returned by a fresh server read.
   const detachedFamily = detachedRunByConvoId(conversationId);
   const terminal = streamStatus.terminalOutcome;
+  const confirmedTerminal = terminal?.status === 'complete' ? terminal : undefined;
   jotaiStore.set(queuedMessagesByConvoId(conversationId), (prev) =>
     pruneConfirmedQueuedMessages(prev, {
       messages: getMessages(),
-      userMessageIds: [terminal?.userMessageId],
-      clientRequestIds: [terminal?.clientRequestId],
+      userMessageIds: [confirmedTerminal?.userMessageId],
+      clientRequestIds: [confirmedTerminal?.clientRequestId],
     }),
   );
   if (

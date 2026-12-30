@@ -1247,17 +1247,15 @@ export function useFollowChat({
         }
         loaded = true;
         setLoad({ id, attempt, state: 'ready' });
+        const outcome = status !== 'unknown' ? status?.terminalOutcome : undefined;
+        const confirmedOutcome = outcome?.status === 'complete' ? outcome : undefined;
         pruneQueued({
           messages: chat.messages,
-          userMessageIds:
-            status !== 'unknown'
-              ? [
-                  status?.resumeState?.userMessage?.messageId,
-                  status?.terminalOutcome?.userMessageId,
-                ]
-              : undefined,
-          clientRequestIds:
-            status !== 'unknown' ? [status?.terminalOutcome?.clientRequestId] : undefined,
+          userMessageIds: [
+            status !== 'unknown' ? status?.resumeState?.userMessage?.messageId : undefined,
+            confirmedOutcome?.userMessageId,
+          ],
+          clientRequestIds: [confirmedOutcome?.clientRequestId],
         });
         /**
          * A run the caller signalled during the read had nothing to attach to until now. With the

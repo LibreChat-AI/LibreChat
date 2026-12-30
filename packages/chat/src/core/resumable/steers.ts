@@ -175,8 +175,12 @@ export function restoreRefusedStart(
   options?: { uncertain?: boolean },
 ): boolean {
   const recoverySteerId = getRecoverySteerId(submission);
-  if (!isDefiniteQueuedRefusal(error, options?.uncertain)) {
-    if (recoverySteerId != null) return false;
+  if (recoverySteerId != null) {
+    const status = error?.response?.status;
+    if (options?.uncertain === true || status == null || status < 400 || status >= 500) {
+      return false;
+    }
+  } else if (!isDefiniteQueuedRefusal(error, options?.uncertain)) {
     const status = error?.response?.status;
     if (
       submission.queuedMessageOrigin == null &&

@@ -259,8 +259,10 @@ export default function useQueueDrain(
     const allNewRows = shouldMigrate
       ? jotaiStore.get(queuedMessagesByConvoId(Constants.NEW_CONVO))
       : [];
-    const newConvoQueue = allNewRows.filter((row) => row.heldFirstTurn == null);
-    const recoveredRows = allNewRows.filter((row) => row.heldFirstTurn != null);
+    const staysInNewChat = (row: QueuedMessage) =>
+      row.heldFirstTurn != null || row.deliveryUncertain === true;
+    const newConvoQueue = allNewRows.filter((row) => !staysInNewChat(row));
+    const recoveredRows = allNewRows.filter(staysInNewChat);
     const ownQueue = jotaiStore.get(queuedMessagesByConvoId(conversationId));
     /** Both queues are ordered independently, but migration crosses the
      * key boundary: an interrupt queued under the resolved conversation

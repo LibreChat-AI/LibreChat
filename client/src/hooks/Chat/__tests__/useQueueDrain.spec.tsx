@@ -27,6 +27,7 @@ import {
   queuedMessagesByConvoId,
   pendingRunEndByConvoId,
   drainAfterAbortByIndex,
+  detachFirstQueue,
   runEndByIndex,
   resetQueueFamilies,
   recoveryDispositionsFamily,
@@ -1629,5 +1630,39 @@ describe('useQueueDrain', () => {
 
     await waitFor(() => expect(setters.queue?.map((item) => item.id)).toEqual(['q-later']));
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('keeps a delivery-uncertain row in NEW_CONVO when another first message starts or finishes', async () => {
+    const store = getDefaultStore();
+    const uncertainNew: QueuedMessage = {
+      id: 'q-new-uncertain',
+      text: 'possibly sent from new chat',
+      createdAt: 1,
+      needsExplicitSend: true,
+      deliveryUncertain: true,
+      clientRequestId: 'req-new-uncertain',
+      sentMessageIds: ['u-new-uncertain'],
+    };
+    const ordinaryNew = queuedMessage('q-new-ordinary', 'belongs to the new chat');
+
+    // Path 1: detachFirstQueue must leave the deliveryUncertain row in NEW_CONVO.
+    store.set(queuedMessagesByConvoId(Constants.NEW_CONVO), [uncertainNew, ordinaryNew]);
+    expect(detachFirstQueue(store, 'other-first-req', 'other-convo')).toBe(true);
+    expect(store.get(queuedMessagesByConvoId(Constants.NEW_CONVO))).toEqual([uncertainNew]);
+    expect(store.get(queuedMessagesByConvoId('other-convo'))).toEqual([ordinaryNew]);
+
+    // Path 2: useQueueDrain run-end migration must also leave deliveryUncertain in NEW_CONVO.
+    const { ask, setters } = setup(() => {
+      store.set(queuedMessagesByConvoId(Constants.NEW_CONVO), [uncertainNew, ordinaryNew]);
+      store.set(queuedMessagesByConvoId(CONVO_ID), []);
+    });
+    act(() => {
+      setters.setRunEnd!(runEnd({ startedAsNewConvo: true }));
+    });
+    await waitFor(() =>
+      expect(ask).toHaveBeenCalledWith({ text: ordinaryNew.text }, emptyOverrides),
+    );
+    expect(setters.newConvoQueue).toEqual([uncertainNew]);
+    expect(setters.queue).toEqual([]);
   });
 });

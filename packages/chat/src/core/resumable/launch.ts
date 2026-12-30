@@ -240,6 +240,12 @@ async function requestGeneration(
             original ? (getStartGenerationCreatedAt(data) ?? undefined) : undefined,
             responseMessageId,
           );
+          if (queued.restored && original) {
+            const streamId = getStartGenerationStreamId(data);
+            if (streamId && !isSettledStartResponse(data)) host.cache.addActiveJob(streamId);
+            host.cache.invalidateStreamStatus(owner);
+            void host.cache.invalidateMessages(owner, 'all');
+          }
         }
         if (!owner && !transportSignal?.aborted) {
           if (recover) interrupted({ response: { status: 200, data } });

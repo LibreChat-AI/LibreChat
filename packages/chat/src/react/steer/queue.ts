@@ -37,6 +37,9 @@ const firstQueues = atom<ReadonlyMap<string, QueuedMessage[]>>(new Map());
 
 const releaseHeldRow = ({ heldFirstTurn: _held, ...row }: QueuedMessage): QueuedMessage => row;
 
+const staysInNewChat = (row: QueuedMessage): boolean =>
+  row.heldFirstTurn != null || row.deliveryUncertain === true;
+
 export function detachFirstQueue(
   store: QueueStore,
   request: string,
@@ -44,12 +47,9 @@ export function detachFirstQueue(
 ): boolean {
   const composer = queuedMessagesByConvoId(Constants.NEW_CONVO);
   const queue = store.get(composer);
-  const rows = queue.filter((row) => row.heldFirstTurn == null);
+  const rows = queue.filter((row) => !staysInNewChat(row));
   if (!rows.length) return false;
-  store.set(
-    composer,
-    queue.filter((row) => row.heldFirstTurn != null),
-  );
+  store.set(composer, queue.filter(staysInNewChat));
   if (conversationId) {
     store.set(queuedMessagesByConvoId(conversationId), (current) =>
       mergeQueuedMessages(rows, current),
