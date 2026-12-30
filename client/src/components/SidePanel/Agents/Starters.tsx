@@ -54,11 +54,13 @@ function Row({
   page,
   input,
   action,
+  leading = false,
   onLeave,
 }: {
   page: boolean;
   input: ReactNode;
   action: ReactNode;
+  leading?: boolean;
   /** Focus went somewhere else than the row's own field and button. */
   onLeave?: () => void;
 }) {
@@ -84,7 +86,12 @@ function Row({
       }}
     >
       {input}
-      <div className="pointer-events-none absolute inset-y-0 inset-e-1 flex items-center [&_button]:pointer-events-auto">
+      <div
+        className={cn(
+          'pointer-events-none absolute inset-y-0 flex items-center [&_button]:pointer-events-auto',
+          leading ? 'inset-s-1' : 'inset-e-1',
+        )}
+      >
         {action}
       </div>
     </div>
@@ -144,7 +151,7 @@ function StartersField({
     placeholder = localize('com_agents_starters_add');
   }
 
-  /** Room at the end of the field for the action seated in it, which a phone draws larger. */
+  /** Room in the field for the action seated in it, which a phone draws larger. */
   const inputClass = page ? 'h-9 w-full' : 'h-9 flex-1';
   const inputVariant = page ? 'seated' : 'default';
   const actionSize = page ? 'icon-xs' : 'icon-sm';
@@ -152,6 +159,7 @@ function StartersField({
   const line = (
     <Row
       key="new"
+      leading
       page={page}
       onLeave={leaveLine}
       input={
@@ -304,7 +312,7 @@ export default function Starters() {
         data-agent-starters=""
       >
         <div className="flex min-h-8 items-center gap-2">
-          <Heading id={id} className={cn(headingClass, 'min-w-0 flex-1 truncate')}>
+          <Heading id={id} className={cn(headingClass, 'min-w-0 flex-1 wrap-anywhere')}>
             {localize('com_ui_conversation_starters')}
           </Heading>
           <span

@@ -173,7 +173,11 @@ function FileContext({
           agent_id={agent_id}
           tool_resource={EToolResources.context}
           chipClassName={workspace ? 'h-auto max-w-full bg-transparent' : undefined}
-          Wrapper={({ children }) => <div className="flex flex-wrap gap-2">{children}</div>}
+          Wrapper={({ children }) => (
+            <div data-agent-files={workspace ? '' : undefined} className="flex flex-wrap gap-2">
+              {children}
+            </div>
+          )}
         />
       )}
       {workspace && (
@@ -195,6 +199,7 @@ function FileContext({
         >
           <button
             type="button"
+            data-agent-drop=""
             disabled={disabledUploadButton}
             onClick={handleLocalFileClick}
             className="border-border-control text-text-secondary hover:enabled:bg-surface-hover focus-visible:ring-focus-control disabled:text-text-tertiary flex min-h-14 w-full items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-2 text-sm focus-visible:ring-2 disabled:cursor-not-allowed"

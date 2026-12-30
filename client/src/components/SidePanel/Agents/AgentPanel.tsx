@@ -59,13 +59,13 @@ import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
+import { ErrorCard, PanelTransition } from '~/components/ui';
 import BackButton from '~/components/SidePanel/BackButton';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import SecretsPage from '~/components/Secrets/Page';
-import { PanelTransition } from '~/components/ui';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
 import Leaving from './Page/Leaving';
@@ -734,6 +734,9 @@ function AgentPanelBody({
   const modelsReady = !selectedProvider || isProviderReady(selectedProvider);
   const modelsError =
     selectedModelsQuery?.isFetchedAfterMount === true && selectedModelsQuery.isError;
+  const failedModels = providerEndpoints
+    .map((endpoint) => modelsQuery.endpointQueries[endpoint])
+    .filter((query) => query?.isError && query.isFetchedAfterMount);
   const submittedStartersRef = useRef<SubmittedStarters | null>(null);
   const submittedInstructionsRef = useRef<{
     agentId: string;
@@ -796,6 +799,7 @@ function AgentPanelBody({
     },
     [endpointsConfig, getValues, resetField, setValue],
   );
+  const [restoring, setRestoring] = useState(false);
   const [isAvatarUploadInFlight, setIsAvatarUploadInFlight] = useState(false);
 
   const uploadAvatarMutation = useUploadAgentAvatarMutation({
@@ -1085,7 +1089,7 @@ function AgentPanelBody({
 
   const onSubmit = useCallback(
     async (form: AgentForm): Promise<SubmitOutcome> => {
-      if (!selectionReady) {
+      if (!selectionReady || restoring) {
         return 'stopped';
       }
       /* The page's free starter line reads as a starter, so every save takes what stands on it,
@@ -1233,6 +1237,7 @@ function AgentPanelBody({
       instructionsPromptStatus,
       models,
       isProviderReady,
+      restoring,
       selectionReady,
       setActivePanel,
       setError,
@@ -1341,6 +1346,7 @@ function AgentPanelBody({
     />
   ) : null;
   const isSaving =
+    restoring ||
     create.isLoading ||
     update.isLoading ||
     isAvatarUploadInFlight ||
@@ -1365,7 +1371,7 @@ function AgentPanelBody({
     saveState = 'new';
   }
 
-  useSaveShortcut(formRef, workspace && canEditAgent, create.isLoading || update.isLoading);
+  useSaveShortcut(formRef, workspace && canEditAgent, isSaving);
 
   const openChat = useCallback(
     (id: string) => revealChat(() => (openPageChat ? openPageChat(id) : onSelectAgent(id))),
@@ -1401,6 +1407,7 @@ function AgentPanelBody({
     [afterSave, agent_id, handleSubmit, isSaving, onSubmit, runAfterSave],
   );
   const startChat = useCallback(() => {
+    if (restoring) return;
     const { dirtyFields: dirty, defaultValues } = methods.formState;
     const values = getValues();
     const unsaved =
@@ -1413,10 +1420,13 @@ function AgentPanelBody({
     if (agent_id) {
       openChat(agent_id);
     }
-  }, [agent_id, canEditAgent, getValues, methods, openChat, saveThen, workspace]);
+  }, [agent_id, canEditAgent, getValues, methods, openChat, restoring, saveThen, workspace]);
 
+  // A restore replaces the entire draft, unlike a background refetch of this same agent.
+  const [revision, setRevision] = useState(0);
   const agentSelect = (
     <AgentSelect
+      key={revision}
       createMutation={create}
       agentQuery={agentQuery}
       setCurrentAgentId={setCurrentAgentId}
@@ -1536,6 +1546,17 @@ function AgentPanelBody({
               {editable && (
                 <PageForm
                   modelPanel={modelPanel}
+                  modelError={
+                    failedModels.length > 0 && (
+                      <ErrorCard
+                        message={localize('com_error_models_not_loaded')}
+                        action={{
+                          label: localize('com_ui_retry'),
+                          onClick: () => failedModels.forEach((query) => void query.refetch()),
+                        }}
+                      />
+                    )
+                  }
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
@@ -1543,6 +1564,11 @@ function AgentPanelBody({
                   providers={providers}
                   remote={remote}
                   history={hasHistory}
+                  isSaving={isSaving}
+                  onRestoring={setRestoring}
+                  onRestored={() => {
+                    setRevision((value) => value + 1);
+                  }}
                 />
               )}
               {showNotAvailable && (

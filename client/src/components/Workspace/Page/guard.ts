@@ -5,7 +5,7 @@ import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
 import type { BlockerFunction } from 'react-router-dom';
 import type { RefObject } from 'react';
 
-type LeaveGuard = (go: () => void, onCancel?: () => void) => void;
+type LeaveGuard = (go: () => void, onCancel?: () => void, reason?: 'restore') => void;
 
 interface GuardEntry {
   id: symbol;
@@ -102,13 +102,13 @@ function composeGuardList(guards: readonly LeaveGuard[]): LeaveGuard | null {
   if (guards.length === 1) {
     return guards[0];
   }
-  return (go: () => void, onCancel?: () => void) => {
+  return (go, onCancel, reason) => {
     const run = (index: number) => {
       if (index < 0) {
         go();
         return;
       }
-      guards[index](() => run(index - 1), onCancel);
+      guards[index](() => run(index - 1), onCancel, reason);
     };
     run(guards.length - 1);
   };
@@ -328,17 +328,18 @@ export function LeaveHistoryGuard({ guardId }: { guardId: symbol }) {
  * Runs a move away from the page at once, or after the open editor's save-or-discard question
  * when it holds unsaved edits. For a control outside the editor, such as a row in the sidebar.
  */
-export function useAskBeforeLeaving() {
+export function useAskBeforeLeaving(reason?: 'restore') {
   const guard = useAtomValue(leaveGuardAtom);
   return useCallback(
     (go: () => void) => {
       if (guard) {
-        guard(go);
+        if (reason) guard(go, undefined, reason);
+        else guard(go);
       } else {
         go();
       }
     },
-    [guard],
+    [guard, reason],
   );
 }
 

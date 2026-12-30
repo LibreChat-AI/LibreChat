@@ -6,6 +6,7 @@ import {
   useRevertAgentVersionMutation,
   useGetExpandedAgentByIdQuery,
 } from '~/data-provider';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import BackButton from '~/components/SidePanel/BackButton';
 import { findActiveVersion } from './isActiveVersion';
@@ -16,7 +17,16 @@ import Versions from '../Page/Versions';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
 
-export default function VersionPanel() {
+export default function VersionPanel({
+  onRestoring,
+  onRestored,
+  isSaving = false,
+}: {
+  onRestoring?: (value: boolean) => void;
+  onRestored?: () => void;
+  isSaving?: boolean;
+}) {
+  const ask = useAskBeforeLeaving('restore');
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { showToast } = useToastContext();
@@ -36,6 +46,7 @@ export default function VersionPanel() {
 
   const revertAgentVersion = useRevertAgentVersionMutation({
     onSuccess: () => {
+      onRestoring?.(false);
       showToast({
         message: localize('com_ui_agent_version_restore_success'),
         status: 'success',
@@ -43,6 +54,7 @@ export default function VersionPanel() {
       refetch();
     },
     onError: (error) => {
+      onRestoring?.(false);
       showToast({
         message: localize(
           getResponseStatus(error) === 413
@@ -61,12 +73,16 @@ export default function VersionPanel() {
   const versionRecords = useMemo<VersionRecord[]>(() => versionsData ?? [], [versionsData]);
 
   const versions = useMemo(() => {
+    // A missing timestamp makes a partial date sort ambiguous. The stored list is oldest first.
+    if (workspace && versionRecords.some((record) => !record.updatedAt)) {
+      return [...versionRecords].reverse();
+    }
     return [...versionRecords].sort((a, b) => {
       const aTime = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
       const bTime = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
       return bTime - aTime;
     });
-  }, [versionRecords]);
+  }, [versionRecords, workspace]);
 
   const activeVersion = useMemo(
     () => (currentAgent ? findActiveVersion(versions, currentAgent) : null),
@@ -102,16 +118,30 @@ export default function VersionPanel() {
     (displayIndex: number) => {
       const versionWithId = versionIds.find((v) => v.id === displayIndex);
 
-      if (versionWithId) {
+      if (versionWithId && !isSaving && !revertAgentVersion.isLoading) {
         const originalIndex = versionWithId.originalIndex;
 
-        revertAgentVersion.mutate({
-          agent_id: selectedAgentId,
-          version_index: originalIndex,
-        });
+        const variables = { agent_id: selectedAgentId, version_index: originalIndex };
+        if (workspace) {
+          ask(() => {
+            onRestoring?.(true);
+            revertAgentVersion.mutate(variables, { onSuccess: onRestored });
+          });
+        } else {
+          revertAgentVersion.mutate(variables);
+        }
       }
     },
-    [revertAgentVersion, selectedAgentId, versionIds],
+    [
+      ask,
+      isSaving,
+      onRestoring,
+      onRestored,
+      revertAgentVersion,
+      selectedAgentId,
+      versionIds,
+      workspace,
+    ],
   );
 
   const versionCount = versionIds.length;
@@ -128,7 +158,7 @@ export default function VersionPanel() {
       <Versions
         context={versionContext}
         count={countLabel}
-        pending={isLoading || revertAgentVersion.isLoading}
+        pending={isLoading || revertAgentVersion.isLoading || isSaving}
         failed={!!error}
         retry={() => void refetch()}
         restore={handleRestore}

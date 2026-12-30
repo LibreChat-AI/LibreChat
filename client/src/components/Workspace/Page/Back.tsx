@@ -41,9 +41,13 @@ export default function Back({
   useUnloadGuard(unsaved);
   const [asking, setAsking] = useState(false);
   /** Where leaving goes: back to the list, or a move asked for from outside the editor. */
-  const [target, setTarget] = useState<{ go: () => void; cancel?: () => void } | null>(null);
-  const guard = useCallback((go: () => void, onCancel?: () => void) => {
-    setTarget({ go, cancel: onCancel });
+  const [target, setTarget] = useState<{
+    go: () => void;
+    cancel?: () => void;
+    reason?: 'restore';
+  } | null>(null);
+  const guard = useCallback((go: () => void, onCancel?: () => void, reason?: 'restore') => {
+    setTarget({ go, cancel: onCancel, reason });
     setAsking(true);
   }, []);
   /* Registered while unsaved, so a route change from the sidebar or browser history asks here. */
@@ -107,6 +111,7 @@ export default function Back({
           }
         }}
         triggerRef={backRef}
+        restoring={target?.reason === 'restore'}
         description={description}
         onDiscard={() => {
           setAsking(false);

@@ -91,7 +91,8 @@ export default function AgentFooter({
   const canDeleteThisAgent = hasPermission(PermissionBits.DELETE);
   const canShareRemoteAgent = hasRemoteAgentPermission(PermissionBits.SHARE);
   const isAdmin = user?.role === SystemRoles.ADMIN;
-  const isSaving = createMutation.isLoading || updateMutation.isLoading || isAvatarUploading;
+  const isSaving =
+    save === 'saving' || createMutation.isLoading || updateMutation.isLoading || isAvatarUploading;
   const saveLabel = agent_id ? localize('com_ui_save') : localize('com_ui_create');
   const renderSaveButton = () => (
     <span className="t-icon-swap" data-state={isSaving ? 'b' : 'a'} aria-hidden={false}>
@@ -240,7 +241,13 @@ export default function AgentFooter({
             )}
           {onStartChat && (
             <span data-agent-start="" className="max-sm:hidden">
-              <Button type="button" variant="outline" size="sm" onClick={onStartChat}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isSaving}
+                onClick={onStartChat}
+              >
                 <StartLabel />
               </Button>
             </span>

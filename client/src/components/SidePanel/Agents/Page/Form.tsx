@@ -11,6 +11,7 @@ import {
   holdPopupEscape,
   PopoverPortal,
   useMediaQuery,
+  useRemScale,
 } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from '~/components/SidePanel/Agents/Instructions';
@@ -34,8 +35,8 @@ import Starters from '~/components/SidePanel/Agents/Starters';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import VersionPanel from '../Version/VersionPanel';
+import useColumns, { useLabels } from './columns';
 import Identifiers from './Identifiers';
-import useColumns from './columns';
 import { Panel } from '~/common';
 import Card from './Card';
 
@@ -80,7 +81,7 @@ function Identity() {
           )}
         />
       </div>
-      <div className="flex flex-col gap-1">
+      <div data-agent-field="" className="flex flex-col gap-1">
         <FieldLabel
           id="agent-category-label"
           htmlFor="category-selector"
@@ -94,7 +95,7 @@ function Identity() {
           required={true}
         />
       </div>
-      <div className="flex flex-col gap-1">
+      <div data-agent-field="" className="flex flex-col gap-1">
         <FieldLabel htmlFor="description" label={localize('com_ui_description')} />
         <Controller
           name="description"
@@ -123,17 +124,20 @@ function Identity() {
 function Behavior({
   providers,
   modelPanel,
+  modelError,
   remote,
   local,
 }: {
   providers: StringOption[];
   modelPanel: ReactNode;
+  modelError?: ReactNode;
   remote: RemoteChoice;
   /** The agent runs here, so step limits and a chain mean something to it. */
   local: boolean;
 }) {
   const localize = useLocalize();
   const { activePanel, setActivePanel } = useAgentPanelContext();
+  const scale = useRemScale();
   const wide = useMediaQuery('(min-width: 52rem)');
   const { control, formState } = useFormContext<AgentForm>();
   const id = useWatch({ control, name: 'id' });
@@ -146,12 +150,12 @@ function Behavior({
   return (
     <Card title={localize('com_agents_section_behavior')}>
       {(remote.options.length > 0 || isRemote) && (
-        <div className="flex flex-col gap-1">
+        <div data-agent-field={isRemote ? 'remote' : ''} className="flex flex-col gap-1">
           <RemoteSelect choice={remote} captionClassName="text-sm" />
         </div>
       )}
       {!isRemote && (
-        <div className="flex flex-col gap-1">
+        <div data-agent-field="" className="flex flex-col gap-1">
           <FieldLabel
             id="agent-model-label"
             htmlFor="provider"
@@ -198,7 +202,7 @@ function Behavior({
                   aria-label={localize('com_ui_model_parameters')}
                   side={wide ? 'right' : 'bottom'}
                   sideOffset={8}
-                  collisionPadding={12}
+                  collisionPadding={wide ? 12 : 16 * scale}
                   className="z-30 w-[min(27rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain"
                   style={{ maxHeight: 'var(--radix-popover-content-available-height)' }}
                 >
@@ -209,6 +213,7 @@ function Behavior({
           </div>
         </div>
       )}
+      {!isRemote && modelError}
       {local && (
         <>
           <MaxAgentSteps />
@@ -236,8 +241,12 @@ export default function Form({
   automations,
   providers,
   modelPanel,
+  modelError,
   remote,
   history,
+  isSaving,
+  onRestoring,
+  onRestored,
 }: {
   instructionsPromptStatus?: InstructionsPromptStatus;
   onRetryInstructionsPrompt?: () => void;
@@ -248,13 +257,17 @@ export default function Form({
   /** The endpoints an agent may run on, which is all the model selector lists. */
   providers: StringOption[];
   modelPanel: ReactNode;
+  modelError?: ReactNode;
   /** The remote agents that can stand in for a model, and whether one does. */
   remote: RemoteChoice;
   /** Absent for an agent without one, such as a new agent. */
   history?: boolean;
+  isSaving?: boolean;
+  onRestoring?: (value: boolean) => void;
+  onRestored?: () => void;
 }) {
   const localize = useLocalize();
-  const { ref, split } = useColumns();
+  const { node, ref, split } = useColumns();
   const { agentsConfig } = useAgentPanelContext();
   const { contextEnabled } = useAgentCapabilities(agentsConfig?.capabilities);
   const { control, getValues } = useFormContext<AgentForm>();
@@ -264,6 +277,7 @@ export default function Form({
   const local = showsLocalTools(remote, { agent, sdk_runtime: getValues('sdk_runtime') });
 
   const isRemote = isRemoteChoice(remote);
+  useLabels(node, id, isRemote, history);
   /* A remote agent has no instructions here to fill the wide column, so what starts it does. */
   const starts = automations != null && isRemote;
 
@@ -271,7 +285,13 @@ export default function Form({
     lead: (
       <>
         <Identity />
-        <Behavior modelPanel={modelPanel} providers={providers} remote={remote} local={local} />
+        <Behavior
+          modelError={modelError}
+          modelPanel={modelPanel}
+          providers={providers}
+          remote={remote}
+          local={local}
+        />
       </>
     ),
     main: (
@@ -300,9 +320,16 @@ export default function Form({
     rest: (
       <Card title={localize('com_ui_advanced')} grow>
         {!starts && automations}
-        <div className="flex min-w-0 flex-col gap-4">
+        <div data-agent-details="" className="flex min-w-0 flex-col gap-4">
           <SupportContact />
-          {history && <VersionPanel key={id} />}
+          {history && (
+            <VersionPanel
+              key={id}
+              isSaving={isSaving}
+              onRestoring={onRestoring}
+              onRestored={onRestored}
+            />
+          )}
           <Identifiers />
         </div>
       </Card>
