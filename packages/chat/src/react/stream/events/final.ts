@@ -297,6 +297,17 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
           setFinalMessages(conversation.conversationId, finalMessages);
         }
 
+        /** The run was joined without the turn before it, whose read was too slow or failed. */
+        const answered = requestMessage?.parentMessageId;
+        if (
+          !isRegenerate &&
+          answered &&
+          answered !== Constants.NO_PARENT &&
+          !finalMessages.some((message) => message.messageId === answered)
+        ) {
+          queryClient.invalidateQueries([QueryKeys.messages, conversation.conversationId]);
+        }
+
         if (isNewConvo && submissionConvo.conversationId) {
           conversations.remove(submissionConvo.conversationId);
         }

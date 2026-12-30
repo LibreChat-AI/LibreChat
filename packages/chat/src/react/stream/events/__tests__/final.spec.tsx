@@ -251,3 +251,14 @@ it.each(['blank', 'missing'])(
     expect(setMessages).toHaveBeenCalledWith([opening, asked, previous, request, response]);
   },
 );
+
+it('reads the history again only when the message the turn answers is still missing', () => {
+  const previous: TMessage = { ...response, messageId: 'previous', parentMessageId: null };
+  const { result, queryClient } = setup();
+  const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+  act(() => result.current.finish(finalFrame, { ...submission, messages: [previous] }));
+  expect(invalidate).not.toHaveBeenCalled();
+  act(() => result.current.finish(finalFrame, submission));
+  expect(invalidate).toHaveBeenCalledTimes(1);
+  expect(invalidate).toHaveBeenCalledWith([QueryKeys.messages, original.conversationId]);
+});
