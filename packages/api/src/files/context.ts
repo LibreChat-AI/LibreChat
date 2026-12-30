@@ -7,7 +7,7 @@ import {
   hasModelReadableText,
 } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
-import type { SentAttachmentHandler } from './encode/utils';
+import type { SentAttachmentHandler } from './encode/sent';
 import type { TokenCountFn } from '~/utils/text';
 import type { TurnCaller } from '~/agents/scope';
 import type { RequestBody } from '~/types';
@@ -69,7 +69,6 @@ export async function extractFileContext({
   attachments,
   req,
   onSentFile,
-  sentPdfs,
   tokenCountFn,
 }: {
   attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename' | 'pdfGaps'> & {
@@ -80,8 +79,6 @@ export async function extractFileContext({
   req?: TextCaller;
   /** Receives each file whose text is in the result. */
   onSentFile?: SentAttachmentHandler;
-  /** Only full text warrants a page notice on the saved message. */
-  sentPdfs?: Set<string>;
   tokenCountFn: TokenCountFn;
 }): Promise<string | undefined> {
   if (!attachments || attachments.length === 0) {
@@ -125,15 +122,16 @@ export async function extractFileContext({
       resultText += `${!resultText ? 'Attached document(s):\n```md' : '\n\n---\n\n'}# "${file.filename}"\n${limitedText}\n`;
       position++;
       const gaps = file.pdfGaps;
-      if (gaps && !wasTruncated && limitedText.trim()) {
-        const pages = formatPdfPages(gaps, (start, end) => start + ' to ' + end);
-        if (pages) {
-          if (file.file_id) sentPdfs?.add(file.file_id);
-          const label = gaps.missing === 1 ? 'page' : 'pages';
-          notes += `\nLibreChat note for document ${position}: no readable text on ${label} ${pages}${pages.endsWith('…') ? '' : '.'}`;
-        }
+      const pages =
+        gaps &&
+        !wasTruncated &&
+        limitedText.trim() &&
+        formatPdfPages(gaps, (start, end) => start + ' to ' + end);
+      if (pages) {
+        const label = gaps.missing === 1 ? 'page' : 'pages';
+        notes += `\nLibreChat note for document ${position}: no readable text on ${label} ${pages}${pages.endsWith('…') ? '' : '.'}`;
       }
-      onSentFile?.(file);
+      onSentFile?.(file, pages ? 'pdfGaps' : undefined);
     }
   }
 

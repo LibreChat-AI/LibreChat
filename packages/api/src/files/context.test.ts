@@ -3,6 +3,7 @@ import type { IMongoFile } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
 import { extractFileContext, resolveFileTokenLimit } from './context';
 import { buildMessageFiles } from '../utils/message';
+import { noteSentFiles } from './encode/sent';
 
 const makeReq = (fileTokenLimit: number | string = 1000) =>
   ({
@@ -16,10 +17,15 @@ describe('extractFileContext', () => {
   it.each([0, '0', 1, 2, 1000])('saves only the notice sent at limit %s', async (limit) => {
     const pdfGaps = { total: 2, missing: 1, ranges: [[2, 2]] };
     const file = { file_id: 'a', filename: 'a.pdf', text: 'PDF', llmDeliveryPath: 'text', pdfGaps };
-    const sentPdfs = new Set<string>();
-    const args = { req: makeReq(limit), sentPdfs, attachments: [file], tokenCountFn: countTokens };
-    const context = await extractFileContext(args);
-    const [saved] = buildMessageFiles([file], [file], sentPdfs);
+    const previous = {};
+    const current = {};
+    const args = { attachments: [file], tokenCountFn: countTokens };
+    const [context] = await Promise.all([
+      extractFileContext({ ...args, req: makeReq(limit), onSentFile: noteSentFiles(current) }),
+      extractFileContext({ ...args, req: makeReq(), onSentFile: noteSentFiles(previous) }),
+    ]);
+    const [saved] = buildMessageFiles([file], [file], [previous, current]);
+    expect(buildMessageFiles([file], [file], [previous])[0].pdfGaps).toEqual(pdfGaps);
     expect(saved.pdfGaps).toEqual(limit === 1000 ? pdfGaps : undefined);
     const note = '\n```\nLibreChat note for document 1: no readable text on page 2.';
     expect(context?.includes(note) ?? false).toBe(limit === 1000);

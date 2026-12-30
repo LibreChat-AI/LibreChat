@@ -1,5 +1,7 @@
 import { Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { PluginNote, TFile, TMessage } from 'librechat-data-provider';
+import type { SentFiles } from '../files/encode/sent';
+import { sentPdfNotices } from '../files/encode/sent';
 import { withoutTraceRefs } from '../langfuse/trace';
 
 /** Shared wire bounds, not deployment settings. */
@@ -119,8 +121,10 @@ export function sanitizeFileForTransmit<T extends FilePreviewSource>(file: T): S
 export function buildMessageFiles<T extends FilePreviewSource>(
   requestFiles: RequestFile[],
   attachments: T[],
-  sentPdfs?: ReadonlySet<string>,
+  branchRows?: readonly SentFiles[],
 ): SanitizedFile<T>[] {
+  // The current attachments go on the last prompt row, even when continuing an answer.
+  const notices = branchRows?.[branchRows.length - 1]?.[sentPdfNotices];
   const requestFileIds = new Set<string>();
   for (const f of requestFiles) {
     if (f.file_id) {
@@ -132,7 +136,7 @@ export function buildMessageFiles<T extends FilePreviewSource>(
   for (const attachment of attachments) {
     if (attachment.file_id != null && requestFileIds.has(attachment.file_id)) {
       const file = sanitizeFileForTransmit(attachment);
-      if (file.pdfGaps && !sentPdfs?.has(attachment.file_id)) delete file.pdfGaps;
+      if (file.pdfGaps && !notices?.has(attachment.file_id)) delete file.pdfGaps;
       files.push(file);
     }
   }

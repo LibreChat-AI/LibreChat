@@ -3265,7 +3265,7 @@ async function continueRequest({
           const files = buildMessageFiles(
             req.body.files,
             client.options.attachments,
-            client.sentPdfs,
+            client.branchRows,
           );
           if (files.length > 0) {
             userMessage.files = files;
