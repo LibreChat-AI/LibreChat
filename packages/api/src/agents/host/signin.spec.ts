@@ -538,6 +538,24 @@ describe('the token of a stored sign-in', () => {
     });
   });
 
+  it('is asked for with the one the run got last', async () => {
+    claimRenewal.mockResolvedValueOnce(true);
+    deps.issue.mockImplementation(async (_signIn, _user, { renew }) =>
+      renew ? { ...stored, access_token: 'renewed-token' } : stored,
+    );
+    await run(async () => {
+      const source = client.source();
+      await source();
+      await source({ forceRefresh: true });
+      await source();
+    });
+    expect(deps.issue.mock.calls.map(([, , { issued }]) => issued)).toEqual([
+      undefined,
+      'stored-token',
+      'renewed-token',
+    ]);
+  });
+
   it('comes with the ID token only where something is sent it', async () => {
     const { id_token: _id, ...rest } = stored;
     deps.getConfig.mockResolvedValue({ endpoints: undefined });
