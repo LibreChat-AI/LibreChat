@@ -24,6 +24,26 @@ If you go back to v0.8.9 and later upgrade again, check the permissions of
 the built-in `USER` and `ADMIN` roles. Permissions that are new in v0.9.0,
 such as Projects, return to their defaults.
 
+## API keys and tools that create something
+
+This applies to servers with background responses on
+(`endpoints.agents.remoteApi.background`).
+
+An agent with the tools for schedules, subscriptions or the Agent Builder can now
+use them in a background response of the Responses API and in an A2A task. The
+response waits, and nothing is created until the owner of the API key approves it
+in the browser, or the time for approvals runs out. An app that does not expect a
+response to wait should use an agent without these tools.
+
+A tool that `toolApproval.allow` names exactly, such as `create_schedule`, still
+runs without a question. A pattern such as `*` does not count for these tools: in
+a background response the owner is asked, and in other API calls the tool is not
+offered. `deny` always wins.
+
+If an app serves several people with one key, create that key with "Only chats
+this key has taken part in". Such a key is not offered these tools, so the people
+who use the app cannot make its owner get these questions.
+
 ## Deleting files from File Search and the Code Interpreter
 
 A file in File Search or the Code Interpreter has a second copy in the vector

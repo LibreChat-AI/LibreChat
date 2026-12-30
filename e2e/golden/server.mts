@@ -40,6 +40,8 @@ const KEPT = [
 
 /** What the gateway of a Slack connection shows for itself. */
 export const CHANNEL_TOKEN = 'golden-channel-service-token-golden';
+/** The same of the gateway for Discord. */
+export const DISCORD_TOKEN = 'golden-discord-service-token-golden';
 export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
 const REDIS = {
@@ -224,8 +226,13 @@ export interface Setup {
   redacted?: boolean;
   /** A schedule may write into a chat that exists. */
   fixed?: boolean;
-  /** Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). */
-  slack?: boolean;
+  /**
+   * Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). With `webhook` it is the
+   * real program, and the test plays Slack (`channels/gateway.mts`).
+   */
+  slack?: boolean | 'webhook';
+  /** Agents can be asked in Discord, through its gateway and a worker (`channels/discord.test.mts`). */
+  discord?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -255,6 +262,8 @@ export interface Setup {
    * remembers, and counts of what is used. Nothing caches the groups a person is in.
    */
   rare?: boolean;
+  /** An MCP server is there whose tools ask the person something (`/asking` in `mcp.mts`). */
+  asking?: boolean;
   /**
    * Every tool that changes something of the person's is there, and no rule lets one run unasked.
    * Actions may reach the provider's address and no other.
@@ -427,6 +436,7 @@ export class Server {
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
       ...(this.setup.slack && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
+      ...(this.setup.discord && { DISCORD_SERVICE_TOKEN: DISCORD_TOKEN }),
       ...(this.setup.programs && SPLIT),
       ...(this.setup.plugins && {
         DEPLOYMENT_PLUGIN_HOOKS: 'true',

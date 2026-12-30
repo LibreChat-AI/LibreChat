@@ -143,6 +143,11 @@ function resolveFamilyApproval(
   return { asks, removed: asks.length > 0 ? [] : [name] };
 }
 
+/** Whether a tool creates an automation, which a run may be told to ask about each time. */
+export function createsAutomation(name: string): boolean {
+  return FAMILIES.some(({ asks }) => asks === name);
+}
+
 /** The tools that ask before each call whatever the approval mode, and those the run may not hold. */
 export function resolveRunApproval(input: RunApprovalInput): AgentBuilderRunApproval {
   const decided = [

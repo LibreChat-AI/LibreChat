@@ -20,12 +20,16 @@ async function isDirectory(target: string): Promise<boolean> {
   }
 }
 
-/** Whether the folder has a file of exactly this name, also on a disk that ignores case. */
-async function hasEntry(directory: string, name: string): Promise<boolean> {
+/** How the files of this name are written in the folder, whether or not its disk ignores case. */
+async function findSpellings(directory: string, name: string): Promise<string[]> {
   try {
-    return (await fs.promises.readdir(directory)).includes(name);
+    const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isFile() || entry.isSymbolicLink())
+      .map((entry) => entry.name)
+      .filter((spelling) => spelling.toLowerCase() === name.toLowerCase());
   } catch {
-    return false;
+    return [];
   }
 }
 
@@ -100,16 +104,20 @@ export async function loadPluginSkills(
       });
       continue;
     }
-    if (!(await isRegularFile(manifestPath))) {
+    const spellings = await findSpellings(candidate, SKILL_MANIFEST_FILE);
+    if (spellings.length === 0) {
       continue;
     }
-    if (!(await hasEntry(candidate, SKILL_MANIFEST_FILE))) {
+    if (!spellings.includes(SKILL_MANIFEST_FILE)) {
       diagnostics.push({
         code: 'skill_invalid',
         severity: 'warning',
         message: `The file has to be named exactly "${SKILL_MANIFEST_FILE}"; the skill was skipped`,
         location: relativeDirectory,
       });
+      continue;
+    }
+    if (!(await isRegularFile(manifestPath))) {
       continue;
     }
 
