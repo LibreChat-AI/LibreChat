@@ -27,11 +27,6 @@ resources:
 {{- mustMergeOverwrite (include "librechat.mcpPrograms.defaults" . | fromYaml) (deepCopy (default dict .Values.mcpPrograms)) | toYaml -}}
 {{- end }}
 
-{{/* Not empty when the programs run in a Deployment of their own. */}}
-{{- define "librechat.mcpPrograms.enabled" -}}
-{{- if (.Values.mcpPrograms).enabled }}true{{ end -}}
-{{- end }}
-
 {{/* Keep the suffix even when the application name reaches 63 characters. */}}
 {{- define "librechat.mcpPrograms.fullname" -}}
 {{- $base := include "librechat.fullname" . -}}
