@@ -2687,6 +2687,8 @@ it('ends a background response once its server is gone, and never while it lives
   await kill(ran, id);
   // A server that just started has not watched long enough to say so.
   expect(await open().isGone(runner)).toBe(false);
+  // The second server judges after a lease, and after one more if a renewal of its own was late.
+  while ((await read()).body.status === 'in_progress') await settle(50);
   const lost = await f.readUntil(id, 'failed');
   expect(lost.body.error).toMatchObject({
     code: 'execution_failed',
