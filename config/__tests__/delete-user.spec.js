@@ -372,6 +372,7 @@ describe('Delete user CLI', () => {
       role: 'USER',
       userId: USER_ID,
       tenantId: 'tenant-1',
+      failClosed: true,
     });
     expect(mockInitializeFileStorage).toHaveBeenCalledWith(userConfig);
     expect(mockEraseUserData).toHaveBeenCalledTimes(1);

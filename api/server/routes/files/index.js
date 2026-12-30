@@ -3,6 +3,7 @@ const {
   createFileUsageLimiter,
   createFileLimiters,
   configMiddleware,
+  strictConfigMiddleware,
   requireJwtAuth,
   uaParser,
 } = require('~/server/middleware');
@@ -90,6 +91,8 @@ const initialize = async () => {
     restoreTenantContextFromReq,
   );
 
+  router.delete('/', strictConfigMiddleware);
+  router.delete('/trash/:fileId', strictConfigMiddleware);
   router.use('/', files);
   router.use('/images', images);
   router.use('/images/avatar', avatar);

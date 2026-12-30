@@ -2575,12 +2575,14 @@ endpoints:
 # fileTrashBatchSize: 100
 
 # fileConfig:
-#   # Needed before files in File Search or the Code Interpreter can be deleted, and before the
-#   # accounts that own them can be. Off by default. Read "Deleting files from File Search and the
-#   # Code Interpreter" in UPGRADING.md before setting either key.
-#   # Turn on once every server, and every version you might roll back to, is v0.8.9 or newer.
-#   retainedFileCleanup: true
-#   # File Search files also need this: a UTC time from which every server has been v0.8.9 or newer.
+#   # Clean-up of Code Interpreter and File Search copies is on by default.
+#   # To keep it off, set false on every server before the update.
+#   # Expired and Trash files refused by an older version's scheduled clean-up wait once, for the Trash period (at most 30 days).
+#   # Files whose date has passed and that no server refused during scheduled clean-up are deleted at the first pass.
+#   # Finish interrupted deletions and set false before going back to v0.8.8 or older.
+#   # See UPGRADING.md.
+#   # retainedFileCleanup: false
+#   # Without this date, File Search files stay protected. Set the UTC time from which only v0.8.9 or newer wrote files.
 #   vectorOwnershipTrackingStart: '2026-12-01T00:00:00Z' # example: use your own time, never one in the future
 #   # Responses file_url requires an exact public HTTPS origin. Omit to disable downloads.
 #   # remoteDocumentOrigins: [https://documents.example.org]

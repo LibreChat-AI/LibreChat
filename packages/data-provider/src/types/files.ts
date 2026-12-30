@@ -76,7 +76,7 @@ export type PptxMetafileConfig = {
 };
 
 export type FileConfig = {
-  /** Enable after all replicas and rollback targets support retained file destinations. */
+  /** Set false to keep files with vector or code copies. */
   retainedFileCleanup?: boolean;
   deletionRetryLimit?: number;
   vectorOwnershipTrackingStart?: string;
@@ -127,7 +127,7 @@ export type FileConfig = {
 };
 
 export type FileConfigInput = {
-  /** Fail closed on embedded-file deletion until marker-aware readers are deployed. */
+  /** Set false to keep files with vector or code copies. */
   retainedFileCleanup?: boolean;
   deletionRetryLimit?: number;
   vectorOwnershipTrackingStart?: string;
