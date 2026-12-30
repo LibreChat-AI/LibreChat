@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef, useEffect } from 'react';
 import { Spinner } from '@librechat/client';
 import { VisuallyHidden } from '@ariakit/react';
 import { CheckCircle2, SettingsIcon } from 'lucide-react';
@@ -109,6 +109,15 @@ function EndpointMenuContent({
   const { modelSpec: selectedSpec } = selectedValues;
   const searchValue = endpointSearchValues[endpoint.value] || '';
 
+  const initialModel = useRef(
+    !selectedSpec && selectedValues.endpoint === endpoint.value ? selectedValues.model : null,
+  );
+  useEffect(() => {
+    if (searchValue) {
+      initialModel.current = null;
+    }
+  }, [searchValue]);
+
   const endpointSpecs = useMemo(() => {
     if (!modelSpecs || !modelSpecs.length) {
       return [];
@@ -186,7 +195,7 @@ function EndpointMenuContent({
         endpoint={endpoint}
         renderedModels={renderedModels}
         endpointIndex={endpointIndex}
-        searchValue={searchValue}
+        selectedModel={initialModel.current ?? undefined}
         precedingOptionCount={precedingOptionCount}
       />
     </>
@@ -203,13 +212,13 @@ function EndpointModels({
   endpoint,
   renderedModels,
   endpointIndex,
-  searchValue,
+  selectedModel,
   precedingOptionCount,
 }: {
   endpoint: Endpoint;
   renderedModels: string[];
   endpointIndex: number;
-  searchValue: string;
+  selectedModel?: string;
   precedingOptionCount: number;
 }) {
   const { isFavoriteModel, toggleFavoriteModel, isFavoriteAgent, toggleFavoriteAgent } =
@@ -244,17 +253,10 @@ function EndpointModels({
 
   if (renderedModels.length > VIRTUALIZE_THRESHOLD) {
     return (
-      /**
-       * Keyed on the filter so a new result set starts at the top. `Grid` keeps its
-       * scroll offset across prop changes and, when the row count shrinks, clamps it to
-       * `totalRowsHeight - height` — the END of the shorter list. Without this a user who
-       * scrolled deep and then searched would land on the tail matches, with only those
-       * rows mounted and therefore reachable by keyboard.
-       */
       <VirtualizedModelList
-        key={searchValue}
         endpoint={endpoint}
         modelIds={renderedModels}
+        selectedModel={selectedModel}
         globalByName={globalByName}
         isFavorite={isFavorite}
         onToggleFavorite={onToggleFavorite}
