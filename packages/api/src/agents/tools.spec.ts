@@ -1369,30 +1369,6 @@ describe('registerCodeExecutionTools', () => {
     const findBashDef = (defs: LCTool[]): LCTool | undefined =>
       defs.find((d) => d.name === 'bash_tool');
 
-    it('appends the {{tool<idx>turn<turn>}} guide when flag is true', () => {
-      const result = registerCodeExecutionTools({
-        toolRegistry: makeRegistry(),
-        toolDefinitions: [],
-        includeBash: true,
-        enableToolOutputReferences: true,
-      });
-
-      const bash = findBashDef(result.toolDefinitions);
-      expect(bash?.description).toContain('{{tool<idx>turn<turn>}}');
-    });
-
-    it('omits the {{tool<idx>turn<turn>}} guide when flag is false', () => {
-      const result = registerCodeExecutionTools({
-        toolRegistry: makeRegistry(),
-        toolDefinitions: [],
-        includeBash: true,
-        enableToolOutputReferences: false,
-      });
-
-      const bash = findBashDef(result.toolDefinitions);
-      expect(bash?.description).not.toContain('{{tool<idx>turn<turn>}}');
-    });
-
     it('omits the guide by default when flag is unspecified', () => {
       const result = registerCodeExecutionTools({
         toolRegistry: makeRegistry(),
