@@ -39,9 +39,12 @@ import type {
   SettledQueuedTurnReceipt,
 } from '@librechat/chat';
 import type { MutableSnapshot } from 'recoil';
+import useQueueDrafts from '~/components/Chat/Input/Composer/useQueueDrafts';
 import { agentQueuedTurnsQueryKey } from '~/data-provider/SSE/queuedTurns';
+import { PRODUCT_SESSION_END_EVENT } from '~/utils/productSession';
 import { streamStatusQueryKey } from '~/data-provider/SSE/queries';
 import { SteerHostTestProvider } from 'test/steerHost';
+import { AuthContext } from '~/hooks/AuthContext';
 
 const mockMarkFilesUsage = jest.fn();
 jest.mock('~/data-provider', () => ({
@@ -150,6 +153,37 @@ describe('useQueueDrain', () => {
   beforeEach(() => {
     getDefaultStore().set(recoveryDispositionsFamily(CONVO_ID), {});
     mockMarkFilesUsage.mockClear();
+  });
+
+  it('keeps the run end until the next local edit settles, then sends only the saved text', () => {
+    const row = queuedMessage('edit', 'original');
+    const peer = queuedMessage('peer', 'later');
+    const { ask, setters } = setup();
+    act(() => {
+      setters.setQueue!([{ ...row, draft: 'in progress' }, peer]);
+      setters.setRunEnd!(runEnd());
+    });
+    expect(setters.queue?.map((item) => item.id)).toEqual(['edit', 'peer']);
+    expect(ask).not.toHaveBeenCalled();
+    act(() => setters.setQueue!([{ ...row, text: 'saved' }, peer]));
+    expect(ask.mock.calls.map(([message]) => message.text)).toEqual(['saved']);
+    expect(setters.queue).toEqual([peer]);
+    expect(setters.runEnd).toBeNull();
+  });
+
+  it('does not auto-send a later row when cancelling or holding offline an edit that paused the run end', () => {
+    const row = queuedMessage('edit', 'original');
+    const peer = queuedMessage('peer', 'later');
+    const { ask, setters } = setup();
+    act(() => {
+      setters.setQueue!([{ ...row, draft: 'in progress' }, peer]);
+      setters.setRunEnd!(runEnd());
+    });
+    expect(ask).not.toHaveBeenCalled();
+    act(() => setters.setQueue!([{ ...row, needsExplicitSend: true, heldByUser: true }, peer]));
+    expect(ask).not.toHaveBeenCalled();
+    expect(setters.queue?.map((item) => item.id)).toEqual(['edit', 'peer']);
+    expect(setters.runEnd).toBeNull();
   });
 
   it('moves a held new-conversation head without spending its terminal boundary', async () => {
@@ -1664,5 +1698,51 @@ describe('useQueueDrain', () => {
     );
     expect(setters.newConvoQueue).toEqual([uncertainNew]);
     expect(setters.queue).toEqual([]);
+  });
+});
+
+describe('useQueueDrafts', () => {
+  afterEach(() => {
+    sessionStorage.clear();
+    resetQueueFamilies();
+  });
+
+  it('clears stored queue edits on session end even after unmounting and drops stale NEW_CONVO keys', () => {
+    const store = getDefaultStore();
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <AuthContext.Provider value={{ user: { id: 'user-draft' } } as never}>
+        {children}
+      </AuthContext.Provider>
+    );
+
+    store.set(queuedMessagesByConvoId(Constants.NEW_CONVO), [
+      { id: 'draft-1', text: 'original', draft: 'edited', createdAt: 1 },
+    ]);
+    const { rerender, unmount } = renderHook(({ key }) => useQueueDrafts(key, true), {
+      initialProps: { key: String(Constants.NEW_CONVO) },
+      wrapper,
+    });
+    expect(
+      Object.keys(sessionStorage).filter((key) => key.startsWith('queue-edits:')),
+    ).toHaveLength(1);
+
+    // Migrating off NEW_CONVO once its queue is empty clears the 'new' storage entry.
+    act(() => {
+      store.set(queuedMessagesByConvoId(Constants.NEW_CONVO), []);
+      store.set(queuedMessagesByConvoId('convo-real'), [
+        { id: 'draft-1', text: 'original', draft: 'edited', createdAt: 1 },
+      ]);
+    });
+    rerender({ key: 'convo-real' });
+    const storedKeys = Object.keys(sessionStorage).filter((key) => key.startsWith('queue-edits:'));
+    expect(storedKeys).toHaveLength(1);
+    expect(storedKeys[0]).toContain('convo-real');
+
+    // Logging out after unmounting the chat still wipes stored queue edits.
+    unmount();
+    window.dispatchEvent(new Event(PRODUCT_SESSION_END_EVENT));
+    expect(
+      Object.keys(sessionStorage).filter((key) => key.startsWith('queue-edits:')),
+    ).toHaveLength(0);
   });
 });

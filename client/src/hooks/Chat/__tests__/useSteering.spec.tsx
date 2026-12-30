@@ -2969,6 +2969,25 @@ describe('useSteering', () => {
       expect(result.current.chips.filter((chip) => chip.steerId === 'srv-3')).toHaveLength(1);
     });
 
+    it.each([true, false])(
+      'stale immediate actions cannot take a local edit (running %s)',
+      (isSubmitting) => {
+        const sendNow = jest.fn();
+        const { result } = setupWithState({ isSubmitting, sendNow });
+        act(() => result.current.steering.enqueue('old text'));
+        const original = result.current.queue[0];
+        const editing = { ...original, draft: 'in progress' };
+        act(() => {
+          getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [editing]);
+          result.current.steering.sendQueuedNow(original);
+          result.current.steering.sendQueuedNow(original, { preempt: true });
+        });
+        expect(result.current.queue).toEqual([editing]);
+        expect(sendNow).not.toHaveBeenCalled();
+        expect(mockMutate).not.toHaveBeenCalled();
+      },
+    );
+
     it('leaves a queued row untouched while an edit or remove handoff owns it', () => {
       const { result } = setupWithState();
       act(() => {

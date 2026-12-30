@@ -401,7 +401,9 @@ test.describe('escalating waiting messages to an interrupt', () => {
     await messagesView(page)
       .getByRole('button', { name: /^Ran 2 actions/ })
       .click();
-    await expect(messagesView(page).getByText(/Cancellation was requested/)).toBeVisible();
+    await expect(
+      messagesView(page).getByRole('button', { name: /Cancellation was requested/ }),
+    ).toBeVisible();
     await expect(messageTurns(page)).toHaveCount(4);
     await page.waitForTimeout(5500);
     await expect(messagesView(page).getByText(`E2E slow echo: late ${label}`)).toHaveCount(0);
