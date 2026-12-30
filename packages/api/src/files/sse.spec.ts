@@ -7,6 +7,7 @@ import {
   startUploadSseStream,
 } from './sse';
 import { ContentFilterInputTooLargeError, UninspectableFileError } from '~/protection/files';
+import { AgentAttachmentLimitError } from '~/agents/attachments';
 import { SpreadsheetLimitError } from './documents/workbook';
 import { SpreadsheetBusyError } from './upload/errors';
 
@@ -349,6 +350,29 @@ describe('sse', () => {
       expect(res.setHeader).not.toHaveBeenCalled();
     });
 
+    it('returns the same localizable upload-size error over JSON and SSE', () => {
+      const error = new AgentAttachmentLimitError('extracted_text', 1001, 1000);
+      const res = createMockRes();
+      expect(sendUploadPolicyError(res, null, error)).toBe(true);
+      expect(res.status).toHaveBeenCalledWith(413);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: 'AGENT_ATTACHMENT_TEXT_LIMIT_EXCEEDED',
+          message: expect.stringContaining('Split it into smaller files'),
+        }),
+      );
+      const stream = { sendData: jest.fn(), sendError: jest.fn(), close: jest.fn() };
+      expect(sendUploadPolicyError(res, stream, error, { tempFileId: 'upload' })).toBe(true);
+      expect(stream.sendError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: 'AGENT_ATTACHMENT_TEXT_LIMIT_EXCEEDED',
+          message: expect.stringContaining('Split it into smaller files'),
+          code: 413,
+          temp_file_id: 'upload',
+          display_to_user: true,
+        }),
+      );
+    });
     it('sends structured policy errors as JSON', () => {
       const res = createMockRes();
 

@@ -52,6 +52,7 @@ export function areMessageFieldsEqual(
     (prevMsg.children?.length ?? 0) === (nextMsg.children?.length ?? 0) &&
     prevMsg.content === nextMsg.content &&
     prevMsg.pluginContext === nextMsg.pluginContext &&
+    prevMsg.attachmentReplay === nextMsg.attachmentReplay &&
     prevMsg.model === nextMsg.model &&
     prevMsg.endpoint === nextMsg.endpoint &&
     prevMsg.iconURL === nextMsg.iconURL &&

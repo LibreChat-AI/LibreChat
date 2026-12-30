@@ -465,6 +465,7 @@ const initializeClientWithProvider = async ({
     chatProjectId: endpointOption.chatProjectId,
     ...selectChatMessageAttachments(primaryConfig, isResume),
     currentRequestAttachments: primaryConfig.currentRequestAttachments,
+    messageFiles: primaryConfig.messageFiles,
     agentContextAttachmentsByAgentId,
     endpointType: endpointOption.endpointType,
     resendFiles: primaryConfig.resendFiles ?? true,
