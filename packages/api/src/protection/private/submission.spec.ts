@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { DEFAULT_PII_REDACTION_MAX_CHARACTERS } from 'librechat-data-provider';
 import type { MessageMethods, IMessage } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
@@ -455,6 +456,20 @@ describe('private text submission boundary', () => {
     const { req, message } = await submit(body, key, { triggered: true });
     expect(req.body.text).toBe(original);
     expect(message).not.toHaveProperty('privacyRevision');
+  });
+
+  it('checks the entire text beyond the replacement limit', async () => {
+    const text = 'x'.repeat(DEFAULT_PII_REDACTION_MAX_CHARACTERS + 1);
+    const plain = await submit({ text });
+    expect(plain.next).toHaveBeenCalled();
+    expect(plain.message.text).toBe(text);
+    expect(readSealedPrivateText(plain.req)).toBeUndefined();
+
+    const matched = await submit({ text: text + original });
+    expect(matched.res.status).toHaveBeenCalledWith(400);
+    expect(matched.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: 'content_filter_block', rule: 'private-text' }),
+    );
   });
 
   it('looks for a key only when a text has a match, and then once', async () => {
