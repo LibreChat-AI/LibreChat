@@ -16,13 +16,13 @@ import {
   buildSubmissionFromResumeState,
   getBranchSiblingIndexesForTarget,
 } from '../../../core';
+import { useResumeAnnouncements, ACTIVE_JOB_REARM_INTERVAL_MS } from './announcements';
 import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submission';
 import { attachRunApprovalAtom, pendingApprovalActionFamily } from '../../approval';
 import { detachedRunByConvoId, queuedMessagesByConvoId } from '../../steer/queue';
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
 import { siblingIdxFamily, siblingKey } from '../../thread';
 import { submissionStartFamily } from '../../generation';
-import { useResumeAnnouncements } from './announcements';
 import { useOwedSuccessor } from './successor';
 import { settleFinishedRun } from './finished';
 import { useChatHost } from '../../chat/host';
@@ -126,6 +126,10 @@ export function useResumeOnLoad(
   const precededRef = useRef<{ run: string; askedAt: number; arm: number } | null>(null);
   /** The run whose question answers a message the history lacked, once that was read again. */
   const gapRef = useRef<string | null>(null);
+  const gapTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  /** The run whose history read took longer than a heartbeat: it is attached to without it. */
+  const [overdueGap, setOverdueGap] = useState<string | null>(null);
+  useEffect(() => () => clearTimeout(gapTimerRef.current), []);
   const restoreResumeBranch = useCallback(
     (resumeState: Agents.ResumeState, messages: TMessage[], activeConversationId: string) => {
       const targetMessageId = getResumeBranchTargetMessageId(resumeState, messages);
@@ -232,8 +236,9 @@ export function useResumeOnLoad(
       return;
     }
 
+    const run = `${conversationId}:${streamStatus?.createdAt}`;
     // Wait for messages to load to avoid race condition where sync overwrites then DB overwrites
-    if (!messagesLoaded) {
+    if (!messagesLoaded && overdueGap !== run) {
       console.log('[ResumeOnLoad] Waiting for messages to load');
       return;
     }
@@ -338,7 +343,6 @@ export function useResumeOnLoad(
       return;
     }
 
-    const run = `${conversationId}:${streamStatus.createdAt}`;
     /**
      * A run found by asking, with nothing having announced it, may not be the first this pane
      * missed: another can have started and finished since the history was read, and the
@@ -365,7 +369,9 @@ export function useResumeOnLoad(
      * A run that began as the one before it ended can be found before this pane has that turn:
      * its stream was refused, or the history was read too early to hold the answer. The run
      * names the message its question answers, so a history without it is read again first, once.
-     * On `/c/new` no history query fills the pane, so there is nothing to read there.
+     * That read may bring nothing, be retried or hang: the run is attached to when it is over,
+     * and a heartbeat later at the latest. On `/c/new` no history query fills the pane, so there
+     * is nothing to read there.
      */
     const answered = streamStatus.resumeState?.userMessage?.parentMessageId;
     if (
@@ -376,6 +382,8 @@ export function useResumeOnLoad(
       getMessages()?.some((message) => message.messageId === answered) !== true
     ) {
       gapRef.current = run;
+      clearTimeout(gapTimerRef.current);
+      gapTimerRef.current = setTimeout(() => setOverdueGap(run), ACTIVE_JOB_REARM_INTERVAL_MS);
       cache.invalidateMessages(conversationId);
       return;
     }
@@ -499,6 +507,7 @@ export function useResumeOnLoad(
     updateActiveGenerationCreatedAt,
     jotaiStore,
     externalRunArm,
+    overdueGap,
     isRetentionForced,
     startupConfigSettled,
   ]);

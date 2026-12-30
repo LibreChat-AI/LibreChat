@@ -233,10 +233,21 @@ it('does not replace another conversation or borrow its target', () => {
   );
 });
 
-it('keeps the earlier answer as a history read during the reply brought it', () => {
-  const previous: TMessage = { ...response, messageId: 'previous', parentMessageId: null };
-  const { result, setMessages } = setup(original, [previous, request, submission.initialResponse]);
-  const messages = [{ ...previous, text: '' }];
-  act(() => result.current.finish(finalFrame, { ...submission, messages }));
-  expect(setMessages).toHaveBeenCalledWith([previous, request, response]);
-});
+it.each(['blank', 'missing'])(
+  'keeps an earlier answer that was %s when the reply started and was read during it',
+  (state) => {
+    const opening: TMessage = { ...response, messageId: 'opening', parentMessageId: null };
+    const asked: TMessage = { ...request, messageId: 'asked', parentMessageId: 'opening' };
+    const previous: TMessage = { ...response, messageId: 'previous', parentMessageId: 'asked' };
+    const { result, setMessages } = setup(original, [
+      opening,
+      asked,
+      previous,
+      request,
+      submission.initialResponse,
+    ]);
+    const messages = state === 'blank' ? [opening, asked, { ...previous, text: '' }] : [opening];
+    act(() => result.current.finish(finalFrame, { ...submission, messages }));
+    expect(setMessages).toHaveBeenCalledWith([opening, asked, previous, request, response]);
+  },
+);

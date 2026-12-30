@@ -5,6 +5,7 @@ import type { EventHandlerContext } from './context';
 import type { TFinalResData } from '../../../core';
 import {
   hasRealTitle,
+  getShownHistory,
   getAllContentText,
   hasConcreteConversationId,
   keepLocalCodeApprovalMode,
@@ -260,10 +261,8 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
             initialResponseId: submission.initialResponse.messageId,
           });
         } else if (requestMessage != null && responseMessage != null) {
-          /** The history may have been read again since the turn started, so its rows are taken
-           *  as the pane shows them now. */
           finalMessages = [
-            ...messages.map((message) => currentMsgMap.get(message.messageId) ?? message),
+            ...getShownHistory(messages, currentMsgMap, requestMessage.parentMessageId),
             requestMessage,
             responseMessage,
           ];
