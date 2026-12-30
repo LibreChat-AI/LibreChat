@@ -90,7 +90,7 @@ describe('schedule run history', () => {
     expect(listAwayDeliveries).toHaveBeenCalledTimes(1);
     expect(listAwayDeliveries).toHaveBeenCalledWith(['key-3', 'key-2']);
     const { runs } = captured.body as { runs: Array<Record<string, unknown>> };
-    expect(runs.map(({ waiting }) => waiting)).toEqual([true, undefined, undefined]);
+    expect(runs.map(({ waiting }) => waiting)).toStrictEqual([true, undefined, undefined]);
     expect(JSON.stringify(runs)).not.toContain('key-');
   });
 

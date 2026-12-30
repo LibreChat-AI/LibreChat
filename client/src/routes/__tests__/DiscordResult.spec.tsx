@@ -120,7 +120,7 @@ it('passes on only a flow ID the server could have made, and renders without a c
 
   open(query + flowId).unmount();
   open(query + 'another-flow').unmount();
-  expect(posted.map((message) => message.flowId)).toEqual([flowId, undefined]);
+  expect(posted.map((message) => message.flowId)).toStrictEqual([flowId, undefined]);
 
   refuse = true;
   open(query + flowId);
