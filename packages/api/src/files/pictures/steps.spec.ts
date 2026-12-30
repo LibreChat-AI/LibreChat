@@ -118,6 +118,17 @@ describe('changePicture', () => {
     expect(kept.facts).toMatchObject({ width: 60, height: 40 });
   });
 
+  it('cuts and fits the picture as people see it when one pass does it all', async () => {
+    const photo = await halves().jpeg().withMetadata({ orientation: 6 }).toBuffer();
+    const { buffer, facts } = await changePicture(photo, [
+      { upright: true, square: true, fit: { to: 'percentage', percentage: 50 }, format: 'png' },
+    ]);
+
+    expect(facts).toMatchObject({ width: 20, height: 20 });
+    expect(await colorAt(buffer, 10, 1)).toBe('red');
+    expect(await colorAt(buffer, 10, 18)).toBe('blue');
+  });
+
   it('keeps the first frame, or all of them', async () => {
     const input = await animation(3);
 
@@ -221,6 +232,17 @@ describe('verifyPicture', () => {
     const { width } = await sharp(picture?.buffer).metadata();
     expect(picture?.facts.width).toBe(width);
     expect(width).toBeLessThan(200);
+  });
+
+  it('keeps to the byte limit when the conversion makes a picture larger', async () => {
+    const input = await sharp(await noise(200, 200))
+      .jpeg({ quality: 40 })
+      .toBuffer();
+    const picture = await verifyPicture(input, { format: 'png', maxBytes: 30_000 });
+
+    expect(input.length).toBeLessThan(30_000);
+    expect(picture?.facts.format).toBe('png');
+    expect(picture?.buffer.length).toBeLessThanOrEqual(30_000);
   });
 });
 

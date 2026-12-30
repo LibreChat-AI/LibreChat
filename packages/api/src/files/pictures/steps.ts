@@ -68,7 +68,7 @@ export interface PicturePass {
 export interface VerifyOptions {
   /** Converts the picture unless it has this format already. */
   format?: string;
-  /** Returns a smaller copy of a picture that has more bytes than this. */
+  /** Returns a smaller copy of a picture that has more bytes than this, also once converted. */
   maxBytes?: number;
 }
 
@@ -141,20 +141,22 @@ async function runPass(
   overlay?: Buffer,
 ): Promise<Buffer> {
   let pipeline = sharp(buffer, pass.animated ? { animated: true } : undefined);
+  let size: PictureSize = pass.upright ? facts.upright : facts;
   if (pass.upright) {
     pipeline = pipeline.rotate();
   }
   if (pass.square) {
-    const side = Math.min(facts.width, facts.height);
+    const side = Math.min(size.width, size.height);
     pipeline = pipeline.extract({
-      left: Math.floor((facts.width - side) / 2),
-      top: Math.floor((facts.height - side) / 2),
+      left: Math.floor((size.width - side) / 2),
+      top: Math.floor((size.height - side) / 2),
       width: side,
       height: side,
     });
+    size = { width: side, height: side };
   }
   if (pass.fit) {
-    pipeline = resize(pipeline, pass.fit, pass.upright ? facts.upright : facts);
+    pipeline = resize(pipeline, pass.fit, size);
   }
   if (pass.overlay) {
     if (!overlay) {
@@ -349,7 +351,7 @@ export async function verifyPicture(
         return null;
       }
       const isAnimated = pages > 1 && (format === 'webp' || format === 'gif');
-      const buffer = await sharp(input, {
+      const converted = await sharp(input, {
         animated: isAnimated,
         sequentialRead: true,
         limitInputPixels: MAX_PIXELS,
@@ -359,6 +361,7 @@ export async function verifyPicture(
       if (!isAnimated) {
         await decodeFrames(input, 1, pages - 1);
       }
+      const buffer = await shrinkPicture(converted, maxBytes);
       return { buffer, facts: await inspectPicture(buffer) };
     }
     if (!facts.format || !isKeepable(facts.format)) {
