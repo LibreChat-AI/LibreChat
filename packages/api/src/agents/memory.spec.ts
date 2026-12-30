@@ -39,7 +39,6 @@ import Tokenizer from '~/utils/tokenizer';
 jest.mock('~/middleware/access', () => ({
   checkAccess: jest.fn().mockResolvedValue(true),
 }));
-jest.mock('~/stream/GenerationJobManager');
 
 const mockCreateSafeUser = jest.fn((user) => ({
   id: user?.id,
@@ -174,7 +173,9 @@ describe('Memory attachment generation fencing', () => {
       },
     });
 
+    jest.spyOn(GenerationJobManager, 'emitChunk').mockRejectedValueOnce(new Error('offline'));
     await runMemory!([]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
 
     expect(GenerationJobManager.emitChunk).toHaveBeenCalledWith(
       'conversation-1',

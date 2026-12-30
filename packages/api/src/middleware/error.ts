@@ -1,5 +1,5 @@
 import { ErrorTypes } from 'librechat-data-provider';
-import { logger, tenantStorage } from '@librechat/data-schemas';
+import { logger, tenantStorage, duplicateKeyFields } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { MongoServerError, ValidationError, CustomError } from '~/types';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
@@ -7,11 +7,12 @@ import { buildTenantIsolationErrorLogContext } from './auth';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 
 const handleDuplicateKeyError = (err: MongoServerError, res: Response) => {
+  const fields = err.keyValue ? Object.keys(err.keyValue) : (duplicateKeyFields(err) ?? []);
   logger.warn('Duplicate key error', {
     mongoCode: err.code,
-    fields: err.keyValue ? Object.keys(err.keyValue) : [],
+    fields,
   });
-  const field = err.keyValue ? `${JSON.stringify(Object.keys(err.keyValue))}` : 'unknown';
+  const field = fields.length > 0 ? JSON.stringify(fields) : 'unknown';
   const code = 409;
   res
     .status(code)

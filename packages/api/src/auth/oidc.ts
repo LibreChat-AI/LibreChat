@@ -3,9 +3,11 @@ import jwksRsa from 'jwks-rsa';
 import { isRemoteOidcUrlAllowed } from 'librechat-data-provider';
 import type { Algorithm, JwtPayload, VerifyOptions } from 'jsonwebtoken';
 import type { RemoteFileDownloader } from '~/storage/url';
+import type { IdTokenSign } from '~/utils/oidc';
 import { getHttpsProxyAgent, getProxyUrlForUrl } from '~/utils/proxy';
 import { createRemoteFileDownloader } from '~/storage/url';
 import { normalizeOpenIdIssuer } from './openid';
+import { findIdTokenSign } from '~/utils/oidc';
 import { isEnabled, math } from '~/utils';
 
 export interface OidcAccessTokenConfig {
@@ -13,7 +15,8 @@ export interface OidcAccessTokenConfig {
   issuer: string;
   jwksUri?: string;
   requiredScopes?: string[];
-  tokenUse?: 'access';
+  /** `access` requires the `token_use` claim to be `access`; `any` takes every kind of token. */
+  tokenUse?: 'access' | 'any';
 }
 
 export interface OidcAccessTokenOptions {
@@ -25,6 +28,19 @@ export interface OidcAccessTokenOptions {
    * private network; any other one must resolve to a public address.
    */
   operator?: { issuer?: string; jwksUri?: string };
+  /**
+   * Refuses ID tokens with an {@link IdTokenError} when the settings leave `tokenUse` out.
+   * `clientId` is the client of the website's own OpenID sign-in, if it has one.
+   */
+  refuseIdTokens?: { clientId?: string };
+}
+
+/** An otherwise valid token that is an ID token. Names the sign it was recognized by, no value. */
+export class IdTokenError extends Error {
+  constructor(readonly sign: IdTokenSign) {
+    super(`ID token refused (${sign === 'client or scope claim' ? 'no ' : ''}${sign})`);
+    this.name = 'IdTokenError';
+  }
 }
 
 type JwksSource = { uri: string; trusted: boolean };
@@ -263,10 +279,17 @@ function getVerifyOptions(oidcConfig: OidcAccessTokenConfig): VerifyOptions {
 }
 
 function verifyAccessTokenClaims(
+  token: string,
   payload: JwtPayload,
   oidcConfig: OidcAccessTokenConfig,
+  { refuseIdTokens }: OidcAccessTokenOptions,
 ): JwtPayload {
-  if (oidcConfig.tokenUse && payload.token_use !== oidcConfig.tokenUse) {
+  if (!oidcConfig.tokenUse && refuseIdTokens) {
+    const sign = findIdTokenSign(token, payload, refuseIdTokens.clientId);
+    if (sign) throw new IdTokenError(sign);
+  }
+
+  if (oidcConfig.tokenUse === 'access' && payload.token_use !== oidcConfig.tokenUse) {
     throw new Error('Invalid JWT token use');
   }
 
@@ -285,13 +308,14 @@ function verifyJwt(
   token: string,
   signingKey: jwksRsa.SigningKey,
   oidcConfig: OidcAccessTokenConfig,
+  options: OidcAccessTokenOptions,
 ): Promise<JwtPayload> {
   return new Promise((resolve, reject) => {
     jwt.verify(token, signingKey.getPublicKey(), getVerifyOptions(oidcConfig), (err, payload) => {
       if (err != null || payload == null) return reject(err ?? new Error('Empty payload'));
       if (typeof payload === 'string') return reject(new Error('Invalid JWT payload'));
       try {
-        resolve(verifyAccessTokenClaims(payload, oidcConfig));
+        resolve(verifyAccessTokenClaims(token, payload, oidcConfig, options));
       } catch (claimError) {
         reject(claimError);
       }
@@ -314,5 +338,5 @@ export async function verifyOidcAccessToken(
 
   const client = await getJwksClient(oidcConfig, options);
   const signingKey = await client.getSigningKey(kid);
-  return verifyJwt(token, signingKey, oidcConfig);
+  return verifyJwt(token, signingKey, oidcConfig, options);
 }

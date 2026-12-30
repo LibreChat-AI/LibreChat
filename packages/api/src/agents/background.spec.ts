@@ -2192,6 +2192,40 @@ describe('BackgroundTaskRegistryClass', () => {
     expect(registry.get('u-empty-harvest', 'c-empty', empty.task.id)?.harvestPending).toBe(false);
   });
 
+  it('hands over the files and the error text of a task that failed', () => {
+    const registry = new BackgroundTaskRegistryClass();
+    const start = (toolCallId: string) => {
+      const created = registry.create({
+        userId: 'user',
+        conversationId: 'convo',
+        toolCallId,
+        toolName: 'execute_code',
+      });
+      if ('atCapacity' in created) throw new Error('unexpected capacity');
+      return created.task.id;
+    };
+    const failure = { content: 'exit code 1', status: 'error' as const };
+
+    const delivered = start('delivered');
+    const artifact = { session_id: 'exec' };
+    registry.complete('user', 'convo', delivered, { ...failure, artifact });
+    const task = registry.get('user', 'convo', delivered);
+    expect(task).toMatchObject({ status: 'error', error: 'exit code 1' });
+    expect(task?.result).toBeUndefined();
+    expect(registry.claimArtifact('user', 'convo', delivered)).toMatchObject({
+      artifact,
+      content: 'exit code 1',
+    });
+
+    const blocked = start('blocked');
+    registry.complete('user', 'convo', blocked, failure);
+    registry.blockArtifact('user', 'convo', blocked, 'save failed', { keepResult: true });
+    expect(registry.get('user', 'convo', blocked)).toMatchObject({
+      error: 'save failed',
+      result: 'exit code 1',
+    });
+  });
+
   it('scopes tasks by user and conversation', () => {
     const registry = new BackgroundTaskRegistryClass();
     const created = registry.create({
@@ -2258,6 +2292,27 @@ describe('getBackgroundCodeDelivery (singleton)', () => {
         args,
       })?.attachments,
     ).toEqual([{ file_id: 'f1' }]);
+  });
+
+  it('delivers a failed task once its files are collected', () => {
+    const scope = { userId: 'failed_user', conversationId: 'failed_convo' };
+    const created = backgroundTaskRegistry.create({
+      ...scope,
+      toolCallId: 'call_failed',
+      toolName: 'execute_code',
+    });
+    if ('atCapacity' in created) throw new Error('unexpected capacity');
+    const { id } = created.task;
+    const read = () => getBackgroundCodeDelivery({ ...scope, args: { background_task_id: id } });
+    backgroundTaskRegistry.complete(scope.userId, scope.conversationId, id, {
+      content: 'exit code 1',
+      artifact: { session_id: 'exec' },
+      status: 'error',
+      harvestStarted: true,
+    });
+    expect(read()).toBeUndefined();
+    backgroundTaskRegistry.finishHarvest(scope.userId, scope.conversationId, id);
+    expect(read()).toMatchObject({ status: 'error', error: 'exit code 1' });
   });
 
   it('returns undefined for tasks without a harvest (non-code tools)', () => {

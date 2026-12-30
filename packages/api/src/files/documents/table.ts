@@ -66,7 +66,7 @@ export function addRow<Cell extends Span>(table: Table<Cell>): void {
 export const width = <Cell extends Span>(table: Table<Cell>): number =>
   table.rows.reduce((most, fields) => Math.max(most, fields.length), 0);
 
-const quote = (text: string): string =>
+export const quote = (text: string): string =>
   /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 
 /**

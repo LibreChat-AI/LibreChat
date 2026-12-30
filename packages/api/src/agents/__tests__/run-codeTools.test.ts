@@ -1,4 +1,4 @@
-import { FileContext } from 'librechat-data-provider';
+import { FileContext, SubagentNotice } from 'librechat-data-provider';
 import type { AgentInputs, SubagentTaskConfig, SubagentResolveContext } from '@librechat/agents';
 import type { FileProvisionCommit } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
@@ -77,6 +77,7 @@ import {
   InMemorySubagentTaskStore,
   Run,
   executeHooks,
+  getSubagentResolutionFailureMessage,
 } from '@librechat/agents';
 
 function makeAgent(overrides?: Record<string, unknown>) {
@@ -512,7 +513,7 @@ describe('createRun code-tool eager/session wiring', () => {
     },
   );
 
-  it('excludes side-effecting/large-arg tools from eager execution', async () => {
+  it('sets eager exclusions, code-session tools and the subagent failure reporter', async () => {
     const runConfig = await captureRunConfig();
     const eager = runConfig.eagerEventToolExecution as {
       enabled?: boolean;
@@ -522,6 +523,10 @@ describe('createRun code-tool eager/session wiring', () => {
     expect(eager.excludeToolNames).toEqual(
       expect.arrayContaining(['create_file', 'edit_file', 'execute_code', 'bash_tool']),
     );
+    expect(runConfig.codeSessionToolNames).toEqual(
+      expect.arrayContaining(['create_file', 'edit_file', 'read_file']),
+    );
+    expect(runConfig.onSubagentResolutionFailure).toBe(reportSubagentResolutionFailure);
   });
 
   it('lets observed Chat results defer tool execution until model acceptance', async () => {
@@ -538,16 +543,43 @@ describe('createRun code-tool eager/session wiring', () => {
     );
   });
 
-  it('declares create_file/edit_file/read_file as code-session participants', async () => {
-    const runConfig = await captureRunConfig();
-    expect(runConfig.codeSessionToolNames).toEqual(
-      expect.arrayContaining(['create_file', 'edit_file', 'read_file']),
+  const lazyParent = () =>
+    makeAgent({
+      subagents: { enabled: true, allowSelf: false, agent_ids: ['child'] },
+      lazySubagentConfigs: [
+        { id: 'child', configId: 'child:1', resolve: async () => makeAgent({ id: 'child' }) },
+      ],
+    });
+
+  it('keeps eager execution available for lazy children without wake-ups', async () => {
+    const config = await captureRunConfig(lazyParent());
+    expect((config.hooks as HookRegistry).hasResultAlteringHooks()).toBe(false);
+    expect(getSubagentResolutionFailureMessage('configuration_changed')).toBe(
+      SubagentNotice.sdkChanged,
     );
   });
 
-  it('reports why a subagent could not start instead of leaving the SDK to guess', async () => {
-    const runConfig = await captureRunConfig();
-    expect(runConfig.onSubagentResolutionFailure).toBe(reportSubagentResolutionFailure);
+  it('gives the first edited child refusal full guidance when wake-ups are enabled', async () => {
+    const tasks: HostSubagentTaskConfig = {
+      store: new InMemorySubagentTaskStore(),
+      scopeId: 'owner:wakeup-parent',
+      completionDelivery: SUBAGENT_COMPLETION_DELIVERY,
+    };
+    const config = await captureRunConfig(lazyParent(), tasks);
+    const result = await executeHooks({
+      registry: config.hooks as HookRegistry,
+      input: {
+        hook_event_name: 'PostToolUse',
+        runId: 'run-1',
+        toolName: 'subagent',
+        toolInput: { subagent_type: 'child' },
+        toolOutput: SubagentNotice.sdkChanged,
+        toolUseId: 'call-1',
+        executingAgentId: 'agent_1',
+      },
+      matchQuery: 'subagent',
+    });
+    expect(result.updatedOutput).toBe(SubagentNotice.changed);
   });
 
   it('passes the trusted per-agent code-session partition to the SDK', async () => {

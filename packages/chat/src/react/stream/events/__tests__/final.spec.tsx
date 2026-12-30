@@ -71,7 +71,10 @@ const submission: EventSubmission = {
 };
 const finalFrame = { conversation: server, requestMessage: request, responseMessage: response };
 
-function setup(initial = original as TConversation) {
+function setup(
+  initial = original as TConversation,
+  shown: TMessage[] = [request, submission.initialResponse],
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { cacheTime: Infinity } } });
   const setMessages = jest.fn();
   const services = createEventServices();
@@ -79,7 +82,7 @@ function setup(initial = original as TConversation) {
     queryClient,
     services,
     setMessages,
-    getMessages: () => [request, submission.initialResponse],
+    getMessages: () => shown,
     runIndex: 0,
     isAddedRequest: false,
     setCompleted: jest.fn(),
@@ -228,4 +231,34 @@ it('does not replace another conversation or borrow its target', () => {
   expect(queryClient.getQueryData([QueryKeys.conversation, original.conversationId])).toMatchObject(
     server,
   );
+});
+
+it.each(['blank', 'missing'])(
+  'keeps an earlier answer that was %s when the reply started and was read during it',
+  (state) => {
+    const opening: TMessage = { ...response, messageId: 'opening', parentMessageId: null };
+    const asked: TMessage = { ...request, messageId: 'asked', parentMessageId: 'opening' };
+    const previous: TMessage = { ...response, messageId: 'previous', parentMessageId: 'asked' };
+    const { result, setMessages } = setup(original, [
+      opening,
+      asked,
+      previous,
+      request,
+      submission.initialResponse,
+    ]);
+    const messages = state === 'blank' ? [opening, asked, { ...previous, text: '' }] : [opening];
+    act(() => result.current.finish(finalFrame, { ...submission, messages }));
+    expect(setMessages).toHaveBeenCalledWith([opening, asked, previous, request, response]);
+  },
+);
+
+it('reads the history again only when the message the turn answers is still missing', () => {
+  const previous: TMessage = { ...response, messageId: 'previous', parentMessageId: null };
+  const { result, queryClient } = setup();
+  const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+  act(() => result.current.finish(finalFrame, { ...submission, messages: [previous] }));
+  expect(invalidate).not.toHaveBeenCalled();
+  act(() => result.current.finish(finalFrame, submission));
+  expect(invalidate).toHaveBeenCalledTimes(1);
+  expect(invalidate).toHaveBeenCalledWith([QueryKeys.messages, original.conversationId]);
 });

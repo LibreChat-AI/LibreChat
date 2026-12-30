@@ -36,10 +36,6 @@ function normalizeSegment(
 
 export function normalizeRumPath(pathname: string): string {
   const segments = pathname.split('/').filter(Boolean);
-  if (segments.length === 0) {
-    return '/';
-  }
-
   return `/${segments
     .map((segment, index) => normalizeSegment(segment, segments[index - 1], segments[index - 2]))
     .join('/')}`;

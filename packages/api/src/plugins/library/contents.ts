@@ -12,6 +12,8 @@ export interface PluginDescription {
   contents: PluginContents;
   /** The text of each skill, by name. */
   texts: Map<string, string>;
+  /** As declared, with the values of their headers. */
+  servers: PluginMcpServer[];
 }
 
 /** The names of folders on this server mean nothing to a reader and say more than they should. */
@@ -98,6 +100,7 @@ export async function describePlugin(
     ),
   ];
   return {
+    servers: plugin.mcpServers,
     texts: new Map(plugin.skills.map(({ name, body }) => [name, body])),
     contents: {
       info,

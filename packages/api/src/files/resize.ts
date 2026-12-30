@@ -2,7 +2,7 @@ import sharp from 'sharp';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { logger } from '@librechat/data-schemas';
-import { FileContext } from 'librechat-data-provider';
+import { EModelEndpoint, FileContext } from 'librechat-data-provider';
 import type { TImageCredentialsConfig, TImageWatermarkConfig } from 'librechat-data-provider';
 import type { Metadata, ResizeOptions } from 'sharp';
 import type { WatermarkedImageBuffer, WatermarkLabel } from './watermark';
@@ -638,6 +638,76 @@ export async function encodeResizedImageBuffer(
     height: resizedMetadata.height ?? 0,
     type: resolveImageMimeType(resizedMetadata),
   };
+}
+
+type ImageSize = { width: number; height: number };
+
+/** The size of an image as people see it, with its EXIF rotation applied. */
+export async function readImageSize(buffer: Buffer): Promise<ImageSize> {
+  const { width, height, autoOrient } = await sharp(buffer).metadata();
+  return { width: autoOrient?.width ?? width, height: autoOrient?.height ?? height };
+}
+
+/** Fits an image's own proportions into a short side of 768 and a long side of `longest`. */
+function fitHigh({ width, height }: ImageSize, longest: number): ImageSize {
+  const isPortrait = width < height;
+  const [short, long] = isPortrait ? [width, height] : [height, width];
+  let shortSide = Math.min(short, 768);
+  let longSide = Math.round((long / short) * shortSide);
+  if (longSide > longest) {
+    longSide = longest;
+    /* A very long image would otherwise round to no width at all, which sharp refuses. */
+    shortSide = Math.max(1, Math.round((short / long) * longSide));
+  }
+  return isPortrait
+    ? { width: shortSide, height: longSide }
+    : { width: longSide, height: shortSide };
+}
+
+/** The box that `resolution` allows, measured on the upright image, because resizing turns first. */
+async function resolveResizeBox(
+  buffer: Buffer,
+  resolution: ImageGenerationResolution,
+  endpoint?: string,
+): Promise<ImageSize> {
+  if (resolution === 'low') {
+    return { width: 512, height: 512 };
+  }
+  if (resolution === 'high') {
+    const longest = endpoint === EModelEndpoint.anthropic ? 1568 : 2000;
+    return fitHigh(await readImageSize(buffer), longest);
+  }
+  const { percentage, px } = resolution ?? {};
+  if (typeof percentage === 'number') {
+    const { width, height } = await readImageSize(buffer);
+    const scale = percentage / 100;
+    return { width: Math.round(width * scale), height: Math.round(height * scale) };
+  }
+  if (typeof px === 'number') {
+    const { width, height } = await readImageSize(buffer);
+    return { width: Math.min(width, px), height: Math.min(height, px) };
+  }
+  throw new Error('Invalid resolution parameter');
+}
+
+/**
+ * Turns an image upright and fits it into the size that `resolution` allows, never enlarging it.
+ *
+ * @param resolution - `low` for at most 512 by 512, `high` for a short side of at most 768 and a
+ *   long side of at most 2000 (1568 for Anthropic), or a percentage or a pixel limit for both sides.
+ */
+export async function resizeImageBuffer(
+  inputBuffer: Buffer,
+  resolution: ImageGenerationResolution,
+  endpoint?: string,
+  options?: ResizeImageOptions,
+): Promise<PreparedImageBuffer> {
+  const box = await resolveResizeBox(inputBuffer, resolution, endpoint);
+  return encodeResizedImageBuffer(
+    inputBuffer,
+    { ...box, fit: 'inside', withoutEnlargement: true },
+    options,
+  );
 }
 
 /**

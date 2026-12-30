@@ -293,9 +293,9 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     toAnswer(access.owner ? project : withoutOwnerActivity(project), access);
 
   /** An extra as well: without it the sharing dialog reads the members itself. */
-  async function countShares(projectId: string): Promise<{ sharedWith?: number }> {
+  async function countShares(projectId: string, owner: string): Promise<{ sharedWith?: number }> {
     try {
-      return { sharedWith: await deps.countChatProjectShares(projectId) };
+      return { sharedWith: await deps.countChatProjectShares(projectId, owner) };
     } catch (error) {
       logger.warn('[projects] Shares not counted', getSafeErrorMetadata(error));
       return {};
@@ -418,7 +418,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       /** Side by side, as the owner's page waits for both; nobody else is told the count. */
       const [access, shares] = await Promise.all([
         checkProjectAccess(getViewer(req), projectId, 'content', deps),
-        countShares(projectId),
+        countShares(projectId, getUserId(req)),
       ]);
       if (!access.ok) {
         /** Access can end without anybody removing them, such as with a group they left. `not_found`

@@ -120,13 +120,17 @@ export function nextRunInstants(
   cadence: TScheduleCadence,
   timezone: string,
   count: number,
+  /** Where it is ahead: no run before then. */
+  startsAt?: Date,
 ): Date[] {
   if (isOnceCadence(cadence)) {
     const at = new Date(cadence.at);
     return count > 0 && at.getTime() > Date.now() ? [at] : [];
   }
   try {
-    const runs = new Cron(cadenceToCron(cadence), { timezone, paused: true }).nextRuns(count);
+    // Strictly after the instant it is given, so a run at the start itself is still found.
+    const from = new Date(Math.max(Date.now(), (startsAt?.getTime() ?? 0) - 1));
+    const runs = new Cron(cadenceToCron(cadence), { timezone, paused: true }).nextRuns(count, from);
     // At spring-forward croner folds the skipped wall-clock occurrences onto the
     // first valid instant, so consecutive entries can repeat (`0 2,3 * * *` in a US
     // zone yields 03:00 twice on the transition day). Those are one firing, which is

@@ -1,6 +1,7 @@
 import yauzl from 'yauzl';
 import { SaxesParser } from 'saxes';
 import { megabyte } from 'librechat-data-provider';
+import { quote } from './table';
 
 /**
  * Maximum decompressed size we'll accept from a single PPTX entry. Mirrors the
@@ -224,15 +225,38 @@ function readDrawing(xml: string, { open, close, text }: DrawingEvents): void {
  * Pull the visible text out of a slide XML. PPTX text lives in DrawingML `t`
  * elements, grouped by `p` (paragraph). We keep paragraph boundaries so
  * the rendered slide preserves bullet/line structure, and a soft line break
- * (`br`) inside a paragraph as a newline.
+ * (`br`) inside a paragraph as a newline. Only plain text extraction
+ * groups table cells into CSV rows. The preview uses individual paragraphs.
  */
-function extractSlideText(xml: string): { title: string; body: string[] } {
+function extractSlideText(xml: string, tables = false): { title: string; body: string[] } {
   const paragraphs: string[] = [];
   let runs: string[] | undefined;
+  let table: { rows: string[]; hasText: boolean } | undefined;
+  let row: string[] | undefined;
+  let cell: string[] | undefined;
+  let lastTableEnd: number | undefined;
   let inText = false;
+
+  // DrawingML writes a cell for every position covered by a merge. Finish
+  // each once, even if a damaged row starts the next cell without closing it.
+  const endCell = (): void => {
+    if (cell && row && table) {
+      table.hasText ||= cell.length > 0;
+      row.push(quote(cell.join('\n')));
+      cell = undefined;
+    }
+  };
+
   readDrawing(xml, {
     open: (element) => {
-      if (element === 'p') {
+      if (tables && element === 'tbl') {
+        table = { rows: [], hasText: false };
+      } else if (table && element === 'tr') {
+        row = [];
+      } else if (row && element === 'tc') {
+        endCell();
+        cell = [];
+      } else if (element === 'p') {
         runs = [];
       } else if (element === 'br') {
         runs?.push('\n');
@@ -241,13 +265,26 @@ function extractSlideText(xml: string): { title: string; body: string[] } {
     },
     close: (element) => {
       inText = false;
-      if (element !== 'p') {
-        return;
-      }
-      const text = runs?.join('').trim();
-      runs = undefined;
-      if (text) {
-        paragraphs.push(text);
+      if (element === 'p') {
+        const text = runs?.join('').trim();
+        runs = undefined;
+        if (text) {
+          (cell ?? paragraphs).push(text);
+        }
+      } else if (element === 'tc') {
+        endCell();
+      } else if (element === 'tr' && row && table) {
+        table.rows.push(row.join(','));
+        row = undefined;
+      } else if (element === 'tbl' && table) {
+        if (table.hasText) {
+          if (lastTableEnd === paragraphs.length) {
+            paragraphs.push('');
+          }
+          paragraphs.push(table.rows.join('\n'));
+          lastTableEnd = paragraphs.length;
+        }
+        table = undefined;
       }
     },
     text: (value) => {
@@ -325,7 +362,7 @@ export async function pptxToText(buffer: Buffer): Promise<string> {
   const order = slideOrder(parts) ?? [...xml.keys()];
   const blocks: string[] = [];
   order.forEach((number, index) => {
-    const { title, body } = extractSlideText(xml.get(number) ?? '');
+    const { title, body } = extractSlideText(xml.get(number) ?? '', true);
     if (title) {
       blocks.push([`Slide ${index + 1}`, title, ...body].join('\n'));
     }

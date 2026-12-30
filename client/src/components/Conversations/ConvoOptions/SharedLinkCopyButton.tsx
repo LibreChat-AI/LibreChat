@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Input } from '@librechat/client';
 import { CopyButton } from '@librechat/chat/components';
+import { Input, useToastContext } from '@librechat/client';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import { useLiveAnnouncer } from '~/Providers';
 
@@ -14,6 +14,7 @@ export default function SharedLinkCopyButton({
   describedBy,
   copyLabel,
   copiedMessage,
+  variant,
   align = 'end',
 }: {
   sharedLink: string;
@@ -23,10 +24,12 @@ export default function SharedLinkCopyButton({
   describedBy?: string;
   copyLabel?: string;
   copiedMessage?: string;
+  variant?: 'code';
   /** `end` keeps a long link's end in view; `start` suits values read from their start. */
   align?: 'start' | 'end';
 }) {
   const localize = useLocalize();
+  const { showToast } = useToastContext();
   const { announcePolite } = useLiveAnnouncer();
   const [isCopied, setIsCopied] = useState(false);
   const copyLink = useCopyToClipboard({ text: sharedLink });
@@ -37,6 +40,7 @@ export default function SharedLinkCopyButton({
     }
 
     if (!copyLink(setIsCopied)) {
+      showToast({ message: localize('com_ui_copy_failed'), status: 'error' });
       return;
     }
 
@@ -49,6 +53,7 @@ export default function SharedLinkCopyButton({
       <Input
         ref={inputRef}
         type="text"
+        variant={variant}
         readOnly
         id={id}
         value={sharedLink}

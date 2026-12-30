@@ -18,6 +18,7 @@ import { nameRunTurn, withRunTicket } from './context';
 import { limitExchanges } from '~/mcp/oauth/exchange';
 import { digestToken, mintRunTicket } from './ticket';
 import { createRunSettlementHandler } from './ledger';
+import { isRefusedGrant } from '~/mcp/oauth/obo';
 import { createRunQueueRouter } from './queue';
 import { RunQuestionError } from './question';
 
@@ -513,6 +514,30 @@ describe('the token of a stored sign-in', () => {
     expect(claimRenewal).toHaveBeenCalledTimes(1);
   });
 
+  it('is renewed once for the calls of a run that were refused together', async () => {
+    claimRenewal.mockResolvedValueOnce(true).mockResolvedValue(false);
+    deps.issue.mockImplementation(async (_signIn, _user, { renew }) => {
+      if (!renew) return stored;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { ...stored, access_token: 'renewed-token' };
+    });
+    await run(async () => {
+      const source = client.source();
+      await expect(source()).resolves.toEqual(stored);
+      const stop = new AbortController();
+      const stopped = source({ forceRefresh: true, signal: stop.signal });
+      const others = [source({ forceRefresh: true }), source({ forceRefresh: true })];
+      stop.abort(new Error('stopped'));
+      await expect(stopped).rejects.toThrow('stopped');
+      for (const tokens of await Promise.all(others)) {
+        expect(tokens?.access_token).toBe('renewed-token');
+      }
+      expect(claimRenewal).toHaveBeenCalledTimes(1);
+      await source({ forceRefresh: true });
+      expect(claimRenewal).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('comes with the ID token only where something is sent it', async () => {
     const { id_token: _id, ...rest } = stored;
     deps.getConfig.mockResolvedValue({ endpoints: undefined });
@@ -575,6 +600,26 @@ describe('a token exchanged for an MCP server', () => {
       expect.objectContaining({ appUserId: 'user-1', tenantId: 'tenant-1' }),
       'warehouse',
     );
+  });
+
+  it('is refused with the code that has the run renew the sign-in, and no more', async () => {
+    const answer = { error: 'invalid_grant', status: 400 };
+    deps.exchange.mockRejectedValueOnce(Object.assign(new Error('quotes the token'), answer));
+    const failure = await run(() => client.exchange({ server: 's' })).catch((error) => error);
+    expect(isRefusedGrant(failure)).toBe(true);
+    expect(failure).toMatchObject({ code: 'invalid_grant', retryable: false });
+    expect(String(failure)).not.toContain('quotes');
+
+    const step = { error: 'interaction_required', status: 400 };
+    deps.exchange.mockRejectedValueOnce(Object.assign(new Error('quotes'), step));
+    await expect(run(() => client.exchange({ server: 's' }))).rejects.toMatchObject({
+      code: 'interaction_required',
+      retryable: false,
+    });
+
+    deps.exchange.mockRejectedValueOnce(Object.assign(new Error('no'), { error: 'invalid_scope' }));
+    const other = await run(() => client.exchange({ server: 's' })).catch((error) => error);
+    expect(isRefusedGrant(other)).toBe(false);
   });
 
   it('comes from the token the caller sent, and from no other', async () => {

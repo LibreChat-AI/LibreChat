@@ -1,6 +1,11 @@
 import { Constants } from '@librechat/agents';
-import { isEphemeralAgentId } from 'librechat-data-provider';
-import type { HookCallback, PostToolUseHookOutput, SubagentTaskConfig } from '@librechat/agents';
+import { isEphemeralAgentId, SubagentNotice } from 'librechat-data-provider';
+import type {
+  HookCallback,
+  PostToolUseHookOutput,
+  SubagentTaskConfig,
+  SubagentContextAdapter,
+} from '@librechat/agents';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 
 export const SUBAGENT_COMPLETION_DELIVERY = 'wakeup';
@@ -64,6 +69,40 @@ function parseOutput(output: unknown): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
+}
+
+const paused = 'Subagent error: Subagent configuration changed since this execution was paused.';
+
+/** The SDK returns fixed sentences for a failed selection and a changed approval checkpoint. */
+function subagentNotice(output: string): string {
+  return output === SubagentNotice.sdkChanged || output === paused
+    ? SubagentNotice.changed
+    : output;
+}
+
+export const explainSubagentEdit: HookCallback<'PostToolUse'> = async (input) => {
+  if (input.toolName !== String(Constants.SUBAGENT) || typeof input.toolOutput !== 'string') {
+    return {};
+  }
+  const output = subagentNotice(input.toolOutput);
+  return output === input.toolOutput ? {} : { updatedOutput: output };
+};
+
+/** Attach the notice to the child's result, never to the handle of a detached task. */
+export function withTeamNotices(
+  skipped: Set<string>,
+  next?: SubagentContextAdapter,
+): SubagentContextAdapter {
+  return {
+    prepare: next?.prepare ?? (async () => ({})),
+    complete: async (input, result) => {
+      const completed = (await next?.complete?.(input, result)) ?? result;
+      const { ancestry } = input.executionContext;
+      const child = ancestry[ancestry.length - 1];
+      if (!child || !skipped.delete(child.subagentRunId)) return completed;
+      return { content: `${completed.content}\n\n${SubagentNotice.skipped}` };
+    },
+  };
 }
 
 /** Replaces the SDK's legacy poll-first handle with the host's durable delivery contract. */

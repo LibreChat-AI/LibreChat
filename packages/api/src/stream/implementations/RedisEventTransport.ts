@@ -983,7 +983,13 @@ export class RedisEventTransport implements IEventTransport {
       let replayOnly = streamState.handlers.size > 0;
       for (const handlers of streamState.handlers.values()) {
         if (handlers.onReplayMessage == null) replayOnly = false;
-        else handlers.onReplayMessage(parsed);
+        else {
+          try {
+            handlers.onReplayMessage(parsed);
+          } catch {
+            logger.error('[RedisEventTransport] Subscriber failed to handle a replay event');
+          }
+        }
       }
       if (replayOnly) return;
       /** Aborts, preempts, watches, and abort acknowledgements are consumed by
@@ -1007,11 +1013,7 @@ export class RedisEventTransport implements IEventTransport {
       ) {
         /** Unpack at ingress: each coalesced payload owns baseSeq + i, so the
          * reorder buffer sees the exact per-event sequences it would have seen
-         * from individual frames (dup drop, gap buffering, force-flush). Each
-         * event is isolated: a throwing subscriber callback must degrade like
-         * a lost individual frame (that sequence stalls until the reorder
-         * force-flush) instead of discarding the rest of the batch, whose
-         * sequences are already reserved and would otherwise never arrive. */
+         * from individual frames (dup drop, gap buffering, force-flush). */
         for (let i = 0; i < parsed.events.length; i++) {
           try {
             this.handleOrderedChunk(streamId, streamState, {
@@ -1194,40 +1196,44 @@ export class RedisEventTransport implements IEventTransport {
     }
     for (const [, handlers] of streamState.handlers) {
       if (handlers.onReplayMessage != null) continue;
-      switch (message.type) {
-        case EventTypes.CHUNK:
-          if (message.generationId == null) {
-            handlers.onChunk(message.data);
-          } else {
-            handlers.onChunk(message.data, message.generationId);
-          }
-          break;
-        case EventTypes.DONE:
-          if (message.generationId == null) {
-            handlers.onDone?.(message.data);
-          } else {
-            handlers.onDone?.(message.data, message.generationId);
-          }
-          break;
-        case EventTypes.ERROR:
-          if (message.generationId == null) {
-            handlers.onError?.(message.error ?? 'Unknown error');
-          } else {
-            if (message.conversation)
-              handlers.onError?.(
-                message.error ?? 'Unknown error',
-                message.generationId,
-                message.conversation,
-              );
-            else handlers.onError?.(message.error ?? 'Unknown error', message.generationId);
-          }
-          break;
-        case EventTypes.ABORT:
-        case EventTypes.ABORT_ACK:
-          break;
-        case EventTypes.PREEMPT:
-        case EventTypes.WATCH:
-          break;
+      try {
+        switch (message.type) {
+          case EventTypes.CHUNK:
+            if (message.generationId == null) {
+              handlers.onChunk(message.data);
+            } else {
+              handlers.onChunk(message.data, message.generationId);
+            }
+            break;
+          case EventTypes.DONE:
+            if (message.generationId == null) {
+              handlers.onDone?.(message.data);
+            } else {
+              handlers.onDone?.(message.data, message.generationId);
+            }
+            break;
+          case EventTypes.ERROR:
+            if (message.generationId == null) {
+              handlers.onError?.(message.error ?? 'Unknown error');
+            } else {
+              if (message.conversation)
+                handlers.onError?.(
+                  message.error ?? 'Unknown error',
+                  message.generationId,
+                  message.conversation,
+                );
+              else handlers.onError?.(message.error ?? 'Unknown error', message.generationId);
+            }
+            break;
+          case EventTypes.ABORT:
+          case EventTypes.ABORT_ACK:
+            break;
+          case EventTypes.PREEMPT:
+          case EventTypes.WATCH:
+            break;
+        }
+      } catch {
+        logger.error('[RedisEventTransport] Subscriber failed to handle a stream event');
       }
     }
 

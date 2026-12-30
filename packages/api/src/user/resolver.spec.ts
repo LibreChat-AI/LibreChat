@@ -1,6 +1,8 @@
 import { tenantStorage, runAsSystem } from '@librechat/data-schemas';
 import type { IMongoFile } from '@librechat/data-schemas';
+import type { AgentPictureStorage } from '~/storage/replaced';
 import type { ErasureResolverDeps } from './resolver';
+import { createAgentPictures } from '~/storage/replaced';
 import { createErasureResolver } from './resolver';
 
 function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
@@ -18,6 +20,7 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
     getMCPManager: jest.fn(() => ({ disconnectUserConnection })),
     openCheckpointDeletion: jest.fn(),
     getFileDeleter: jest.fn(),
+    pictures: { clean: jest.fn() },
     deleteSharedLinks: jest.fn(),
     deleteSubscriptions: jest.fn(),
     withdrawTokenConnections: jest.fn(),
@@ -63,6 +66,28 @@ describe('createErasureResolver', () => {
 
     expect(getFileDeleter).toHaveBeenCalledWith('firebase');
     expect(deleteFile).toHaveBeenCalled();
+  });
+
+  it('removes the pictures of the agents deleted with the account', async () => {
+    const deleteFile = jest.fn();
+    const filepath = '/images/editor/agent-agent_1-avatar-1234567890123456789012.png';
+    const { deps } = createDeps({
+      pictures: createAgentPictures({
+        getDeleter: () => deleteFile,
+      } as unknown as AgentPictureStorage),
+      db: {
+        deleteUserAgents: async (_, clean) =>
+          clean?.([{ id: 'agent_1', avatar: { source: 'local', filepath } }]),
+      } as ErasureResolverDeps['db'],
+    });
+    const { deps: erasure } = await createErasureResolver(deps)(target);
+
+    await erasure.deleteUserAgents(target.id);
+
+    expect(deleteFile).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ filepath }),
+    );
   });
 
   it('passes the loaded external identity so principal resolution does not re-read the user', async () => {

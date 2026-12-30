@@ -1,4 +1,11 @@
-import type { Agents, TMessage, TSubmission, EventSubmission } from 'librechat-data-provider';
+import type {
+  Agents,
+  TMessage,
+  TSubmission,
+  ChatFinalFrame,
+  EventSubmission,
+} from 'librechat-data-provider';
+import { preserveStreamedContentIdentity } from '../content';
 import { preferDefinedString } from './messages';
 
 export type ResumeMessageIndexes = {
@@ -237,6 +244,45 @@ export function placeResumedResponse({
     responseIndex,
     preservedLoadedContent,
   };
+}
+
+/**
+ * Writes the turn a final frame carries onto the rows that show it, and leaves every other row.
+ * A rerun and a compaction made no message of their own, so only their response is written.
+ */
+export function placeFinalTurn({
+  messages,
+  submission,
+  userMessage,
+  data,
+}: {
+  messages: TMessage[];
+  submission: TSubmission;
+  userMessage: TMessage;
+  data: ChatFinalFrame;
+}): TMessage[] {
+  const { initialResponse } = submission;
+  if (data.responseMessage?.messageId == null || initialResponse == null) {
+    return messages;
+  }
+  const request: TMessage = { ...userMessage, ...data.requestMessage };
+  const response: TMessage = { ...initialResponse, ...data.responseMessage };
+  const indexes = getResumeMessageIndexes(
+    messages,
+    request.messageId,
+    response.messageId,
+    userMessage.messageId,
+    initialResponse.messageId,
+  );
+  const drawn =
+    messages[indexes.responseIndex >= 0 ? indexes.responseIndex : indexes.preliminaryResponseIndex];
+  return mergeResumeMessages(
+    messages,
+    request,
+    { ...response, content: preserveStreamedContentIdentity(drawn?.content, response.content) },
+    indexes,
+    submission.isRegenerate === true || submission.compact === true,
+  );
 }
 
 export function hasSubmissionUserMessage(

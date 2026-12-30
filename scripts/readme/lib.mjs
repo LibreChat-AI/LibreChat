@@ -602,6 +602,15 @@ export function punctuate(markdown, code, source = '') {
   return widenLabels(widen(bracketed, source, HALFWIDTH));
 }
 
+/** Fixes the language order, so a run for one language does not reorder the cache file. */
+export function serialize(entries) {
+  const cache = { version: 1 };
+  for (const code of Object.keys(LANGUAGES)) {
+    if (entries[code]) cache[code] = entries[code];
+  }
+  return `${JSON.stringify(cache, null, 2)}\n`;
+}
+
 /**
  * The pull request description for a sync run. `runs` lists each regenerated language with how
  * many sections went to the model and how many came from the cache.

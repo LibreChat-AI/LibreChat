@@ -162,6 +162,13 @@ import {
   inspectAssistantHistory,
 } from '~/protection/assistant';
 import {
+  explainSubagentEdit,
+  withTeamNotices,
+  createSubagentWakeupHandleHook,
+  agentUsesSubagentCompletionWakeups,
+  usesSubagentCompletionWakeups,
+} from '~/agents/subagentDelivery';
+import {
   CHECK_BACKGROUND_TASK_NAME,
   registerBackgroundTaskTool,
   stripBackgroundFromToolRegistry,
@@ -189,11 +196,6 @@ import {
   isToolApprovalPauseCapable,
   exemptAskUserQuestionFromApproval,
 } from '~/agents/hitl/policy';
-import {
-  createSubagentWakeupHandleHook,
-  agentUsesSubagentCompletionWakeups,
-  usesSubagentCompletionWakeups,
-} from '~/agents/subagentDelivery';
 import {
   constructAzureURL,
   getAzureTargetURL,
@@ -734,6 +736,7 @@ type RunAgent = Omit<Agent, 'tools'> & {
    * may use the active request's authorization and tool-loading context.
    */
   lazySubagentConfigs?: LazySubagentAgent[];
+  skippedEditedTeam?: boolean;
   /** The saved agent this was set up from, which a paused team is compared with. */
   source?: Agent;
   /** All-or-nothing saved-agent teams resolved by initialize.js. */
@@ -3297,7 +3300,7 @@ function createLazySubagentConfig(
   ancestors: Set<string>,
   depth: number,
   prebuiltGraphInputs?: ReadonlyMap<string, AgentInputs>,
-  onResolvedAgent?: (agent: RunAgent) => void,
+  onResolvedAgent?: (agent: RunAgent, context?: SubagentResolveContext) => void,
   members?: RunFileMembers,
 ): SubagentConfig {
   const resolveInputs = async (context: SubagentResolveContext): Promise<AgentInputs> => {
@@ -3311,7 +3314,7 @@ function createLazySubagentConfig(
     if (child.a2a != null) {
       return toInput(resolvedChild, { a2a: { binding: child.a2a, signal: context.signal } });
     }
-    onResolvedAgent?.(resolvedChild);
+    onResolvedAgent?.(resolvedChild, context);
     /** Graph members initialized with the child may run on its per-call machine. */
     for (const graph of resolvedChild.subagentGraphConfigs ?? []) {
       for (const member of graph.memberConfigs) {
@@ -3722,7 +3725,7 @@ function buildSubagentConfigs(
   depth = 0,
   prebuiltGraphInputs?: ReadonlyMap<string, AgentInputs>,
   detachedTasksEnabled = false,
-  onResolvedAgent?: (agent: RunAgent) => void,
+  onResolvedAgent?: (agent: RunAgent, context?: SubagentResolveContext) => void,
 ): SubagentConfigEntry[] {
   agent = { ...agent, subagents: resolveSubagents(agent.subagents, agentsEConfig?.capabilities) };
   if (!agent.subagents?.enabled) {
@@ -5306,6 +5309,8 @@ export async function createRun({
   /** Only where there is one to list: a `PreToolUse` hook also turns eager tool execution off. */
   const fileMembers =
     runFilesActive && attachedCodeEnvironmentAgentIds.size > 0 ? createRunFileMembers() : undefined;
+  const hasLazyChildren = agents.some((agent) => agent.lazySubagentConfigs?.length);
+  const skippedTeams = hasLazyChildren ? new Set<string>() : undefined;
   const subagentBuildState: SubagentBuildState = {
     configCount: 0,
     rootAgentIds: agents.map((agent) => agent.id),
@@ -5352,7 +5357,12 @@ export async function createRun({
       0,
       prebuiltGraphInputs,
       activeSubagentTasks != null,
-      (resolvedAgent) => registerResolvedMCPToolAliases(resolvedAgent),
+      (resolvedAgent, context) => {
+        registerResolvedMCPToolAliases(resolvedAgent);
+        if (resolvedAgent.skippedEditedTeam && context) {
+          skippedTeams?.add(context.executionId);
+        }
+      },
     );
     if (subagentConfigs.length > 0) {
       agentInput.subagentConfigs = subagentConfigs;
@@ -5662,6 +5672,19 @@ export async function createRun({
       internal: true,
     });
   }
+  // Even a subagent-only PostToolUse hook disables eager execution for every tool.
+  // Resumes also need to explain the SDK's separate checkpoint mismatch.
+  if (
+    (sessionStartSource === 'resume' || hooks?.hasResultAlteringHooks()) &&
+    (hasLazyChildren || agents.some((agent) => agent.subagentGraphConfigs?.length))
+  ) {
+    hooks ??= new HookRegistry();
+    hooks.register('PostToolUse', {
+      pattern: String(Constants.SUBAGENT),
+      hooks: [explainSubagentEdit],
+      internal: true,
+    });
+  }
   /** Activity labels register BEFORE the steer drain: the label must claim
    *  its slot while the batch's tool parts are still the content tail. If a
    *  steer drained first, its injected part would flush the tool block in
@@ -5847,6 +5870,18 @@ export async function createRun({
       },
     };
   }
+  let subagentContext: RunConfig['subagentContext'];
+  if (a2aChildren.size > 0) {
+    subagentContext = wrapSubagentContext(
+      (agentId) => a2aChildren.has(agentId),
+      runFilesActive ? runFiles : undefined,
+    );
+  } else if (runFilesActive && runFiles) {
+    subagentContext = { prepare: runFiles.prepare, complete: runFiles.complete };
+  }
+  if (skippedTeams) {
+    subagentContext = withTeamNotices(skippedTeams, subagentContext);
+  }
   const runConfig = {
     claimQueuedCompaction,
     runId: resolvedRunId,
@@ -5864,17 +5899,7 @@ export async function createRun({
     subagentTasks: activeSubagentTasks,
     // Without it a subagent that cannot start logs nothing beyond the SDK's fixed `cause`.
     onSubagentResolutionFailure: reportSubagentResolutionFailure,
-    ...(a2aChildren.size > 0
-      ? {
-          subagentContext: wrapSubagentContext(
-            (agentId) => a2aChildren.has(agentId),
-            runFilesActive ? runFiles : undefined,
-          ),
-        }
-      : runFilesActive &&
-        runFiles != null && {
-          subagentContext: { prepare: runFiles.prepare, complete: runFiles.complete },
-        }),
+    subagentContext,
     // Exclude side-effecting / large-free-form-arg tools from eager execution.
     // Eager speculatively runs a tool mid-stream; for a big streamed arg (a
     // file body, a bash heredoc, a code block) the accumulated args can diverge

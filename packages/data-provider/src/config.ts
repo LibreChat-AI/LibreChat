@@ -1349,7 +1349,14 @@ function validateEnabledOidc(
 }
 
 const remoteApiOidcSchema = oidcAccessTokenSchema
-  .extend({ scope: remoteApiOidcScopeSchema.optional() })
+  .extend({
+    scope: remoteApiOidcScopeSchema.optional(),
+    /**
+     * Which kind of token is accepted. Unset: access tokens; a token recognized as an ID token is
+     * refused. `access`: only tokens whose `token_use` claim is `access`. `any`: no such check.
+     */
+    tokenUse: z.enum(['access', 'any']).optional(),
+  })
   .superRefine(validateEnabledOidc);
 
 const remoteApiAuthSchema = z.object({
@@ -5466,7 +5473,8 @@ export const interfaceSchema = z
          * server-side unseen query rather than a larger page.
          */
         pollLimit: z.number().int().min(1).max(100).optional(),
-        /** Milliseconds between list checks while the tab is unfocused and an away alert is on. */
+        /** Milliseconds between list checks while the tab is unfocused and an away alert is on.
+         *  Also how often at most a tab in use looks for chats that started running elsewhere. */
         pollIntervalMs: z.number().int().min(10_000).max(600_000).optional(),
         /**
          * Milliseconds between list refreshes while the tab is focused, so a reply produced
@@ -7170,6 +7178,8 @@ export const agentPluginsConfigSchema = z
         /** Unpacked packages each server process keeps on its disk for the runs that use them. Those
          * it just dropped stay for ten minutes and may take as much again. */
         cacheBytes: z.number().int().min(1024).max(100_000_000_000).default(1_073_741_824),
+        /** Repositories one server process downloads at the same time. Uploads do not wait for them. */
+        maxDownloadsAtOnce: z.number().int().min(1).max(100).default(4),
         /** Packages one server process reads at the same time. Each is held in memory meanwhile. */
         maxReadsAtOnce: z.number().int().min(1).max(100).default(2),
       })

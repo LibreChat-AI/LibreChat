@@ -1,3 +1,5 @@
+import jwt from 'jsonwebtoken';
+import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IUser, OIDCTokens } from '@librechat/data-schemas';
@@ -136,12 +138,19 @@ export function createLazyOboUpstreamTokenProvider(
   };
 }
 
+/** What an administrator has to do about `setup_required`. Signing in again does not help. */
+export const OBO_SETUP_HINT = 'An administrator has to correct this.';
+
 export type OboTokenResolutionReason =
   | 'missing_upstream_provider'
   | 'missing_upstream_token'
   | 'missing_upstream_access_token'
   | 'empty_exchange_response'
   | 'exchange_failed'
+  /** The provider wants the person to do something first, such as confirm with a second factor. */
+  | 'interaction_required'
+  /** The scope of the server is wrong, or nobody has consented to it. */
+  | 'setup_required'
   | 'session_refresh_failed';
 
 const RETRYABLE_OBO_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
@@ -217,6 +226,112 @@ export class OboTokenResolutionError extends Error {
   }
 }
 
+/** The answer of the protocol to a token that the provider no longer takes (RFC 6749, 5.2). */
+export const REFUSED_GRANT = 'invalid_grant';
+
+/** What a provider calls a step that only the person can take, in `error` or Entra's `suberror`. */
+export const NEEDS_INTERACTION = 'interaction_required';
+const INTERACTIONS = new Set([
+  NEEDS_INTERACTION,
+  'login_required',
+  'basic_action',
+  'additional_action',
+  'message_only',
+  'user_password_expired',
+]);
+const NEEDS_CONSENT = 'consent_required';
+/** What is asked for cannot be given, whoever signs in. Entra has its own word for the target. */
+const SETUP = new Set([NEEDS_CONSENT, 'invalid_scope', 'invalid_target', 'invalid_resource']);
+/** The other codes of RFC 6749 for a refused token request. */
+const REFUSALS = new Set([
+  REFUSED_GRANT,
+  'invalid_client',
+  'invalid_request',
+  'unauthorized_client',
+  'unsupported_grant_type',
+]);
+
+/** Why the identity provider refused an exchange, in fixed words and numbers only. */
+export interface ProviderRefusal {
+  error?: string;
+  suberror?: string;
+  /** Entra's error numbers, without the `AADSTS` before them. */
+  codes?: number[];
+}
+
+const isKnown = (value: unknown): value is string =>
+  typeof value === 'string' && [REFUSALS, INTERACTIONS, SETUP].some((words) => words.has(value));
+
+/**
+ * What of a provider's refusal may be logged. Its description may repeat the request, and with it
+ * a token, so only codes on a fixed list are kept. In a process that asks the web process there is
+ * the one code that it passed on.
+ */
+export function getProviderRefusal(error: unknown): ProviderRefusal {
+  if (!error || typeof error !== 'object') return {};
+  const passed = 'oboFailureReason' in error ? error.oboFailureReason : undefined;
+  const code = 'error' in error ? error.error : passed;
+  const answer = 'cause' in error ? error.cause : undefined;
+  const detail = answer && typeof answer === 'object' ? answer : {};
+  const suberror = 'suberror' in detail ? detail.suberror : undefined;
+  const numbers = 'error_codes' in detail ? detail.error_codes : undefined;
+  const codes = Array.isArray(numbers) ? numbers.filter(Number.isInteger).slice(0, 5) : [];
+  return {
+    ...(isKnown(code) && { error: code }),
+    ...(isKnown(suberror) && { suberror }),
+    ...(codes.length > 0 && { codes }),
+  };
+}
+
+/**
+ * The code of a refusal that signing in again does not end, because the scope of the server is
+ * wrong or not consented to. Entra answers both alike.
+ */
+export function getSetupRefusal(error: unknown): string | undefined {
+  const { error: code = '', suberror = '' } = getProviderRefusal(error);
+  return [suberror, code].find((word) => SETUP.has(word));
+}
+
+/** The code that says to another process why the provider refused, where that can be told. */
+export function getRefusalCode(error: unknown): string | undefined {
+  if (isRefusedGrant(error)) return REFUSED_GRANT;
+  if (isInteractionRequired(error)) return NEEDS_INTERACTION;
+  return getSetupRefusal(error);
+}
+
+/** How Microsoft Graph is named as the audience of a token, by its id or its address. */
+const GRAPH_AUDIENCE =
+  /^(?:00000003-0000-0000-c000-000000000000|https:\/\/graph\.microsoft\.com\/?)$/;
+
+/**
+ * Entra issues the sign-in token for Microsoft Graph when LibreChat does not ask for a scope of its
+ * own API, and exchanges no such token. Only read for the reason that is given, never trusted.
+ */
+function isGraphToken(token: string): boolean {
+  const claims = jwt.decode(token);
+  return (
+    claims != null &&
+    typeof claims === 'object' &&
+    [claims.aud].flat().some((audience) => GRAPH_AUDIENCE.test(audience ?? ''))
+  );
+}
+
+/** Whether only the person can end the refusal, at the provider's own sign-in page. */
+export function isInteractionRequired(error: unknown): boolean {
+  const { error: code = '', suberror = '' } = getProviderRefusal(error);
+  return INTERACTIONS.has(code) || INTERACTIONS.has(suberror);
+}
+
+/**
+ * Whether the identity provider turned down the sign-in token itself, so that a new one can help.
+ * The client keeps the code of the answer in `error` and the whole answer in `cause`. In a process
+ * that asks the web process it is what that one passed on.
+ */
+export function isRefusedGrant(error: unknown): boolean {
+  const { error: code } = getProviderRefusal(error);
+  return code === REFUSED_GRANT && !getSetupRefusal(error) && !isInteractionRequired(error);
+}
+
 export function isRetryableOboExchangeError(error: unknown): boolean {
   const taggedRetryable = getErrorRetryableFlag(error);
   if (taggedRetryable != null) {
@@ -275,6 +390,66 @@ function buildUpstreamTokenInfo(
   return extractOpenIDTokenInfo(user);
 }
 
+/** The tokens of the sign-in as they are now. Every failure to renew them is typed here. */
+async function readUpstreamTokens(
+  provide: UpstreamTokenProvider,
+  options?: { forceRefresh: true },
+): Promise<OIDCTokens | null> {
+  try {
+    return await provide(options);
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
+      throw error;
+    }
+    logger.error('[OBO] Upstream session refresh failed:', getSafeErrorMetadata(error));
+    const retryable = isRetryableOboExchangeError(error);
+    throw new OboTokenResolutionError(
+      'session_refresh_failed',
+      retryable
+        ? 'Temporary sign-in session refresh failure.'
+        : 'Your sign-in session expired and could not be refreshed. Please sign in again.',
+      retryable,
+      error,
+    );
+  }
+}
+
+/** A sign-in token is renewed early at most this often, however many exchanges are refused. */
+export const EARLY_RENEWAL_INTERVAL_MS = 60_000;
+
+/** By digest, until when a token that came from an early renewal is not replaced by another one. */
+const renewedEarly = new Map<string, number>();
+
+const digestOf = (token: string): string => createHash('sha256').update(token).digest('hex');
+
+function noteEarlyRenewal(token: string): void {
+  const now = Date.now();
+  for (const [digest, until] of renewedEarly) {
+    if (until <= now) renewedEarly.delete(digest);
+  }
+  renewedEarly.set(digestOf(token), now + EARLY_RENEWAL_INTERVAL_MS);
+}
+
+/**
+ * What to use instead of a sign-in token that the provider has ended before its time. Another call
+ * may have renewed it already, so the source is read before it is told to renew. Undefined when
+ * there is no other token, as for an API caller, whose bearer only the caller can replace, and when
+ * the refused one was itself renewed a moment ago: the provider then refuses for another reason.
+ */
+async function replaceUpstreamToken(
+  provide: UpstreamTokenProvider,
+  refused: string,
+): Promise<string | undefined> {
+  const held = await readUpstreamTokens(provide);
+  if (held?.access_token !== refused) return held?.access_token;
+  if ((renewedEarly.get(digestOf(refused)) ?? 0) > Date.now()) return undefined;
+  const renewed = (await readUpstreamTokens(provide, { forceRefresh: true }))?.access_token;
+  /** A provider may give the same token again. That was a renewal too, and it did not help. */
+  noteEarlyRenewal(renewed || refused);
+  return renewed && renewed !== refused ? renewed : undefined;
+}
+
 /**
  * Performs an OBO token exchange for the given user and MCP server OBO config.
  * Returns MCPOAuthTokens suitable for injection into the MCP connection.
@@ -293,6 +468,10 @@ function buildUpstreamTokenInfo(
  * whose Express session was cleared reject in the provider instead of reaching
  * this fallback with a stale strategy-time snapshot.
  *
+ * A provider can end the upstream token before its time. When it refuses the exchange for that
+ * reason, the token is renewed and exchanged once more; a second refusal is final, and a token
+ * that was just renewed for this is not renewed again for a minute.
+ *
  * @param forceRefresh Bypasses the resolver's token cache. Set it when the downstream
  * server has rejected the current credential: a revoked or scope-invalidated token is
  * still inside its cached lifetime, so a cached read would hand back the same rejected
@@ -306,26 +485,7 @@ export async function resolveOboToken(
   identityContext?: AuthIdentityContext,
   forceRefresh = false,
 ): Promise<MCPOAuthTokens> {
-  let liveTokens: OIDCTokens | null;
-  try {
-    liveTokens = await upstreamTokenProvider();
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
-      throw error;
-    }
-    logger.error('[OBO] Upstream session refresh failed:', getSafeErrorMetadata(error));
-    const retryable = isRetryableOboExchangeError(error);
-    throw new OboTokenResolutionError(
-      'session_refresh_failed',
-      retryable
-        ? 'Temporary sign-in session refresh failure.'
-        : 'Your sign-in session expired and could not be refreshed. Please sign in again.',
-      retryable,
-      error,
-    );
-  }
-
+  const liveTokens = await readUpstreamTokens(upstreamTokenProvider);
   const tokenInfo = buildUpstreamTokenInfo(user, liveTokens);
 
   if (!tokenInfo || !isOpenIDTokenValid(tokenInfo)) {
@@ -346,15 +506,27 @@ export async function resolveOboToken(
     );
   }
 
-  try {
-    const response = await oboTokenResolver(
+  /** The sign-in token that was exchanged last. */
+  let assertion = tokenInfo.accessToken;
+  const exchange = (accessToken: string, fromCache: boolean) =>
+    oboTokenResolver(
       user,
-      tokenInfo.accessToken,
+      accessToken,
       oboConfig.scopes,
-      !forceRefresh,
+      fromCache,
       identityContext,
       oboConfig.mcpServer,
     );
+
+  try {
+    const response = await exchange(assertion, !forceRefresh).catch(async (error: unknown) => {
+      if (!liveTokens || !isRefusedGrant(error)) throw error;
+      const renewed = await replaceUpstreamToken(upstreamTokenProvider, assertion);
+      if (!renewed) throw error;
+      assertion = renewed;
+      /** Nothing made from the renewed token has been rejected, so calls that wait share one. */
+      return exchange(renewed, true);
+    });
 
     if (!response?.access_token) {
       logger.warn('[OBO] Token exchange did not return an access token');
@@ -412,7 +584,34 @@ export async function resolveOboToken(
     }
 
     /** A provider may repeat the request in its answer, and with it the token of the sign-in. */
-    logger.error('[OBO] Failed to exchange token:', getSafeErrorMetadata(error));
+    logger.error('[OBO] Failed to exchange token:', {
+      ...getSafeErrorMetadata(error),
+      ...getProviderRefusal(error),
+    });
+    if (isInteractionRequired(error)) {
+      throw new OboTokenResolutionError(
+        'interaction_required',
+        'Your organization asks for another step at sign-in. Please sign in again.',
+        false,
+        error,
+      );
+    }
+    if (isRefusedGrant(error) && isGraphToken(assertion)) {
+      throw new OboTokenResolutionError(
+        'setup_required',
+        "The sign-in token is not for LibreChat: OPENID_SCOPE lacks the scope of LibreChat's own API.",
+        false,
+        error,
+      );
+    }
+    if (getSetupRefusal(error)) {
+      throw new OboTokenResolutionError(
+        'setup_required',
+        'The identity provider gives no token for this server: consent is missing, or the name of the scope is wrong.',
+        false,
+        error,
+      );
+    }
     const retryable = isRetryableOboExchangeError(error);
     throw new OboTokenResolutionError(
       'exchange_failed',

@@ -3,12 +3,20 @@ import { useStore } from 'jotai';
 import { useRecoilCallback } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Constants, dataService, QueryKeys } from 'librechat-data-provider';
 import { getReasoningStateKey, heldSendFamily } from '@librechat/chat/react';
+import {
+  Constants,
+  QueryKeys,
+  dataService,
+  MutationKeys,
+  ResourceType,
+} from 'librechat-data-provider';
 import type {
   TChatProject,
   TConversation,
   TCreateChatProjectRequest,
+  THandOverProjectRequest,
+  THandOverProjectResponse,
   TDeleteChatProjectResponse,
   TUpdateChatProjectRequest,
   TAssignConversationToProjectRequest,
@@ -130,6 +138,38 @@ export const useDeleteProjectMutation = (): UseMutationResult<
       queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
     },
   });
+};
+
+/**
+ * Gives a project another owner. Who left keeps the open chat, which the server has already put
+ * back in their own list.
+ */
+export const useHandOverProjectMutation = (): UseMutationResult<
+  THandOverProjectResponse,
+  unknown,
+  THandOverProjectRequest,
+  unknown
+> => {
+  const queryClient = useQueryClient();
+  const clearActiveProject = useClearActiveProject();
+  return useMutation(
+    [MutationKeys.handOverProject],
+    (payload: THandOverProjectRequest) => dataService.handOverProject(payload),
+    {
+      onSuccess: (_result, { projectId, leave }) => {
+        queryClient.invalidateQueries([QueryKeys.project, projectId]);
+        queryClient.invalidateQueries([QueryKeys.projects]);
+        queryClient.invalidateQueries([QueryKeys.projectFiles, projectId]);
+        queryClient.removeQueries([QueryKeys.resourcePermissions, ResourceType.PROJECT, projectId]);
+        if (!leave) {
+          return;
+        }
+        void clearActiveProject(projectId);
+        invalidateConversationLists(queryClient);
+        queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
+      },
+    },
+  );
 };
 
 /** One queue per conversation: assignments to different chats stay independent. */
