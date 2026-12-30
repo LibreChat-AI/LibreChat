@@ -367,9 +367,15 @@ describe('the subagents of an API run', () => {
         getAgent.mockResolvedValue({ ...makeAgent('child'), instructions: 'updated' });
       if (reason === 'cancelled') cancellation.abort(failure);
       const selected = call(root.lazySubagentConfigs![0], cancellation.signal);
-      if (reason === 'policy' || reason === 'cancelled')
+      if (reason === 'policy' || reason === 'cancelled') {
         await expect(selected).rejects.toBe(failure);
-      else await expect(selected).rejects.toThrow('no longer available');
+      } else if (reason === 'revoked') {
+        await expect(selected).rejects.toThrow('You no longer have access to subagent child.');
+      } else {
+        await expect(selected).rejects.toThrow(
+          'Subagent child changed before it could be initialized.',
+        );
+      }
       expect(loaded()).toEqual([]);
       if (reason !== 'policy') expect(mockInitializeAgent).not.toHaveBeenCalled();
     },
@@ -501,14 +507,16 @@ describe('the subagents of an API run', () => {
       expect(members[2]).toBe(handoff);
     }
     revoked.add('mongo-handoff');
-    await expect(call(relay)).rejects.toThrow('no longer available');
+    await expect(call(relay)).rejects.toThrow('You no longer have access to subagent handoff.');
     revoked.clear();
     getAgent.mockImplementation(async ({ id }) => ({
       ...makeAgent(id),
       ...(id === 'root' && { instructions: 'edited' }),
       ...(id === 'relay' && { subagents: { enabled: true, graphs: [team] } }),
     }));
-    await expect(call(relay)).rejects.toThrow('no longer available');
+    await expect(call(relay)).rejects.toThrow(
+      'Subagent root changed before it could be initialized.',
+    );
     expect(mockInitializeAgent.mock.calls.every(([{ agent }]) => agent.id === 'relay')).toBe(true);
     expect(loaded()).toEqual(['relay']);
   });
