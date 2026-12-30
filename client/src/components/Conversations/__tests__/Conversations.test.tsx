@@ -82,15 +82,7 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
-  /* The section headers compose through the shared variant recipe. */
-  buttonVariants: () => '',
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
-  Alert: jest.requireActual('@librechat/client').Alert,
-  EmptyState: jest.requireActual('@librechat/client').EmptyState,
-  Shimmer: jest.requireActual('@librechat/client').Shimmer,
-  Spinner: () => <div data-testid="spinner" />,
+  ...jest.requireActual('@librechat/client'),
   useMediaQuery: () => false,
   useToastContext: () => ({ showToast: jest.fn() }),
   useRemScale: () => 1,

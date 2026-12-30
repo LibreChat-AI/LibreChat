@@ -67,23 +67,7 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
-  EmptyState: jest.requireActual('@librechat/client').EmptyState,
-  Alert: ({ children, variant: _variant }: { children: React.ReactNode; variant?: string }) => (
-    <div role="alert">{children}</div>
-  ),
-  Button: ({
-    children,
-    variant: _variant,
-    size: _size,
-    ...props
-  }: React.ComponentProps<'button'> & { variant?: string; size?: string }) => (
-    <button {...props}>{children}</button>
-  ),
-  Label: ({ children, ...props }: React.ComponentProps<'label'>) => (
-    <label {...props}>{children}</label>
-  ),
-  labelVariants: () => '',
-  TooltipAnchor: ({ render: content }: { render: React.ReactNode }) => content,
+  ...jest.requireActual('@librechat/client'),
   ControlCombobox: ({
     ariaLabel,
     selectId,
