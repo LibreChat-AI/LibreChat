@@ -1,4 +1,4 @@
-import { useId, useState, useMemo, useEffect, useCallback } from 'react';
+import { useId, useRef, useState, useMemo, useEffect, useCallback } from 'react';
 import { Wrench, Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import {
@@ -70,6 +70,7 @@ export default function ToolsSection({ agentId }: Props) {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { showToast } = useToastContext();
+  const opener = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [dialogItem, setDialogItem] = useState<AgentItem | null>(null);
@@ -367,7 +368,10 @@ export default function ToolsSection({ agentId }: Props) {
       emptyHint={localize('com_ui_tools_empty_hint')}
       items={toolItems}
       failure={tools.length > 0 ? catalogFailure : mcpToolsFailure}
-      onAdd={() => setOpen(true)}
+      onAdd={(event) => {
+        opener.current = event.currentTarget;
+        setOpen(true);
+      }}
       onInfo={setDialogItem}
       onRemove={handleQuickRemove}
       secretsOf={secretsOf}
@@ -394,6 +398,7 @@ export default function ToolsSection({ agentId }: Props) {
       {workspace ? (
         <div className="@container flex w-full min-w-0 flex-col gap-2">
           <div
+            data-agent-libraries={showSkills ? '' : undefined}
             className={cn(
               'grid grid-cols-1 items-start gap-4',
               showSkills && '@[34rem]:grid-cols-2 @[34rem]:gap-x-8',
@@ -411,7 +416,14 @@ export default function ToolsSection({ agentId }: Props) {
           {skillsSection}
         </>
       )}
-      {open && <ToolsMarketplaceDialog open={open} onOpenChange={setOpen} agentId={agentId} />}
+      {open && (
+        <ToolsMarketplaceDialog
+          triggerRef={opener}
+          open={open}
+          onOpenChange={setOpen}
+          agentId={agentId}
+        />
+      )}
       {skillsOpen && (
         <SkillsDialog open={skillsOpen} onOpenChange={setSkillsOpen} agentId={agentId} />
       )}
@@ -478,7 +490,7 @@ interface SelectedSectionProps {
   items: AgentItem[];
   /** Set when some of the agent's tools could not be looked up, so the list may be short. */
   failure?: LoadFailure | null;
-  onAdd: () => void;
+  onAdd: React.MouseEventHandler<HTMLButtonElement>;
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
   /** Which secrets of the agent an item uses, in a few words. */

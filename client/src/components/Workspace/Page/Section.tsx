@@ -172,7 +172,7 @@ export function AddButton({
 }: {
   label: string;
   showLabel?: boolean;
-  onClick?: () => void;
+  onClick?: ComponentProps<'button'>['onClick'];
   disabled?: boolean;
 }) {
   const localize = useLocalize();

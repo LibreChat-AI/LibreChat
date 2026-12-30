@@ -2,6 +2,9 @@ import { devices, expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { openAgentBuilder } from '../agents.helpers';
 
+/** Headless Chromium hides even the mouse scrollbar this suite checks. */
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
+
 const TOOL_LIBRARY = 'Tool library';
 /** The dialog's own open animation moves it by a fraction of a pixel per frame,
  *  so geometry is only meaningful once two consecutive reads agree. */
@@ -92,7 +95,6 @@ test.describe('tool library on a touch viewport', () => {
     const dialogBox = await settledBox(dialog);
     expect(dialogBox.x).toBeLessThanOrEqual(EDGE_TOLERANCE);
     expect(Math.abs(dialogBox.width - viewport!.width)).toBeLessThanOrEqual(EDGE_TOLERANCE);
-    await expect(dialog.locator('aside')).toHaveCount(0);
     await expect(dialog.getByRole('group', { name: TOOL_LIBRARY })).toBeVisible();
 
     /** The regression this pins: the dialog content is a grid, and without
@@ -245,19 +247,18 @@ test.describe('tool library on a mouse viewport', () => {
     await expectOpacity(configure, '1');
   });
 
-  test('@scenario:tool-library-keeps-its-rail-on-desktop the desktop rail contains kind entries', async ({
+  test('@scenario:tool-library-kind-filters-on-desktop the desktop filter row contains kind entries', async ({
     page,
   }) => {
     test.setTimeout(120000);
     const dialog = await openToolLibrary(page);
-    const rail = dialog.locator('aside');
-    await expect(rail).toBeVisible();
+    const filters = dialog.getByRole('group', { name: TOOL_LIBRARY });
+    await expect(filters).toBeVisible();
     for (const name of ['All', 'Native', 'Tools', 'MCP servers', 'Actions']) {
       await expect(
-        rail.getByRole('button', { name: new RegExp(`^${name}(?:\\s+\\d+)?$`) }),
+        filters.getByRole('button', { name: new RegExp(`^${name}(?:\\s+\\d+)?$`) }),
       ).toBeVisible();
     }
-    await expect(dialog.getByRole('group', { name: TOOL_LIBRARY })).toHaveCount(0);
     await expectClearOfCloseButton(page, dialog);
   });
 });

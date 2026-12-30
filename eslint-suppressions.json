@@ -428,11 +428,6 @@
       "count": 3
     }
   },
-  "client/src/components/SidePanel/Agents/Tools/MarketplaceSidebar.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/SidePanel/Agents/Tools/SkillsDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 2
@@ -446,11 +441,6 @@
   "client/src/components/SidePanel/Agents/Tools/ToolRow.tsx": {
     "shadcn/no-restyle": {
       "count": 8
-    }
-  },
-  "client/src/components/SidePanel/Agents/Tools/ToolsMarketplaceDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "client/src/components/SidePanel/Agents/UploadDropzone.tsx": {

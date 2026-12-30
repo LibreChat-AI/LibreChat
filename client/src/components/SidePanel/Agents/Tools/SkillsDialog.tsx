@@ -288,8 +288,7 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
                 onToggle={handleToggle}
                 onConfigure={setDetailItem}
                 view={view}
-                isLoadingSkills={isLoadingSkills || isFetchingNextPage}
-                skillsInView={view !== 'mine'}
+                loading={isLoadingSkills || isFetchingNextPage}
                 favoriteKeys={favoriteKeys}
                 onToggleFavorite={toggleFavorite}
                 emptyKey={emptyKey}
