@@ -138,18 +138,8 @@ describe('loadHistoryRows', () => {
     },
   );
 
-  it('reads the whole conversation when the request carries no links', async () => {
-    const store = createStore(branched());
-
-    const rows = await load(store, 'a2b', requestOf());
-
-    expect(store.getMessages).toHaveBeenCalledTimes(1);
-    expect(issuedFilter(store)).toStrictEqual({ conversationId: CONVERSATION, user: USER });
-    expect(store.getMessages).toHaveBeenCalledWith(expect.anything(), SELECT);
-    expect(ids(rows)).toEqual(ids(store.all()));
-  });
-
   it.each([
+    ['a request without links', requestOf()],
     ['an absent request', undefined],
     ['a null request', null],
   ])('reads the whole conversation for %s', async (_label, request) => {
@@ -157,7 +147,9 @@ describe('loadHistoryRows', () => {
 
     const rows = await load(store, 'a2b', request);
 
+    expect(store.getMessages).toHaveBeenCalledTimes(1);
     expect(issuedFilter(store)).toStrictEqual({ conversationId: CONVERSATION, user: USER });
+    expect(store.getMessages).toHaveBeenCalledWith(expect.anything(), SELECT);
     expect(ids(rows)).toEqual(ids(store.all()));
   });
 
