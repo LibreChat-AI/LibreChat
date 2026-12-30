@@ -3,6 +3,7 @@ import { X, ExternalLink } from 'lucide-react';
 import { ResourceType, PrincipalType } from 'librechat-data-provider';
 import { Label, Button, Checkbox, InfoHoverCard, TooltipAnchor } from '@librechat/client';
 import type { TPrincipal, AccessRoleIds } from 'librechat-data-provider';
+import type { RoleAction } from '~/components/Sharing/AccessRolesPicker';
 import AccessRolesPicker from '~/components/Sharing/AccessRolesPicker';
 import PrincipalAvatar from '~/components/Sharing/PrincipalAvatar';
 import { RESOURCE_CONFIGS } from '~/utils/resources';
@@ -20,6 +21,8 @@ interface SelectedPrincipalsListProps {
   canGrant?: (type: PrincipalType) => boolean;
   resourceType?: ResourceType;
   className?: string;
+  /** What a member's role menu offers below the roles. */
+  roleAction?: (principal: TPrincipal) => RoleAction | undefined;
 }
 
 function RolePicker({ locked, picker }: { locked: boolean; picker: React.ReactNode }) {
@@ -44,6 +47,7 @@ export default function SelectedPrincipalsList({
   onInsightsAccessChange,
   showInsightsAccess = false,
   canGrant,
+  roleAction,
   resourceType = ResourceType.AGENT,
 }: SelectedPrincipalsListProps) {
   const localize = useLocalize();
@@ -71,6 +75,7 @@ export default function SelectedPrincipalsList({
         const lockOwner = isSharedLink && isOwner;
         const shareKey = principalKey(share);
         const locked = canGrant?.(share.type) === false;
+        const action = roleAction?.(share);
         const automaticInsights = share.isAdmin === true;
         const insightsId = `${shareKey}-insights`;
         return (
@@ -147,12 +152,13 @@ export default function SelectedPrincipalsList({
                 <>
                   {!!share.accessRoleId && !!onRoleChange && (
                     <RolePicker
-                      locked={locked}
+                      locked={locked && !action}
                       picker={
                         <AccessRolesPicker
                           resourceType={resourceType}
                           selectedRoleId={share.accessRoleId}
                           disabled={locked}
+                          action={action}
                           onRoleChange={(newRole) => {
                             onRoleChange?.(shareKey, newRole);
                           }}

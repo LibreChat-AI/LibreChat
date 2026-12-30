@@ -89,6 +89,16 @@ export const useProjectFilesQuery = (
     },
   );
 };
+/** How many of the person's own projects others would lose if the account went, which holds
+ *  whether or not they may still use projects. */
+export const useSharedProjectCountQuery = (
+  config?: UseQueryOptions<number>,
+): QueryObserverResult<number, unknown> =>
+  useQuery<number>(
+    [QueryKeys.sharedProjectCount],
+    () => dataService.getSharedProjectCount().then(({ count }) => count),
+    { refetchOnWindowFocus: false, ...config },
+  );
 export const useProjectAvailableFilesInfiniteQuery = (
   projectId?: string | null,
   params: ProjectAvailableFilesParams = {},

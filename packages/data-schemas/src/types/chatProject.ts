@@ -28,6 +28,8 @@ export interface IChatProject {
   lastConversationId?: string | null;
   /** Soonest `expiredAt` among the owner's visible chats, or `null` when none expire. */
   nextConversationExpiryAt?: Date | null;
+  /** Set when its deletion starts, after which it can no longer be handed over. */
+  deletionStartedAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;
