@@ -4488,15 +4488,15 @@ describe('schedules with a number of runs', () => {
     const { claimToken } = (await claim())!;
     const tries = Array.from({ length: 8 }, () => methods.takeRun(id, claimToken!, due, 2));
     expect(new Set(await Promise.all(tries))).toEqual(new Set([true]));
-    expect(await used(id)).toEqual({ runsUsed: 1, runsUsedFor: due });
+    expect(await used(id)).toEqual({ runsUsed: 1, runsUsedFor: [due] });
   });
 
   it('let nothing start past the number, except the run that was counted last', async () => {
-    const { id } = await limited({ runsUsed: 2, runsUsedFor: due });
+    const { id } = await limited({ runsUsed: 2, runsUsedFor: [due] });
     const { claimToken } = (await claim())!;
     expect(await methods.takeRun(id, claimToken!, soon, 2)).toBe(false);
     expect(await methods.takeRun(id, claimToken!, due, 2)).toBe(true);
-    expect(await used(id)).toEqual({ runsUsed: 2, runsUsedFor: due });
+    expect(await used(id)).toEqual({ runsUsed: 2, runsUsedFor: [due] });
   });
 
   it.each<[string, Partial<ISchedule>]>([
@@ -4520,7 +4520,7 @@ describe('schedules with a number of runs', () => {
     ['interrupted', undefined, 1],
     ['success', undefined, 1],
   ] as const)('keep or give back the run that ends as %s, %s', async (status, error, left) => {
-    const schedule = await limited({ runsUsed: 1, runsUsedFor: due, nextRunAt: soon });
+    const schedule = await limited({ runsUsed: 1, runsUsedFor: [due], nextRunAt: soon });
     await ScheduleRun.create(runData(schedule, { scheduledFor: due }));
     const settle = () =>
       methods.recordRunOutcome({
@@ -4535,8 +4535,18 @@ describe('schedules with a number of runs', () => {
     expect((await getSchedule(schedule.id)).runsUsed).toBe(left);
   });
 
+  it('get an earlier run back after a later one was counted, and only once', async () => {
+    const { id } = await limited();
+    const { claimToken } = (await claim())!;
+    await methods.takeRun(id, claimToken!, due, 2);
+    await methods.takeRun(id, claimToken!, soon, 2);
+    await methods.returnRun(id, due);
+    await methods.returnRun(id, due);
+    expect(await used(id)).toEqual({ runsUsed: 1, runsUsedFor: [soon] });
+  });
+
   it('are finished by the outcome of their last run, and not while it is going', async () => {
-    const schedule = await limited({ runsUsed: 2, runsUsedFor: due, nextRunAt: undefined });
+    const schedule = await limited({ runsUsed: 2, runsUsedFor: [due], nextRunAt: undefined });
     const { id } = schedule;
     await ScheduleRun.create(runData(schedule, { scheduledFor: due }));
     expect(await methods.finishSchedule(id)).toBe(false);
@@ -4553,7 +4563,7 @@ describe('schedules with a number of runs', () => {
   });
 
   it('stay for the sweep to plan when their last run was given back', async () => {
-    const schedule = await limited({ runsUsed: 2, runsUsedFor: due, nextRunAt: undefined });
+    const schedule = await limited({ runsUsed: 2, runsUsedFor: [due], nextRunAt: undefined });
     await ScheduleRun.create(runData(schedule, { scheduledFor: due }));
     await methods.recordRunOutcome({
       scheduleId: schedule.id,

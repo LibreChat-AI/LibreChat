@@ -95,6 +95,7 @@ function makeMethods(...schedules: FireableSchedule[]) {
     getDeletingSchedules: jest.fn(async () => []),
     markEraseAttempted: jest.fn(async () => undefined),
     recordRunOutcome: jest.fn(async () => undefined),
+    returnRun: jest.fn(async () => undefined),
     getUnarmedSchedules: jest.fn(async () => []),
     armSchedule: jest.fn(async () => undefined),
     eraseScheduleIfDrained: jest.fn(async () => true),

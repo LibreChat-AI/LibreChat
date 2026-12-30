@@ -52,11 +52,13 @@ A repeating schedule may name `startsAt`, `endsAt` and `maxRuns`. `nextRunOf` (`
 the one place that works out its next run from them.
 
 - `runsUsed` counts the runs handed over to start, whatever became of them. Skipped, missed and
-  manual runs are not counted, and one that never began is given back. It is not `runCount`,
-  which counts successful runs, manual ones included.
+  manual runs are not counted. It is not `runCount`, which counts successful runs, manual ones
+  included.
 - `takeRun` alone raises it, by one conditional write right before the hand-over. It needs the
-  claim, a count below `maxRuns`, and an occurrence other than `runsUsedFor`, the last one
+  claim, a count below `maxRuns`, and an occurrence that is not in `runsUsedFor`, the latest ones
   counted. So a retry adds nothing, and a crash can cost a run but never add one.
+- `returnRun` gives one back by the same mark, once: for a run that was missed or refused, or
+  whose hand-over failed for certain. Where that is unclear the run may have begun, and counts.
 - After the last run none is planned, and that run's outcome finishes the schedule. One given
   back is planned again by the engine's sweep.
 - A server of v0.9.0 knows neither a start nor a number. It claims nothing before `retryAt`,

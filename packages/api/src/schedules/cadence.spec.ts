@@ -603,7 +603,7 @@ describe('repeating schedules that end', () => {
     expect(hasEnd(schedule)).toBe(true);
 
     const once = withRun({ ...schedule, runsUsed: 1 }, due);
-    expect(once).toMatchObject({ runsUsed: 2, runsUsedFor: due });
+    expect(once).toMatchObject({ runsUsed: 2, runsUsedFor: [due] });
     expect(isUsedUp(once)).toBe(true);
     /** The occurrence is counted already, by an attempt that did not get further. */
     expect(withRun(once, due)).toBe(once);

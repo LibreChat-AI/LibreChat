@@ -90,9 +90,9 @@ export interface ISchedule {
   startsAt?: Date;
   /** How many runs a repeating schedule has. */
   maxRuns?: number;
-  /** How many of `maxRuns` have started, and the last occurrence among them. */
+  /** How many of `maxRuns` have started, and the latest occurrences among them. */
   runsUsed?: number;
-  runsUsedFor?: Date;
+  runsUsedFor?: Date[];
   /** Set once no run is left, which also gives the schedule's place back. */
   finishedAt?: Date;
   /** The chat an agent made the schedule from, and the place it takes among that chat's

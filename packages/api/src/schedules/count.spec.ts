@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMethods, heldUntil } from '@librechat/data-schemas';
 import type { ISchedule, IScheduleRun } from '@librechat/data-schemas';
 import type { SchedulesServiceDeps } from './service';
+import { AgentTriggerServiceUnavailableError } from '~/agents/triggers/service';
 import { createSchedulesService } from './service';
 import { startScheduleEngine } from './engine';
 
@@ -212,6 +213,50 @@ describe('schedules with a start or a number of runs', () => {
     expect((await stored())?.nextRunAt?.getTime()).toBeGreaterThan(Date.now());
   });
 
+  it('gives a run back whose hand-over was refused, and none that may have begun', async () => {
+    await make({ maxRuns: 1 });
+    const refused = async () => {
+      throw new AgentTriggerServiceUnavailableError('The queue is closed');
+    };
+    await tick(server({ enqueue: refused }));
+    expect(await statuses()).toEqual(['error']);
+    expect(await stored()).toMatchObject({
+      enabled: true,
+      runsUsed: 0,
+      nextRunAt: expect.any(Date),
+    });
+
+    await fallDue();
+    const unclear = async () => {
+      throw new Error('The answer was lost');
+    };
+    await tick(server({ enqueue: unclear }));
+    expect(await statuses()).toEqual(['error', 'started']);
+    expect(await stored()).toMatchObject({ runsUsed: 1 });
+    expect((await stored())?.nextRunAt).toBeUndefined();
+  });
+
+  it.each([
+    ['definite', 0],
+    ['ambiguous', 1],
+  ] as const)('counts a delivery given up for good as %s: %i', async (certainty, runsUsed) => {
+    await make({ maxRuns: 1 });
+    await tick(server());
+    await database.models.ScheduleRun.updateMany({}, { firedAt: new Date(Date.now() - HOUR_MS) });
+    const lastError = { message: 'Refused', certainty };
+    const engine = startScheduleEngine({
+      ...server().engineDeps,
+      getTriggerDelivery: (async () => ({
+        status: 'dead',
+        lastError,
+      })) as unknown as SchedulesServiceDeps['getTriggerDelivery'],
+    });
+    await engine.reconcile();
+    engine.stop();
+    expect(await statuses()).toEqual(['error']);
+    expect(await stored()).toMatchObject({ runsUsed, enabled: runsUsed === 0 });
+  });
+
   it('puts no run on record as missed that comes after the last one', async () => {
     const minutely = { frequency: 'cron' as const, expression: '* * * * *' };
     const nextRunAt = new Date(Date.now() - 5 * 60_000);
@@ -221,7 +266,7 @@ describe('schedules with a start or a number of runs', () => {
   });
 
   it('starts nothing that an older server planned after the last run', async () => {
-    await make({ maxRuns: 2, runsUsed: 2, runsUsedFor: new Date(Date.now() - HOUR_MS) });
+    await make({ maxRuns: 2, runsUsed: 2, runsUsedFor: [new Date(Date.now() - HOUR_MS)] });
     await tick(server());
     expect(await rows()).toEqual([]);
     expect(await stored()).toMatchObject({ enabled: false, finishedAt: expect.any(Date) });

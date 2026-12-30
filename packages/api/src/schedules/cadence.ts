@@ -77,15 +77,22 @@ export function isUsedUp({ maxRuns, runsUsed }: Pick<ISchedule, 'maxRuns' | 'run
   return maxRuns != null && (runsUsed ?? 0) >= maxRuns;
 }
 
+/** Whether the occurrence due then is one of the runs a schedule has used. */
+export function isCounted({ runsUsedFor }: Pick<ISchedule, 'runsUsedFor'>, due: Date): boolean {
+  return runsUsedFor?.some((counted) => counted.getTime() === due.getTime()) ?? false;
+}
+
 /** The schedule once the occurrence due then is counted, as `takeRun` leaves it. */
 export function withRun<T extends Pick<ISchedule, 'maxRuns' | 'runsUsed' | 'runsUsedFor'>>(
   schedule: T,
   due: Date,
 ): T {
-  if (schedule.maxRuns == null || schedule.runsUsedFor?.getTime() === due.getTime()) {
-    return schedule;
-  }
-  return { ...schedule, runsUsed: (schedule.runsUsed ?? 0) + 1, runsUsedFor: due };
+  if (schedule.maxRuns == null || isCounted(schedule, due)) return schedule;
+  return {
+    ...schedule,
+    runsUsed: (schedule.runsUsed ?? 0) + 1,
+    runsUsedFor: [...(schedule.runsUsedFor ?? []), due],
+  };
 }
 
 /** Whether a repeating schedule was armed past its end, as a server that knows no end does. */

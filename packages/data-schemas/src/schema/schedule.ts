@@ -175,9 +175,10 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
       type: Number,
       min: 0,
     },
-    /** The occurrence counted last, so that a retry of it is not counted again. */
+    /** The occurrences counted lately, so that each is counted, and given back, only once. */
     runsUsedFor: {
-      type: Date,
+      type: [Date],
+      default: undefined,
     },
     finishedAt: {
       type: Date,

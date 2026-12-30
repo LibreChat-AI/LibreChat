@@ -926,6 +926,11 @@ export async function fireSchedule(
         await advance();
         return { fired: false, error: message };
       }
+      if (maxRuns != null) {
+        // Before the outcome, which would otherwise finish the schedule with this as its last run.
+        await methods.returnRun(schedule.id, scheduledFor);
+        nextRunAt = nextRunOf(schedule, after);
+      }
       await methods.recordRunOutcome({
         scheduleId: schedule.id,
         scheduledFor,

@@ -14,6 +14,7 @@ import {
   onceAt,
   withRun,
   isUsedUp,
+  isCounted,
   isPastEnd,
   nextRunOf,
   isBeforeStart,
@@ -394,6 +395,10 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                   const reason: RunRefusedReason = 'no_access';
                   await finalize('error', reason, unstarted);
                 } else {
+                  // An ambiguous one may have begun, and counts.
+                  if (failure?.certainty === 'definite') {
+                    await deps.methods.returnRun(run.scheduleId, run.scheduledFor);
+                  }
                   await finalize(
                     'error',
                     failure?.message ?? 'Scheduled delivery failed before running',
@@ -664,7 +669,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       const over =
         isPastEnd(schedule, scheduledFor) ||
         isBeforeStart(schedule, scheduledFor) ||
-        (isUsedUp(schedule) && schedule.runsUsedFor?.getTime() !== scheduledFor.getTime()) ||
+        (isUsedUp(schedule) && !isCounted(schedule, scheduledFor)) ||
         (once != null && scheduledFor.getTime() - once.getTime() > SCHEDULE_JITTER_WINDOW_MS);
       // An occurrence past its latest start (the engine was down or paused, or no place freed
       // in time) is given up without firing, so a restart doesn't launch stale chats.

@@ -402,6 +402,8 @@ export type ScheduleMethods = {
     scheduledFor: Date,
     maxRuns: number,
   ) => Promise<boolean>;
+  /** Takes back what `takeRun` counted, for a run that is known not to have begun. */
+  returnRun: (id: string, scheduledFor: Date) => Promise<void>;
   advanceSchedule: (
     id: string,
     nextRunAt: Date | null,
@@ -2128,18 +2130,25 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     };
     const taken = await Schedule().updateOne(
       { ...held, runsUsed: { $not: { $gte: maxRuns } }, runsUsedFor: { $ne: scheduledFor } },
-      { $inc: { runsUsed: 1 }, $set: { runsUsedFor: scheduledFor, retryAt: HELD_FOR_GOOD } },
+      {
+        $inc: { runsUsed: 1 },
+        $set: { retryAt: HELD_FOR_GOOD },
+        $push: { runsUsedFor: { $each: [scheduledFor], $slice: -COUNTED_FOR_WINDOW } },
+      },
       { timestamps: false },
     );
     if ((taken.matchedCount ?? 0) > 0) return true;
     return (await Schedule().exists({ ...held, runsUsedFor: scheduledFor })) != null;
   }
 
-  /** Gives back a run that was counted and then never began. */
+  /**
+   * Gives back a run that was counted and then never began. By its own mark, since a later one may
+   * be counted by then, and only once.
+   */
   async function returnRun(id: string, scheduledFor: Date): Promise<void> {
     await Schedule().updateOne(
       { id, runsUsedFor: scheduledFor, runsUsed: { $gte: 1 } },
-      { $inc: { runsUsed: -1 }, $unset: { runsUsedFor: 1 } },
+      { $inc: { runsUsed: -1 }, $pull: { runsUsedFor: scheduledFor } },
       { timestamps: false },
     );
   }
@@ -3893,6 +3902,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     releaseLeaseByHolder,
     revalidateClaim,
     takeRun,
+    returnRun,
     advanceSchedule,
     markCapacityFull,
     recordPendingMissed,
