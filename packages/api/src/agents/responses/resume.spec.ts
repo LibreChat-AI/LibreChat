@@ -17,6 +17,8 @@ import { createAgentRunEnvelope } from '../envelope';
 import { GenerationJobManagerClass } from '~/stream';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
+import { withRunTicket } from '../host/context';
+import { mintRunTicket } from '../host/ticket';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
@@ -384,8 +386,12 @@ it('reconciles concurrent admission into one selected same-epoch segment without
     const create = jest.spyOn(manager, 'createJob');
     const start = jest.spyOn(manager, 'beginProviderExecution');
     const admit = admission();
-    const results = await Promise.all(
-      Array.from({ length: 12 }, () => admit(owner, responseId, 'intent')),
+    const { ticket, ticketId } = mintRunTicket(
+      { ...owner, runId: responseId, queued: true },
+      'web',
+    );
+    const results = await withRunTicket(ticket, () =>
+      Promise.all(Array.from({ length: 12 }, () => admit(owner, responseId, 'intent'))),
     );
     expect(results.every((result) => result.ok && result.status === 'ready')).toBe(true);
     expect(create).not.toHaveBeenCalled();
@@ -395,6 +401,7 @@ it('reconciles concurrent admission into one selected same-epoch segment without
       createdAt: original.generationCreatedAt,
       metadata: {
         providerExecutionId: 'next-provider',
+        runTicketId: ticketId,
         providerDrained: true,
         userSubmittedPaths: ['0.text'],
       },

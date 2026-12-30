@@ -656,6 +656,22 @@ describe('a chat turn on a host', () => {
       expect(response.headers.get('x-lc-run-not-taken')).toBe('1');
     });
 
+    it.each([1024, 1025])('checks a chunked refusal of %i bytes', async (size) => {
+      const body = JSON.stringify({ error: { code: 'unsupported_run_handover' } }).padEnd(size);
+      const url = await listen(
+        express().use((_req, res) => {
+          res.writeHead(503);
+          res.write(body.slice(0, 20));
+          res.end(body.slice(20));
+        }),
+      );
+      const origin = await chatWeb({ url, token }, typed);
+      const response = await post(origin, { text: 'Hi' }, {}, turnPath);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('x-lc-run-not-taken')).toBe(size === 1024 ? '1' : null);
+      if (size > 1024) expect(await response.text()).toBe(body);
+    });
+
     it('passes on that a run process was not ready, and does not believe it of another answer', async () => {
       for (const [status, told] of [
         [503, '1'],

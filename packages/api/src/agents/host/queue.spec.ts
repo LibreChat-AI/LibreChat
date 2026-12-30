@@ -10,10 +10,11 @@ import {
   AgentTriggerServiceUnavailableError,
   createAgentTriggerService,
 } from '../triggers/service';
+import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createRunQueueClient, createRunQueueRouter } from './queue';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
+import { mintRunTicket, RUN_TICKET_LIFETIME_MS } from './ticket';
 import { withRunTicket } from './context';
-import { mintRunTicket } from './ticket';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -143,6 +144,59 @@ describe('work a run queues from another process', () => {
   ])('declines work for this state (%s)', async (_name, prepare) => {
     prepare();
     await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).rejects.toThrow('403');
+  });
+
+  it.each([
+    ['after a restart', 'restart'],
+    ['during a handover from an earlier release', 'legacy'],
+    ['during a later turn after the first handover expires', 'later'],
+  ] as const)('schedules a parked steer %s', async (_name, phase) => {
+    const clock = jest.spyOn(Date, 'now');
+    if (phase === 'later') clock.mockReturnValue(Date.now() - RUN_TICKET_LIFETIME_MS);
+    const { ticketId } = mintRunTicket(
+      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: phase !== 'legacy' || undefined },
+      secret,
+    );
+    clock.mockRestore();
+    const jobs = new GenerationJobManagerClass();
+    let delivery: string | undefined;
+    jobs.setInterruptedGenerationHandler(async () => {
+      delivery = (await client.enqueue(envelope)).deliveryKey;
+    });
+    await jobs.createJob('chat', user, 'chat', { initialMetadata: { runTicketId: ticketId } });
+    if (phase === 'restart') await jobs.destroy();
+    else await withRunTicket(ticket(), () => jobs.destroy());
+    expect(delivery).toBe(receipt.deliveryKey);
+  });
+
+  it('queues a terminal action for the job’s active owner on a later pass', async () => {
+    const { ticketId } = mintRunTicket(
+      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: true },
+      secret,
+    );
+    const jobs = new GenerationJobManagerClass();
+    try {
+      const job = await jobs.createJob('chat', user, 'chat', {
+        initialMetadata: { runTicketId: ticketId, agentEventDeliveryKey: 'delivery-1' },
+      });
+      await jobs.getJobStore().transitionStatus('chat', {
+        from: 'running',
+        to: 'complete',
+        expectCreatedAt: job.createdAt,
+        patch: { providerDrained: true, terminalHostActionPending: true, completedAt: Date.now() },
+      });
+      jobs.setTerminalHostActionHandler(async () => {
+        await client.enqueue(envelope);
+      });
+      const retry = () => jobs.retryTerminalHostAction('chat', job.createdAt);
+      isActive.mockResolvedValue(false);
+      expect(await retry()).toBe(false);
+      isActive.mockResolvedValue(true);
+      expect(await retry()).toBe(true);
+      expect(await retry()).toBe(false);
+    } finally {
+      await jobs.destroy();
+    }
   });
 
   it('queues a detached completion after the original run’s grace period', async () => {

@@ -160,7 +160,7 @@ export function createRunAnswers(
   graceMs: () => number,
   deps: RunQuestionDependencies,
 ): {
-  admit: (question: RunQuestion, afterEnd?: boolean) => Promise<Admitted>;
+  admitQueue: (question: RunQuestion) => Promise<Admitted>;
   answer: RunAnswers;
 } {
   /** When the run ended, or nothing while it goes on. A response that is gone ended long ago. */
@@ -201,8 +201,12 @@ export function createRunAnswers(
   }
 
   /** The run and its user, while the run may still ask. */
-  async function admit({ ticket, turn }: RunQuestion, afterEnd = false): Promise<Admitted> {
-    const run = readRunTicket(ticket, deps.signingSecret());
+  async function admit(
+    { ticket, turn }: RunQuestion,
+    afterEnd = false,
+    purpose?: 'queue',
+  ): Promise<Admitted> {
+    const run = readRunTicket(ticket, deps.signingSecret(), purpose);
     if (!run) throw new RunRefusal('invalid_run_ticket');
     const { userId, tenantId } = run;
     const scope = { tenantId, userId };
@@ -260,5 +264,5 @@ export function createRunAnswers(
       fail(res, error);
     }
   };
-  return { admit, answer };
+  return { admitQueue: (question) => admit(question, true, 'queue'), answer };
 }

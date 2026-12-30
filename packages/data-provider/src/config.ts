@@ -303,6 +303,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'endpoints.agents.signInRenewal': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
+  'endpoints.agents.host': 'startup',
   'endpoints.agents.events': 'operator',
   integrations: 'operator',
   'endpoints.agents.channels.slackApp': 'operator',

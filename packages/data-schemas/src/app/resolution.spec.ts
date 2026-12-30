@@ -4852,6 +4852,7 @@ describe('getIgnoredConfigOverrides', () => {
           agents: {
             pullRequests: { provider: 'gitlab' },
             eventDriven: { deadLetterRetentionDays: 30 },
+            host: { url: 'https://runs.example.test' },
           },
         },
         rateLimits: { fileUploads: { ipMax: 1 } },
@@ -4875,6 +4876,7 @@ describe('getIgnoredConfigOverrides', () => {
         'tombstone:mcpServers.local:process_mcp_server',
         'override:endpoints.agents.pullRequests.provider:base_only_path',
         'override:endpoints.agents.eventDriven:deployment_only_path',
+        'override:endpoints.agents.host:deployment_only_path',
         'override:rateLimits:deployment_only_path',
         'tombstone:cloudfront:deployment_only_path',
         'override:githubCompare.timeoutMs:invalid',

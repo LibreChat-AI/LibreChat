@@ -44,6 +44,7 @@ import { getLookupConcurrency } from '~/utils/concurrency';
 import { resolveResponseReviewDecision } from './decision';
 import { readBackgroundFileRequest } from './fileRequest';
 import { canonicalResponseJSON } from './background';
+import { getRunTicketId } from '../host/context';
 
 export interface ResponseResumeValidationDependencies {
   getOwnerText?: OwnerTextFactory;
@@ -388,6 +389,7 @@ export function createResponseResumeAdmission(deps: ResponseResumeAdmissionDepen
     const validation = await deps.validate(record, job);
     if (!validation.ok) return unavailable;
     if (!alreadyResolved(job)) {
+      const runTicketId = getRunTicketId();
       let resolutionError: unknown;
       try {
         await deps.jobs.approvals.resolve(
@@ -395,6 +397,7 @@ export function createResponseResumeAdmission(deps: ResponseResumeAdmissionDepen
           intent.actionId,
           {
             ...validation.provenance,
+            ...(runTicketId && { runTicketId }),
             toolDecisions: validation.toolDecisions,
             toolInputs: validation.toolInputs,
             providerExecutionId: intent.providerExecutionId,
