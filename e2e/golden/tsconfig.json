@@ -14,5 +14,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["*.mts"]
+  "include": ["*.mts", "channels/*.mts"]
 }

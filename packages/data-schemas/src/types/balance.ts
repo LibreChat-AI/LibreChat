@@ -97,7 +97,7 @@ export interface BalanceReservationTransfer extends BalanceReservationRenewal {
 export interface BalanceReservationRelease {
   user: string;
   reservationId: string;
-  /** The amount that was reserved */
+  /** The amount that was reserved. Charges of the run may have lowered it since. */
   amount: number;
 }
 
@@ -115,11 +115,20 @@ export type RemoteTransaction = Pick<TransactionData, 'tokenType'> &
  * Charges for a process that may only read balances. The one that answers applies its own
  * settings: start balance and refills are never taken from whoever asks.
  */
+export interface BalanceDebitResult {
+  tokenCredits: number;
+  /** What the named reservation holds afterwards. Absent where nobody asked or none was told. */
+  held?: number;
+}
+
 export interface RemoteCharges {
   /** Records what was spent. */
   record: (user: string, docs: RemoteTransaction[]) => Promise<void>;
-  /** Takes credits off the balance and resolves to what is left. */
-  debit: (user: string, credits: number) => Promise<number>;
+  /**
+   * Takes credits off the balance. They come out of what `holdId`
+   * holds for the run first, as in `updateBalance`.
+   */
+  debit: (user: string, credits: number, holdId?: string) => Promise<BalanceDebitResult>;
   reserve: (request: RemoteBalanceReservation) => Promise<BalanceReservationResult | null>;
   renew: (renewal: BalanceReservationRenewal) => Promise<void>;
   take: (transfer: BalanceReservationTransfer) => Promise<boolean>;

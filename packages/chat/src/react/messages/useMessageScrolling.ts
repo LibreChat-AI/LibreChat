@@ -128,6 +128,8 @@ export default function useMessageScrolling({
    *  only until something has actually placed the thread. */
   const lastScrollTopRef = useRef(-1);
   const wasSubmittingRef = useRef(false);
+  /** The thread as it was last drawn, to tell when a message arrives that no reply here wrote. */
+  const drawnTreeRef = useRef(messagesTree);
   const followResponseRef = useRef(followResponse);
   followResponseRef.current = followResponse;
   /** Seeded with the send that was already there, which a list mounting late must not replay. */
@@ -687,6 +689,8 @@ export default function useMessageScrolling({
   useEffect(() => () => retireGlideRef.current?.(), []);
 
   useEffect(() => {
+    const drawn = drawnTreeRef.current;
+    drawnTreeRef.current = messagesTree;
     if (!messagesTree || messagesTree.length === 0) {
       return;
     }
@@ -719,7 +723,14 @@ export default function useMessageScrolling({
         isRiding() &&
         !isGlidingRef.current &&
         performance.now() >= foldingUntilRef.current;
-      if (endedSubmitting && canSettleFollow) {
+      /** The thread was read again, with what a schedule or a run started elsewhere wrote into it.
+       *  Where the reader stood is read from before that: the end has moved by now. */
+      const arrived =
+        drawn != null &&
+        drawn !== messagesTree &&
+        drawn[0]?.conversationId === messagesTree[0].conversationId &&
+        (restingRef.current?.distance ?? Infinity) <= detachThreshold;
+      if ((endedSubmitting || arrived) && canSettleFollow) {
         settlingUntilRef.current = performance.now() + settleWindow;
       }
       if (performance.now() < settlingUntilRef.current && canSettleFollow) {

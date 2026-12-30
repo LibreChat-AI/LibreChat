@@ -7,6 +7,7 @@ import { MongoClient, ObjectId } from 'mongodb';
 import { ask, received, Remote, ROUTES } from './remote.mts';
 import type { Json } from './json.mts';
 import { Case, setup } from './harness.mts';
+import { createWays } from './ways.mts';
 import { Chat } from './chat.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
@@ -19,6 +20,7 @@ import { at, text } from './json.mts';
 const harness = setup({ redis: true, host: true });
 const remote = new Remote(harness);
 const chat = new Chat(harness);
+const ways = createWays(harness);
 const PATHS = ['/api/agents/v1/chat/completions', '/api/agents/v1/responses'];
 
 for (const route of ROUTES) {
@@ -80,6 +82,45 @@ test('a chat turn waits for that process and starts once, under the same request
   assert.equal(again.reply.status, 200);
   assert.equal(again.conversation, started.conversation);
   assert.equal(harness.provider.attempts.length, 1);
+});
+
+test('a decision waits for that process and is used once', async () => {
+  harness.provider.clear();
+  harness.mcp.clear();
+  const run = new Case(harness);
+  const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
+  run.script(
+    'main',
+    { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] },
+    { text: ['Done'] },
+  );
+  const begun = await ways['web chat'].start(agent, 'Use the tool');
+  const question = await begun.rests();
+  const [request] = Object.values(at(question, 'payload', 'action_requests') ?? {});
+  const decision = {
+    endpoint: 'agents',
+    agent_id: agent,
+    conversationId: begun.conversation,
+    generationCreatedAt: begun.createdAt,
+    actionId: at(question, 'actionId'),
+    decisions: [{ tool_call_id: at(request, 'tool_call_id'), decision: 'approve' }],
+  };
+  await harness.server.killHost();
+  for (let tries = 0; tries < 2; tries++) {
+    const refused = await chat.resume(decision);
+    assert.equal(refused.status, 503);
+    /* The code after which the web client sends it again. */
+    assert.equal(at(refused.body, 'code'), 'SERVER_NOT_READY');
+  }
+  assert.equal(harness.mcp.toolCalls().length, 0);
+
+  await harness.server.startHost();
+  assert.equal((await chat.resume(decision)).status, 200);
+  await begun.ends();
+  /* The run is over, so the decision has nothing left to start. */
+  assert.equal((await chat.resume(decision)).status, 404);
+  assert.equal(harness.mcp.toolCalls().length, 1);
+  assert.deepEqual(harness.provider.left(), []);
 });
 
 /** An update replaces one process before the other. */

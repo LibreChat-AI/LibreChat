@@ -1,6 +1,7 @@
 import { CANCEL_RATE } from '@librechat/data-schemas';
 import type { TCustomConfig, TTransactionsConfig } from 'librechat-data-provider';
 import type { TransactionData } from '@librechat/data-schemas';
+import type { BalanceHold } from '~/middleware/checkBalance';
 import type { EndpointTokenConfig } from '~/types/tokens';
 
 type TokenType = 'prompt' | 'completion';
@@ -100,7 +101,8 @@ export interface BulkWriteDeps {
     user: string;
     incrementValue: number;
     balanceConfig?: Partial<TCustomConfig['balance']>;
-  }) => Promise<unknown>;
+    holdId?: string;
+  }) => Promise<{ held?: number } | undefined>;
 }
 
 function calculateTokenValue(
@@ -380,7 +382,7 @@ export function prepareStructuredTokenSpend(
 }
 
 export async function bulkWriteTransactions(
-  { user, docs }: { user: string; docs: PreparedEntry[] },
+  { user, docs, hold }: { user: string; docs: PreparedEntry[]; hold?: BalanceHold },
   dbOps: BulkWriteDeps,
 ): Promise<void> {
   if (!docs.length) {
@@ -404,6 +406,13 @@ export async function bulkWriteTransactions(
   await dbOps.insertMany(plainDocs);
 
   if (balanceConfig) {
-    await dbOps.updateBalance({ user, incrementValue: totalTokenValue, balanceConfig });
+    const charged = await dbOps.updateBalance({
+      user,
+      incrementValue: totalTokenValue,
+      balanceConfig,
+      ...(hold && { holdId: hold.id }),
+    });
+    /** So that the release names what is left. A web process of an older version does not say. */
+    if (hold && charged?.held != null) hold.amount = charged.held;
   }
 }

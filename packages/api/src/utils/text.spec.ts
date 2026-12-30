@@ -474,6 +474,77 @@ describe('processTextWithTokenLimit', () => {
     });
   });
 
+  describe('text the estimate cannot handle', () => {
+    beforeAll(() => Tokenizer.initEncoding('o200k_base'));
+
+    /** Characters without a pattern, about one token for every two of them. */
+    const createDenseText = (length: number): string => {
+      let seed = 1;
+      let text = '';
+      while (text.length < length) {
+        seed = (seed * 48271) % 2147483647;
+        text += seed.toString(36);
+      }
+      return text.slice(0, length);
+    };
+    const sparse = `${'-'.repeat(79)}\n`.repeat(3000);
+
+    it.each(['start', 'end'] as const)(
+      'stays within the limit when it keeps the %s and only that part is dense',
+      async (preserve) => {
+        const { tokenCountFn, getCallCount } = createRealTokenCounter();
+        const dense = createDenseText(4000);
+        const text = preserve === 'start' ? dense + sparse : sparse + dense;
+        /** The estimate gets worse the closer the limit is to what the dense part takes. */
+        const tokenLimit = Math.floor(Tokenizer.getTokenCount(dense, 'o200k_base') * 0.95);
+
+        const result = await processTextWithTokenLimit({
+          text,
+          tokenLimit,
+          tokenCountFn,
+          preserve,
+        });
+
+        expect(getCallCount()).toBeGreaterThan(7);
+        expect(getCallCount()).toBeLessThanOrEqual(24);
+        expect(result.wasTruncated).toBe(true);
+        expect(result.tokenCount).toBeLessThanOrEqual(tokenLimit);
+        expect(result.tokenCount).toBeGreaterThanOrEqual(tokenLimit * 0.9);
+        expect(Tokenizer.getTokenCount(result.text, 'o200k_base')).toBe(result.tokenCount);
+        expect(
+          preserve === 'start' ? text.startsWith(result.text) : text.endsWith(result.text),
+        ).toBe(true);
+      },
+    );
+
+    it('ends with no text when not even one character fits', async () => {
+      const tokenCountFn = jest.fn((text: string) => (text ? 1000 : 0));
+
+      const result = await processTextWithTokenLimit({
+        text: 'a'.repeat(1_000_000),
+        tokenLimit: 999,
+        tokenCountFn,
+      });
+
+      expect(result).toEqual({ text: '', tokenCount: 0, wasTruncated: true });
+      expect(tokenCountFn.mock.calls.length).toBeLessThanOrEqual(27);
+    });
+
+    it('returns only text that was counted within the limit when counts jump', async () => {
+      const tokenCountFn = jest.fn((text: string) => 50 + ((text.length * 7919) % 101));
+
+      const result = await processTextWithTokenLimit({
+        text: 'a'.repeat(100_003),
+        tokenLimit: 60,
+        tokenCountFn,
+      });
+
+      expect(result.tokenCount).toBeLessThanOrEqual(60);
+      expect(result.text ? tokenCountFn(result.text) : 0).toBe(result.tokenCount);
+      expect(tokenCountFn.mock.calls.length).toBeLessThanOrEqual(26);
+    });
+  });
+
   describe('direct comparison with OLD binary search implementation', () => {
     it('should produce equivalent results to the old implementation', async () => {
       const oldCounter = createMockTokenCounter();

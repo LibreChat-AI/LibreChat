@@ -548,6 +548,11 @@ do, so ownership, permissions, limits and readiness are checked once and in one 
   unless `toolApproval.allow` names it, or the person chose "Always allow" for the chat. Where
   nobody can see the question, the tool is taken from the run and `list_schedules` says why. An
   "Always allow" counts only in a run whose questions the person could answer.
+- A background response of an API key asks the key's owner, signed in, on the page of the
+  response (`isRunOfOwner` in `agents/responses/person.ts`). It asks each time: neither an
+  "Always allow" in the chat nor the agent's own `approval_mode` skips the question. A key of an
+  integration, one limited to its own chats, and one limited to its grants get no such tool. Other
+  API runs answer in the same request, so they cannot wait for a yes and get none either.
 - The question shows the agent, the whole prompt, when or how often it runs, and where the answer
   goes. It offers no edited call, so a changed request is a new call that asks again.
 - A run that a schedule or an event started can only list, unless

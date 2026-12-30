@@ -1,9 +1,10 @@
 /**
  * Reads one document and ends: the program of `@librechat/documents`.
  *
- * It takes `job.json` and `input` from the working directory and leaves `result.json` there. It
- * opens no other file, starts no other process and does not use the network, so its caller can
- * take all of that away. Limits on time and memory are the caller's as well.
+ * It takes `job.json` and `input` from the working directory and leaves `result.json` there. Apart
+ * from those of its own package it opens no other file, it starts no other process and does not use
+ * the network, so its caller can take all of that away. Limits on time and memory are the caller's
+ * as well.
  */
 import './dom';
 import path from 'node:path';
@@ -87,7 +88,7 @@ async function readText(name: string, mimeType: string): Promise<DocumentResult>
   }
   if (mimeType === PDF) {
     await preparePdf();
-    const pages = await readPdfPages(INPUT);
+    const pages = await readPdfPages(INPUT, path.join(__dirname, 'cmaps'));
     return pages.some((text) => text.trim())
       ? { ok: true, segments: pages.map((text, i) => ({ kind: 'page', index: i + 1, text })) }
       : fail('EMPTY_OUTPUT');

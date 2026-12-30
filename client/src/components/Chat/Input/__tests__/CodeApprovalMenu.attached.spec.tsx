@@ -78,8 +78,8 @@ jest.mock('~/data-provider', () => ({
     .useCodeApprovalModeMutation,
   useSubmitToolApprovalMutation: jest.requireActual('~/data-provider/SSE/mutations')
     .useSubmitToolApprovalMutation,
-  useSubmitAskAnswerMutation: () => ({ mutate: jest.fn() }),
-  useSubmitToolInputsMutation: () => ({ mutate: jest.fn() }),
+  useSubmitAskAnswerMutation: () => ({ mutateAsync: jest.fn() }),
+  useSubmitToolInputsMutation: () => ({ mutateAsync: jest.fn() }),
   fetchConversationMessages: async () => [],
   getStableMessages: jest.requireActual('~/data-provider/Messages/queries').getStableMessages,
   useStreamStatus: jest.requireActual('~/data-provider/SSE/queries').useStreamStatus,

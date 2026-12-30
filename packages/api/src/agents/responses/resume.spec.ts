@@ -173,6 +173,8 @@ function resumeAck() {
   };
 }
 
+const policy = { acknowledgementTimeoutMs: 1000 };
+
 it.each(['accepted', 'duplicate', 'lost'] as const)(
   'reconciles a %s resume acknowledgement only against the exact owned provider start',
   (mode) =>
@@ -184,7 +186,6 @@ it.each(['accepted', 'duplicate', 'lost'] as const)(
         jobs: manager,
         getOrigin: () => 'http://127.0.0.1:3089',
         signingSecret: () => 'resume-transport-secret',
-        acknowledgementTimeoutMs: async () => 1000,
         fetch: async (url, init) => {
           calls++;
           expect(String(url)).toBe('http://127.0.0.1:3089/api/agents/v1/responses');
@@ -211,7 +212,7 @@ it.each(['accepted', 'duplicate', 'lost'] as const)(
           return Response.json(resumeAck(), { status: 202 });
         },
       });
-      expect(await send(record)).toEqual({
+      expect(await send(record, policy)).toEqual({
         status: 'resumed',
         generationCreatedAt: record.generationCreatedAt,
       });
@@ -235,7 +236,6 @@ it.each(['reserved', 'admitted', 'unowned'] as const)(
         jobs: manager,
         getOrigin: () => 'http://127.0.0.1:3089',
         signingSecret: () => 'resume-transport-secret',
-        acknowledgementTimeoutMs: async () => 1000,
         fetch: async () => {
           if (mode !== 'reserved') await admission()(owner, responseId, 'intent');
           if (mode === 'unowned')
@@ -247,7 +247,7 @@ it.each(['reserved', 'admitted', 'unowned'] as const)(
           throw new Error('PRIVATE lost acknowledgement');
         },
       });
-      await expect(send(record)).rejects.toMatchObject({
+      await expect(send(record, policy)).rejects.toMatchObject({
         code: 'response_acknowledgement_unavailable',
         certainty: 'ambiguous',
         retryable: true,
@@ -271,13 +271,12 @@ it('keeps a premature resume HTTP acknowledgement retryable until provider owner
       jobs: manager,
       getOrigin: () => 'http://127.0.0.1:3089',
       signingSecret: () => 'resume-transport-secret',
-      acknowledgementTimeoutMs: async () => 1000,
       fetch: async () => {
         await admission()(owner, responseId, 'intent');
         return Response.json(resumeAck(), { status: 202 });
       },
     });
-    await expect(send(record)).rejects.toMatchObject({
+    await expect(send(record, policy)).rejects.toMatchObject({
       code: 'response_acknowledgement_invalid',
       certainty: 'ambiguous',
       retryable: true,
@@ -306,12 +305,11 @@ it.each(['intent', 'provider', 'epoch'] as const)(
         jobs: manager,
         getOrigin: () => 'http://127.0.0.1:3089',
         signingSecret: () => 'resume-transport-secret',
-        acknowledgementTimeoutMs: async () => 1000,
         fetch: async () => {
           throw new Error('lost acknowledgement');
         },
       });
-      await expect(send(changed)).rejects.toMatchObject({
+      await expect(send(changed, policy)).rejects.toMatchObject({
         code: 'response_acknowledgement_unavailable',
         retryable: true,
       });
@@ -355,12 +353,11 @@ it('accepts a canonical terminal receipt after the transient resumed job has exp
       jobs: manager,
       getOrigin: () => 'http://127.0.0.1:3089',
       signingSecret: () => 'resume-transport-secret',
-      acknowledgementTimeoutMs: async () => 1000,
       fetch: async () => {
         throw new Error('lost acknowledgement');
       },
     });
-    expect(await send(record)).toEqual({
+    expect(await send(record, policy)).toEqual({
       status: 'settled',
       generationCreatedAt: record.generationCreatedAt,
     });

@@ -37,6 +37,7 @@ on:
   # selection: every job below runs in full.
   merge_group:
     types: [checks_requested]
+  workflow_dispatch:
 
 permissions:
   contents: read

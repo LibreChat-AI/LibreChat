@@ -82,6 +82,10 @@ export enum PermissionTypes {
    */
   PROJECTS = 'PROJECTS',
   /**
+   * Type for the plugins people add themselves
+   */
+  PLUGINS = 'PLUGINS',
+  /**
    * Type for Agent Event Subscriptions Permissions
    */
   AGENT_EVENTS = 'AGENT_EVENTS',
@@ -112,6 +116,7 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.SHARED_LINKS]: 'sharedLinks',
   [PermissionTypes.SCHEDULES]: 'schedules',
   [PermissionTypes.PROJECTS]: 'projects',
+  [PermissionTypes.PLUGINS]: 'plugins',
   [PermissionTypes.AGENT_EVENTS]: 'agentEvents',
 };
 
@@ -296,6 +301,16 @@ export const skillPermissionsSchema = z.object({
 });
 export type TSkillPermissions = z.infer<typeof skillPermissionsSchema>;
 
+/** Off for every role until it is allowed, because a plugin brings instructions and servers. */
+export const pluginPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(false),
+  [Permissions.CREATE]: z.boolean().default(false),
+  [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
+  [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
+});
+export type TPluginPermissions = z.infer<typeof pluginPermissionsSchema>;
+
 export const artifactPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
@@ -374,5 +389,6 @@ export const permissionsSchema = z.object({
   [PermissionTypes.SHARED_LINKS]: sharedLinksPermissionsSchema,
   [PermissionTypes.SCHEDULES]: schedulesPermissionsSchema,
   [PermissionTypes.PROJECTS]: projectsPermissionsSchema,
+  [PermissionTypes.PLUGINS]: pluginPermissionsSchema,
   [PermissionTypes.AGENT_EVENTS]: agentEventsPermissionsSchema,
 });

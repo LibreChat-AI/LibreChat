@@ -8,7 +8,11 @@ import { at, text } from './json.mts';
  * A Slack connection of an agent, with the account that its owner linked to a person in Slack. The
  * test is the gateway that takes messages from Slack and hands them to the app. Needs `slack`.
  */
-export async function connectSlack(harness: Harness, agent: string) {
+export async function connectSlack(
+  harness: Harness,
+  agent: string,
+  secrets: Record<string, string> = {},
+) {
   const { db } = harness.store;
   const channelId = randomUUID();
   const slack = { teamId: 'T1', appId: 'A1' };
@@ -33,6 +37,7 @@ export async function connectSlack(harness: Harness, agent: string) {
     credentialMode: 'per_user',
     revision: 'one',
     slack: { ...slack, botUserId: 'B1', appIdVerified: true },
+    ...secrets,
     createdAt: new Date(),
   });
   await db.collection('channelidentities').insertOne({
@@ -121,5 +126,5 @@ export async function connectSlack(harness: Harness, agent: string) {
     });
   };
 
-  return { say, prepare, answer, approve, follow };
+  return { say, prepare, answer, approve, follow, channelId, actor };
 }

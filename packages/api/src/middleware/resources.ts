@@ -27,6 +27,7 @@ const PERMISSION_ROUTE_TYPES: ReadonlySet<ResourceType> = new Set([
   ResourceType.PROMPTGROUP,
   ResourceType.MCPSERVER,
   ResourceType.SKILL,
+  ResourceType.PLUGIN,
   ResourceType.ARTIFACT,
   ResourceType.CODE_ENVIRONMENT,
   ResourceType.EVENT_CONNECTION,

@@ -7,12 +7,14 @@ const {
   runAsSystem,
   tenantStorage,
   getTenantId,
+  SYSTEM_TENANT_ID,
 } = require('@librechat/data-schemas');
-const { PrincipalType, ResourceType } = require('librechat-data-provider');
+const { AccessRoleIds, PrincipalType, ResourceType } = require('librechat-data-provider');
 
 jest.mock('../../../../../config/connect', () => jest.fn().mockResolvedValue(true));
 
 const { checkMigrations } = require('../migration');
+const { bulkUpdateResourcePermissions } = require('~/server/services/PermissionService');
 const {
   migrateAgentPermissionsEnhanced,
 } = require('../../../../../config/migrate-agent-permissions');
@@ -163,5 +165,58 @@ it.each([
     }
     const rerun = await migrate({ dryRun: false });
     expect(rerun).toMatchObject({ migrated: 0, errors: 0 });
+  },
+);
+
+it.each([
+  [
+    'agents',
+    migrateAgentPermissionsEnhanced,
+    ResourceType.AGENT,
+    'agent',
+    AccessRoleIds.AGENT_OWNER,
+    'Agent permissions migration required',
+  ],
+  [
+    'prompt groups',
+    migrateToPromptGroupPermissions,
+    ResourceType.PROMPTGROUP,
+    'group',
+    AccessRoleIds.PROMPTGROUP_OWNER,
+    'Prompt permissions migration required',
+  ],
+])(
+  'leaves the access of %s that a group owns as it is on a later run',
+  async (_name, migrate, resourceType, resourceKey, accessRoleId, warning) => {
+    const read = async () =>
+      runAsSystem(async () =>
+        mongoose.models.AclEntry.find({ resourceType }).sort({ resourceId: 1 }).lean(),
+      );
+    await migrate({ dryRun: false });
+    for (const resource of resources) {
+      await tenantStorage.run({ tenantId: resource.tenantId ?? SYSTEM_TENANT_ID }, async () =>
+        bulkUpdateResourcePermissions({
+          resourceType,
+          resourceId: resource[resourceKey]._id,
+          grantedBy: resource.author,
+          updatedPrincipals: [
+            { type: PrincipalType.GROUP, id: new mongoose.Types.ObjectId(), accessRoleId },
+          ],
+          revokedPrincipals: [
+            { type: PrincipalType.USER, id: resource.author },
+            { type: PrincipalType.PUBLIC, id: null },
+          ],
+        }),
+      );
+    }
+    const before = await read();
+    expect(before.map((entry) => entry.principalType)).toEqual(Array(3).fill(PrincipalType.GROUP));
+
+    const warn = jest.spyOn(logger, 'warn');
+    await checkMigrations();
+    expect(warn).not.toHaveBeenCalledWith(warning, expect.anything());
+    expect((await migrate({ dryRun: true })).summary.total).toBe(0);
+    expect(await migrate({ dryRun: false })).toMatchObject({ migrated: 0, errors: 0 });
+    expect(await read()).toEqual(before);
   },
 );
