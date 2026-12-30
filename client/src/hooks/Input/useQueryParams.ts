@@ -112,10 +112,14 @@ export default function useQueryParams({
   const maxAttempts = 50;
   const attemptsRef = useRef(0);
   const MAX_SETTINGS_WAIT_MS = 3000;
+  const REFUSED_RETRY_MS = 50;
   const processedRef = useRef(false);
   const pendingSubmitRef = useRef(false);
   const validatingRef = useRef(false);
   const submissionHandledRef = useRef(false);
+  const refusalRetriedRef = useRef(false);
+  const waitedForTargetRef = useRef(!targetReady);
+  if (!targetReady) waitedForTargetRef.current = true;
   const promptTextRef = useRef<string | null>(null);
   const validSettingsRef = useRef<TPreset | null>(null);
   const pendingMcpRef = useRef<string[] | null>(null);
@@ -125,6 +129,7 @@ export default function useQueryParams({
   /** Mirrors the ref for the one thing that has to render on it: the history observer below
    *  listens only while a submission is waiting. */
   const [awaitingHistory, setAwaitingHistory] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const requestIdRef = useRef(0);
   const [submissionStatus, setSubmissionStatus] = useState<'idle' | 'preparing' | 'failed'>('idle');
 
@@ -333,6 +338,7 @@ export default function useQueryParams({
     cancelledRef.current = true;
     processedRef.current = true;
     submissionHandledRef.current = true;
+    refusalRetriedRef.current = false;
     pendingSubmitRef.current = false;
     pendingMcpRef.current = null;
     expectedMcpRef.current = null;
@@ -361,6 +367,8 @@ export default function useQueryParams({
       setAwaitingHistory(false);
       processedRef.current = false;
       submissionHandledRef.current = false;
+      refusalRetriedRef.current = false;
+      waitedForTargetRef.current = !targetReadyRef.current;
       pendingSubmitRef.current = false;
       pendingMcpRef.current = null;
       expectedMcpRef.current = null;
@@ -614,6 +622,7 @@ export default function useQueryParams({
 
   const restoreUrlPrompt = useCallback(() => {
     const prompt = promptTextRef.current;
+    if (refusalRetriedRef.current) return;
     if (ownsRequest() && prompt != null && methods.getValues('text') !== prompt) {
       methods.setValue('text', prompt, { shouldValidate: true });
     }
@@ -692,24 +701,28 @@ export default function useQueryParams({
           cleanUp();
           return;
         }
-        const historyPending = isHistoryPending();
+        const trimmed = data.text?.trim();
         if (
-          routePendingRef.current ||
-          !targetReadyRef.current ||
-          awaitsComposerRelease() ||
-          historyPending
+          trimmed &&
+          (!refusalRetriedRef.current || data.text === promptTextRef.current) &&
+          submitMessageRef.current(data) !== false
         ) {
+          setSubmissionStatus('idle');
+          logger.log('conversation', 'Message submitted from query params');
+        } else if (trimmed && waitedForTargetRef.current && !refusalRetriedRef.current) {
+          refusalRetriedRef.current = true;
           validatingRef.current = false;
           submissionHandledRef.current = false;
           pendingSubmitRef.current = true;
-          awaitingHistoryRef.current = historyPending;
-          setAwaitingHistory(historyPending);
+          settingsTimeoutRef.current = setTimeout(() => {
+            settingsTimeoutRef.current = null;
+            if (requestId === requestIdRef.current && mountedRef.current) {
+              setRetryTick((tick) => tick + 1);
+            }
+          }, REFUSED_RETRY_MS);
           return;
-        }
-        setSubmissionStatus('idle');
-        if (data.text?.trim() && submitMessageRef.current(data) !== false) {
-          logger.log('conversation', 'Message submitted from query params');
         } else {
+          setSubmissionStatus('idle');
           settlePrompt();
         }
         cleanUp();
@@ -1058,6 +1071,7 @@ export default function useQueryParams({
     routePending,
     targetReady,
     isSubmitting,
+    retryTick,
     mcpServersQuery.data,
     mcpServersQuery.isError,
     newEphemeralAgent,
