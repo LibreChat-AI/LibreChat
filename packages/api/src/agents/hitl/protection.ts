@@ -497,6 +497,16 @@ function assertResumeToolContentAllowed(
       false,
     );
   }
+  /** The saved reply holds these only where it already has the call, so they are read here as well. */
+  if (isToolInputResume(resumeValue)) {
+    collectStoredMessage(
+      {
+        role: 'assistant',
+        tool_calls: Object.values(resumeValue.answers).map((answer) => ({ arguments: answer })),
+      },
+      false,
+    );
+  }
   for (const decision of Object.values(resumeValue ?? {})) {
     if (decision == null || typeof decision !== 'object') {
       continue;
