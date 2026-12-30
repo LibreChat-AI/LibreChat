@@ -577,6 +577,7 @@ export interface TurnDeliveryRouting {
 
 /** The fields of an attachment record that decide its delivery on a turn. */
 export interface TurnDeliveryFile {
+  context?: string | null;
   type?: string;
   source?: string | null;
   text?: string | null;
