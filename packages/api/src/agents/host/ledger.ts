@@ -3,7 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Keyv } from 'keyv';
 import type { TurnGeneration } from './context';
-import { ioredisClient, standardCache } from '~/cache';
+import { firstTimestampCache, standardCache } from '~/cache';
 import { RUN_TICKET_LIFETIME_MS } from './ticket';
 import { withKeyLock } from '~/utils/keylock';
 
@@ -29,27 +29,14 @@ export interface TicketLedger {
 
 interface TicketStorage {
   open: () => Pick<Keyv, 'get' | 'set'>;
-  ends?: {
-    read(key: string): Promise<number | undefined>;
-    record(key: string, at: number): Promise<boolean>;
-  };
+  ends?: ReturnType<typeof firstTimestampCache>;
 }
 
 function hostStorage(): TicketStorage {
-  const redis = ioredisClient;
   return {
     open: () =>
       standardCache(NAMESPACE, RUN_TICKET_LIFETIME_MS, undefined, { throwOnErrors: true }),
-    ends: redis
-      ? {
-          read: async (key) => {
-            const value = await redis.get(key);
-            return value == null ? undefined : Number(value);
-          },
-          record: async (key, at) =>
-            (await redis.set(key, at, 'PX', RUN_TICKET_LIFETIME_MS, 'NX')) === 'OK',
-        }
-      : undefined,
+    ends: firstTimestampCache(RUN_TICKET_LIFETIME_MS),
   };
 }
 

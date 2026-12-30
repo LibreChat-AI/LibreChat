@@ -166,6 +166,24 @@ export const standardCache = (
   return cache;
 };
 
+/** First recorded timestamp per key across processes. Local callers serialize their own writes. */
+export function firstTimestampCache(ttl: number):
+  | {
+      read(key: string): Promise<number | undefined>;
+      record(key: string, at: number): Promise<boolean>;
+    }
+  | undefined {
+  const redis = ioredisClient;
+  if (!redis) return;
+  return {
+    read: async (key) => {
+      const value = await redis.get(key);
+      return value == null ? undefined : Number(value);
+    },
+    record: async (key, at) => (await redis.set(key, at, 'PX', ttl, 'NX')) === 'OK',
+  };
+}
+
 /** Convenience accessor for the TOKEN_CONFIG cache namespace. */
 export const tokenConfigCache = (): Keyv =>
   standardCache(CacheKeys.TOKEN_CONFIG, Time.THIRTY_MINUTES);
