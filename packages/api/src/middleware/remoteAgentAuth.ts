@@ -42,7 +42,11 @@ export interface RemoteAgentAuthDeps {
   recordAuditEntry?: RecordAuditEntry;
   /** Fetches an issuer's documents. */
   downloader?: RemoteFileDownloader;
+  /** The client of the website's own OpenID sign-in, `undefined` when it has none. */
+  loginClientId: string | undefined;
 }
+
+type VerifierDeps = Required<Pick<RemoteAgentAuthDeps, 'downloader' | 'loginClientId'>>;
 
 type OidcConfig = NonNullable<
   NonNullable<NonNullable<TAgentsEndpoint['remoteApi']>['auth']>['oidc']
@@ -84,12 +88,12 @@ function verifyRemoteOidcAccessToken(
   token: string,
   oidcConfig: EnabledOidcConfig,
   config: AppConfig,
-  downloader: RemoteFileDownloader,
+  { downloader, loginClientId }: VerifierDeps,
 ): Promise<JwtPayload> {
   return verifyOidcAccessToken(token, oidcConfig, {
     downloader,
     useOpenIdJwksEnv: true,
-    refuseIdTokens: { clientId: process.env.OPENID_CLIENT_ID },
+    refuseIdTokens: { clientId: loginClientId },
     // `config.config` is librechat.yaml itself, without the stored overrides merged over it.
     operator: config.config?.endpoints?.agents?.remoteApi?.auth?.oidc,
   });
@@ -230,7 +234,7 @@ async function enforceOidcTenantPolicy(
   user: IUser,
   initialOptions: GetAppConfigOptions,
   getAppConfig: RemoteAgentAuthDeps['getAppConfig'],
-  downloader: RemoteFileDownloader,
+  verifier: VerifierDeps,
 ): Promise<boolean> {
   if (isResolvedUserConfigScope(initialOptions, user)) return true;
 
@@ -242,7 +246,7 @@ async function enforceOidcTenantPolicy(
   }
 
   try {
-    const payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config, downloader);
+    const payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config, verifier);
     if (hasRequiredScopes(oidcConfig.scope, payload)) return true;
     logger.warn(
       `[remoteAgentAuth] Token missing resolved tenant required scope: ${oidcConfig.scope}`,
@@ -450,7 +454,9 @@ export function createRemoteAgentAuth({
   getAppConfig,
   recordAuditEntry,
   downloader = createOidcDownloader(),
+  loginClientId,
 }: RemoteAgentAuthDeps): RequestHandler {
+  const verifier: VerifierDeps = { downloader, loginClientId };
   /**
    * Annotated as `express.Request` (and helpers below take the same type)
    * so the local `Request.user` augmentation in `src/types/express.d.ts`
@@ -502,7 +508,7 @@ export function createRemoteAgentAuth({
       let payload: JwtPayload;
 
       try {
-        payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config, downloader);
+        payload = await verifyRemoteOidcAccessToken(token, oidcConfig, config, verifier);
         if (!hasRequiredScopes(oidcConfig.scope, payload)) {
           logger.warn(`[remoteAgentAuth] Token missing required scope: ${oidcConfig.scope}`);
           res.status(401).json({ error: 'Unauthorized' });
@@ -549,7 +555,7 @@ export function createRemoteAgentAuth({
           userResolution.user,
           initialConfigOptions,
           getAppConfig,
-          downloader,
+          verifier,
         ))
       ) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -576,7 +582,7 @@ export function createRemoteAgentAuth({
           userResolution.user,
           initialConfigOptions,
           getAppConfig,
-          downloader,
+          verifier,
         ))
       ) {
         res.status(401).json({ error: 'Unauthorized' });

@@ -68,7 +68,13 @@ async function call(
     apiKey = false,
     tenant,
     tenantOidc = {},
-  }: { apiKey?: boolean; tenant?: string; tenantOidc?: Partial<RemoteOidc> } = {},
+    loginClientId = LOGIN,
+  }: {
+    apiKey?: boolean;
+    tenant?: string;
+    tenantOidc?: Partial<RemoteOidc>;
+    loginClientId?: string | null;
+  } = {},
 ) {
   const res = { status: jest.fn(), json: jest.fn() };
   res.status.mockReturnValue(res);
@@ -88,6 +94,7 @@ async function call(
 
   await createRemoteAgentAuth({
     apiKeyMiddleware,
+    loginClientId: loginClientId ?? undefined,
     findUser: jest.fn().mockResolvedValue(user),
     getRolesByNames: jest.fn().mockResolvedValue([]),
     updateUser: jest.fn().mockResolvedValue(user),
@@ -122,7 +129,6 @@ beforeAll(async () => {
 beforeEach(() => {
   delete process.env.OPENID_JWKS_URL;
   delete process.env.OPENID_ROLE_SYNC_ENABLED;
-  process.env.OPENID_CLIENT_ID = LOGIN;
   clearRemoteAgentAuthCache();
 });
 
@@ -257,14 +263,11 @@ describe('agent API token kinds', () => {
       expect((await call(entra(API), { audience: API })).accepted).toBe(false);
     });
 
-    it.each([undefined, ''])(
+    it.each([null, ''])(
       'is refused from Entra alone when the website has no OpenID sign-in (%p)',
-      async (clientId) => {
-        if (clientId == null) delete process.env.OPENID_CLIENT_ID;
-        else process.env.OPENID_CLIENT_ID = clientId;
-
-        expect((await call(bare(LOGIN))).accepted).toBe(true);
-        expect((await call(entra(LOGIN))).accepted).toBe(false);
+      async (loginClientId) => {
+        expect((await call(bare(LOGIN), {}, { loginClientId })).accepted).toBe(true);
+        expect((await call(entra(LOGIN), {}, { loginClientId })).accepted).toBe(false);
       },
     );
   });
