@@ -44,6 +44,24 @@ If an app serves several people with one key, create that key with "Only chats
 this key has taken part in". Such a key is not offered these tools, so the people
 who use the app cannot make its owner get these questions.
 
+## Two-factor codes after outside sign-ins
+
+An account with two-factor on enters its code after signing in through Google,
+OpenID, SAML, GitHub, Discord, Facebook or Apple too, in LibreChat and in the
+admin panel. Accounts without two-factor notice nothing.
+
+`npm run disable-2fa` lists the accounts of outside providers that have
+two-factor on. For somebody who has neither the authenticator app nor a backup
+code, `npm run disable-2fa <email>` turns two-factor off and signs the account
+out everywhere.
+
+To leave the second step to the provider, set this in `librechat.yaml`:
+
+```yaml
+twoFactor:
+  externalSignIn: false
+```
+
 ## Deleting files from File Search and the Code Interpreter
 
 Back up the database and stop all v0.8.9 and v0.9.0 servers and workers
