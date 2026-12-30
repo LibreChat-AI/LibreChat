@@ -2420,7 +2420,7 @@ describe("ToolCallGroup with a remote agent's steps", () => {
   });
 });
 
-describe('ToolCallGroup not-run note outside the cut detail', () => {
+describe('ToolCallGroup notes outside the cut detail', () => {
   const decided = (id: string, decision: 'approve' | 'reject'): TMessageContentParts => ({
     type: ContentTypes.TOOL_CALL,
     tool_call: {
@@ -2443,6 +2443,17 @@ describe('ToolCallGroup not-run note outside the cut detail', () => {
       output: '[]',
       runStepStatus: 'completed',
       cause: 'empty',
+    },
+  });
+  const stopped = (id: string): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name: 'lookup',
+      args: '{}',
+      output: '',
+      runStepStatus: 'cancelled',
     },
   });
   const renderCalls = (...parts: TMessageContentParts[]) =>
@@ -2476,6 +2487,23 @@ describe('ToolCallGroup not-run note outside the cut detail', () => {
     expect(note.previousElementSibling).toBe(detail);
     expect(button.textContent?.match(/1 empty/g) ?? []).toHaveLength(1);
     expect(button.textContent?.match(/1 not run/g) ?? []).toHaveLength(1);
+  });
+
+  it('shows stopped calls outside the cut detail, before the other notes', () => {
+    renderCalls(decided('a', 'approve'), stopped('s'), empty('e'), decided('b', 'reject'));
+    const button = screen.getByRole('button', {
+      name: '4 actions, lookup · 1 cancelled · 1 not run · 1 empty',
+    });
+    const note = within(button).getByText('· 1 cancelled · 1 empty · 1 not run');
+    expect(note.previousElementSibling).toBe(within(button).getByTitle('lookup'));
+    expect(button.textContent?.match(/1 cancelled/g) ?? []).toHaveLength(1);
+  });
+
+  it('counts several stopped calls outside the cut detail', () => {
+    renderCalls(decided('a', 'approve'), stopped('s'), stopped('t'));
+    const button = screen.getByRole('button', { name: /lookup · 2 cancelled$/ });
+    const note = within(button).getByText('· 2 cancelled');
+    expect(note.previousElementSibling).toBe(within(button).getByTitle('lookup'));
   });
 
   it('has no not-run note when every call ran', () => {
