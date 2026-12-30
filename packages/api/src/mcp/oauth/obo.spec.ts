@@ -1,8 +1,8 @@
+import jwt from 'jsonwebtoken';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import type { OboTokenResolver, UpstreamTokenProvider } from './obo';
 import {
-  getRefusalCode,
   getProviderRefusal,
   EARLY_RENEWAL_INTERVAL_MS,
   createLazyOboUpstreamTokenProvider,
@@ -675,21 +675,25 @@ describe('resolveOboToken', () => {
       expect(renew).not.toHaveBeenCalled();
     });
 
-    it("names LibreChat's missing scope once a renewed token was refused for it too", async () => {
-      const { source, renew } = signIn();
-      const refusal = Object.assign(invalidGrant(), {
-        cause: { error: 'invalid_grant', error_codes: [50013] },
-      });
-      for (const answer of [refusal, { oboFailureReason: getRefusalCode(refusal) }]) {
-        const resolver: OboTokenResolver = jest.fn().mockRejectedValue(answer);
-        const failure = resolveOboToken(mockUser as IUser, oboConfig, resolver, source);
-        await expect(failure).rejects.toMatchObject({
-          reason: 'setup_required',
-          userMessage: expect.stringContaining('OPENID_SCOPE'),
-        });
-      }
-      expect(renew).toHaveBeenCalledTimes(1);
-    });
+    it.each([
+      ['Microsoft Graph', '00000003-0000-0000-c000-000000000000', 'setup_required', 'OPENID_SCOPE'],
+      ['LibreChat', 'api://librechat', 'exchange_failed', 'rejected'],
+    ])(
+      'names the missing scope only for a sign-in token that is for %s',
+      async (_case, aud, reason, text) => {
+        let count = 0;
+        const source: UpstreamTokenProvider = async (options) => {
+          if (options?.forceRefresh) count += 1;
+          return { ...liveTokens, access_token: jwt.sign({ aud, count, reason }, 'key') };
+        };
+        const resolver: OboTokenResolver = jest.fn().mockRejectedValue(invalidGrant());
+        await expect(
+          resolveOboToken(mockUser as IUser, oboConfig, resolver, source),
+        ).rejects.toMatchObject({ reason, userMessage: expect.stringContaining(text) });
+        /** One from before the scope was added can be renewed, so that is tried first. */
+        expect(resolver).toHaveBeenCalledTimes(2);
+      },
+    );
 
     it('logs the codes of a refusal and nothing else the provider wrote', async () => {
       const refusal = Object.assign(new Error('AADSTS65001 for someone@example.com'), {

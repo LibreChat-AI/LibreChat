@@ -105,6 +105,18 @@ describe('createRemoteRunFailure', () => {
       'tool_company_sign_in',
     ],
     [
+      'a tool server that is denied, although the run has no sign-in for it',
+      new PreflightError([
+        {
+          server: 'files',
+          status: 'mcp_permission_denied',
+          detail: 'unattended_auth_required',
+          reason: 'rbac_denied',
+        },
+      ]),
+      'tool_denied',
+    ],
+    [
       'that beside a tool server that is gone',
       new PreflightError([
         {

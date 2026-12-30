@@ -30,7 +30,7 @@ const TOOL_FAILURES: Record<Exclude<ScheduleMCPStatus, 'ready'>, ChannelRunFailu
 const COMPANY_SIGN_IN = 'tool_company_sign_in';
 
 const lacksSignIn = ({ detail, reason }: ScheduleMCPOutcome): boolean =>
-  detail === 'unattended_auth_required' || reason === 'provider_missing';
+  reason ? reason === 'provider_missing' : detail === 'unattended_auth_required';
 
 /** The reason the worst of the MCP servers a run went without, or would have, stands for. */
 export function getToolFailure(outcomes: ScheduleMCPOutcome[]): ChannelRunFailureCode {

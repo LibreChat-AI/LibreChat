@@ -1,3 +1,4 @@
+import jwt from 'jsonwebtoken';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
@@ -241,13 +242,6 @@ const INTERACTIONS = new Set([
 const NEEDS_CONSENT = 'consent_required';
 /** What is asked for cannot be given, whoever signs in. Entra has its own word for the target. */
 const SETUP = new Set([NEEDS_CONSENT, 'invalid_scope', 'invalid_target', 'invalid_resource']);
-/**
- * The sign-in token was issued for another app, which Entra says with this number beside
- * `invalid_grant`. One from before the scope was added can be renewed, so that is tried first.
- */
-const OTHER_APP = 50013;
-/** What the web process calls that for a run in another process. */
-const NEEDS_OWN_SCOPE = 'own_scope_missing';
 /** The other codes of RFC 6749 for a refused token request. */
 const REFUSALS = new Set([
   REFUSED_GRANT,
@@ -255,7 +249,6 @@ const REFUSALS = new Set([
   'invalid_request',
   'unauthorized_client',
   'unsupported_grant_type',
-  NEEDS_OWN_SCOPE,
 ]);
 
 /** Why the identity provider refused an exchange, in fixed words and numbers only. */
@@ -299,16 +292,28 @@ export function getSetupRefusal(error: unknown): string | undefined {
   return [suberror, code].find((word) => SETUP.has(word));
 }
 
-/** Whether the sign-in token is for another app, because LibreChat did not ask for its own scope. */
-const lacksOwnScope = ({ error, codes }: ProviderRefusal): boolean =>
-  error === NEEDS_OWN_SCOPE || (error === REFUSED_GRANT && codes?.includes(OTHER_APP) === true);
-
 /** The code that says to another process why the provider refused, where that can be told. */
 export function getRefusalCode(error: unknown): string | undefined {
-  if (lacksOwnScope(getProviderRefusal(error))) return NEEDS_OWN_SCOPE;
   if (isRefusedGrant(error)) return REFUSED_GRANT;
   if (isInteractionRequired(error)) return NEEDS_INTERACTION;
   return getSetupRefusal(error);
+}
+
+/** How Microsoft Graph is named as the audience of a token, by its id or its address. */
+const GRAPH_AUDIENCE =
+  /^(?:00000003-0000-0000-c000-000000000000|https:\/\/graph\.microsoft\.com\/?)$/;
+
+/**
+ * Entra issues the sign-in token for Microsoft Graph when LibreChat does not ask for a scope of its
+ * own API, and exchanges no such token. Only read for the reason that is given, never trusted.
+ */
+function isGraphToken(token: string): boolean {
+  const claims = jwt.decode(token);
+  return (
+    claims != null &&
+    typeof claims === 'object' &&
+    [claims.aud].flat().some((audience) => GRAPH_AUDIENCE.test(audience ?? ''))
+  );
 }
 
 /** Whether only the person can end the refusal, at the provider's own sign-in page. */
@@ -323,11 +328,8 @@ export function isInteractionRequired(error: unknown): boolean {
  * that asks the web process it is what that one passed on.
  */
 export function isRefusedGrant(error: unknown): boolean {
-  const refusal = getProviderRefusal(error);
-  if (lacksOwnScope(refusal)) return true;
-  return (
-    refusal.error === REFUSED_GRANT && !getSetupRefusal(error) && !isInteractionRequired(error)
-  );
+  const { error: code } = getProviderRefusal(error);
+  return code === REFUSED_GRANT && !getSetupRefusal(error) && !isInteractionRequired(error);
 }
 
 export function isRetryableOboExchangeError(error: unknown): boolean {
@@ -504,6 +506,8 @@ export async function resolveOboToken(
     );
   }
 
+  /** The sign-in token that was exchanged last. */
+  let assertion = tokenInfo.accessToken;
   const exchange = (accessToken: string, fromCache: boolean) =>
     oboTokenResolver(
       user,
@@ -515,11 +519,11 @@ export async function resolveOboToken(
     );
 
   try {
-    const { accessToken } = tokenInfo;
-    const response = await exchange(accessToken, !forceRefresh).catch(async (error: unknown) => {
+    const response = await exchange(assertion, !forceRefresh).catch(async (error: unknown) => {
       if (!liveTokens || !isRefusedGrant(error)) throw error;
-      const renewed = await replaceUpstreamToken(upstreamTokenProvider, accessToken);
+      const renewed = await replaceUpstreamToken(upstreamTokenProvider, assertion);
       if (!renewed) throw error;
+      assertion = renewed;
       /** Nothing made from the renewed token has been rejected, so calls that wait share one. */
       return exchange(renewed, true);
     });
@@ -592,7 +596,7 @@ export async function resolveOboToken(
         error,
       );
     }
-    if (lacksOwnScope(getProviderRefusal(error))) {
+    if (isRefusedGrant(error) && isGraphToken(assertion)) {
       throw new OboTokenResolutionError(
         'setup_required',
         "The sign-in token is not for LibreChat: OPENID_SCOPE lacks the scope of LibreChat's own API.",
