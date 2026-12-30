@@ -86,69 +86,36 @@ const tackle: GreetingOption = {
   namedKey: 'com_ui_greeting_tackle_named',
 };
 
-export const defaultGreetingSlots: GreetingSlot[] = [
-  { until: 4, options: lateNight },
-  { until: 7, options: dawn },
-  { until: 12, options: morning },
-  { until: 17, options: afternoon },
-  { until: 22, options: evening },
-  { until: 24, options: lateNight },
-];
+function slots(
+  overrides: {
+    morning?: GreetingOption[];
+    afternoon?: GreetingOption[];
+    evening?: GreetingOption[];
+  } = {},
+): GreetingSlot[] {
+  return [
+    { until: 4, options: lateNight },
+    { until: 7, options: dawn },
+    { until: 12, options: overrides.morning ?? morning },
+    { until: 17, options: overrides.afternoon ?? afternoon },
+    { until: 22, options: overrides.evening ?? evening },
+    { until: 24, options: lateNight },
+  ];
+}
+
+export const defaultGreetingSlots: GreetingSlot[] = slots();
 
 export const greetingSlotsByDay: Partial<Record<DayKey, GreetingSlot[]>> = {
-  sun: [
-    { until: 4, options: lateNight },
-    { until: 7, options: dawn },
-    { until: 12, options: [...morning, cooking] },
-    { until: 17, options: afternoon },
-    { until: 22, options: [...evening, welcomeBack] },
-    { until: 24, options: lateNight },
-  ],
-
-  mon: [
-    { until: 4, options: lateNight },
-    { until: 7, options: dawn },
-    { until: 12, options: [...morning, newWeek] },
-    { until: 17, options: [...afternoon, backAtIt] },
-    { until: 22, options: [...evening, eveningShift] },
-    { until: 24, options: lateNight },
-  ],
-
-  wed: [
-    { until: 4, options: lateNight },
-    { until: 7, options: dawn },
-    { until: 12, options: morning },
-    { until: 17, options: afternoon },
-    { until: 22, options: [...evening, welcomeBack] },
-    { until: 24, options: lateNight },
-  ],
-
-  thu: [
-    { until: 4, options: lateNight },
-    { until: 7, options: dawn },
-    { until: 12, options: [...morning, happyThursday] },
-    { until: 17, options: afternoon },
-    { until: 22, options: evening },
-    { until: 24, options: lateNight },
-  ],
-
-  fri: [
-    { until: 4, options: lateNight },
-    { until: 7, options: dawn },
-    { until: 12, options: morning },
-    { until: 17, options: afternoon },
-    { until: 22, options: [...evening, eveningShift] },
-    { until: 24, options: lateNight },
-  ],
-
-  sat: [
-    { until: 4, options: lateNight },
-    { until: 7, options: dawn },
-    { until: 12, options: [...morning, coffee] },
-    { until: 17, options: [...afternoon, tackle] },
-    { until: 22, options: evening },
-    { until: 24, options: lateNight },
-  ],
+  sun: slots({ morning: [...morning, cooking], evening: [...evening, welcomeBack] }),
+  mon: slots({
+    morning: [...morning, newWeek],
+    afternoon: [...afternoon, backAtIt],
+    evening: [...evening, eveningShift],
+  }),
+  wed: slots({ evening: [...evening, welcomeBack] }),
+  thu: slots({ morning: [...morning, happyThursday] }),
+  fri: slots({ evening: [...evening, eveningShift] }),
+  sat: slots({ morning: [...morning, coffee], afternoon: [...afternoon, tackle] }),
 };
 
 const getSlots = (date: Date): GreetingSlot[] =>

@@ -210,11 +210,6 @@ export default function useExportConversation({
           text: formatMessageCSVText({ message, localize }),
         });
       }
-    } else if (messages) {
-      data.push({
-        ...messages,
-        text: formatMessageCSVText({ message: messages, localize }),
-      });
     }
 
     const exportFromJSON = await loadExportFromJSON();
@@ -223,40 +218,20 @@ export default function useExportConversation({
       fileName: filename,
       extension: 'csv',
       exportType: exportFromJSON.types.csv,
-      beforeTableEncode: (entries: ExportEntries | undefined) => [
-        {
-          fieldName: 'sender',
-          fieldValues: entries?.find((e) => e.fieldName == 'sender')?.fieldValues ?? [],
-        },
-        {
-          fieldName: 'text',
-          fieldValues: entries?.find((e) => e.fieldName == 'text')?.fieldValues ?? [],
-        },
-        {
-          fieldName: 'isCreatedByUser',
-          fieldValues: entries?.find((e) => e.fieldName == 'isCreatedByUser')?.fieldValues ?? [],
-        },
-        {
-          fieldName: 'error',
-          fieldValues: entries?.find((e) => e.fieldName == 'error')?.fieldValues ?? [],
-        },
-        {
-          fieldName: 'unfinished',
-          fieldValues: entries?.find((e) => e.fieldName == 'unfinished')?.fieldValues ?? [],
-        },
-        {
-          fieldName: 'messageId',
-          fieldValues: entries?.find((e) => e.fieldName == 'messageId')?.fieldValues ?? [],
-        },
-        {
-          fieldName: 'parentMessageId',
-          fieldValues: entries?.find((e) => e.fieldName == 'parentMessageId')?.fieldValues ?? [],
-        },
-        {
-          fieldName: 'createdAt',
-          fieldValues: entries?.find((e) => e.fieldName == 'createdAt')?.fieldValues ?? [],
-        },
-      ],
+      beforeTableEncode: (entries: ExportEntries | undefined) =>
+        [
+          'sender',
+          'text',
+          'isCreatedByUser',
+          'error',
+          'unfinished',
+          'messageId',
+          'parentMessageId',
+          'createdAt',
+        ].map((fieldName) => ({
+          fieldName,
+          fieldValues: entries?.find((e) => e.fieldName == fieldName)?.fieldValues ?? [],
+        })),
     });
   };
 
@@ -296,14 +271,6 @@ export default function useExportConversation({
           data += '*(This is an unfinished message)*\n';
         }
         data += '\n\n';
-      }
-    } else {
-      data += `${formatMessageText({ message: messages, format: 'md', localize })}\n`;
-      if (messages.error) {
-        data += '*(This is an error message)*\n';
-      }
-      if (messages.unfinished === true) {
-        data += '*(This is an unfinished message)*\n';
       }
     }
 
@@ -354,14 +321,6 @@ export default function useExportConversation({
         }
         data += '\n\n';
       }
-    } else {
-      data += `${formatMessageText({ message: messages, localize })}\n`;
-      if (messages.error) {
-        data += '(This is an error message)\n';
-      }
-      if (messages.unfinished === true) {
-        data += '(This is an unfinished message)\n';
-      }
     }
 
     const exportFromJSON = await loadExportFromJSON();
@@ -395,11 +354,7 @@ export default function useExportConversation({
       recursive: Boolean(recursive),
     });
 
-    if (recursive === true && !Array.isArray(messages)) {
-      data['messagesTree'] = messages.children;
-    } else {
-      data['messages'] = messages;
-    }
+    data['messages'] = messages;
 
     /** Use JSON.stringify without indentation to minimize file size for deeply nested recursive exports */
     const jsonString = JSON.stringify(data);

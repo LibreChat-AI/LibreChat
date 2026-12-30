@@ -58,6 +58,16 @@ const useSetIndexOptions: TUseSetOptions = (preset = false) => {
     });
   };
 
+  const applyExamples = (update: Record<string, unknown>) => {
+    setConversation(
+      (prevState) =>
+        tConvoUpdateSchema.parse({
+          ...prevState,
+          ...update,
+        }) as TConversation,
+    );
+  };
+
   const setExample: TSetExample = (i, type, newValue = null) => {
     const update = {};
     const current = conversation?.examples?.slice() || [];
@@ -65,13 +75,7 @@ const useSetIndexOptions: TUseSetOptions = (preset = false) => {
     currentExample[type] = { content: newValue };
     current[i] = currentExample;
     update['examples'] = current;
-    setConversation(
-      (prevState) =>
-        tConvoUpdateSchema.parse({
-          ...prevState,
-          ...update,
-        }) as TConversation,
-    );
+    applyExamples(update);
   };
 
   const addExample: () => void = () => {
@@ -79,13 +83,7 @@ const useSetIndexOptions: TUseSetOptions = (preset = false) => {
     const current = conversation?.examples?.slice() || [];
     current.push({ input: { content: '' }, output: { content: '' } });
     update['examples'] = current;
-    setConversation(
-      (prevState) =>
-        tConvoUpdateSchema.parse({
-          ...prevState,
-          ...update,
-        }) as TConversation,
-    );
+    applyExamples(update);
   };
 
   const removeExample: () => void = () => {
@@ -93,24 +91,12 @@ const useSetIndexOptions: TUseSetOptions = (preset = false) => {
     const current = conversation?.examples?.slice() || [];
     if (current.length <= 1) {
       update['examples'] = [{ input: { content: '' }, output: { content: '' } }];
-      setConversation(
-        (prevState) =>
-          tConvoUpdateSchema.parse({
-            ...prevState,
-            ...update,
-          }) as TConversation,
-      );
+      applyExamples(update);
       return;
     }
     current.pop();
     update['examples'] = current;
-    setConversation(
-      (prevState) =>
-        tConvoUpdateSchema.parse({
-          ...prevState,
-          ...update,
-        }) as TConversation,
-    );
+    applyExamples(update);
   };
 
   return {
