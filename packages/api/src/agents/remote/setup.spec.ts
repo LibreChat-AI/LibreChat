@@ -64,6 +64,7 @@ function createRun({
     resolveMemoryAvailability: step('memory', true),
     getLinkedInstructionsResolver: () => async () => '',
     findAccessibleResources: step('skills', []),
+    findPluginSkillIds: async () => [],
     withDeploymentSkillIds: (ids: string[]) => ids,
     getTokenConfigStore: () => undefined,
   } as unknown as RemoteAgentDeps;

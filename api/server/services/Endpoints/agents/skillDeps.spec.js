@@ -49,7 +49,10 @@ jest.mock('@librechat/api', () => ({
   canAuthorSkillFiles: jest.fn(),
   checkAccess: jest.fn(),
   createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
+  createArtifactStore: jest.fn(),
+  createPluginSkills: () => ({ withSkills: (methods) => methods }),
   createDeploymentSkillMethods: (...args) => mockCreateDeploymentSkillMethods(...args),
+  createSkillStrategies: ({ getStrategyFunctions }) => getStrategyFunctions,
   createSkillFileSaver: (...args) => mockCreateSkillFileSaver(...args),
   createSkillUseCheck: jest.fn(),
   createSkillManagementFileSaver: (...args) => mockCreateSkillManagementFileSaver(...args),
@@ -60,9 +63,7 @@ jest.mock('@librechat/api', () => ({
       return { source, saveBuffer: getStrategyFunctions(source).saveBuffer };
     },
   enrichWithSkillConfigurable: jest.fn(),
-  getDeploymentSkillDownloadStream: jest.fn(),
   getStorageMetadata: (...args) => mockGetStorageMetadata(...args),
-  isDeploymentSkillFileSource: jest.fn(() => false),
   mergeDeploymentSkillIds: jest.fn((ids = []) => ids),
   resolveRequestTenantId: (...args) => mockResolveRequestTenantId(...args),
 }));
@@ -81,6 +82,7 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('~/server/services/PermissionService', () => ({
   checkPermission: jest.fn(),
   grantPermission: jest.fn(),
+  findAccessibleResources: jest.fn(),
 }));
 
 jest.mock('~/server/services/Skills/deletion', () => ({
@@ -97,6 +99,10 @@ const mockDb = {
 };
 
 jest.mock('~/models', () => mockDb);
+
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
+
+jest.mock('@librechat/data-schemas', () => ({ logger: {} }));
 
 const { getSkillToolDeps, getSkillManagementFileSaver } = require('./skillDeps');
 

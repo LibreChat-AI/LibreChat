@@ -498,8 +498,8 @@ describe('createDeploymentSkillMethods', () => {
       isExecutable: false,
       author: expect.any(Types.ObjectId),
     });
-    expect(guideFile?.createdAt.getTime()).toEqual(expect.any(Number));
-    expect(guideFile?.updatedAt.getTime()).toEqual(expect.any(Number));
+    expect(guideFile?.createdAt?.getTime()).toEqual(expect.any(Number));
+    expect(guideFile?.updatedAt?.getTime()).toEqual(expect.any(Number));
     expect(guideFile).not.toHaveProperty('content');
     expect(base.listSkillFiles).not.toHaveBeenCalled();
 

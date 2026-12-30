@@ -13,4 +13,5 @@ export const learningUse = createSkillUseCheck({
   getRoleByName: async () => ({ permissions: { SKILLS: { USE: true } } }),
   getUserPrincipals: async ({ userId }) => [userId],
   hasPermission: async () => true,
+  findPluginSkillIds: async () => [],
 });

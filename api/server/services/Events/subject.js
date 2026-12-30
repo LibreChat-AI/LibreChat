@@ -27,6 +27,7 @@ const { resolveAgentFireAccess } = require('~/server/services/Schedules/access')
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const {
   getSkillDbMethods,
+  findPluginSkillIds,
   withDeploymentSkillIds,
 } = require('~/server/services/Endpoints/agents/skillDeps');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
@@ -103,6 +104,7 @@ module.exports = createSubscriptionHost({
     listTools: createServerToolLister({ ...readinessDeps, getCachedTools: getMCPServerTools }),
     listSkills: createSkillLister({
       findAccessibleResources,
+      findPluginSkillIds,
       withDeploymentSkillIds,
       getRoleByName: methods.getRoleByName,
       listSkillsByAccess: getSkillDbMethods().listSkillsByAccess,
