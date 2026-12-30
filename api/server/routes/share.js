@@ -13,6 +13,7 @@ const {
   isConversationImportError,
   generateCheckAccess,
   grantCreationPermissions,
+  isPublicOnCreation,
   ensureLinkPermissions,
   isFileSnapshotEnabled,
   isFileSnapshotKillSwitchActive,
@@ -547,7 +548,10 @@ router.post(
 
       const role = await getRoleByName(req.user.role);
       const sharedLinksPerms = role?.permissions?.[PermissionTypes.SHARED_LINKS] || {};
-      const grantPublic = sharedLinksPerms[Permissions.SHARE_PUBLIC] === true;
+      const grantPublic = isPublicOnCreation(
+        sharedLinksPerms,
+        req.config?.interfaceConfig?.sharedLinks,
+      );
       // Per-link opt-out: snapshot only when the feature is enabled AND the user
       // did not uncheck "share files" (body flag absent defaults to enabled).
       const snapshotFiles = isFileSnapshotEnabled(req.config) && requestedSnapshotFiles !== false;

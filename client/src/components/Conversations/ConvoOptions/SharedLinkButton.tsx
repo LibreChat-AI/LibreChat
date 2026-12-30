@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { Trans } from 'react-i18next';
-import { Link2Off, QrCode, RotateCw, Share, Users } from 'lucide-react';
+import { Link2Off, QrCode, RotateCw, Share } from 'lucide-react';
 import {
   PermissionTypes,
   Permissions,
@@ -296,23 +296,8 @@ export default function SharedLinkButton({
                 resourceType={ResourceType.SHARED_LINK}
                 resourceDbId={share?._id}
                 resourceName={conversation?.title ?? undefined}
-              >
-                <TooltipAnchor
-                  description={localize('com_ui_shared_link_manage_access')}
-                  render={(props) => (
-                    <Button
-                      {...props}
-                      type="button"
-                      size="icon"
-                      variant="outline"
-                      className="size-9 sm:size-10"
-                      aria-label={localize('com_ui_shared_link_manage_access')}
-                    >
-                      <Users className="size-4" aria-hidden="true" />
-                    </Button>
-                  )}
-                />
-              </GenericGrantAccessDialog>
+                buttonClassName="sm:h-10"
+              />
             )}
 
             <div className="ms-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">

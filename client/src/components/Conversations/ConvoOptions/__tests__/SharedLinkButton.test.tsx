@@ -43,10 +43,11 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/components/Sharing/GenericGrantAccessDialog', () => ({
   __esModule: true,
-  default: ({ children, resourceName }: { children: React.ReactNode; resourceName?: string }) => (
+  default: ({ children, resourceName }: { children?: React.ReactNode; resourceName?: string }) => (
     <>
       <span data-testid="access-resource">{resourceName}</span>
-      {children}
+      {/* Without children the dialog draws its own button, which names who has access. */}
+      {children ?? <button type="button" data-testid="audience-trigger" />}
     </>
   ),
 }));
@@ -93,12 +94,12 @@ describe('SharedLinkButton', () => {
   it('uses a compact update action before QR and link revocation', () => {
     renderActions();
 
-    const access = screen.getByRole('button', { name: 'com_ui_shared_link_manage_access' });
+    const access = screen.getByTestId('audience-trigger');
     const update = screen.getByRole('button', { name: 'com_ui_update_shared_link' });
     const qr = screen.getByRole('button', { name: 'com_ui_hide_qr' });
     const remove = screen.getByRole('button', { name: 'com_ui_delete_link' });
 
-    expect(access).not.toHaveTextContent('com_ui_shared_link_manage_access');
+    expect(access.compareDocumentPosition(update) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(update).not.toHaveTextContent('com_ui_update_shared_link');
     expect(update).toHaveClass('size-9', 'sm:size-10');
     expect(update.compareDocumentPosition(qr) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

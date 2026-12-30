@@ -181,6 +181,7 @@ export * from './shared-links/http';
 export * from './shared-links/protection';
 export * from './shared-links/publication';
 export * from './shared-links/session';
+export * from './shared-links/visibility';
 /* Stream */
 export * from './stream';
 /* Diagnostics */

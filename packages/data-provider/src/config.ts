@@ -5423,6 +5423,9 @@ export const interfaceSchema = z
           create: z.boolean().optional(),
           share: z.boolean().optional(),
           public: z.boolean().optional(),
+          /** Whether a new link is open to everyone as soon as it is created, for a role that
+           *  may share publicly. Off by default: the owner opens it from the access window. */
+          publicByDefault: z.boolean().optional(),
           snapshotFiles: z.boolean().optional(),
           qrCode: z.boolean().optional(),
         }),
