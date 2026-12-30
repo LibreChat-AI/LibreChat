@@ -499,6 +499,26 @@ describe('the focus', () => {
     expect(message).toHaveFocus();
   });
 
+  it('goes back to what opened the panel when a click on Close leaves it around the button', () => {
+    const { container, rerender } = render(page(false));
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    rerender(page(true));
+    closed.mockImplementationOnce(() => rerender(page(false)));
+    container.tabIndex = -1;
+    container.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    expect(message).toHaveFocus();
+  });
+
+  it('is not taken by a button that is clicked while the person is in another field', () => {
+    render(page(true));
+    const elsewhere = screen.getByLabelText('Elsewhere');
+    elsewhere.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    expect(elsewhere).toHaveFocus();
+  });
+
   it('is not taken back from a person who has gone elsewhere', () => {
     const { rerender } = render(page(false));
     screen.getByLabelText('Message').focus();
