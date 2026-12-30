@@ -21,6 +21,7 @@ import {
   assertToolApprovalTransportEpoch,
   bindToolApproval,
   getToolApprovalTransportCallId,
+  withProgramChecks,
 } from '~/tools/approval';
 import { buildToolApprovalPayload } from './hitl/__fixtures__/approval';
 import { registerToolApprovalHook } from '~/agents/hitl/hooks';
@@ -267,7 +268,11 @@ async function playTurn({
                 {
                   id: 'middle',
                   configId: 'parent',
-                  resolve: async () => ({ ...source('middle'), ...children }),
+                  resolve: async () => ({
+                    ...source('middle'),
+                    subagents: { enabled: true, allowSelf: false, agent_ids: ['branch'] },
+                    subagentAgentConfigs: [{ ...source('branch'), ...children }],
+                  }),
                 },
               ],
             }
@@ -285,7 +290,10 @@ async function playTurn({
   };
   const steps = inSubagent ? [task, first] : [first];
   if (inSubagent === 'nested')
-    steps.unshift({ ...task, id: 'parent', args: { ...task.args, subagent_type: 'middle' } });
+    steps.unshift(
+      { ...task, id: 'parent', args: { ...task.args, subagent_type: 'middle' } },
+      { ...task, id: 'branch', args: { ...task.args, subagent_type: 'branch' } },
+    );
   const read: string[] = [];
   const model = {
     invoke: async (prompt: BaseMessage[]) => {
@@ -425,14 +433,28 @@ describe('a tool called from code', () => {
     expect(removed).toEqual(['note-1', 'note-1']);
   });
 
-  it('uses the eager child of a lazily resolved agent as the caller', async () => {
-    const { removed } = await playTurn({
-      mode: 'always',
-      toolApproval: approval,
-      inSubagent: 'nested',
-    });
+  it('gives a run started during a program check its own foreground approvals', async () => {
+    const { removed } = await withProgramChecks(undefined, () =>
+      playTurn({ call: callDirectly, mode: 'allow', toolApproval: approval }),
+    );
     expect(removed).toEqual(['note-1']);
   });
+
+  it.each(['allow', 'deny', 'ask'])(
+    'applies the %s rule to a loaded descendant of a lazily resolved agent',
+    async (rule) => {
+      const { removed, trace } = await playTurn({
+        mode: 'always',
+        toolApproval: { ...approval, [rule]: [INNER] },
+        inSubagent: 'nested',
+      });
+      expect(executed).toEqual([CHILD]);
+      expect(removed).toEqual(rule === 'allow' ? ['note-1'] : []);
+      if (rule !== 'allow') {
+        expect(trace).toContainEqual(expect.objectContaining({ name: INNER, refused: true }));
+      }
+    },
+  );
 
   it.each([null, undefined])('runs an approved zero-argument tool with %s input', async (value) => {
     innerInput = value;

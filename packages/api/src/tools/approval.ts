@@ -188,6 +188,10 @@ export function withProgramChecks<T>(signal: AbortSignal | undefined, invoke: ()
   return programChecks.run({ signal }, invoke);
 }
 
+export function withoutProgramChecks<T>(invoke: () => T): T {
+  return programChecks.run(undefined, invoke);
+}
+
 export function getProgramChecks(): { signal?: AbortSignal } | undefined {
   return programChecks.getStore();
 }
@@ -200,8 +204,7 @@ export function runProgramTool<T>(
 ): Promise<T> {
   signal?.throwIfAborted();
   const run = executionContext.getStore()?.runProgramTool;
-  if (!run) return invoke();
-  return programChecks.run(undefined, () => run(caller, input, invoke, signal));
+  return withoutProgramChecks(() => (run ? run(caller, input, invoke, signal) : invoke()));
 }
 
 export async function assertToolApprovalExecution(

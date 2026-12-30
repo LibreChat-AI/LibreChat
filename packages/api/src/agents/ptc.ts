@@ -2,9 +2,9 @@ import type { DeniedProgrammaticCall, ProgrammaticHookContext } from '@librechat
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { PtcToolCallEvent } from 'librechat-data-provider';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
+import { runProgramTool, withoutProgramChecks } from '~/tools/approval';
 import { observeToolExecution } from '~/telemetry/tools';
 import { isMCPTool } from '~/tools/classification';
-import { runProgramTool } from '~/tools/approval';
 
 /** Whole-preview budget for one inner call's arguments. */
 const ARGS_PREVIEW_MAX_CHARS = 96;
@@ -183,10 +183,6 @@ export function instrumentPtcToolMap({
   for (const [name, tool] of toolMap) {
     const mcp = isMCPTool(tool);
     const excluded = traceExclusions?.has(name);
-    if (excluded && !mcp) {
-      instrumented.set(name, tool);
-      continue;
-    }
     instrumented.set(
       name,
       new Proxy(tool, {
@@ -200,12 +196,15 @@ export function instrumentPtcToolMap({
             input: string | Record<string, unknown> | null | undefined,
             config?: unknown,
           ): Promise<unknown> => {
-            const call = () =>
-              (target.invoke as (input: unknown, config?: unknown) => Promise<unknown>).call(
+            signal?.throwIfAborted();
+            const call = () => {
+              signal?.throwIfAborted();
+              return (target.invoke as (input: unknown, config?: unknown) => Promise<unknown>).call(
                 target,
                 input,
                 config,
               );
+            };
             const invoke = mcp
               ? () =>
                   runProgramTool(
@@ -214,7 +213,7 @@ export function instrumentPtcToolMap({
                     call,
                     signal,
                   )
-              : call;
+              : () => withoutProgramChecks(call);
             if (excluded) return invoke();
             const callId = `${toolCallId}:${sequence++}`;
             const startedAt = Date.now();

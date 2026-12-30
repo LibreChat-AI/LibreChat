@@ -15,10 +15,14 @@ import type { Run, IState } from '@librechat/agents';
 import type { ToolApprovalExecution } from '~/tools/approval';
 import type { RunApprovals } from '~/agents/host/context';
 import type { ParsedServerConfig } from '~/mcp/types';
+import {
+  getProgramChecks,
+  withoutProgramChecks,
+  getToolApprovalExecutionScope,
+} from '~/tools/approval';
 import { bindToolApproval, getToolApprovalBinding, getToolApprovalName } from '~/tools/approval';
 import { withToolApprovalExecution, getToolApprovalIdentity } from '~/tools/approval';
 import { bindToolReviewAuthority, getToolReviewAuthority } from '~/tools/approval';
-import { getProgramChecks, getToolApprovalExecutionScope } from '~/tools/approval';
 import { requiresEphemeralUserConnection } from '~/mcp/utils';
 import { projectMCPApprovalAuthority } from '~/mcp/approval';
 import { getToolApprovalAuthKind } from '~/tools/approval';
@@ -867,9 +871,10 @@ export function bindRunToolApprovalSession(
     const processStream = run.processStream;
     run.processStream = function (...args) {
       const execution = sessions.get(this);
+      const invoke = () => processStream.apply(this, args);
       return execution
-        ? withToolApprovalExecution(execution, () => processStream.apply(this, args))
-        : processStream.apply(this, args);
+        ? withoutProgramChecks(() => withToolApprovalExecution(execution, invoke))
+        : invoke();
     };
   }
   sessions.set(run, session);
