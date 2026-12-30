@@ -999,6 +999,27 @@ describe('removing', () => {
       });
     });
 
+    it('go for every server of a plugin, not only the first', async () => {
+      const owner = caller();
+      const two: Files = {
+        ...basic,
+        'mcp.json': servers({
+          docs: { type: 'streamable-http', url },
+          api: { type: 'sse', url: 'https://api.example.com/sse' },
+        }),
+      };
+      const plugin = await add(owner, two);
+      const names = (await db.listPluginServers(plugin.id)).map(({ name }) => name);
+      expect(names).toHaveLength(2);
+      for (const name of names) {
+        await signIn(owner, name);
+      }
+      await service().remove(owner, plugin.id);
+      await clear();
+      expect(await signIns()).toEqual([]);
+      expect(disconnect).toHaveBeenCalledTimes(2);
+    });
+
     it('keep the plugin in the queue while one of them cannot be deleted', async () => {
       const owner = caller();
       const plugin = await add(owner, files);
@@ -1091,6 +1112,15 @@ describe('removing', () => {
       await join();
       value(await service().removeInstall(reader, plugin.id));
       expect(await signIns()).toEqual(heldBy(owner, name));
+    });
+
+    it('keep a sign-in when the removal itself did not happen', async () => {
+      const [owner, reader] = [caller(), caller()];
+      const plugin = await add(owner, files);
+      const [{ name }] = await db.listPluginServers(plugin.id);
+      await signIn(reader, name);
+      expect(codeOf(await service().removeInstall(reader, plugin.id))).toBe('not_found');
+      expect(await signIns()).toEqual(heldBy(reader, name));
     });
 
     it('do not keep a person from removing it when they cannot be cleared', async () => {
