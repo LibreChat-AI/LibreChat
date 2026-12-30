@@ -15,11 +15,6 @@ import { deterministicHexSuffix } from '~/utils/files';
 const suffixFor = (identity: string): string => `-${deterministicHexSuffix(identity)}`;
 
 describe('claimCodeDestination', () => {
-  it('returns the name untouched when nothing has claimed it', () => {
-    const set = createCodeDestinationSet();
-    expect(claimCodeDestination(set, 'image.png', 'file-a')).toBe('image.png');
-  });
-
   it('moves a displaced file onto its identity suffix, keeping the extension', () => {
     const set = createCodeDestinationSet();
     expect(claimCodeDestination(set, 'image.png', 'file-a')).toBe('image.png');

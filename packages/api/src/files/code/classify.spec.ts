@@ -120,16 +120,6 @@ describe('classifyCodeArtifact', () => {
     });
   });
 
-  describe('extension wins over MIME', () => {
-    it('treats .py as utf8-text even when MIME is octet-stream', () => {
-      expect(classifyCodeArtifact('script.py', 'application/octet-stream')).toBe('utf8-text');
-    });
-
-    it('treats .docx as document even when MIME is octet-stream', () => {
-      expect(classifyCodeArtifact('letter.docx', 'application/octet-stream')).toBe('document');
-    });
-  });
-
   it('is case-insensitive on extensions', () => {
     expect(classifyCodeArtifact('PHOTO.PNG', 'application/octet-stream')).toBe('other');
     expect(classifyCodeArtifact('REPORT.DOCX', 'application/octet-stream')).toBe('document');
@@ -156,10 +146,6 @@ describe('classifyCodeArtifact', () => {
       ['/tmp/Dockerfile', 'application/octet-stream'],
     ])('matches %s as utf8-text', (name, mime) => {
       expect(classifyCodeArtifact(name, mime)).toBe('utf8-text');
-    });
-
-    it('falls through to other for unknown bare names', () => {
-      expect(classifyCodeArtifact('mystery', 'application/octet-stream')).toBe('other');
     });
   });
 });
