@@ -7,14 +7,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArchiveRestore, Ellipsis, Trash2 } from 'lucide-react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Alert,
-  Button,
-  EmptyState,
-  DropdownPopup,
-  FileIcon,
-  disabledInkClasses,
-} from '@librechat/client';
+import { Alert, Button, EmptyState, DropdownPopup, FileIcon } from '@librechat/client';
 import type { TrashedFile, TrashPurgeFailure } from 'librechat-data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { formatFileSize, cn } from '~/utils';
@@ -26,8 +19,6 @@ import Loading from './Loading';
 /** A file whose deletion started stays listed past its deadline, until it is really gone. */
 const isListed = (file: TrashedFile, now: number) =>
   file.deletion != null || Date.parse(file.purgeAfter) > now;
-
-const disabledRow = `${disabledInkClasses} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`;
 
 export default function Trash() {
   const localize = useLocalize();
@@ -217,7 +208,6 @@ export default function Trash() {
                           busy ||
                           running ||
                           (file.deletion != null && !file.restorable && !file.unverified),
-                        className: disabledRow,
                         onClick: () => {
                           purge.reset();
                           restore.mutate([file.file_id]);
@@ -228,7 +218,7 @@ export default function Trash() {
                         label: localize('com_files_purge'),
                         disabled: busy || running,
                         hideOnClick: false,
-                        className: `text-text-destructive ${disabledRow}`,
+                        className: 'text-text-destructive',
                         ref: menu === file.file_id ? trigger : undefined,
                         onClick: () => setTarget(file),
                       },

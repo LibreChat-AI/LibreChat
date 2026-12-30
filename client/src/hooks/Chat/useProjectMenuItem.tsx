@@ -98,7 +98,16 @@ export default function useProjectMenuItem({
   /** A disabled query still exposes cached data, and every row of the project page mounts this hook,
    *  so a closed menu builds nothing: the items exist only while their menu is open. */
   if (!enabled) {
-    return { ...trigger, subItems: [{ label: localize('com_ui_loading'), disabled: true }] };
+    return {
+      ...trigger,
+      subItems: [
+        {
+          label: localize('com_ui_loading'),
+          disabled: true,
+          className: 'aria-disabled:opacity-100',
+        },
+      ],
+    };
   }
 
   const projects = listedProjects(data);
@@ -135,7 +144,12 @@ export default function useProjectMenuItem({
     } else if (data != null && !isError) {
       statusKey = 'com_ui_no_projects';
     }
-    subItems.push({ id: rowId('status'), label: localize(statusKey), disabled: true });
+    subItems.push({
+      id: rowId('status'),
+      label: localize(statusKey),
+      disabled: true,
+      className: 'aria-disabled:opacity-100',
+    });
   }
 
   /** One paging row with one id, whatever it currently says, so the focus the user put on it
@@ -147,6 +161,7 @@ export default function useProjectMenuItem({
         id: rowId('status'),
         label: localize('com_ui_projects_load_error'),
         disabled: true,
+        className: 'aria-disabled:opacity-100',
       });
     }
     subItems.push({

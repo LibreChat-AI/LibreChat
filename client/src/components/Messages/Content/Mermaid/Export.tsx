@@ -185,7 +185,6 @@ const MermaidExport = memo(function MermaidExport({
       label: localize('com_ui_loading'),
       ariaLabel: localize(EXPORTING_KEYS[format]),
       icon: <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" />,
-      className: 'text-text-secondary',
     });
     const items: MenuItemProps[] = EXPORT_FORMATS.map(({ format, labelKey, Icon }) => ({
       label: localize(labelKey),
