@@ -7,6 +7,7 @@
 - `ChatPanel` shows a question of the `ask_user_question` tool once. It drew the question a second time above the card that takes the answer.
 - A question of a tool that a subagent runs shows below the row of the subagent and in its opened conversation, and names the subagent. The tool was told that nobody can answer.
 - The header of a tool group shows how many calls were stopped, also when the names of its tools are long. The count was cut off.
+- The header of a titled group of steps still shows how many calls were stopped once the work ends. The count disappeared then.
 
 ## 0.1.0-next.25
 
