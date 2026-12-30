@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useStore } from 'jotai';
-import { mergeReturnedDraftText } from '@librechat/chat';
+import { mergeQueuedMessages, mergeReturnedDraftText } from '@librechat/chat';
 import {
   filesFamily,
+  SIDE_CHAT_PANE,
   heldSendFamily,
   returnedDraftFamily,
   parkInterruptedDraft,
@@ -21,6 +22,7 @@ import {
   setFilesDraft,
   getParkedDrafts,
   setParkedDrafts,
+  isParkedDraftRow,
   watchDraftDiscard,
   persistParkedDraft,
   setDraft as saveDraft,
@@ -48,6 +50,7 @@ export default function useReturnedDraft({
   editToComposer,
   canRestoreToComposer,
   answerModeActive = false,
+  conversationTemporary = false,
   settleText,
 }: {
   index: number;
@@ -58,11 +61,13 @@ export default function useReturnedDraft({
   editToComposer: ComposerRestore['editToComposer'];
   canRestoreToComposer: ComposerRestore['canRestoreToComposer'];
   answerModeActive?: boolean;
+  conversationTemporary?: boolean;
   settleText?: (text: string, targetConversationId?: string | null) => void;
 }): void {
   const store = useStore();
   const { saveDrafts, isTemporary } = useChatSettings();
-  const temporary = index === 0 && isTemporary;
+  const tracksParked = index === 0 || index === SIDE_CHAT_PANE;
+  const temporary = (index === 0 && isTemporary) || conversationTemporary;
   const stateKey = getReasoningStateKey(conversationId, index);
   const draftId = getConversationDraftId(index, conversationId);
   const [draft, setDraft] = useAtom(returnedDraftFamily(stateKey));
@@ -113,7 +118,7 @@ export default function useReturnedDraft({
         id: messageId,
         refusal: matchesHeld ? held?.refusal : undefined,
       });
-      if (parked != null && index === 0 && saveDrafts && !temporary) {
+      if (parked != null && tracksParked && saveDrafts && !temporary) {
         persistParkedDraft(draftId, parked);
       }
       if (saveDrafts && !temporary) {
@@ -192,10 +197,11 @@ export default function useReturnedDraft({
     setDraft,
     store,
     index,
+    tracksParked,
   ]);
 
   useEffect(() => {
-    if (index !== 0 || !saveDrafts || temporary || parkedHydratedRef.current === draftId) {
+    if (!tracksParked || !saveDrafts || temporary || parkedHydratedRef.current === draftId) {
       return;
     }
     const parked = getParkedDrafts(draftId);
@@ -204,10 +210,10 @@ export default function useReturnedDraft({
       store.set(queuedMessagesByConvoId(conversationId), (prev) => {
         const existingIds = new Set(prev.map((row) => row.id));
         const additions = parked.filter((row) => !existingIds.has(row.id));
-        return additions.length > 0 ? [...prev, ...additions] : prev;
+        return additions.length > 0 ? mergeQueuedMessages(prev, additions) : prev;
       });
     }
-  }, [index, draftId, conversationId, saveDrafts, temporary, store]);
+  }, [tracksParked, draftId, conversationId, saveDrafts, temporary, store]);
 
   useEffect(() => {
     if (isSubmitting || !saveDrafts || temporary || hydratedRef.current === draftId) {
@@ -238,13 +244,11 @@ export default function useReturnedDraft({
   }, [draftId, conversationId, stateKey, isSubmitting, saveDrafts, temporary, store]);
 
   useEffect(() => {
-    if (index !== 0) {
+    if (!tracksParked) {
       return;
     }
     const liveQueued = store.get(queuedMessagesByConvoId(conversationId));
-    const liveIds = new Set(
-      liveQueued.filter((row) => row.id.startsWith('returned-')).map((row) => row.id),
-    );
+    const liveIds = new Set(liveQueued.filter(isParkedDraftRow).map((row) => row.id));
     if (seenParkedRef.current.draftId !== draftId) {
       seenParkedRef.current = { draftId, ids: new Set(liveIds) };
     }
@@ -270,7 +274,7 @@ export default function useReturnedDraft({
         );
       }
     }
-  }, [index, store, draftId, conversationId, saveDrafts, temporary, queued]);
+  }, [tracksParked, store, draftId, conversationId, saveDrafts, temporary, queued]);
 
   useEffect(() => {
     const startedRun = !prevSubmittingRef.current && isSubmitting;

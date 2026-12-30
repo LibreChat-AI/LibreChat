@@ -269,4 +269,99 @@ describe('startGeneration', () => {
       }
     },
   );
+
+  it.each([
+    ['5xx response', httpError(502, { error: 'Bad gateway' })],
+    ['network error on every try', Object.assign(new Error('offline'), { code: 'ERR_NETWORK' })],
+    ['request timeout (408)', httpError(408, { error: 'Request timeout' })],
+    ['transport timeout', Object.assign(new Error('timeout'), { code: 'ECONNABORTED' })],
+  ])(
+    'restores a plain queued row with needsExplicitSend when start ends in %s',
+    async (_label, failure) => {
+      jest.useFakeTimers();
+      try {
+        const queued = {
+          ...submission,
+          queuedMessageOrigin: {
+            item: { id: 'q-1', text: 'Hi', createdAt: 1 },
+            beforeIds: [],
+            afterIds: [],
+          },
+        } as unknown as TSubmission;
+        const { host, run } = setup();
+        (host.start as jest.Mock).mockRejectedValue(failure);
+        const pending = startGeneration(run, host, queued);
+        await jest.runAllTimersAsync();
+        await expect(pending).resolves.toBeNull();
+        expect(host.steers.restoreQueued).toHaveBeenCalledWith(queued, undefined, undefined, {
+          needsExplicitSend: true,
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('parks a plain queued row on mid-POST reload or departed failure without double-restoring on success', async () => {
+    const queued = {
+      ...submission,
+      queuedMessageOrigin: {
+        item: { id: 'q-1', text: 'Hi', createdAt: 1 },
+        beforeIds: [],
+        afterIds: [],
+      },
+    } as unknown as TSubmission;
+
+    // Mid-POST reload fires pagehide before the POST resolves.
+    let onPageHide: (() => void) | undefined;
+    const hideUnsubscribe = jest.fn();
+    const reloadSetup = setup();
+    reloadSetup.host.visibility.onPageHide = (fn) => {
+      onPageHide = fn;
+      return hideUnsubscribe;
+    };
+    let resolveStart!: (value: unknown) => void;
+    (reloadSetup.host.start as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveStart = resolve)),
+    );
+    const pendingReload = startGeneration(reloadSetup.run, reloadSetup.host, queued);
+    onPageHide?.();
+    expect(reloadSetup.host.steers.restoreQueued).toHaveBeenCalledWith(
+      queued,
+      undefined,
+      undefined,
+      { needsExplicitSend: true },
+    );
+    resolveStart({ streamId: 's-1', generationCreatedAt: 1000, generationProtocolVersion: 2 });
+    await pendingReload;
+    expect(hideUnsubscribe).toHaveBeenCalled();
+
+    // Another chat opened meanwhile: POST fails with 502 while transport stays alive.
+    const navSetup = setup();
+    const viewController = new AbortController();
+    const transportController = new AbortController();
+    (navSetup.host.start as jest.Mock).mockImplementationOnce(async () => {
+      viewController.abort();
+      throw httpError(502, { error: 'Bad gateway' });
+    });
+    await expect(
+      startGeneration(
+        navSetup.run,
+        navSetup.host,
+        queued,
+        viewController.signal,
+        transportController.signal,
+      ),
+    ).resolves.toBeNull();
+    expect(navSetup.host.steers.restoreQueued).toHaveBeenCalledWith(queued, undefined, undefined, {
+      needsExplicitSend: true,
+    });
+    expect(navSetup.host.events.showStartFailure).toHaveBeenCalledWith(
+      queued,
+      { error: 'Bad gateway' },
+      undefined,
+      expect.anything(),
+      expect.objectContaining({ interrupted: true }),
+    );
+  });
 });

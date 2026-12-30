@@ -1198,6 +1198,52 @@ describe('Queue', () => {
       expect(screen.queryByText('Interrupted, not sent')).not.toBeInTheDocument();
     });
 
+    it('labels an uncertain start row as possibly sent and marks a local row behind it as waiting', () => {
+      renderQueue(
+        [
+          queued({
+            id: 'q-uncertain',
+            text: 'First queued message',
+            needsExplicitSend: true,
+            deliveryUncertain: true,
+          }),
+          queued({
+            id: 'q-next',
+            text: 'Second queued message',
+          }),
+        ],
+        steeringWith({ duringRunActive: false, canSteer: false, canSendQueuedNow: true }),
+      );
+
+      const [first, second] = screen.getAllByTestId('queued-message-row').map((row) => within(row));
+      expect(first.getByText('May already have been sent')).toBeInTheDocument();
+      expect(first.queryByText('Waiting for the message above')).not.toBeInTheDocument();
+      expect(first.getByRole('button', { name: 'Send now' })).toBeEnabled();
+      expect(first.getByLabelText('Edit message')).toBeEnabled();
+      expect(first.getByLabelText('Remove message')).toBeEnabled();
+
+      expect(first.getByLabelText('Disable queue')).toBeDisabled();
+      expect(second.getByText('Waiting for the message above')).toBeInTheDocument();
+      expect(second.getByRole('button', { name: 'Send now' })).toBeEnabled();
+    });
+
+    it('blocks steering or escalating a delivery-uncertain row while another run is active', () => {
+      renderQueue(
+        [
+          queued({
+            id: 'q-uncertain',
+            text: 'Possibly sent turn',
+            needsExplicitSend: true,
+            deliveryUncertain: true,
+          }),
+        ],
+        steeringWith({ duringRunActive: true, canSteer: true, canSendQueuedNow: true }),
+      );
+
+      expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled();
+      expect(screen.queryByTestId('queued-interrupt-now')).not.toBeInTheDocument();
+    });
+
     describe('status label under the message text', () => {
       /* jsdom has no layout, so these assert structure only: the label sits
          inside the same column as the message text, after it, exactly once.

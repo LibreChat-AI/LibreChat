@@ -4532,6 +4532,7 @@
   "com_ui_queue_send": "Queue message for after the response",
   "com_ui_queue_start_new_chat": "Start in a new chat",
   "com_ui_queued_attachment_count": "{{0}} attachments queued with this message",
+  "com_ui_queued_may_be_sent": "May already have been sent",
   "com_ui_queued_messages": "Queued messages",
   "com_ui_queued_quote_count": "{{0}} quoted excerpts included with this message",
   "com_ui_queued_turn_blocked": "Waiting for the message above",

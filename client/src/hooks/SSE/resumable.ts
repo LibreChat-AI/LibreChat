@@ -40,7 +40,7 @@ export function useResumableServices({
 
   const cache = useResumableCache(getMessages, runIndex);
   const steerState = useSteerState();
-  const steers = useResumableSteers(steerState);
+  const steers = useResumableSteers(steerState, { runIndex, isAddedRequest });
   const { events, usage } = useResumableEvents({
     run,
     runIndex,
