@@ -94,7 +94,7 @@ const mayHaveServer = (plugin: string, server: string): boolean => {
 };
 
 /** What a name of `namePluginServer` looks like. */
-const isPluginServerName = (name: string): boolean => /-[0-9a-f]{8}$/.test(name);
+const isPluginServerName = (name: string): boolean => /-_[0-9a-f]{16}$/.test(name);
 
 export interface PluginServersDeps extends Pick<PluginFinder, 'findInstalled' | 'mayUse'> {
   /** The agents with plugins that this person may use, each with its plugins. */
