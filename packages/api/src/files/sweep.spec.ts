@@ -7,6 +7,7 @@ import {
   getExpiredFileRetryDelay,
   getFileRetentionMaxAttempts,
   getFileRetentionSweepInterval,
+  createExpiredFileSweepRequest,
 } from './sweep';
 
 describe('expired file sweep helpers', () => {
@@ -78,6 +79,12 @@ describe('expired file sweep helpers', () => {
       files: [expect.objectContaining({ file_id: 'expired-provider-file' })],
     });
     expect(result).toEqual({ scanned: 1, deleted: 1, failed: 0 });
+    expect(
+      createExpiredFileSweepRequest({
+        file: { file_id: 'expired-provider-file', source: FileSources.azure, tenantId: '' },
+        userId: 'user-123',
+      }).user.tenantId,
+    ).toBe('');
   });
 
   it('counts files without owners as failed without deleting them', async () => {

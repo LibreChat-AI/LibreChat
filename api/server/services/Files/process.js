@@ -288,6 +288,8 @@ const deleteAgentWithFiles = (search, req) =>
     },
   );
 
+const getSweepUserById = (userId) => db.getUserById(userId, 'role idOnTheSource');
+
 /**
  * Deletes expired file storage before removing the corresponding File records.
  *
@@ -297,7 +299,7 @@ const deleteAgentWithFiles = (search, req) =>
  * @param {object} params
  * @param {AppConfig} params.appConfig
  * @param {number} [params.limit]
- * @param {() => Promise<AppConfig>} [params.loadAppConfig]
+ * @param {(options?: object) => Promise<AppConfig>} [params.loadAppConfig]
  * @returns {Promise<{ scanned: number, deleted: number, failed: number }>}
  */
 async function sweepExpiredFiles(options = {}) {
@@ -307,6 +309,7 @@ async function sweepExpiredFiles(options = {}) {
     incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
     deferExpiredFile: db.deferExpiredFile,
     releaseHeldFiles: db.releaseHeldFiles,
+    getUserById: getSweepUserById,
     isShuttingDown: isShutdownInProgress,
     logger,
   });
@@ -329,7 +332,7 @@ function startExpiredFileSweep(options = {}) {
     retryTrashedFile: db.retryTrashedFile,
     processDeleteRequest,
     hasStoredFile,
-    getUserById: (userId) => db.getUserById(userId, 'role idOnTheSource'),
+    getUserById: getSweepUserById,
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
