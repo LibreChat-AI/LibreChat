@@ -7,6 +7,11 @@ import { useLocalize } from '~/hooks';
 import { ESide } from '~/common';
 import { cn } from '~/utils';
 
+/** A configured step limit from `endpoints.agents`, or undefined when unset or unusable. */
+function stepLimit(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
 export default function MaxAgentSteps() {
   const localize = useLocalize();
   const { control } = useFormContext<AgentForm>();
@@ -14,11 +19,9 @@ export default function MaxAgentSteps() {
   const page = useWorkspace();
   const system = localize('com_nav_theme_system');
   const { agentsConfig } = useAgentPanelContext();
+  const max = stepLimit(agentsConfig?.maxRecursionLimit);
   /* Match resolveRecursionLimit when the agent inherits the system setting. */
-  const limit = Math.min(
-    agentsConfig?.recursionLimit ?? 50,
-    agentsConfig?.maxRecursionLimit ?? Infinity,
-  );
+  const limit = Math.min(stepLimit(agentsConfig?.recursionLimit) ?? 50, max ?? Infinity);
 
   const field = (
     <Controller
@@ -30,6 +33,7 @@ export default function MaxAgentSteps() {
           variant={page ? 'field' : 'default'}
           inputMode="numeric"
           min={1}
+          max={max}
           precision={0}
           value={field.value ?? null}
           onChange={field.onChange}
