@@ -69,6 +69,8 @@ export const agentAvatarSchema: z.ZodObject<{
   source: z.string(),
 });
 
+type AgentAvatar = { filepath: string; source: string };
+
 const REMOTE_AVATAR_SOURCES = new Set<string>([
   FileSources.s3,
   FileSources.azure_blob,
@@ -76,14 +78,12 @@ const REMOTE_AVATAR_SOURCES = new Set<string>([
   FileSources.firebase,
 ]);
 
-/** Remote storage avatars must persist their storage URL, never a rewritten `/images/` route. */
-const createAgentAvatarSchema: z.ZodType<{ filepath: string; source: string }> =
-  agentAvatarSchema.refine(
-    ({ filepath, source }) => !REMOTE_AVATAR_SOURCES.has(source) || /^https?:\/\//i.test(filepath),
-    {
-      message: 'Remote avatar filepath must be an http(s) URL',
-      path: ['filepath'],
-    },
+/** Drops non-http(s) remote avatars (such as rewritten `/images/` paths) on create so copied agents succeed without a picture. */
+const createAgentAvatarSchema: z.ZodType<AgentAvatar | undefined, AgentAvatar> =
+  agentAvatarSchema.transform((avatar) =>
+    REMOTE_AVATAR_SOURCES.has(avatar.source) && !/^https?:\/\//i.test(avatar.filepath)
+      ? undefined
+      : avatar,
   );
 
 /** Persisted resource schema. Full file records are populated only after database authorization. */
