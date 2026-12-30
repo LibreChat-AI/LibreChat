@@ -74,7 +74,6 @@ export {
   acceptedSteerClientIdsByConvoId,
   pendingSteerCancelClientIdsFamily,
   activeGenerationCreatedAtByConvoId,
-  composerApprovalModeFamily,
   activeGenerationProtocolVersionByConvoId,
 } from './react/steer/atoms';
 export type { RevealedQueuedTurn } from './react/steer/atoms';

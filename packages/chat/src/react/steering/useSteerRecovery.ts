@@ -9,11 +9,7 @@ import {
   isDefiniteSteerRejection,
   isLegacyDeliveryUncertain,
 } from '../../core';
-import {
-  pendingSteersByConvoId,
-  composerApprovalModeFamily,
-  pendingSteerCancelClientIdsFamily,
-} from '../steer/atoms';
+import { pendingSteersByConvoId, pendingSteerCancelClientIdsFamily } from '../steer/atoms';
 import { useComposerRestoreHost } from '../steer/restore';
 import { isSubmittingFamily } from '../submission';
 import { resolveAcknowledgedSteer } from './chips';
@@ -40,7 +36,7 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
   const cancelSteer = host.useCancelSteer();
   const convertSteersToQueued = useSteerConvert();
   const rehomeSteer = useSteerRehome(conversationId);
-  const { rewakeDrain } = useComposerRestoreHost();
+  const { rewakeDrain, readApprovalMode } = useComposerRestoreHost();
   const jotaiStore = useStore();
   const { getPaneConversations } = host.useSettings();
 
@@ -69,15 +65,15 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
     return held;
   }, [conversationId, getPaneConversations, jotaiStore]);
 
-  /** The failed steer as it is sent again: without its refusal, and under the mode that the
-   *  composer shows now, so a stricter choice made since the first try holds for the retry. */
+  /** The failed steer as it is sent again: without its refusal, and under the mode that this
+   *  pane's composer shows now, so a stricter choice made since the first try holds for the retry. */
   const refreshSteer = useCallback(
     ({ refusal: _refusal, codeApprovalMode: sentMode, ...steer }: PendingSteer): PendingSteer => {
-      const shownMode = jotaiStore.get(composerApprovalModeFamily(conversationId));
+      const shownMode = readApprovalMode();
       const mode = shownMode === undefined ? sentMode : shownMode;
       return { ...steer, ...(mode != null && { codeApprovalMode: mode }) };
     },
-    [conversationId, jotaiStore],
+    [readApprovalMode],
   );
 
   const markSending = useCallback(

@@ -11,10 +11,10 @@ import {
   acceptedSteerClientIdsByConvoId,
   activeGenerationCreatedAtByConvoId,
   appliedSteerIdsByConvoId,
-  composerApprovalModeFamily,
   pendingSteersByConvoId,
   resetSteerFamilies,
 } from '@librechat/chat/react';
+import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { RewakeDrain } from '@librechat/chat/react';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { usePaneConversations } from '~/routes/ChatSettings';
@@ -65,6 +65,16 @@ function RewakePublisher({ rewake, children }: { rewake: RewakeDrain; children: 
   return <>{children}</>;
 }
 
+/** Shows an approval mode the way a mounted composer does; `undefined` stands for no composer. */
+function ModePublisher({ mode }: { mode?: CodeApprovalMode | null }) {
+  const { publishApprovalMode } = useComposerRestoreHost();
+  React.useEffect(
+    () => (mode === undefined ? undefined : publishApprovalMode(mode)),
+    [publishApprovalMode, mode],
+  );
+  return null;
+}
+
 /** The app's own pane reader, behind the settings context the hook reads it from. */
 function PaneSettings({ children }: { children: React.ReactNode }) {
   const getPaneConversations = usePaneConversations();
@@ -75,7 +85,11 @@ function PaneSettings({ children }: { children: React.ReactNode }) {
   return <ChatSettingsContext.Provider value={settings}>{children}</ChatSettingsContext.Provider>;
 }
 
-function setup(initialize?: (snapshot: MutableSnapshot) => void, rewake?: RewakeDrain) {
+function setup(
+  initialize?: (snapshot: MutableSnapshot) => void,
+  rewake?: RewakeDrain,
+  shownMode?: CodeApprovalMode | null,
+) {
   const wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <RecoilRoot
@@ -87,6 +101,7 @@ function setup(initialize?: (snapshot: MutableSnapshot) => void, rewake?: Rewake
         <SteerHostTestProvider>
           <PaneSettings>
             <ComposerRestoreProvider>
+              <ModePublisher mode={shownMode} />
               {rewake ? <RewakePublisher rewake={rewake}>{children}</RewakePublisher> : children}
             </ComposerRestoreProvider>
           </PaneSettings>
@@ -145,18 +160,21 @@ describe('useSteerRecovery', () => {
       ['keeps its own mode while no composer is mounted', 'acceptEdits', undefined, 'acceptEdits'],
     ] as const)('%s', async (_case, sent, shown, expected) => {
       mockMutateAsync.mockRejectedValue(new Error('offline'));
-      const { result } = setup(() => {
-        getDefaultStore().set(composerApprovalModeFamily(CONVO_ID), shown);
-        getDefaultStore().set(pendingSteersByConvoId(CONVO_ID), [
-          {
-            steerId: 'local-1',
-            text: 'redo this',
-            status: 'failed',
-            createdAt: 5,
-            codeApprovalMode: sent,
-          },
-        ]);
-      });
+      const { result } = setup(
+        () => {
+          getDefaultStore().set(pendingSteersByConvoId(CONVO_ID), [
+            {
+              steerId: 'local-1',
+              text: 'redo this',
+              status: 'failed',
+              createdAt: 5,
+              codeApprovalMode: sent,
+            },
+          ]);
+        },
+        undefined,
+        shown,
+      );
       act(() => result.current.recovery.retry('local-1'));
       await flush();
       expect(mockMutateAsync.mock.calls[0]?.[0].codeApprovalMode).toBe(expected);
@@ -165,6 +183,46 @@ describe('useSteerRecovery', () => {
         expect.objectContaining({ steerId: 'local-1', status: 'failed' }),
       ]);
       expect(result.current.chips[0].codeApprovalMode).toBe(expected);
+    });
+
+    it('keeps the mode of its own pane when another pane of the chat closes', async () => {
+      mockMutateAsync.mockReturnValue(new Promise(() => undefined));
+      getDefaultStore().set(pendingSteersByConvoId(CONVO_ID), [
+        {
+          steerId: 'local-1',
+          text: 'redo this',
+          status: 'failed',
+          createdAt: 5,
+          codeApprovalMode: 'fullAccess',
+        },
+      ]);
+      function Row() {
+        const { retry } = useSteerRecovery(CONVO_ID);
+        return <button aria-label="retry" onClick={() => retry('local-1')} />;
+      }
+      const panes = (isOtherOpen: boolean, isOldOpen: boolean) => (
+        <QueryClientProvider client={queryClient}>
+          <RecoilRoot>
+            <SteerHostTestProvider>
+              <ComposerRestoreProvider>
+                {isOldOpen && <ModePublisher key="old" mode="fullAccess" />}
+                <ModePublisher key="new" mode="ask" />
+                <Row />
+              </ComposerRestoreProvider>
+              {isOtherOpen && (
+                <ComposerRestoreProvider>
+                  <ModePublisher mode="fullAccess" />
+                </ComposerRestoreProvider>
+              )}
+            </SteerHostTestProvider>
+          </RecoilRoot>
+        </QueryClientProvider>
+      );
+      const { rerender, getByRole } = render(panes(true, true));
+      /** The other pane closes, and so does a composer that this pane has replaced already. */
+      rerender(panes(false, false));
+      act(() => getByRole('button').click());
+      expect(mockMutateAsync.mock.calls[0]?.[0].codeApprovalMode).toBe('ask');
     });
 
     it('does not retry an uncertain protocol-v1 delivery', () => {

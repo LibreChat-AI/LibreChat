@@ -3,6 +3,7 @@ import { useSteering } from '@librechat/chat/react';
 import { RecoilRoot, type MutableSnapshot } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, renderHook, waitFor } from '@testing-library/react';
+import { ComposerRestoreProvider, useComposerRestoreHost } from '@librechat/chat/react';
 import { useQueueDrain, isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
 import { claimQueuedIntent, releaseQueuedIntent, applyPendingAction } from '@librechat/chat';
 import {
@@ -50,11 +51,11 @@ import {
   activeGenerationCreatedAtByConvoId,
   activeGenerationProtocolVersionByConvoId,
   appliedSteerIdsByConvoId,
-  composerApprovalModeFamily,
   pendingSteersByConvoId,
   resetSteerFamilies,
 } from '@librechat/chat/react';
 import type { CodeApprovalMode, TConversation, TFile, TMessage } from 'librechat-data-provider';
+import type { ComposerRestoreHost } from '@librechat/chat/react';
 import type { QueuedMessage } from '@librechat/chat';
 import type { ExtendedFile } from '~/common';
 import { clearAllDrafts, getPendingDraftId, getNewConversationDraftId } from '~/utils';
@@ -216,6 +217,11 @@ const withActiveGeneration =
 function setup(params: HookParams = {}, initialize?: (snapshot: MutableSnapshot) => void) {
   const sendNow = jest.fn();
   const stopGenerating = jest.fn();
+  let host: ComposerRestoreHost | undefined;
+  const HostProbe = () => {
+    host = useComposerRestoreHost();
+    return null;
+  };
   let setGenerationCreatedAt: ((value: number | null) => void) | undefined;
   const GenerationProbe = () => {
     setGenerationCreatedAt = useSetAtom(
@@ -229,7 +235,10 @@ function setup(params: HookParams = {}, initialize?: (snapshot: MutableSnapshot)
     >
       <SteerProvider>
         <GenerationProbe />
-        <ChatSettingsProvider>{children}</ChatSettingsProvider>
+        <ComposerRestoreProvider>
+          <HostProbe />
+          <ChatSettingsProvider>{children}</ChatSettingsProvider>
+        </ComposerRestoreProvider>
       </SteerProvider>
     </RecoilRoot>
   );
@@ -259,6 +268,7 @@ function setup(params: HookParams = {}, initialize?: (snapshot: MutableSnapshot)
     ...rendered,
     sendNow,
     stopGenerating,
+    shown: () => host?.readApprovalMode(),
     setGenerationCreatedAt: (value: number | null) => setGenerationCreatedAt?.(value),
   };
 }
@@ -349,8 +359,7 @@ describe('useSteering', () => {
   });
 
   it('tells the rows of the thread which approval mode the composer shows', () => {
-    const shown = () => getDefaultStore().get(composerApprovalModeFamily(CONVO_ID));
-    const { rerender, unmount } = setup();
+    const { rerender, unmount, shown } = setup();
     expect(shown()).toBeNull();
     mockApprovalMode = 'fullAccess';
     rerender();

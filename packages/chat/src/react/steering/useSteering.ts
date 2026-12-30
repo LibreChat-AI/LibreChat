@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue } from 'jotai';
 import {
   Constants,
   isRetiredEndpoint,
@@ -25,7 +25,6 @@ import type { QueueRows } from './rows';
 import {
   revealedQueuedTurnFamily,
   pendingSteersByConvoId,
-  composerApprovalModeFamily,
   activeGenerationCreatedAtByConvoId,
   activeGenerationProtocolVersionByConvoId,
 } from '../steer/atoms';
@@ -38,6 +37,7 @@ import {
   resolveCodeApprovalModes,
 } from '../../core';
 import { getReasoningStateKey, pendingReasoningOverrideFamily } from '../composer';
+import { useComposerRestoreHost } from '../steer/restore';
 import { stopRequestedByConvoId } from '../steer/queue';
 import { useBranchTailSelect } from '../latest';
 import { useIsAnswered } from '../parts/inputs';
@@ -196,11 +196,11 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
     ...codeApprovalInputs,
     codeEnvironmentMode,
   }).selected;
-  const publishApprovalMode = useSetAtom(composerApprovalModeFamily(conversationId));
-  useEffect(() => {
-    publishApprovalMode(codeApprovalMode ?? null);
-    return () => publishApprovalMode(undefined);
-  }, [codeApprovalMode, publishApprovalMode]);
+  const { publishApprovalMode } = useComposerRestoreHost();
+  useEffect(
+    () => publishApprovalMode(codeApprovalMode ?? null),
+    [codeApprovalMode, publishApprovalMode],
+  );
   const endpoint = conversation?.endpointType ?? conversation?.endpoint;
   const steerable =
     !isRetiredEndpoint(conversation?.endpoint) && !isRetiredEndpoint(conversation?.endpointType);

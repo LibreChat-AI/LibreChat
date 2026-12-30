@@ -1,6 +1,5 @@
 import { atom } from 'jotai';
 import { atomFamily } from 'jotai/utils';
-import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { Atom, PrimitiveAtom, useStore } from 'jotai';
 import type { GenerationProtocolVersion } from '../../core/protocol';
 import type { Family } from './family';
@@ -62,14 +61,6 @@ export const activeGenerationCreatedAtByConvoId: Family<number | null> = atomFam
 export const activeGenerationProtocolVersionByConvoId: Family<GenerationProtocolVersion> =
   atomFamily((_conversationId: string) => atom<GenerationProtocolVersion>(1));
 
-/**
- * The code approval mode the composer of a conversation shows, for the thread's rows to send a
- * steer under. `null` while it shows none, `undefined` while no composer is mounted.
- */
-export const composerApprovalModeFamily: Family<CodeApprovalMode | null | undefined> = atomFamily(
-  (_conversationId: string) => atom<CodeApprovalMode | null | undefined>(undefined),
-);
-
 const clearFamily = <Param>(family: {
   getParams(): Iterable<Param>;
   remove(param: Param): void;
@@ -91,7 +82,6 @@ export function resetSteerFamilies(): void {
   clearFamily(acceptedSteerClientIdsByConvoId);
   clearFamily(activeGenerationCreatedAtByConvoId);
   clearFamily(activeGenerationProtocolVersionByConvoId);
-  clearFamily(composerApprovalModeFamily);
 }
 
 type SteerStore = ReturnType<typeof useStore>;
@@ -122,9 +112,6 @@ export function clearSteerState(store: SteerStore): void {
   }
   for (const param of [...activeGenerationProtocolVersionByConvoId.getParams()]) {
     store.set(activeGenerationProtocolVersionByConvoId(param), 1);
-  }
-  for (const param of [...composerApprovalModeFamily.getParams()]) {
-    store.set(composerApprovalModeFamily(param), undefined);
   }
   resetSteerFamilies();
 }
