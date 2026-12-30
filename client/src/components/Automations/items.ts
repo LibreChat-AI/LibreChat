@@ -14,7 +14,7 @@ import {
   grantLabels,
   runsAsApproved,
 } from '~/components/SidePanel/Agents/Events/labels';
-import { describeSchedule } from '~/components/SidePanel/Schedules/cadence';
+import { describeSchedule, startsLater } from '~/components/SidePanel/Schedules/cadence';
 import { scheduleRowState } from '~/components/SidePanel/Schedules/state';
 import { getMessageTimestamp } from '~/utils';
 import { resultWords } from './results';
@@ -164,8 +164,17 @@ export function scheduleItem(
   if (access != null) attention = { tone: 'warning', label: access, detail: access };
 
   let next: string | undefined;
+  const starts = schedule.enabled && !schedule.waiting && startsLater(schedule.startsAt);
   if (schedule.waiting) {
     next = localize(resultWords.waiting);
+  } else if (schedule.enabled && startsLater(schedule.startsAt)) {
+    next = localize('com_ui_schedule_starts_on', {
+      date: new Date(schedule.startsAt).toLocaleDateString(locale, {
+        month: 'short',
+        day: 'numeric',
+        timeZone: schedule.timezone,
+      }),
+    });
   } else if (schedule.enabled && schedule.nextRunAt != null) {
     next = getMessageTimestamp(schedule.nextRunAt, locale, hour12)?.relative;
   }
@@ -176,7 +185,14 @@ export function scheduleItem(
     name: schedule.name,
     agentId: schedule.agent_id,
     note: note ?? access,
-    when: describeSchedule(schedule, localize, locale, hour12, weekStartsOn),
+    when: describeSchedule(
+      // The first day is named once, where the next run otherwise is.
+      starts && attention == null ? { ...schedule, startsAt: undefined } : schedule,
+      localize,
+      locale,
+      hour12,
+      weekStartsOn,
+    ),
     enabled: schedule.enabled,
     finished: schedule.finishedAt != null,
     attention,

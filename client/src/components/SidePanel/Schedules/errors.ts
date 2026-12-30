@@ -236,6 +236,9 @@ export function scheduleMCPErrorMessage(
   if (response?.data?.code === 'fixed_schedule_target_unavailable')
     return localize('com_ui_schedule_target_unavailable');
   if (response?.data?.code === 'time_passed') return localize('com_ui_schedule_time_passed');
+  if (response?.data?.code === 'start_after_end')
+    return localize('com_ui_schedule_start_after_end');
+  if (response?.data?.code === 'max_runs_used') return localize('com_ui_schedule_max_runs_used');
   if (response?.data?.code === 'workspace_enable_required')
     return localize('com_ui_schedule_workspace_enable_required');
   return response?.data?.code === 'mcp_unavailable'

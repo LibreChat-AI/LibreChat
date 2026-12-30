@@ -102,25 +102,48 @@ export const describeCadence = (
   return localize('com_ui_schedule_runs_daily', { time });
 };
 
-/** What a stored schedule does, with its last day where it has one. */
+type Runs = Pick<TSchedule, 'maxRuns' | 'runsUsed'>;
+
+/** How many runs a schedule has, and for a stored one how many of them it has had. */
+export const describeRuns = (
+  { maxRuns, runsUsed }: Runs,
+  localize: LocalizeFunction,
+): string | undefined => {
+  if (maxRuns == null) return undefined;
+  return runsUsed == null
+    ? localize('com_ui_schedule_runs_total', { count: maxRuns })
+    : localize('com_ui_schedule_runs_used', { count: maxRuns, used: runsUsed });
+};
+
+/** What a schedule does: its first day while that is ahead, its last one, and its runs. */
 export const describeSchedule = (
-  { cadence, timezone, endsAt }: Pick<TSchedule, 'cadence' | 'timezone' | 'endsAt'>,
+  {
+    cadence,
+    timezone,
+    startsAt,
+    endsAt,
+    ...runs
+  }: Pick<TSchedule, 'cadence' | 'timezone' | 'startsAt' | 'endsAt'> & Runs,
   localize: LocalizeFunction,
   locale?: string,
   hour12?: boolean,
   weekStartsOn?: WeekStartDay,
 ): string => {
-  const text = describeCadence(cadence, localize, locale, hour12, weekStartsOn, timezone);
-  return endsAt == null
-    ? text
-    : localize('com_ui_schedule_until', {
-        cadence: text,
-        date: new Date(endsAt).toLocaleDateString(locale, {
-          dateStyle: 'medium',
-          timeZone: timezone,
-        }),
-      });
+  const day = (moment: string) =>
+    new Date(moment).toLocaleDateString(locale, { dateStyle: 'medium', timeZone: timezone });
+  let text = describeCadence(cadence, localize, locale, hour12, weekStartsOn, timezone);
+  if (startsLater(startsAt)) {
+    text = localize('com_ui_schedule_from', { cadence: text, date: day(startsAt) });
+  }
+  if (endsAt != null) {
+    text = localize('com_ui_schedule_until', { cadence: text, date: day(endsAt) });
+  }
+  return [text, describeRuns(runs, localize)].filter(Boolean).join(' · ');
 };
+
+/** Whether a schedule waits for its first day. */
+export const startsLater = (startsAt?: string): startsAt is string =>
+  startsAt != null && Date.parse(startsAt) > Date.now();
 
 /** One previewed occurrence, in the schedule's own zone. */
 export const formatRunInstant = (
