@@ -765,6 +765,8 @@ export namespace Agents {
     group: string;
     /** The subagent's own run, where one calls the tool. */
     run?: string;
+    /** Stands for what the person was asked about: the skills, the connection and the sign-in. */
+    identity: string;
   }
 
   export interface PluginToolBinding extends PluginToolAnswer {

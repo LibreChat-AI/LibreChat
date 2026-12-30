@@ -25,18 +25,24 @@ const rulesOf = (more: Partial<ToolRules> = {}) => ({
   rules: () => ({ canLast: () => true, isAllowed: () => false, ...more }),
 });
 
-/** The store of one person, by what a grant is bound to. */
-const createStore = () => {
-  const kept = new Set<string>();
+/** The store of one person, by what a grant is bound to. Its account is the one that is signed in. */
+const createStore = (login: { account?: string | null } = { account: null }) => {
+  const kept = new Map<string, string | null | undefined>();
   return {
     kept,
+    login,
     getToolApprovalGrants: jest.fn(
       async (_scope: unknown, grants: readonly ToolApprovalGrantBinding[]) =>
-        grants.map(({ binding }) => ({ binding, approved: kept.has(binding) })),
+        grants.map(({ binding, serverName, authKind }) => {
+          const oauthEpoch = serverName && authKind !== 'other' ? login.account : null;
+          const approved =
+            oauthEpoch !== undefined && kept.has(binding) && kept.get(binding) === oauthEpoch;
+          return { binding, oauthEpoch, approved };
+        }),
     ),
     rememberToolApprovalGrants: jest.fn(
       async (_scope: unknown, grants: readonly ToolApprovalGrantBinding[]) =>
-        grants.forEach(({ binding }) => kept.add(binding)),
+        grants.forEach(({ binding, oauthEpoch }) => kept.set(binding, oauthEpoch)),
     ),
   };
 };
@@ -135,9 +141,11 @@ describe('the tools that skills of plugins bring', () => {
 
   it('are asked about for each agent, and for a subagent by itself', async () => {
     const resumed = start({ reviewed: await pauseAt(start(), 'one') });
+    await resumed.callTool('one');
     expect(await resumed.callTool('two', 'other')).toEqual({ decision: 'ask' });
     expect(await resumed.callTool('three', 'main', 'child')).toEqual({ decision: 'ask' });
     const child = start({ reviewed: await pauseAt(start(), 'four', undefined, 'main', 'child') });
+    await child.callTool('four', 'main', 'child');
     expect(await child.callTool('five', 'main', 'child')).toEqual({});
     expect(await child.callTool('six')).toEqual({ decision: 'ask' });
   });
@@ -173,9 +181,81 @@ describe('the tools that skills of plugins bring', () => {
     const agents = [{ id: 'main', pluginTools: changed }];
     expect(await start({ storage, agents }).callTool('five')).toEqual({ decision: 'ask' });
     /** The same while the card was open: the answer was about something else. */
-    expect(await start({ storage, agents, reviewed }).callTool('one')).toMatchObject({
-      decision: 'deny',
+    const late = start({ storage: createStore(), agents, reviewed });
+    expect(await late.callTool('one')).toMatchObject({ decision: 'deny' });
+    /** So it allows nothing else either. */
+    expect(await late.callTool('six')).toEqual({ decision: 'ask' });
+    expect(late.capture(cardFor('six'))).not.toHaveProperty('pluginToolAnswers');
+  });
+
+  it('are asked about again when they changed before a later pause ended', async () => {
+    const resumed = start({ reviewed: await pauseAt(start(), 'one') });
+    await resumed.callTool('one');
+    const { pluginToolAnswers } = resumed.capture(cardFor('something-else'));
+    const reviewed = toReviewedToolApprovals({ pluginToolAnswers }, undefined);
+    const changed = bring('web_search', { ...web, skills: [{ ...skill, id: 'skill-2' }] });
+    const again = start({ reviewed, agents: [{ id: 'main', pluginTools: changed }] });
+    expect(await again.callTool('two')).toEqual({ decision: 'ask' });
+  });
+
+  describe('of a server with a sign-in', () => {
+    const name = 'search_mcp_docs';
+    const definition = { name, serverName: 'docs' };
+    const agents = [
+      {
+        id: 'main',
+        pluginTools: bring(name),
+        toolDefinitions: [
+          bindToolApproval(definition, 'here', undefined, undefined, undefined, 'oauth'),
+        ],
+      },
+    ];
+    const at = (review: ReturnType<typeof start>, id: string) =>
+      review.callTool(id, 'main', undefined, name);
+
+    it('are remembered only for the account that was signed in', async () => {
+      const storage = createStore({ account: 'first' });
+      const options = { storage, agents };
+      const yes = approve('one', true);
+      const reviewed = await pauseAt(start(options), 'one', yes, 'main', undefined, name);
+      await at(start({ ...options, reviewed }), 'one');
+      expect(storage.rememberToolApprovalGrants).toHaveBeenCalledWith(scope, [
+        expect.objectContaining({ serverName: 'docs', authKind: 'oauth', oauthEpoch: 'first' }),
+      ]);
+      expect(await at(start(options), 'two')).toEqual({});
+      storage.login.account = 'second';
+      expect(await at(start(options), 'three')).toEqual({ decision: 'ask' });
     });
+
+    it('are asked about again in the same answer after another sign-in', async () => {
+      const storage = createStore({ account: 'first' });
+      const options = { storage, agents };
+      const yes = approve('one');
+      const reviewed = await pauseAt(start(options), 'one', yes, 'main', undefined, name);
+      const resumed = start({ ...options, reviewed });
+      await at(resumed, 'one');
+      expect(await at(resumed, 'two')).toEqual({});
+      storage.login.account = 'second';
+      expect(await at(resumed, 'three')).toEqual({ decision: 'ask' });
+      const late = start({ ...options, reviewed });
+      expect(await at(late, 'one')).toMatchObject({ decision: 'deny' });
+      expect(await at(late, 'four')).toEqual({ decision: 'ask' });
+    });
+
+    it('cannot be kept while the sign-in is unknown', async () => {
+      const review = start({ storage: createStore({}), agents });
+      expect(await at(review, 'one')).toEqual({ decision: 'ask' });
+      expect(review.describe(cardFor('one')).review_configs[0].plugin_tool?.always).toBe(false);
+    });
+  });
+
+  it('cost one read of the store for an answer, without a sign-in', async () => {
+    const storage = createStore();
+    const reviewed = await pauseAt(start({ storage }), 'one');
+    const resumed = start({ storage, reviewed });
+    await resumed.callTool('one');
+    await resumed.callTool('two');
+    expect(storage.getToolApprovalGrants).toHaveBeenCalledTimes(1);
   });
 
   it('are one question for calls of the same pause, for each agent', async () => {

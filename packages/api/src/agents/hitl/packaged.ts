@@ -12,7 +12,12 @@ import type { ResolvedToolApprovalHook } from './hooks';
 import type { AgentApprovalDefinition } from './modes';
 import type { ReviewedToolApprovals } from './modes';
 import type { ToolRules } from './allow';
-import { getToolApprovalBinding, getToolApprovalExecutionScope } from '~/tools/approval';
+import {
+  getToolApprovalAuthKind,
+  getToolApprovalBinding,
+  getToolApprovalExecutionScope,
+  getToolReviewAuthority,
+} from '~/tools/approval';
 import { pluginGrantOwner } from '~/plugins/library/ids';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getPluginTool } from '~/agents/skills';
@@ -25,6 +30,7 @@ export interface PluginToolAgent {
 }
 
 type Answer = Agents.PluginToolAnswer;
+type Definition = AgentApprovalDefinition;
 
 export interface PluginToolReviewOptions {
   agents: readonly PluginToolAgent[];
@@ -49,26 +55,28 @@ export interface PluginToolReview {
   ) => Pick<Agents.PendingAction, 'pluginToolBindings' | 'pluginToolAnswers'>;
 }
 
-const keyOf = ({ agentId, group, run }: Answer): string =>
+const keyOf = ({ agentId, group, run }: Omit<Answer, 'identity'>): string =>
   JSON.stringify([agentId, group, run ?? null]);
-const toAnswer = ({ agentId, group, run }: Answer): Answer => ({
-  agentId,
-  group,
-  ...(run !== undefined && { run }),
-});
 
-const isSame = (
-  before: readonly ToolApprovalGrantBinding[],
-  now: readonly ToolApprovalGrantBinding[],
-): boolean =>
-  before.length === now.length &&
-  before.every(({ binding }) => now.some((grant) => grant.binding === binding));
+/** Whether the tool belongs to a server that people sign in to. */
+const signsIn = (definition?: Definition): boolean =>
+  definition?.serverName !== undefined && getToolApprovalAuthKind(definition) !== 'other';
+
+/** What a call uses now, and what is stored about it. */
+interface Subject {
+  identity: string;
+  grants: ToolApprovalGrantBinding[];
+  isRemembered: boolean;
+  /** Whether an answer can be kept: only for a connection and a sign-in that are known. */
+  isLasting: boolean;
+}
 
 /**
  * Asks before the first use of a tool that an agent has only because skills of plugins bring it.
  * An approval covers the tool in this agent until the answer ends, and "Always allow" covers it for
- * this person and these skills in every chat. It only ever asks: rules that refuse a tool, or ask
- * about each call, stay as they are.
+ * this person and these skills in every chat. Either covers only what the person was asked about:
+ * with other skills, another connection or another sign-in they are asked again. It only ever asks:
+ * rules that refuse a tool, or ask about each call, stay as they are.
  */
 export function createPluginToolReview({
   agents,
@@ -88,15 +96,11 @@ export function createPluginToolReview({
   const { bindings, answers = [] } = reviewed?.pluginTools ?? {};
   const allowed = new Map(answers.map((answer) => [keyOf(answer), answer]));
   /** Asked again on the way back, so that the decision finds its call. */
-  const decided = new Map<string, Agents.PluginToolBinding>();
+  const decided = new Map<string, Agents.PluginToolBinding & { isApproved: boolean }>();
   for (const { tool_call_id: callId, decision } of reviewed?.decisions ?? []) {
     const binding = bindings?.[callId];
-    if (!binding) {
-      continue;
-    }
-    decided.set(callId, binding);
-    if (decision === 'approve') {
-      allowed.set(keyOf(binding), toAnswer(binding));
+    if (binding) {
+      decided.set(callId, { ...binding, isApproved: decision === 'approve' });
     }
   }
   const remembered = new Set(
@@ -105,13 +109,15 @@ export function createPluginToolReview({
   const asked = new Map<string, Agents.PluginToolBinding & { plugin: string; lasts: boolean }>();
 
   /** One per skill. A tool of a server is only the same one while its connection is. */
-  function toGrants(agent: PluginToolAgent, name: string, tool: PluginTool) {
-    const definition = agent.toolDefinitions?.find((entry) => entry.name === name);
-    const source = definition && getToolApprovalBinding(definition);
-    if (!scope || (name.includes(Constants.mcp_delimiter) && !source)) {
+  function toGrants(
+    { definition, name, source }: { name: string; source?: string; definition?: Definition },
+    tool: PluginTool,
+  ): ToolApprovalGrantBinding[] {
+    if (!scope) {
       return [];
     }
-    return tool.skills.flatMap(({ id, pluginId }): ToolApprovalGrantBinding[] =>
+    const { serverName } = definition ?? {};
+    return tool.skills.flatMap(({ id, pluginId }) =>
       pluginId === undefined
         ? []
         : [
@@ -120,8 +126,10 @@ export function createPluginToolReview({
               toolName: `${id}:${tool.group}`,
               instanceName: name,
               scope: 'always',
-              authKind: 'other',
-              oauthEpoch: null,
+              ...(serverName !== undefined && { serverName }),
+              authKind: signsIn(definition) ? 'oauth' : 'other',
+              /** Of a sign-in it is unknown until the store answers. */
+              ...(!signsIn(definition) && { oauthEpoch: null }),
               canRemember: true,
               binding: digestMCPAuthorityValue({
                 userId: scope.userId,
@@ -135,8 +143,11 @@ export function createPluginToolReview({
     );
   }
 
-  /** Adds what the store knows now, and answers whether one of them was allowed for good. */
-  async function isRemembered(grants: ToolApprovalGrantBinding[]): Promise<boolean> {
+  /**
+   * Reads what the store knows about the grants and adds it to them. Without an answer from it, a
+   * sign-in is unknown and nothing counts as remembered.
+   */
+  async function look(grants: ToolApprovalGrantBinding[]): Promise<boolean> {
     if (!scope || !storage || grants.length === 0) {
       return false;
     }
@@ -148,12 +159,50 @@ export function createPluginToolReview({
         const known = found.get(grant.binding);
         grant.revocation = known?.revocation;
         grant.consentBinding = known?.consentBinding;
+        if (grant.authKind === 'oauth') {
+          grant.oauthEpoch = known?.oauthEpoch;
+        }
       }
       return grants.some(({ binding }) => found.get(binding)?.approved === true);
     } catch (error) {
       logger.warn('[plugins] Remembered answers could not be read', getSafeErrorMetadata(error));
       return false;
     }
+  }
+
+  /**
+   * What this call would use now. The store is asked only where needed: for a sign-in, which may
+   * change at any time, and where no answer covers the rest yet.
+   */
+  async function inspect(
+    agent: PluginToolAgent,
+    name: string,
+    tool: PluginTool,
+    covered?: string,
+  ): Promise<Subject> {
+    const definition = agent.toolDefinitions?.find((entry) => entry.name === name);
+    const source = definition && getToolApprovalBinding(definition);
+    const hasSignIn = signsIn(definition);
+    const grants = toGrants({ name, definition, source }, tool);
+    const identify = (epoch?: string | null) =>
+      digestMCPAuthorityValue({
+        group: tool.group,
+        skills: tool.skills.map(({ id }) => id).sort(),
+        source: source ?? (definition && getToolReviewAuthority(definition)) ?? null,
+        signIn: epoch === undefined ? 'unknown' : [epoch],
+      });
+    if (!hasSignIn && covered !== undefined && covered === identify(null)) {
+      return { grants, identity: covered, isRemembered: false, isLasting: false };
+    }
+    const isRemembered = await look(grants);
+    const epoch = hasSignIn ? grants[0]?.oauthEpoch : null;
+    const isPinned = !name.includes(Constants.mcp_delimiter) || source !== undefined;
+    return {
+      grants,
+      identity: identify(epoch),
+      isRemembered: isRemembered && isPinned,
+      isLasting: grants.length > 0 && isPinned && epoch !== undefined,
+    };
   }
 
   /** Stores "Always allow" as the call goes on. Without the store the person is asked next time. */
@@ -182,18 +231,28 @@ export function createPluginToolReview({
         return {};
       }
       const run = getToolApprovalExecutionScope(executionContext);
-      const answer = toAnswer({ agentId: agent.id, group: tool.group, run });
-      if (allowed.has(keyOf(answer)) && !review) {
-        return {};
-      }
-      const grants = toGrants(agent, toolName, tool);
+      const place = { agentId: agent.id, group: tool.group, ...(run !== undefined && { run }) };
+      const key = keyOf(place);
+      const earlier = allowed.get(key);
+      const { identity, grants, isRemembered, isLasting } = await inspect(
+        agent,
+        toolName,
+        tool,
+        (review ?? earlier)?.identity,
+      );
+      const answer = { ...place, identity };
       if (review) {
-        if (keyOf(review) !== keyOf(answer) || !isSame(review.grants, grants)) {
+        if (keyOf(review) !== key || review.identity !== identity) {
           return { decision: 'deny', reason: 'The tool has changed. Ask for approval again.' };
         }
-        await remember(review.grants);
-      } else if (await isRemembered(grants)) {
-        allowed.set(keyOf(answer), answer);
+        if (review.isApproved) {
+          allowed.set(key, answer);
+          await remember(review.grants);
+        }
+      } else if (earlier?.identity === identity) {
+        return {};
+      } else if (isRemembered) {
+        allowed.set(key, answer);
         return {};
       }
       if (!canAsk) {
@@ -203,7 +262,7 @@ export function createPluginToolReview({
         };
       }
       const lasts = canLast(toolName);
-      const always = lasts && canRemember && storage != null && grants.length > 0;
+      const always = lasts && canRemember && storage != null && isLasting;
       asked.set(toolUseId, { ...answer, grants, always, lasts, plugin: tool.plugin });
       return { decision: 'ask' };
     },
@@ -237,7 +296,19 @@ export function createPluginToolReview({
       const open = calls.flatMap(({ tool_call_id: callId }) => {
         const call = asked.get(callId);
         return call?.lasts
-          ? [[callId, { ...toAnswer(call), grants: call.grants, always: call.always }] as const]
+          ? [
+              [
+                callId,
+                {
+                  agentId: call.agentId,
+                  group: call.group,
+                  ...(call.run !== undefined && { run: call.run }),
+                  identity: call.identity,
+                  grants: call.grants,
+                  always: call.always,
+                },
+              ] as const,
+            ]
           : [];
       });
       return {
