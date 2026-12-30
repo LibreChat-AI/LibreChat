@@ -4543,6 +4543,8 @@ export const STT_OPENAI_RESERVED_EXTRA_PARAMS: ReadonlySet<string> = new Set([
   'file',
   'model',
   'language',
+  'languages',
+  'languages[]',
   'stream',
   'response_format',
   '__proto__',
@@ -4554,7 +4556,7 @@ const sttOpenaiExtraParamsSchema = z
   .record(z.string().min(1), z.union([z.string(), z.number().finite(), z.boolean()]))
   .superRefine((params, ctx) => {
     for (const key of Object.keys(params)) {
-      if (STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key)) {
+      if (STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key.trim())) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [key],
@@ -4564,15 +4566,30 @@ const sttOpenaiExtraParamsSchema = z
     }
   });
 
-const sttOpenaiSchema = z.object({
-  url: z.string().optional(),
-  headers: z.record(z.string(), z.string()).optional(),
-  apiKey: z.string(),
-  apiKeyPreview: apiKeyPreviewSchema,
-  model: z.string(),
-  language: z.string().regex(STT_LANGUAGE_LOCALE_REGEX).optional(),
-  extraParams: sttOpenaiExtraParamsSchema.optional(),
-});
+export const DEFAULT_OPENAI_STT_MODEL = 'gpt-transcribe';
+
+/** Resolve after config overrides so a custom URL never inherits the OpenAI default. */
+export function resolveOpenAISTTModel({ model, url }: { model?: string | null; url?: string }) {
+  if (url?.trim()) {
+    return model;
+  }
+  return model?.trim() || DEFAULT_OPENAI_STT_MODEL;
+}
+
+const sttOpenaiSchema = z
+  .object({
+    url: z.string().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    apiKey: z.string(),
+    apiKeyPreview: apiKeyPreviewSchema,
+    model: z.string().nullish(),
+    language: z.string().regex(STT_LANGUAGE_LOCALE_REGEX).optional(),
+    extraParams: sttOpenaiExtraParamsSchema.optional(),
+  })
+  // Report on the provider so admin validation catches overrides that supply only the URL.
+  .refine((schema) => resolveOpenAISTTModel(schema) != null, {
+    message: 'speech.stt.openai.model is required when speech.stt.openai.url is set',
+  });
 
 /** Note: language and extraParams are only supported for the OpenAI provider. */
 const sttAzureOpenAISchema = z.object({
