@@ -46,7 +46,7 @@ async function handleFinal(ctx: StreamContext, data: ChatFinalFrame): Promise<vo
     data.conversation?.conversationId ??
     sub.submission.conversation?.conversationId ??
     currentStreamId;
-  if (!(await authorizeTerminalTeardown(ctx, finalConvoId, 'FINAL')) || !sub.isCurrent()) {
+  if (!(await authorizeTerminalTeardown(ctx, finalConvoId, 'FINAL', data)) || !sub.isCurrent()) {
     return;
   }
   run.cancelSteerRetryFrames();

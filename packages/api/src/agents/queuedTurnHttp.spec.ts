@@ -255,6 +255,27 @@ describe('Agent queued-turn HTTP admission receipts', () => {
     expect(methods.enqueueAgentQueuedTurn).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['tenant-1', undefined])('takes files of its own tenant only (%s)', async (tenantId) => {
+    const methods = {
+      getConvo: jest.fn(async () => ({ agent_id: 'agent_1', endpoint: 'agents', tenantId })),
+      getAgentQueuedTurnByClientRequestId: jest.fn(async () => null),
+      enqueueAgentQueuedTurn: jest.fn(),
+    };
+    const file = { file_id: 'file-1', user: USER_ID, tenantId: 'tenant-2' };
+    await expect(
+      handleAgentQueuedTurnEnqueue(
+        { id: USER_ID, tenantId },
+        { ...requestBody(), files: [{ file_id: file.file_id }] },
+        {
+          methods: methods as unknown as AgentQueuedTurnHttpDeps['methods'],
+          getFiles: jest.fn(async () => [file as unknown as IMongoFile]),
+          lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+        },
+      ),
+    ).resolves.toEqual({ status: 400, body: { code: 'INVALID_FILES' } });
+    expect(methods.enqueueAgentQueuedTurn).not.toHaveBeenCalled();
+  });
+
   it('does not resolve file previews before conversation ownership is validated', async () => {
     const getFiles = jest.fn();
     const getConvo = jest.fn(async () => ({

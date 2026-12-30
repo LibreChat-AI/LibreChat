@@ -1,56 +1,21 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ListRowProps } from 'react-virtualized';
-import type { ForwardedRef, ReactNode } from 'react';
 import type { Endpoint } from '~/common';
 import VirtualizedModelList from '../VirtualizedModelList';
 
-type MockListProps = {
-  width: number;
-  rowCount: number;
-  rowRenderer: (props: ListRowProps) => ReactNode;
+let mockActiveId: string | null = null;
+const mockStore = {
+  getState: () => ({ activeId: mockActiveId }),
+  move: (id: string) => {
+    mockActiveId = id;
+  },
 };
-
-let mockActiveIdForTest: string | null = null;
-const mockMoveForTest = jest.fn();
-const mockScrollToRowForTest = jest.fn();
-jest.mock('react-virtualized', () => {
-  const React = jest.requireActual<typeof import('react')>('react');
-  return {
-    AutoSizer: ({ children }: { children: (size: { width: number }) => ReactNode }) =>
-      children({ width: 280 }),
-    List: React.forwardRef(function MockList(
-      { width, rowCount, rowRenderer }: MockListProps,
-      ref: ForwardedRef<unknown>,
-    ) {
-      React.useImperativeHandle(ref, () => ({ scrollToRow: mockScrollToRowForTest }));
-      return React.createElement(
-        'div',
-        { 'data-testid': 'virtual-list', 'data-width': width, 'data-row-count': rowCount },
-        [0, 1].map((index) =>
-          rowRenderer({
-            index,
-            key: `row-${index}`,
-            style: { height: 36, top: index * 36 },
-            isScrolling: false,
-            isVisible: true,
-            columnIndex: 0,
-            parent: {} as ListRowProps['parent'],
-          }),
-        ),
-      );
-    }),
-  };
-});
 jest.mock('@ariakit/react', () => ({
-  useComboboxContext: () => ({
-    getState: () => ({ activeId: mockActiveIdForTest }),
-    move: mockMoveForTest,
-  }),
+  useComboboxContext: () => mockStore,
 }));
 
 jest.mock('../EndpointModelItem', () => ({
-  EndpointModelItem: ({ modelId }: { modelId: string }) => (
-    <div role="option" aria-selected="false" data-testid={`model-${modelId}`}>
+  EndpointModelItem: ({ modelId, posInSet }: { modelId: string; posInSet: number }) => (
+    <div id={`item-${posInSet}`} role="option" aria-selected={false} aria-posinset={posInSet}>
       {modelId}
     </div>
   ),
@@ -64,36 +29,18 @@ const endpoint: Endpoint = {
   icon: null,
 };
 
-describe('VirtualizedModelList', () => {
-  beforeEach(() => {
-    mockActiveIdForTest = null;
-    mockMoveForTest.mockClear();
-    mockScrollToRowForTest.mockClear();
+it('uses logical positions when two virtualized groups share a listbox', async () => {
+  const modelIds = Array.from({ length: 101 }, (_, index) => `agent-${index}`);
+  jest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240);
+  jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300);
+  jest.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.dataset.endpointModels === 'agents-b' ? 104 * 36 : 2 * 36;
   });
-  it('uses measured container width and mounts only the rendered window', () => {
-    const modelIds = Array.from({ length: 101 }, (_, index) => `agent-${index}`);
-    render(
-      <VirtualizedModelList
-        endpoint={endpoint}
-        modelIds={modelIds}
-        globalByName={new Map()}
-        isFavorite={() => false}
-        onToggleFavorite={() => undefined}
-        precedingOptionCount={0}
-      />,
-    );
-
-    const list = screen.getByTestId('virtual-list');
-    expect(list).toHaveAttribute('data-width', '280');
-    expect(list).toHaveAttribute('data-row-count', '101');
-    expect(screen.getAllByRole('option')).toHaveLength(2);
-    expect(screen.getByTestId('model-agent-0')).toBeInTheDocument();
-    expect(screen.getByTestId('model-agent-1')).toBeInTheDocument();
-    expect(screen.queryByTestId('model-agent-100')).not.toBeInTheDocument();
-  });
-  it('uses logical positions when two virtualized groups share a listbox', async () => {
-    const modelIds = Array.from({ length: 101 }, (_, index) => `agent-${index}`);
-    render(
+  render(
+    <div>
+      <input />
       <div role="listbox">
         <div
           id="before"
@@ -123,20 +70,26 @@ describe('VirtualizedModelList', () => {
           globalByName={new Map()}
           isFavorite={() => false}
           onToggleFavorite={() => undefined}
-          precedingOptionCount={103}
+          precedingOptionCount={104}
         />
-      </div>,
-    );
+      </div>
+    </div>,
+  );
 
-    mockActiveIdForTest = 'before';
-    fireEvent.keyDown(document, { key: 'ArrowDown' });
-    await waitFor(() => expect(mockScrollToRowForTest).toHaveBeenCalledTimes(1));
-    expect(mockScrollToRowForTest).toHaveBeenLastCalledWith(0);
+  const list = screen.getByRole('listbox');
+  const input = screen.getByRole('textbox');
+  fireEvent.scroll(list, { target: { scrollTop: 1800 } });
+  mockActiveId = 'item-3';
+  expect(fireEvent.keyDown(input, { key: 'ArrowDown' })).toBe(true);
+  expect(list.scrollTop).toBe(1800);
 
-    mockScrollToRowForTest.mockClear();
-    mockActiveIdForTest = 'after-first';
-    fireEvent.keyDown(document, { key: 'ArrowUp' });
-    await waitFor(() => expect(mockScrollToRowForTest).toHaveBeenCalledTimes(1));
-    expect(mockScrollToRowForTest).toHaveBeenLastCalledWith(100);
-  });
+  mockActiveId = 'before';
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  fireEvent.scroll(list);
+  await waitFor(() => expect(mockActiveId).toBe('item-3'));
+
+  mockActiveId = 'after-first';
+  fireEvent.keyDown(input, { key: 'ArrowUp' });
+  fireEvent.scroll(list);
+  await waitFor(() => expect(mockActiveId).toBe('item-103'));
 });

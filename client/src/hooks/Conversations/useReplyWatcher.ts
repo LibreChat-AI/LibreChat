@@ -14,6 +14,7 @@ import {
 import { REPLY_NOTIFICATION_DEFAULTS, useReplyAlertPreferences } from './replyNotificationSettings';
 import { runningChats } from '~/components/Conversations/running';
 import { useActiveJobs } from '~/data-provider';
+import useNoticeRuns from './notice';
 
 /**
  * Timestamps are the only thing worth taking from a fresher copy; everything else in the row is
@@ -441,8 +442,9 @@ const hasNewQuestion = (seen: SeenRows, rows: readonly TConversation[]): boolean
  * here at all. Both cases feed the same unseen pipeline once the timestamps reach the cache, so
  * this hook only has to get them there.
  *
- * Nothing asks for the running jobs while none is known. A run that begins elsewhere is noticed by
- * its question, in the lists that the timers below read anyway, and only then are the jobs asked for.
+ * No timer asks for the running jobs while none is known. A run that begins elsewhere is noticed
+ * when the person moves the pointer or types (`useNoticeRuns`), or by its question, in the lists
+ * that the timers below read anyway, and only then are the jobs asked for.
  *
  * Two paths, because one signal cannot cover both cheaply:
  *
@@ -469,6 +471,8 @@ export default function useReplyWatcher() {
     focusedRefreshMs,
   } = useReplyAlertPreferences();
   const { data: activeJobsData } = useActiveJobs();
+  /* As often at most as a page in the background reads its list. */
+  useNoticeRuns(pollIntervalMs);
   /** A completion fetch can outlive the watcher. Signing out or switching accounts unmounts
    *  it, and a response for the previous session must not write into the caches the next
    *  one reads. Tracked on unmount rather than in the jobs effect's cleanup: that effect

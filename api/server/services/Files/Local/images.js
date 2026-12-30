@@ -6,6 +6,7 @@ const {
   toLocalUrlPath,
   resolveLocalFile,
   convertImageBuffer,
+  avatarFileName,
 } = require('@librechat/api');
 const { resizeImageBuffer } = require('../images/resize');
 const { updateUser, updateFile } = require('~/models');
@@ -128,11 +129,7 @@ async function processLocalAvatar({ buffer, userId, manual, agentId }) {
   const metadata = await sharp(buffer).metadata();
   const extension = metadata.format === 'gif' ? 'gif' : 'png';
 
-  const timestamp = new Date().getTime();
-  /** Unique filename with timestamp and optional agent ID */
-  const fileName = agentId
-    ? `agent-${agentId}-avatar-${timestamp}.${extension}`
-    : `avatar-${timestamp}.${extension}`;
+  const fileName = avatarFileName(agentId, extension);
   const urlRoute = `/images/${userId}/${fileName}`;
   const avatarPath = path.join(userDir, fileName);
 

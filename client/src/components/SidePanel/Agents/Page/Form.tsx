@@ -48,7 +48,7 @@ function Identity() {
   const { errors } = formState;
   return (
     <Card title={localize('com_agents_section_profile')}>
-      <div className="flex items-center gap-4">
+      <div data-agent-avatar="" className="flex items-center gap-2">
         <div className="shrink-0">
           <AgentAvatar avatar={agent?.['avatar'] ?? null} />
         </div>
@@ -57,7 +57,7 @@ function Identity() {
           rules={{ required: localize('com_ui_agent_name_is_required') }}
           control={control}
           render={({ field }) => (
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
               <FieldLabel
                 htmlFor="name"
                 label={localize('com_ui_name')}
@@ -81,7 +81,7 @@ function Identity() {
           )}
         />
       </div>
-      <div data-agent-field="" className="flex flex-col gap-1">
+      <div data-agent-field="" className="flex flex-col gap-2">
         <FieldLabel
           id="agent-category-label"
           htmlFor="category-selector"
@@ -95,7 +95,7 @@ function Identity() {
           required={true}
         />
       </div>
-      <div data-agent-field="" className="flex flex-col gap-1">
+      <div data-agent-field="" className="flex flex-col gap-2">
         <FieldLabel htmlFor="description" label={localize('com_ui_description')} />
         <Controller
           name="description"
@@ -150,12 +150,12 @@ function Behavior({
   return (
     <Card title={localize('com_agents_section_behavior')}>
       {(remote.options.length > 0 || isRemote) && (
-        <div data-agent-field={isRemote ? 'remote' : ''} className="flex flex-col gap-1">
+        <div data-agent-field={isRemote ? 'remote' : ''} className="flex flex-col gap-2">
           <RemoteSelect choice={remote} captionClassName="text-sm" />
         </div>
       )}
       {!isRemote && (
-        <div data-agent-field="" className="flex flex-col gap-1">
+        <div data-agent-field="" className="flex flex-col gap-2">
           <FieldLabel
             id="agent-model-label"
             htmlFor="provider"
@@ -322,7 +322,7 @@ export default function Form({
     rest: (
       <Card title={localize('com_ui_advanced')} grow>
         {!starts && automations}
-        <div data-agent-details="" className="flex min-w-0 flex-col gap-4">
+        <div data-agent-details="" className="flex min-w-0 flex-col gap-2">
           <SupportContact />
           {history && (
             <VersionPanel

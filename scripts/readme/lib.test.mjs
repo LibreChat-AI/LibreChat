@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  LANGUAGES,
   buildRequest,
   cleanOutput,
   definitions,
@@ -13,6 +14,7 @@ import {
   readCompletion,
   renderSwitcher,
   reusable,
+  serialize,
   splitChunks,
   validate,
 } from './lib.mjs';
@@ -481,6 +483,19 @@ test('punctuate leaves code, links, HTML, Latin text and copied source text alon
   const names = '  - Русский, 日本語, Svenska';
   assert.equal(punctuate(names, 'zh', names), names);
   assert.equal(punctuate('文件处理:直接上传', 'ru'), '文件处理:直接上传');
+});
+
+test('serialize writes the languages in the configured order, whichever ran first', () => {
+  const codes = Object.keys(LANGUAGES);
+  const full = Object.fromEntries(codes.map((code) => [code, { key: code }]));
+  const single = Object.fromEntries([...codes].reverse().map((code) => [code, { key: code }]));
+  assert.notDeepEqual(Object.keys(single), codes);
+  assert.equal(serialize(single), serialize(full));
+  assert.deepEqual(Object.keys(JSON.parse(serialize(single))), ['version', ...codes]);
+  assert.deepEqual(JSON.parse(serialize({ ru: { key: 'ru' } })), {
+    version: 1,
+    ru: { key: 'ru' },
+  });
 });
 
 test('describe lists each regenerated language with its translated and cached counts', () => {

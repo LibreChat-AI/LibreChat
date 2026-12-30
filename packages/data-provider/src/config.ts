@@ -5469,7 +5469,8 @@ export const interfaceSchema = z
          * server-side unseen query rather than a larger page.
          */
         pollLimit: z.number().int().min(1).max(100).optional(),
-        /** Milliseconds between list checks while the tab is unfocused and an away alert is on. */
+        /** Milliseconds between list checks while the tab is unfocused and an away alert is on.
+         *  Also how often at most a tab in use looks for chats that started running elsewhere. */
         pollIntervalMs: z.number().int().min(10_000).max(600_000).optional(),
         /**
          * Milliseconds between list refreshes while the tab is focused, so a reply produced

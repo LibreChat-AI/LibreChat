@@ -1,4 +1,4 @@
-import { FileContext } from 'librechat-data-provider';
+import { FileContext, SubagentNotice } from 'librechat-data-provider';
 import type { AgentInputs, SubagentTaskConfig, SubagentResolveContext } from '@librechat/agents';
 import type { FileProvisionCommit } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
@@ -77,6 +77,7 @@ import {
   InMemorySubagentTaskStore,
   Run,
   executeHooks,
+  getSubagentResolutionFailureMessage,
 } from '@librechat/agents';
 
 function makeAgent(overrides?: Record<string, unknown>) {
@@ -540,6 +541,45 @@ describe('createRun code-tool eager/session wiring', () => {
         excludeToolNames: expect.arrayContaining(['create_file', 'execute_code']),
       }),
     );
+  });
+
+  const lazyParent = () =>
+    makeAgent({
+      subagents: { enabled: true, allowSelf: false, agent_ids: ['child'] },
+      lazySubagentConfigs: [
+        { id: 'child', configId: 'child:1', resolve: async () => makeAgent({ id: 'child' }) },
+      ],
+    });
+
+  it('keeps eager execution available for lazy children without wake-ups', async () => {
+    const config = await captureRunConfig(lazyParent());
+    expect((config.hooks as HookRegistry).hasResultAlteringHooks()).toBe(false);
+    expect(getSubagentResolutionFailureMessage('configuration_changed')).toBe(
+      SubagentNotice.sdkChanged,
+    );
+  });
+
+  it('gives the first edited child refusal full guidance when wake-ups are enabled', async () => {
+    const tasks: HostSubagentTaskConfig = {
+      store: new InMemorySubagentTaskStore(),
+      scopeId: 'owner:wakeup-parent',
+      completionDelivery: SUBAGENT_COMPLETION_DELIVERY,
+    };
+    const config = await captureRunConfig(lazyParent(), tasks);
+    const result = await executeHooks({
+      registry: config.hooks as HookRegistry,
+      input: {
+        hook_event_name: 'PostToolUse',
+        runId: 'run-1',
+        toolName: 'subagent',
+        toolInput: { subagent_type: 'child' },
+        toolOutput: SubagentNotice.sdkChanged,
+        toolUseId: 'call-1',
+        executingAgentId: 'agent_1',
+      },
+      matchQuery: 'subagent',
+    });
+    expect(result.updatedOutput).toBe(SubagentNotice.changed);
   });
 
   it('passes the trusted per-agent code-session partition to the SDK', async () => {

@@ -7,6 +7,7 @@ import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
 import { createDiscordReservations } from './reservation';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { createDiscordBuckets } from './buckets';
 import { digest } from '../channelProtocol';
 import { readServerTime } from './clock';
@@ -430,11 +431,7 @@ export function createDiscordInboxStorage(
             ...(parsed.publicReply && { publicReply: true as const }),
           };
         } catch (error) {
-          if (
-            error instanceof db.mongo.MongoServerError &&
-            error.code === 11000 &&
-            'eventId' in (error.keyPattern ?? {})
-          ) {
+          if (duplicateKeyFields(error)?.includes('eventId')) {
             return resolveEventCollision();
           }
           throw error;
@@ -518,8 +515,9 @@ export function createDiscordInboxStorage(
             ...(parsed.publicReply ? { publicReply: true as const } : {}),
           };
         } catch (error) {
-          if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
-          if ('eventId' in (error.keyPattern ?? {})) return resolveEventCollision();
+          const fields = duplicateKeyFields(error);
+          if (!fields) throw error;
+          if (fields.includes('eventId')) return resolveEventCollision();
           const winner = await previous();
           if (winner && !(replay && winner.ok && winner.direct)) return winner;
         }
