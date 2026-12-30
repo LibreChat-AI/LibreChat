@@ -142,7 +142,10 @@ function readEmailAt(text: string, at: number, narrow: boolean): TextSpan | 'exc
   const before = start > 0 ? text[start - 1] : '';
   if (before === '@') return 'excluded';
   /* `https://user@host.com` and `https://user:password@host.com` */
-  if (/[:/]/.test(before) && /:\/\/[^\s/@]*$/.test(text.slice(Math.max(0, start - 256), start))) {
+  if (
+    (/[:/]/.test(before) || (narrow && spaceless.test(before))) &&
+    /:\/\/[^\s/@]*$/.test(text.slice(Math.max(0, start - 256), start))
+  ) {
     return 'excluded';
   }
   const end = at + 1 + domain[0].length;

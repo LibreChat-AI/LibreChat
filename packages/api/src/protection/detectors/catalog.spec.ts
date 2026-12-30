@@ -58,6 +58,7 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['ติดต่อalice@example.comขอบคุณ', 'alice@example.com'],
     ['用户@例子.中国', '用户@例子.中国'],
     ['user@example.com.中国', 'user@example.com.中国'],
+    ['请看https://example.org/联系alice@example.com谢谢', 'alice@example.com'],
   ],
   phone_international: [
     ['tel:+4917012345678', '+4917012345678'],
@@ -150,6 +151,8 @@ const NOT_FOUND: Record<FilterPiiReadyPattern, readonly string[]> = {
     'git@github.com:owner/repo.git',
     'https://user:password@example.com/x',
     'https://user@example.com/x',
+    'https://用户alice@example.com/x',
+    'https://user:密碼pass@example.com/x',
     'ssh://git@example.com/x',
     'icon@2x.png',
     'icon@2x.png请查看',
