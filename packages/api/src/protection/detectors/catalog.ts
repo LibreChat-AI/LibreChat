@@ -190,25 +190,30 @@ function matchSpacelessTld(text: string, start: number, limit: number): number {
   return 0;
 }
 
-/** Length of a spaceless-script label that ends at a dot before another label, or 0. */
-function spacelessMiddleLabelEnd(text: string, start: number, limit: number): number {
+/** Length of a mixed or spaceless label that ends at a dot before another label, or 0. */
+function mixedMiddleLabelEnd(
+  text: string,
+  start: number,
+  limit: number,
+  allowSpaced: boolean,
+): number {
   const labelLimit = Math.min(limit, start + MAX_LABEL);
   let pos = start;
   let lastEnd = start;
   while (pos < labelLimit) {
     const step = nextStep(text, pos);
     const cp = step === 2 ? text.codePointAt(pos)! : text.charCodeAt(pos);
-    if (isAsciiDigit(cp)) {
-      pos += step;
-      lastEnd = pos;
-      continue;
-    }
     if (cp === 45) {
       if (pos === start) return 0;
       pos++;
       continue;
     }
-    if (charKind(cp) !== 2 && !(pos > start && isSpacelessMark(cp))) break;
+    const kind = charKind(cp);
+    const ok =
+      kind === 2 ||
+      (allowSpaced ? kind === 1 || kind === 3 : isAsciiDigit(cp)) ||
+      (pos > start && isSpacelessMark(cp));
+    if (!ok) break;
     pos += step;
     lastEnd = pos;
   }
@@ -241,7 +246,7 @@ function readDomain(text: string, start: number): { end: number; tldStart: numbe
     const firstKind = charKind(firstCp);
     if (firstKind === 0) return null;
     if (firstKind === 2) {
-      const midEnd = spacelessMiddleLabelEnd(text, pos, limit);
+      const midEnd = mixedMiddleLabelEnd(text, pos, limit, dots <= 1);
       if (midEnd > 0) {
         if (dots >= MAX_DOMAIN_DOTS || midEnd + 1 >= limit) return null;
         dots++;
@@ -268,13 +273,26 @@ function readDomain(text: string, start: number): { end: number; tldStart: numbe
         continue;
       }
       const kind = charKind(cp);
-      if (kind !== 1 && kind !== 3) break;
+      if (kind !== 1 && kind !== 3) {
+        /* A first label (before any dot) may mix spaced and spaceless characters if a dot follows. */
+        if (dots === 0 && (kind === 2 || isSpacelessMark(cp))) {
+          const midEnd = mixedMiddleLabelEnd(text, labelStart, limit, true);
+          if (midEnd > 0 && midEnd + 1 < limit) {
+            dots++;
+            pos = midEnd + 1;
+            lastEnd = -1;
+            break;
+          }
+        }
+        break;
+      }
       if (kind === 3) hasDigit = true;
       else hasLetter = true;
       if (sawHyphen) hasHyphen = true;
       pos += step;
       lastEnd = pos;
     }
+    if (lastEnd === -1) continue;
     pos = lastEnd;
 
     if (pos < text.length && text.charCodeAt(pos) === 46 && pos + 1 < text.length) {
@@ -286,7 +304,7 @@ function readDomain(text: string, start: number): { end: number; tldStart: numbe
         afterKind === 1 ||
         afterKind === 3 ||
         (afterKind === 2 &&
-          (spacelessMiddleLabelEnd(text, nextPos, limit) > 0 ||
+          (mixedMiddleLabelEnd(text, nextPos, limit, dots === 0) > 0 ||
             matchSpacelessTld(text, nextPos, limit) > 0));
       if (nextContinues) {
         if (dots >= MAX_DOMAIN_DOTS || nextPos >= limit) return null;
@@ -331,6 +349,38 @@ function readDomain(text: string, start: number): { end: number; tldStart: numbe
 }
 
 /**
+ * When a spaced-script local part stops at a spaceless character inside an explicit address
+ * delimiter (`<...>`, `"..."`, or `mailto:`), extends the local part back to that delimiter.
+ */
+function extendDelimitedLocal(text: string, at: number, start: number, end: number): number {
+  if (start === 0) return start;
+  const prevStepLen = prevStep(text, start);
+  const prevCp = prevStepLen === 2 ? text.codePointAt(start - 2)! : text.charCodeAt(start - 1);
+  if (charKind(prevCp) !== 2 && !isSpacelessMark(prevCp)) return start;
+
+  let ext = start;
+  while (ext > 0 && at - ext <= MAX_LOCAL_PART) {
+    const step = prevStep(text, ext);
+    const cp = step === 2 ? text.codePointAt(ext - 2)! : text.charCodeAt(ext - 1);
+    if (charKind(cp) !== 0 || isLocalPunct(cp) || isSpacelessMark(cp)) {
+      ext -= step;
+      continue;
+    }
+    break;
+  }
+  if (at - ext > MAX_LOCAL_PART) return start;
+  const opener = ext > 0 ? text[ext - 1] : '';
+  const closer = text[end] ?? '';
+  const delimited =
+    (opener === '<' && closer === '>') ||
+    (opener === '"' && closer === '"') ||
+    (ext >= 7 && text.slice(ext - 7, ext).toLowerCase() === 'mailto:');
+  if (!delimited) return start;
+  while (ext < at && /[.'%+-]/.test(text[ext])) ext++;
+  return ext < at ? ext : start;
+}
+
+/**
  * Endings of file names (`icon@2x.png`) and of hosts that receive no mail (`root@db.internal`).
  * One that is also a country or another domain with mail, such as `rs` or `sh`, is not listed.
  */
@@ -365,7 +415,7 @@ function* findEmails(text: string): Iterable<TextSpan | null> {
       while (start > 0 && at - start <= MAX_LOCAL_PART) {
         const step = prevStep(text, start);
         const cp = step === 2 ? text.codePointAt(start - 2)! : text.charCodeAt(start - 1);
-        if (isAsciiDigit(cp) || isLocalPunct(cp) || charKind(cp) === 2 || isSpacelessMark(cp)) {
+        if (charKind(cp) !== 0 || isLocalPunct(cp) || isSpacelessMark(cp)) {
           start -= step;
           continue;
         }
@@ -373,6 +423,7 @@ function* findEmails(text: string): Iterable<TextSpan | null> {
       }
     }
     if (at - start > MAX_LOCAL_PART) continue;
+    const rawStart = start;
     while (start < at && /[.'%+-]/.test(text[start])) start++;
     if (start === at || text[at - 1] === '.') continue;
 
@@ -381,6 +432,9 @@ function* findEmails(text: string): Iterable<TextSpan | null> {
     if (notMailDomains.has(text.slice(domain.tldStart, domain.end).toLowerCase())) continue;
     /* `react@18.2.0-rc.beta` is a package version, `@scope/name@tag.next` a package. */
     if (/^v?\d+\.\d/.test(text.slice(at + 1, domain.end))) continue;
+    const { end } = domain;
+    const delimitedStart = extendDelimitedLocal(text, at, rawStart, end);
+    if (delimitedStart < rawStart) start = delimitedStart;
     const before = start > 0 ? text[start - 1] : '';
     if (before === '@') continue;
     /* `https://user@host.com` and `https://user:password@host.com` */
@@ -394,7 +448,6 @@ function* findEmails(text: string): Iterable<TextSpan | null> {
         continue;
       }
     }
-    const { end } = domain;
     /* `git@github.com:owner/repo` */
     if (text.slice(start, at) === 'git' && /[:/]/.test(text[end] ?? '')) continue;
     yield [start, end];
