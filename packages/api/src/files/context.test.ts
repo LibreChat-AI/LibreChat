@@ -4,6 +4,7 @@ import type { IMongoFile } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
 
 import { extractFileContext, resolveFileTokenLimit } from './context';
+import { countTokens as countModelTokens } from '~/utils/tokenizer';
 
 const makeReq = () =>
   ({
@@ -144,5 +145,108 @@ describe('extractFileContext limits', () => {
     const length = await kept(20);
     expect(length).toBeGreaterThan(0);
     expect(length).toBeLessThanOrEqual(20);
+  });
+});
+
+describe('extractFileContext for a file over the limit', () => {
+  const LIMIT = 300;
+  const words = (length: number) => 'word '.repeat(Math.ceil(length / 5)).slice(0, length);
+  const note = (filename: string) =>
+    `[The file "${filename}" continues. Only the first part is included here because of its length.]`;
+  const run = (
+    files: Record<string, string>,
+    fileTokenLimit = LIMIT,
+    tokenCountFn: Parameters<typeof extractFileContext>[0]['tokenCountFn'] = countTokens,
+  ) =>
+    extractFileContext({
+      attachments: Object.entries(files).map(([filename, text]) => ({
+        filename,
+        text,
+        llmDeliveryPath: 'text',
+      })),
+      req: { body: { fileTokenLimit } },
+      tokenCountFn,
+    });
+
+  it('says after the block of file text that the file continues', async () => {
+    const result = await run({ 'long.txt': words(1000) });
+    const [, kept] =
+      result?.match(/^Attached document\(s\):\n```md# "long\.txt"\n([^]*)\n\n```\n(?=\[)/) ?? [];
+
+    expect(result?.endsWith(`\n\`\`\`\n${note('long.txt')}`)).toBe(true);
+    expect(kept).toMatch(/^(?:word )+word$/);
+    expect(kept.length + note('long.txt').length).toBeLessThanOrEqual(LIMIT);
+  });
+
+  it('leaves files up to exactly the limit as they are', async () => {
+    const text = words(LIMIT);
+    expect(await run({ 'fits.txt': text })).toBe(
+      `Attached document(s):\n\`\`\`md# "fits.txt"\n${text}\n\n\`\`\``,
+    );
+    expect(await run({ 'over.txt': `${text}s` })).toContain(note('over.txt'));
+  });
+
+  it('marks only the files that were cut and keeps the others in their own blocks', async () => {
+    const result = await run({
+      'a.txt': 'first',
+      'b.txt': words(1000),
+      'c.txt': 'third',
+      'd.txt': words(1000),
+    });
+    const outline = result?.replace(/(?:word )+word/g, '<text>');
+
+    expect(outline).toBe(
+      [
+        'Attached document(s):',
+        '```md# "a.txt"',
+        'first',
+        '',
+        '',
+        '---',
+        '',
+        '# "b.txt"',
+        '<text>',
+        '',
+        '```',
+        note('b.txt'),
+        '',
+        '```md',
+        '# "c.txt"',
+        'third',
+        '',
+        '',
+        '---',
+        '',
+        '# "d.txt"',
+        '<text>',
+        '',
+        '```',
+        note('d.txt'),
+      ].join('\n'),
+    );
+  });
+
+  it('leaves out the note when the limit cannot hold it', async () => {
+    const limit = note('long.txt').length;
+    const cut = await run({ 'long.txt': words(1000) }, limit);
+
+    expect(cut).not.toContain('continues');
+    expect(cut?.endsWith('word\n\n```')).toBe(true);
+    expect(await run({ 'long.txt': words(1000) }, limit + 40)).toContain(note('long.txt'));
+  });
+
+  it('stays within the limit and the same on every turn with the real token counter', async () => {
+    const files = {
+      'report "final" 😀.txt': 'Ünïcode words, 漢字 and 😀 in one line.\n'.repeat(400),
+    };
+    const first = await run(files, 500, countModelTokens);
+    const [, kept, line] = first?.match(/😀\.txt"\n([^]*)\n\n```\n(\[.*\])$/) ?? [];
+
+    expect(line).toBe(
+      '[The file "report \\"final\\" 😀.txt" continues. Only the first part is included here because of its length.]',
+    );
+    expect(await countModelTokens(`${kept}\n${line}`)).toBeLessThanOrEqual(500);
+    expect(await countModelTokens(kept)).toBeGreaterThan(400);
+    expect(await run(files, 500, countModelTokens)).toBe(first);
   });
 });
