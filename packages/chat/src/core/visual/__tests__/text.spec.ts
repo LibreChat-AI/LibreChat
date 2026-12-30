@@ -29,6 +29,23 @@ describe('visualsToText', () => {
     );
   });
 
+  it('keeps every digit of a value, and rounds what a formula gives', () => {
+    const values = [123.45, 19.99, 0.0001, -0.001];
+    expect(
+      visualsToText(fence({ ...bar, x: ['a', 'b', 'c', 'd'], series: [{ name: 'A', values }] })),
+    ).toContain('| a | $123.45 |\n| b | $19.99 |\n| c | $0.0001 |\n| d | −$0.001 |');
+    const options = [{ name: 'A' }];
+    const rows = [{ label: 'Share', values: [12.345] }];
+    expect(visualsToText(fence({ kind: 'compare', options, rows }))).toContain(
+      '| Share | 12.345 |',
+    );
+    const inputs = [{ id: 'n', label: 'Rate', min: 0, max: 20, step: 0.001, value: 12.345 }];
+    const outputs = [{ label: 'Third', formula: 'n / 3' }];
+    expect(visualsToText(fence({ kind: 'calculator', inputs, outputs }))).toContain(
+      '| Rate | 12.345 |\n| Third | 4.12 |',
+    );
+  });
+
   it('keeps the place of a visual in a list', () => {
     const text = visualsToText(`- One\n\n${fence(bar, '  ')}\n\n- Two`);
     expect(text).toContain('\n  **Costs**\n  \n  Hosting costs most.');

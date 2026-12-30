@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import { Slider, cn } from '@librechat/client';
 import type { ReactElement } from 'react';
 import type { CalculatorVisual } from '../../core/visual';
-import { formatNumber } from '../../core/visual/number';
+import { formatNumber, formatResult } from '../../core/visual/number';
 import { readFormula } from '../../core/visual/formula';
 import { useWidth } from './size';
 
@@ -70,7 +70,7 @@ export function Calculator({
                 index === 0 ? 'text-2xl font-medium' : 'text-lg',
               )}
             >
-              {work ? formatNumber(work(scope), unit, decimals) : '–'}
+              {work ? formatResult(work(scope), unit, decimals) : '–'}
             </dd>
           </div>
         ))}

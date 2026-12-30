@@ -37,6 +37,10 @@ function runsOf(points: (Point | null)[]): Point[][] {
 const lineOf = (points: Point[]): string =>
   points.map(({ x, y }, index) => `${index ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join('');
 
+/** The points without a neighbor, to which no line leads. */
+const alone = (points: (Point | null)[]): number[] =>
+  points.flatMap((point, at) => (point && !points[at - 1] && !points[at + 1] ? at : []));
+
 const pathOf = (points: (Point | null)[]): string => runsOf(points).map(lineOf).join('');
 
 const areaOf = (points: (Point | null)[], floor: number): string =>
@@ -199,6 +203,17 @@ export function Lines({
                           strokeLinecap="round"
                         />
                       )}
+                      {alone(points).map((at) => (
+                        <circle
+                          key={at}
+                          cx={points[at]?.x}
+                          cy={points[at]?.y}
+                          r={DOT}
+                          fill={at < until ? 'currentColor' : 'none'}
+                          stroke="currentColor"
+                          strokeWidth={2}
+                        />
+                      ))}
                       {turn && <circle cx={turn.x} cy={turn.y} r={DOT} fill="currentColor" />}
                       {end && whole && (
                         <circle

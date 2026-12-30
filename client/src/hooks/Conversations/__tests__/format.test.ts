@@ -361,5 +361,11 @@ describe('a question that names its files', () => {
       words,
     );
     expect(formatMessageCSVText({ message: { text, isCreatedByUser: true }, localize })).toBe(text);
+    const delta = [{ type: ContentTypes.TEXT_DELTA, text_delta: text }];
+    for (const parts of [content, delta as unknown as TMessage['content']]) {
+      const message = { sender: 'User', content: parts, isCreatedByUser: true };
+      expect(formatMessageText({ message, format: 'md', localize })).toBe(`**User**\n${text}`);
+      expect(formatMessageCSVText({ message, localize })).toBe(text);
+    }
   });
 });

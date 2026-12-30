@@ -86,9 +86,12 @@ const formatReasoning = ({
   return `${label}:\n${reasoning}`;
 };
 
-/** The text of a message without parts. What a person typed is kept as it is. */
+/** The visuals of a reply in words. What a person typed is kept as it is. */
+const writeOut = (text: string, isCreatedByUser?: boolean): string =>
+  isCreatedByUser === true ? text : visualsToText(text);
+
 const getPlainText = ({ text, isCreatedByUser }: Partial<TMessage>): string =>
-  isCreatedByUser === true ? (text ?? '') : visualsToText(text ?? '');
+  writeOut(text ?? '', isCreatedByUser);
 
 const getUrlText = (value: string | { url?: string } | undefined): string => {
   if (typeof value === 'string') {
@@ -114,11 +117,13 @@ const getSummaryText = (content: ExportSummaryContentPart): string | undefined =
 export function formatMessageContent({
   sender,
   content,
+  isCreatedByUser,
   format = 'text',
   localize,
 }: {
   sender: string;
   content?: ExportableContentPart;
+  isCreatedByUser?: boolean;
   format?: ExportFormat;
   localize: LocalizeFunction;
 }): MessageContentExport {
@@ -135,7 +140,7 @@ export function formatMessageContent({
     if (text.trim().length === 0) {
       return [];
     }
-    return [sender, visualsToText(text)];
+    return [sender, writeOut(text, isCreatedByUser)];
   }
 
   if (content.type === ContentTypes.THINK) {
@@ -152,7 +157,7 @@ export function formatMessageContent({
     if (text.trim().length === 0) {
       return [];
     }
-    return [sender, visualsToText(text)];
+    return [sender, writeOut(text, isCreatedByUser)];
   }
 
   if (content.type === ContentTypes.TOOL_CALL) {
@@ -246,6 +251,7 @@ export function formatMessageText({
       formatMessageContent({
         sender: message.sender || '',
         content,
+        isCreatedByUser: message.isCreatedByUser,
         format,
         localize,
       }),
@@ -277,6 +283,7 @@ export function formatMessageCSVText({
       formatMessageContent({
         sender,
         content,
+        isCreatedByUser: message.isCreatedByUser,
         format: 'text',
         localize,
       }),

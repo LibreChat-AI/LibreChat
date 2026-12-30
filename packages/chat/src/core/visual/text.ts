@@ -2,8 +2,8 @@ import type { Visual, VisualArrow, VisualBox, VisualCell, VisualReading } from '
 import type { MdastNode } from '../parts/splitMarkdown';
 import { VISUAL_LANGUAGE, readVisual } from './format';
 import { parseToMdast } from '../parts/splitMarkdown';
+import { formatNumber, formatResult } from './number';
 import { readFormula } from './formula';
-import { formatNumber } from './number';
 
 /** The words the text version of a visual needs beside the model's own. */
 export interface VisualWords {
@@ -116,7 +116,7 @@ function tableOf(visual: Visual, words: VisualWords): Pick<VisualText, 'note' | 
           ...visual.inputs.map(({ label, value, unit }) => [label, formatNumber(value, unit)]),
           ...visual.outputs.map(({ label, formula, unit, decimals }) => {
             const read = readFormula(formula, Object.keys(scope));
-            return [label, read ? formatNumber(read(scope), unit, decimals) : formula];
+            return [label, read ? formatResult(read(scope), unit, decimals) : formula];
           }),
         ],
       };

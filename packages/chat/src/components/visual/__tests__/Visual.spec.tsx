@@ -115,6 +115,33 @@ describe('a visual in a reply', () => {
     );
   });
 
+  it('marks the points that stand alone between missing values', async () => {
+    show({
+      ...chart,
+      x: ['a', 'b', 'c', 'd'],
+      series: [{ name: 'A', values: [5, null, 7, null] }],
+    });
+    await screen.findByRole('slider');
+    expect(document.querySelectorAll('svg circle')).toHaveLength(2);
+  });
+
+  it('writes the axis of small values with their digits', async () => {
+    show({ ...chart, series: [{ name: 'A', values: [0.001, 0.002, 0.003] }] });
+    await screen.findByRole('slider');
+    expect(document.querySelector('svg')).toHaveTextContent('0.002');
+  });
+
+  it('gives lying bars below zero the whole width', async () => {
+    width = 200;
+    const x = ['The first long name', 'The second long name'];
+    show({ ...chart, kind: 'bar', x, series: [{ name: 'A', values: [-0.1, -0.2] }] });
+    await waitFor(() => expect(document.querySelectorAll('.bg-current')).toHaveLength(2));
+    const widths = [...document.querySelectorAll<HTMLElement>('.bg-current')].map((bar) =>
+      parseFloat(bar.style.width),
+    );
+    expect(widths).toEqual([50, 100]);
+  });
+
   it('keeps the values of a tapped point after the finger has left', async () => {
     show(chart);
     const slider = await screen.findByRole('slider');

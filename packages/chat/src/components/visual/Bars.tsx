@@ -213,7 +213,9 @@ export function Bars({ visual, words }: BarsProps): ReactElement {
   const [box, width] = useWidth();
   const { x, series } = visual;
   const values = series.flatMap((item) => item.values.filter((value) => value !== null));
-  const ticks = ticksOf(Math.min(0, ...values), Math.max(0, ...values));
+  const low = Math.min(0, ...values);
+  const high = Math.max(0, ...values);
+  const ticks = ticksOf(low, high);
   const legend = needsLegend(series);
   const height = HEIGHT - (legend ? LEGEND : 0);
   const longest = Math.max(...x.map((label) => label.length));
@@ -223,12 +225,7 @@ export function Bars({ visual, words }: BarsProps): ReactElement {
       {legend && <Legend series={series} estimate={words.estimate} bars />}
       <div ref={box}>
         {width > 0 && lying && (
-          <Rows
-            visual={visual}
-            words={words}
-            low={Math.min(0, ...values)}
-            high={Math.max(0, ...values) || 1}
-          />
+          <Rows visual={visual} words={words} low={low} high={high === low ? low + 1 : high} />
         )}
         {width > 0 && !lying && (
           <Columns visual={visual} words={words} ticks={ticks} width={width} height={height} />
