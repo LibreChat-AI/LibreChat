@@ -384,7 +384,10 @@ function fileUsageFilter(file_id: string, owner?: FileOwnerScope): QueryFilter<I
   return withOwnerScope({ file_id, trashedAt: null, ...NOT_DELETING_FILTER }, owner);
 }
 
-function fileUsageUpdate(inc: number) {
+export function fileUsageUpdate(inc: number): {
+  $inc: { usage: number };
+  $unset: { expiresAt: string; temp_file_id: string };
+} {
   return { $inc: { usage: inc }, $unset: { expiresAt: '', temp_file_id: '' } };
 }
 
