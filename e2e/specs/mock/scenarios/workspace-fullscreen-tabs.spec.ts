@@ -10,6 +10,7 @@ import {
 } from '../db';
 import { getE2EUser } from '../../../setup/user';
 import { expect, test } from '../fixtures';
+import { clickRowMenu } from './sidebar';
 
 /**
  * The full-page Chats and Projects sections lead with a visible page name, the section's search
@@ -60,8 +61,7 @@ test.describe('workspace full page tabs', () => {
       await expect(list.getByText('Plain chat')).toHaveCount(0);
 
       const pinned = list.getByRole('listitem').filter({ hasText: 'Pinned chat' });
-      await pinned.hover();
-      await pinned.getByRole('button', { name: 'Conversation menu options' }).click();
+      await clickRowMenu(pinned);
       await page.getByRole('menu').getByRole('menuitem', { name: 'Unpin' }).click();
       await expect(list.getByText('Pinned chat')).toHaveCount(0);
 

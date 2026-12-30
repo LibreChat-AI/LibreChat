@@ -14,6 +14,7 @@ import {
 
 import { getE2EUser } from '../../setup/user';
 import { deleteConversations, seedConversations, withMongo } from './db';
+import { clickRowMenu } from './scenarios/sidebar';
 
 type TagCount = { tag: string; count: number };
 
@@ -78,8 +79,7 @@ async function getTagCount(page: Page, tag: string): Promise<number> {
 }
 
 async function renameConversation(page: Page, conversation: Locator, title: string): Promise<void> {
-  await conversation.hover();
-  await conversation.getByRole('button', { name: 'Conversation menu options' }).click();
+  await clickRowMenu(conversation);
   await page.getByRole('menuitem', { name: 'Rename' }).click();
   const titleInput = conversation.getByRole('textbox', { name: 'New conversation title' });
   await expect(titleInput).toBeVisible();
@@ -89,8 +89,7 @@ async function renameConversation(page: Page, conversation: Locator, title: stri
 }
 
 async function deleteConversation(page: Page, conversation: Locator): Promise<void> {
-  await conversation.hover();
-  await conversation.getByRole('button', { name: 'Conversation menu options' }).click();
+  await clickRowMenu(conversation);
   await page.getByRole('menuitem', { name: 'Delete' }).click();
 
   const dialog = page.getByRole('dialog', { name: 'Delete chat?' });
