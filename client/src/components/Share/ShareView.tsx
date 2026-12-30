@@ -211,13 +211,6 @@ function SharedView() {
         })
       : null;
 
-  const handleThemeChange = useCallback(
-    (value: string) => {
-      setTheme(value);
-    },
-    [setTheme],
-  );
-
   const handleLangChange = useCallback(
     (value: string) => {
       let userLang = value;
@@ -281,7 +274,7 @@ function SharedView() {
           formattedDate={formattedDate}
           theme={theme}
           langcode={langcode}
-          onThemeChange={handleThemeChange}
+          onThemeChange={setTheme}
           onLangChange={handleLangChange}
           settingsLabel={localize('com_nav_settings')}
           continueLabel={localize(

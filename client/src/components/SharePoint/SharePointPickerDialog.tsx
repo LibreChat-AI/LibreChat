@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useCallback } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { CircleAlert } from 'lucide-react';
 import {
   Skeleton,
@@ -119,10 +119,6 @@ export default function SharePointPickerDialog({
     }
     onOpenChange(open);
   };
-  // Use callback ref to trigger SharePoint picker when container is attached
-  const containerCallbackRef = useCallback((node: HTMLDivElement | null) => {
-    setContainerNode(node);
-  }, []);
 
   useEffect(() => {
     if (containerNode && isOpen) {
@@ -169,7 +165,7 @@ export default function SharePointPickerDialog({
               going out keeps its visibility through the fade, then `invisible` keeps it out of
               the tab order and stops the skeleton's pulse. */}
           <div
-            ref={containerCallbackRef}
+            ref={setContainerNode}
             className={cn(
               'duration-theme-normal absolute inset-0 motion-reduce:transition-none',
               ready ? 'transition-opacity' : 'transition-overlay invisible opacity-0',

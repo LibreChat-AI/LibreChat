@@ -467,6 +467,21 @@ export function resolveShortcutBindings(
   const claimed = new Set<string>();
   const explicit = new Set<ShortcutActionId>();
 
+  const assign = (id: ShortcutActionId, value: string | null) => {
+    const binding = parseBinding(value);
+    if (binding == null) {
+      resolved.set(id, null);
+      return;
+    }
+    const hash = bindingHash(binding);
+    if (claimed.has(hash)) {
+      resolved.set(id, null);
+      return;
+    }
+    claimed.add(hash);
+    resolved.set(id, binding);
+  };
+
   for (const id of shortcutActionIds) {
     const override = overrides[id];
     let platformValue: string | null | undefined;
@@ -480,36 +495,14 @@ export function resolveShortcutBindings(
       continue;
     }
     explicit.add(id);
-    const binding = parseBinding(platformValue);
-    if (binding == null) {
-      resolved.set(id, null);
-      continue;
-    }
-    const hash = bindingHash(binding);
-    if (claimed.has(hash)) {
-      resolved.set(id, null);
-      continue;
-    }
-    claimed.add(hash);
-    resolved.set(id, binding);
+    assign(id, platformValue);
   }
 
   for (const id of shortcutActionIds) {
     if (explicit.has(id)) {
       continue;
     }
-    const binding = parseBinding(defaultAria(id));
-    if (binding == null) {
-      resolved.set(id, null);
-      continue;
-    }
-    const hash = bindingHash(binding);
-    if (claimed.has(hash)) {
-      resolved.set(id, null);
-      continue;
-    }
-    claimed.add(hash);
-    resolved.set(id, binding);
+    assign(id, defaultAria(id));
   }
 
   return resolved;

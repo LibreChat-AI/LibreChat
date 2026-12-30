@@ -211,19 +211,7 @@ function ShortcutRow({
   );
 }
 
-function ShortcutGroup({
-  groupKey,
-  bindings,
-  editingId,
-  disabled,
-  onStartEdit,
-  onStopEdit,
-  bindingMap,
-  getActionLabel,
-  setBinding,
-  resetBinding,
-}: {
-  groupKey: string;
+interface ShortcutRows {
   bindings: ShortcutBindingInfo[];
   editingId: ShortcutActionId | null;
   disabled: boolean;
@@ -233,54 +221,27 @@ function ShortcutGroup({
   getActionLabel: (id: string) => string;
   setBinding: (id: ShortcutActionId, binding: ShortcutBinding | null) => void;
   resetBinding: (id: ShortcutActionId) => void;
-}) {
+}
+
+function renderRows({ bindings, editingId, ...props }: ShortcutRows) {
+  return bindings.map((info) => (
+    <ShortcutRow key={info.id} info={info} isEditing={editingId === info.id} {...props} />
+  ));
+}
+
+function ShortcutGroup({ groupKey, ...props }: ShortcutRows & { groupKey: string }) {
   const localize = useLocalize();
   return (
     <section className="mb-6 last:mb-0">
       <h3 className="text-text-secondary mb-2 px-2 text-xs leading-normal font-medium">
         {localize(groupKey as TranslationKeys)}
       </h3>
-      <div className="flex flex-col">
-        {bindings.map((info) => (
-          <ShortcutRow
-            key={info.id}
-            info={info}
-            isEditing={editingId === info.id}
-            disabled={disabled}
-            onStartEdit={onStartEdit}
-            onStopEdit={onStopEdit}
-            bindingMap={bindingMap}
-            getActionLabel={getActionLabel}
-            setBinding={setBinding}
-            resetBinding={resetBinding}
-          />
-        ))}
-      </div>
+      <div className="flex flex-col">{renderRows(props)}</div>
     </section>
   );
 }
 
-function PanelsSection({
-  bindings,
-  editingId,
-  disabled,
-  onStartEdit,
-  onStopEdit,
-  bindingMap,
-  getActionLabel,
-  setBinding,
-  resetBinding,
-}: {
-  bindings: ShortcutBindingInfo[];
-  editingId: ShortcutActionId | null;
-  disabled: boolean;
-  onStartEdit: (id: ShortcutActionId) => void;
-  onStopEdit: () => void;
-  bindingMap: Map<string, ShortcutActionId>;
-  getActionLabel: (id: string) => string;
-  setBinding: (id: ShortcutActionId, binding: ShortcutBinding | null) => void;
-  resetBinding: (id: ShortcutActionId) => void;
-}) {
+function PanelsSection(props: ShortcutRows) {
   const localize = useLocalize();
   return (
     <section className="border-border-light mb-6 border-t pt-4 last:mb-0 md:col-span-2 lg:col-span-1 lg:border-t-0 lg:pt-0">
@@ -293,20 +254,7 @@ function PanelsSection({
         </p>
       </div>
       <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2 lg:grid-cols-1">
-        {bindings.map((info) => (
-          <ShortcutRow
-            key={info.id}
-            info={info}
-            isEditing={editingId === info.id}
-            disabled={disabled}
-            onStartEdit={onStartEdit}
-            onStopEdit={onStopEdit}
-            bindingMap={bindingMap}
-            getActionLabel={getActionLabel}
-            setBinding={setBinding}
-            resetBinding={resetBinding}
-          />
-        ))}
+        {renderRows(props)}
       </div>
     </section>
   );
@@ -354,12 +302,20 @@ function KeyboardShortcutsDialog() {
 
   const getActionLabel = useCallback((id: string) => labelMap.get(id) ?? id, [labelMap]);
 
-  const handleStartEdit = useCallback((id: ShortcutActionId) => {
-    setEditingId(id);
-  }, []);
   const handleStopEdit = useCallback(() => {
     setEditingId(null);
   }, []);
+
+  const rowProps = {
+    editingId,
+    disabled: !enabled,
+    onStartEdit: setEditingId,
+    onStopEdit: handleStopEdit,
+    bindingMap,
+    getActionLabel,
+    setBinding,
+    resetBinding,
+  };
 
   const hasAnyCustom = useMemo(() => bindings.some((b) => b.isCustom), [bindings]);
 
@@ -418,51 +374,15 @@ function KeyboardShortcutsDialog() {
           <div className="grid grid-cols-1 gap-x-10 pt-5 pb-2 md:grid-cols-2 lg:grid-cols-3">
             <div>
               {leftColumn.map(([groupKey, items]) => (
-                <ShortcutGroup
-                  key={groupKey}
-                  groupKey={groupKey}
-                  bindings={items}
-                  editingId={editingId}
-                  disabled={!enabled}
-                  onStartEdit={handleStartEdit}
-                  onStopEdit={handleStopEdit}
-                  bindingMap={bindingMap}
-                  getActionLabel={getActionLabel}
-                  setBinding={setBinding}
-                  resetBinding={resetBinding}
-                />
+                <ShortcutGroup key={groupKey} groupKey={groupKey} bindings={items} {...rowProps} />
               ))}
             </div>
             <div>
               {rightColumn.map(([groupKey, items]) => (
-                <ShortcutGroup
-                  key={groupKey}
-                  groupKey={groupKey}
-                  bindings={items}
-                  editingId={editingId}
-                  disabled={!enabled}
-                  onStartEdit={handleStartEdit}
-                  onStopEdit={handleStopEdit}
-                  bindingMap={bindingMap}
-                  getActionLabel={getActionLabel}
-                  setBinding={setBinding}
-                  resetBinding={resetBinding}
-                />
+                <ShortcutGroup key={groupKey} groupKey={groupKey} bindings={items} {...rowProps} />
               ))}
             </div>
-            {panelEntries.length > 0 && (
-              <PanelsSection
-                bindings={panelEntries}
-                editingId={editingId}
-                disabled={!enabled}
-                onStartEdit={handleStartEdit}
-                onStopEdit={handleStopEdit}
-                bindingMap={bindingMap}
-                getActionLabel={getActionLabel}
-                setBinding={setBinding}
-                resetBinding={resetBinding}
-              />
-            )}
+            {panelEntries.length > 0 && <PanelsSection bindings={panelEntries} {...rowProps} />}
           </div>
         </div>
 

@@ -21,10 +21,6 @@ const EngineSTTDropdown: React.FC<EngineSTTDropdownProps> = ({ external }) => {
     ? [browser, { value: 'external', label: localize('com_nav_external') }]
     : [browser];
 
-  const handleSelect = (value: string) => {
-    setEngineSTT(value);
-  };
-
   const labelId = 'engine-stt-dropdown-label';
 
   const reasonId = 'engine-stt-dropdown-reason';
@@ -45,7 +41,7 @@ const EngineSTTDropdown: React.FC<EngineSTTDropdownProps> = ({ external }) => {
     >
       <Dropdown
         value={engineSTT}
-        onChange={handleSelect}
+        onChange={setEngineSTT}
         options={endpointOptions}
         sizeClasses="w-[min(11.25rem,90vw)]"
         testId="EngineSTTDropdown"

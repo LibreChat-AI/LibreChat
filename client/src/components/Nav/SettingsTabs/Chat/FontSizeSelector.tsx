@@ -8,10 +8,6 @@ export default function FontSizeSelector() {
   const localize = useLocalize();
   const [fontSize, setFontSize] = useAtom(fontSizeAtom);
 
-  const handleChange = (val: string) => {
-    setFontSize(val);
-  };
-
   const options = [
     { value: 'text-xs', label: localize('com_nav_font_size_xs') },
     { value: 'text-sm', label: localize('com_nav_font_size_sm') },
@@ -27,7 +23,7 @@ export default function FontSizeSelector() {
       <Dropdown
         value={fontSize}
         options={options}
-        onChange={handleChange}
+        onChange={setFontSize}
         testId="font-size-selector"
         sizeClasses="w-[9.375rem]"
         className="z-50"
