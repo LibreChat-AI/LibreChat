@@ -22,6 +22,7 @@ import type {
   ChannelRunStorage,
   ChannelRunEnrollment,
   ChannelRunRecord,
+  IUser,
 } from '@librechat/data-schemas';
 import {
   buildPendingBackgroundResponse,
@@ -361,6 +362,7 @@ describe('Responses execution binding', () => {
       const execute = jest.fn(async () => ({ status: 'started' as const }));
       const queue = createBackgroundResponseQueue({
         refuse: async () => {},
+        findUser: async () => ({ role: 'USER' }) as IUser,
         storage: responses,
         enqueue: async (...args) => {
           await service.enqueue(...args);

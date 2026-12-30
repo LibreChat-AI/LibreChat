@@ -212,6 +212,7 @@ import {
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { FilesUnavailableError, getProvisionedFileNotice } from '~/files/provision/callback';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
+import { toInputRequired, createKeepAccess, getBackgroundAdvice } from '~/mcp/questions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/paths';
@@ -221,7 +222,6 @@ import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { imageSaveFailure, withImageNotice } from '~/files/feedback';
-import { toInputRequired, createKeepAccess } from '~/mcp/questions';
 import { instrumentPtcToolMap, traceRefusedPtcCalls } from './ptc';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
@@ -7504,7 +7504,15 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       });
                     }
                     const deliveredError = toBackgroundToolFailure(tc.name, neutralizedError);
-                    const registryError = isCodeCall ? deliveredError : neutralizedError;
+                    /** Only a check in this run reads it. A turn that reports the result later has
+                     *  nobody who follows it, so the usual text is right there. */
+                    const advice =
+                      mayAsk && neutralizedError === message
+                        ? getBackgroundAdvice(toolError)
+                        : undefined;
+                    const registryError = isCodeCall
+                      ? deliveredError
+                      : (advice ?? neutralizedError);
                     /** Only an owner-authorized request is cancellation evidence.
                      * Providers and timeout controllers also use AbortError, so
                      * classifying by error shape would turn failures into a false

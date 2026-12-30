@@ -55,7 +55,8 @@ let Group;
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   const mongoUri = mongoServer.getUri();
-  await mongoose.connect(mongoUri);
+  /** Without the background builds of every model, which the lock would have to wait for. */
+  await mongoose.connect(mongoUri, { autoIndex: false, autoCreate: false });
 
   // Initialize all models
   createModels(mongoose);

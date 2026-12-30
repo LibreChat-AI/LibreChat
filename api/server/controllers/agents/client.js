@@ -109,6 +109,7 @@ const {
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
   attachAskUserQuestionArgs,
+  locateToolInputs,
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
   applyRetainedAnswers,
@@ -3705,7 +3706,11 @@ class AgentClient extends BaseClient {
               asksEveryUse: asksEveryUse(this.options.req),
             },
           )
-        : interrupt.payload;
+        : locateToolInputs(
+            interrupt.payload,
+            this.contentParts,
+            this.subagentAggregatorsByToolCallId,
+          );
     const pendingAction = captureRunPendingAction({
       run,
       payload: interruptPayload,

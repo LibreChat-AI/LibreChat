@@ -4070,6 +4070,7 @@ function registerPluginHooks(
     agents?: ReadonlyMap<string, RunAgent>;
     readEarlier?: PluginHookSourceOptions['readEarlier'];
     canContinue: boolean;
+    clientToolNames?: ReadonlySet<string>;
     agent: RunAgent | undefined;
     names?: ToolNames;
     askDecisionSupported: boolean;
@@ -5722,6 +5723,7 @@ export async function createRun({
     names,
     readEarlier,
     canContinue: !summarizeOnly,
+    clientToolNames,
     agent: agents[0],
     agents: codeFileAgents,
     userId: user?.id,

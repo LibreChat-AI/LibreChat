@@ -16,8 +16,8 @@ import ApprovalProvider, {
   ResumeSubmitContext,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
 import AskUserQuestion from '~/components/Chat/Messages/Content/AskUserQuestion';
+import { useGetAgentByIdQuery, useMCPServersQuery } from '~/data-provider';
 import { useResponseReviewDecision } from '~/data-provider/Responses';
-import { useMCPServersQuery } from '~/data-provider';
 import { useResponseInteraction } from './Controls';
 import useDeadline from './useDeadline';
 import { useLocalize } from '~/hooks';
@@ -230,13 +230,19 @@ function ToolInputs({
   answers?: ResponseReviewDecision['inputs'];
 }) {
   const { data: servers } = useMCPServersQuery();
+  const { data: agent } = useGetAgentByIdQuery(payload.subagent?.agent_id);
   return payload.requests.map(({ tool_call_id: id, request }) => {
     const server = servers?.[request.server]?.title?.trim() || request.server;
     const form = { ...request, server };
     return answers ? (
       <AnsweredInputs key={id} server={server} inputs={[{ actionId, form, answer: answers[id] }]} />
     ) : (
-      <ToolInputCard key={id} toolCallId={id} inputs={[{ actionId, form }]} />
+      <ToolInputCard
+        key={id}
+        toolCallId={id}
+        agent={agent?.name ?? undefined}
+        inputs={[{ actionId, form }]}
+      />
     );
   });
 }

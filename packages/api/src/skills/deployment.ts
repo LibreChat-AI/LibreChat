@@ -3,7 +3,7 @@ import path from 'path';
 import yaml from 'js-yaml';
 import crypto from 'crypto';
 import { Types } from 'mongoose';
-import { mergeCodeEnvRef, type CodeEnvRef, type CodeEnvRefMap } from 'librechat-data-provider';
+import { mergeCodeEnvRef, skillFrontmatterOpening } from 'librechat-data-provider';
 import {
   logger,
   partitionIssues,
@@ -17,6 +17,7 @@ import {
   deriveStructuredFrontmatterFields,
   normalizeSkillFrontmatterKeys,
 } from '@librechat/data-schemas';
+import type { CodeEnvRef, CodeEnvRefMap } from 'librechat-data-provider';
 import type { ValidationIssue } from '@librechat/data-schemas';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { parseFrontmatter, guessMimeType } from './import';
@@ -1115,7 +1116,7 @@ function parseStructuredFrontmatter(
   content: string,
 ): { frontmatter?: Record<string, unknown>; error?: undefined } | { error: string } {
   const trimmed = content.trim();
-  if (!trimmed.startsWith('---')) {
+  if (!skillFrontmatterOpening(trimmed)) {
     return { frontmatter: {} };
   }
   const after = trimmed.slice(3);

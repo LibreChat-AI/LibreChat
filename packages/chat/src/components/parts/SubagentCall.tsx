@@ -41,6 +41,7 @@ import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
 import { NestedContentContext } from '../nested';
 import { AttachmentGroup } from './Attachment';
+import NestedInputs from './input/Nested';
 import { FOLD_GLYPH_CLASS } from './rows';
 import PendingFace from './PendingFace';
 import { useToolNote } from './note';
@@ -552,6 +553,9 @@ export default function SubagentCall({
           />
         ) : null}
       </div>
+      {running && !isSharedConvo && (
+        <NestedInputs conversationId={parentConversationId} toolCallId={toolCallId} />
+      )}
 
       {!hideAttachments &&
         attachments != null &&
