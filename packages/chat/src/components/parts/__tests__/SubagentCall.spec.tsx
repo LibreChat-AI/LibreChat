@@ -597,17 +597,21 @@ describe('SubagentCall', () => {
     );
   });
 
-  it('explains an edited subagent on the saved call and in its details', () => {
-    const rendered = renderWithState({
-      toolCallId: 'edited',
-      initialProgress: 1,
-      runStepStatus: 'completed',
-      output: SubagentNotice.changed,
-    });
-    expect(screen.getByText('com_ui_subagent_edited')).toBeInTheDocument();
-    rendered.reveal();
-    expect(rendered.getSelection()?.legacyOutput).toBe('com_ui_subagent_edited');
-  });
+  it.each([SubagentNotice.changed, SubagentNotice.sdkChanged])(
+    'explains an edited subagent on the saved call and in its details (%s)',
+    (output) => {
+      const rendered = renderWithState({
+        toolCallId: 'edited',
+        initialProgress: 1,
+        runStepStatus: 'completed',
+        output,
+      });
+      expect(screen.getByRole('button', { name: 'Agent errored' })).toBeInTheDocument();
+      expect(screen.getByText('com_ui_subagent_edited')).toBeInTheDocument();
+      rendered.reveal();
+      expect(rendered.getSelection()?.legacyOutput).toBe('com_ui_subagent_edited');
+    },
+  );
 
   it('does not reveal a cancelled subagent with error-shaped output', () => {
     const rendered = renderWithState({

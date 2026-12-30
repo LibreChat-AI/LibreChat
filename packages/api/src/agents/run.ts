@@ -5672,7 +5672,12 @@ export async function createRun({
       internal: true,
     });
   }
-  if (hasLazyChildren || agents.some((agent) => agent.subagentGraphConfigs?.length)) {
+  // Even a subagent-only PostToolUse hook disables eager execution for every tool.
+  // Resumes also need to explain the SDK's separate checkpoint mismatch.
+  if (
+    (sessionStartSource === 'resume' || hooks?.hasResultAlteringHooks()) &&
+    (hasLazyChildren || agents.some((agent) => agent.subagentGraphConfigs?.length))
+  ) {
     hooks ??= new HookRegistry();
     hooks.register('PostToolUse', {
       pattern: String(Constants.SUBAGENT),

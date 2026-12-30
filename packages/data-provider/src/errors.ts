@@ -7,6 +7,7 @@ export const ImageDelivery = {
 } as const;
 
 export const SubagentNotice = {
+  sdkChanged: 'Subagent error: Subagent configuration changed. Start a new execution.',
   changed:
     'Subagent error: Subagent configuration changed. The settings of this subagent or a team member changed during this answer. Do not call it again in this answer. Ask the user to send a new message after this answer ends.',
   detached:

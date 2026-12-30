@@ -247,7 +247,9 @@ export default function SubagentCall({
    * child can surface through its execution as an error, and the run's own
    * status is the authority on why it stopped.
    */
-  const edited = runStepStatus !== 'cancelled' && output === SubagentNotice.changed;
+  const edited =
+    runStepStatus !== 'cancelled' &&
+    (output === SubagentNotice.changed || output === SubagentNotice.sdkChanged);
   let notice: string | undefined;
   let details = output;
   if (edited) {

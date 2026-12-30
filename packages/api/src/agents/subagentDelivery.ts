@@ -1,5 +1,5 @@
+import { Constants } from '@librechat/agents';
 import { isEphemeralAgentId, SubagentNotice } from 'librechat-data-provider';
-import { Constants, getSubagentResolutionFailureMessage } from '@librechat/agents';
 import type {
   HookCallback,
   PostToolUseHookOutput,
@@ -71,12 +71,13 @@ function parseOutput(output: unknown): Record<string, unknown> | undefined {
   }
 }
 
-const changed = getSubagentResolutionFailureMessage('configuration_changed');
 const paused = 'Subagent error: Subagent configuration changed since this execution was paused.';
 
 /** The SDK returns fixed sentences for a failed selection and a changed approval checkpoint. */
 function subagentNotice(output: string): string {
-  return output === changed || output === paused ? SubagentNotice.changed : output;
+  return output === SubagentNotice.sdkChanged || output === paused
+    ? SubagentNotice.changed
+    : output;
 }
 
 export const explainSubagentEdit: HookCallback<'PostToolUse'> = async (input) => {
