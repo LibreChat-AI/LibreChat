@@ -67,43 +67,55 @@ export function mergeHidden(
 }
 
 const NAMESPACE_EXISTS = 48;
+const NAMESPACE_NOT_FOUND = 26;
 const UNSUPPORTED = 303;
 
 const codeOf = (error: unknown) => (error as { code?: number }).code;
+
+/** Each attempt loses only to another server that made the view in the same moment. */
+const ATTEMPTS = 5;
+
+/** Drops the view. Another server may have done so first. */
+async function dropUserView(db: Db): Promise<void> {
+  try {
+    await db.dropCollection(USER_VIEW);
+  } catch (error) {
+    if (codeOf(error) !== NAMESPACE_NOT_FOUND) throw error;
+  }
+}
 
 /** Creates the view, or adds what this version leaves out to the one that is there. */
 export async function buildUserView(mongoose: typeof import('mongoose')): Promise<void> {
   const { db } = mongoose.connection;
   if (!db) throw new Error('The database is not connected');
-  const own = listHiddenUserFields();
-  /** Whether the view was created, and not there already. */
-  const create = async (names: string[]): Promise<boolean> => {
+  let hidden = listHiddenUserFields();
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     try {
-      await db.createCollection(USER_VIEW, { viewOn: VIEW_ON, pipeline: leaveOut(names) });
-      return true;
+      await db.createCollection(USER_VIEW, { viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
+      return;
     } catch (error) {
       if (codeOf(error) !== NAMESPACE_EXISTS) throw error;
-      return false;
     }
-  };
-  if (await create(own)) return;
-  const stored = (await findUserView(db)) ?? {};
-  const inherited = readHidden(stored);
-  const hidden = mergeHidden(own, inherited ?? [], KEPT);
-  const isCurrent =
-    inherited?.length === hidden.length && hidden.every((name) => inherited.includes(name));
-  if (isCurrent) return;
-  try {
-    await db.command({ collMod: USER_VIEW, viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
-  } catch (error) {
+    const stored = (await findUserView(db)) ?? {};
+    const inherited = readHidden(stored);
+    hidden = mergeHidden(hidden, inherited ?? [], KEPT);
+    const isCurrent =
+      inherited?.length === hidden.length && hidden.every((name) => inherited.includes(name));
+    if (isCurrent) return;
+    try {
+      await db.command({ collMod: USER_VIEW, viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
+      return;
+    } catch (error) {
+      if (codeOf(error) !== UNSUPPORTED || stored.viewOn == null) throw error;
+    }
     /**
      * Amazon DocumentDB has views and cannot change one. Only a view is dropped, never a collection
-     * of that name. Until it is back, a run finds no user.
+     * of that name. Until it is back, a run finds no user. Another server may put its own view here
+     * first, so the next attempt compares that one with all that was left out so far.
      */
-    if (codeOf(error) !== UNSUPPORTED || stored.viewOn == null) throw error;
-    await db.dropCollection(USER_VIEW);
-    await create(hidden);
+    await dropUserView(db);
   }
+  throw new Error(`The view ${USER_VIEW} was changed by other servers ${ATTEMPTS} times`);
 }
 
 const UNAUTHORIZED = 13;

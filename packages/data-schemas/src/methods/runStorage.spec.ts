@@ -270,6 +270,26 @@ describe('the view of the users', () => {
     }
   });
 
+  it('keeps all that was left out when another server makes the view in between', async () => {
+    const db = mongoose.connection.db!;
+    await create(hide('password', 'recoveryKey'));
+    const command = refuseChanges();
+    const drop = db.dropCollection.bind(db);
+    const dropped = jest.spyOn(db, 'dropCollection').mockImplementationOnce(async (name) => {
+      const done = await drop(name);
+      await create(hide(...listHiddenUserFields()));
+      return done;
+    });
+    try {
+      const user = await rebuild({ recoveryKey: 'key' });
+      expect(user).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+      expect(dropped).toHaveBeenCalledTimes(2);
+    } finally {
+      dropped.mockRestore();
+      command.mockRestore();
+    }
+  });
+
   it('never takes the place of a collection, where the database cannot change a view', async () => {
     const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
     await mongoose.connection.collection(USER_VIEW).insertOne({ kept: true });
