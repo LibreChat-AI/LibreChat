@@ -105,18 +105,23 @@ export function createPluginCleaner(deps: PluginCleanerDeps): () => Promise<void
     return isEmpty;
   }
 
-  /** Clears the sign-ins to servers no other version has. An update may have just brought one back. */
+  /**
+   * Clears the sign-ins to servers that no version which stays has. Read again, since an update may
+   * have just brought one back. A version that is due as well keeps nothing: a server of another
+   * region may be clearing it now, and each would leave the sign-ins to the other.
+   */
   async function clearServers(
     pluginId: string,
-    { number, servers = [], tenantId }: StoredPluginVersion,
+    { servers = [], tenantId }: StoredPluginVersion,
+    isDue: (version: StoredPluginVersion) => boolean,
   ) {
     if (servers.length === 0) {
       return;
     }
-    const others = (await db.listStoredPluginVersions(pluginId)).filter(
-      (version) => version.number !== number,
+    const versions = await db.listStoredPluginVersions(pluginId);
+    const kept = new Set(
+      versions.flatMap((version) => (isDue(version) ? [] : (version.servers ?? []).map(nameOf))),
     );
-    const kept = new Set(others.flatMap((version) => (version.servers ?? []).map(nameOf)));
     await deps.clearSignIns(
       servers.filter(({ name }) => !kept.has(name)),
       { tenantId },
@@ -150,18 +155,19 @@ export function createPluginCleaner(deps: PluginCleanerDeps): () => Promise<void
     const wanted = earlier.filter(({ number, unusedAt }) => unusedAt && needed.has(number));
     await db.setPluginVersionsUnused(pluginId, numbersOf(wanted), null);
 
+    const isDue = ({ unusedAt }: StoredPluginVersion) =>
+      unusedAt !== undefined && unusedAt.getTime() + keepReplacedMs <= now;
     const again: number[] = needed.size > 1 ? [now + RECHECK_MS] : [];
     for (const version of unused) {
-      const due = (version.unusedAt?.getTime() ?? now) + keepReplacedMs;
-      if (!version.unusedAt || due > now) {
-        again.push(due);
+      if (!isDue(version)) {
+        again.push((version.unusedAt?.getTime() ?? now) + keepReplacedMs);
         continue;
       }
       if (isElsewhere(version, region)) {
         again.push(now + RETRY_MS);
         continue;
       }
-      await clearServers(pluginId, version);
+      await clearServers(pluginId, version, isDue);
       await store.remove(version, config);
       await (chain.has(version.number)
         ? db.clearPluginVersion(pluginId, version.number)

@@ -1120,13 +1120,13 @@ describe('removing', () => {
       return jest.spyOn(Date, 'now').mockReturnValue(real + days * 86_400_000);
     };
     /** The passes of some days, with the database's own clock left alone. */
-    const pass = async (days: number, methods?: Partial<AllMethods>) => {
+    const pass = async (days: number, methods?: Partial<AllMethods>, region?: string) => {
       const time = later(days);
       await mongoose.models.Plugin.updateMany(
         { pruneAt: { $lte: new Date(Date.now()) } },
         { $set: { pruneAt: new Date(0) } },
       );
-      await clear(undefined, methods);
+      await clear(region, methods);
       time.mockRestore();
     };
     const numbers = async (pluginId: string) =>
@@ -1299,6 +1299,43 @@ describe('removing', () => {
       });
       expect(await numbers(pluginId)).toEqual([-1, 2, 3]);
       expect(await signIns()).toEqual([`${owner.user.id} mcp:${name}`]);
+    });
+
+    it('leave no sign-in behind when servers of two regions clear them at once', async () => {
+      const owner = caller();
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('one', 'two')));
+      value(await update(owner, pluginId, at('two')));
+      for (const [number, storageRegion] of [
+        [1, 'eu'],
+        [2, 'us'],
+      ] as const) {
+        await mongoose.models.PluginVersion.updateOne(
+          { pluginId, number },
+          { $set: { 'storage.storageRegion': storageRegion } },
+        );
+      }
+      const [{ name }] = await db.listPluginServers(pluginId);
+      await db.createToken({
+        userId: owner.user.id,
+        type: 'mcp_oauth',
+        identifier: `mcp:${name}`,
+        token: 'x',
+        expiresIn: 600,
+      });
+      await pass(0);
+      await pass(
+        2,
+        {
+          dropPluginVersion: async (...input) => {
+            await clear('us');
+            await db.dropPluginVersion(...input);
+          },
+        },
+        'eu',
+      );
+      expect(await numbers(pluginId)).toEqual([-2, 3]);
+      expect(await signIns()).toEqual([]);
     });
 
     it('are tried again later when one cannot be cleared', async () => {
