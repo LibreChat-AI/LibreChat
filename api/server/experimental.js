@@ -740,6 +740,7 @@ if (cluster.isMaster) {
     app.use(['/health', '/api'], appRevision.mark, rumWithhold.mark);
     /** Health check endpoint */
     app.get('/health', (_req, res) => res.status(200).send('OK'));
+    app.get('/livez', (_req, res) => res.status(200).send('OK'));
     app.get('/readyz', readiness.handler);
     app.use('/api', readiness.gate);
 
