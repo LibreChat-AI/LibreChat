@@ -3109,7 +3109,10 @@ async function continueRequest({
               await persistPdfImageLimitMetadata(
                 GenerationJobManager,
                 streamId,
-                response.metadata,
+                {
+                  pdfImageLimit: response.metadata?.pdfImageLimit,
+                  pdfImageLimitNoted: client?.pdfImageLimitNoted,
+                },
                 pauseCreatedAt,
               );
               await commitRecoveredSteer();

@@ -163,11 +163,36 @@ export interface PdfImageLimitNote {
   pdfImageLimit: PdfImageLimitFile[];
 }
 
+export interface PdfImageLimitJobMetadata {
+  pdfImageLimit?: PdfImageLimitFile[];
+  pdfImageLimitNoted?: readonly string[];
+}
+
 export interface BranchMetadataMessage {
   messageId?: string;
   isCreatedByUser?: boolean;
   metadata?: { pdfImageLimit?: unknown } | null;
 }
+
+export interface PdfImageLimitClient {
+  branchRows?: readonly BranchMetadataMessage[];
+  responseMessageId?: string;
+  pdfImageLimitMetadata?: PdfImageLimitNote;
+  pdfImageLimitNoted?: readonly string[];
+}
+
+type JobMetadataUpdater = {
+  updateMetadata(
+    streamId: string,
+    updates: PdfImageLimitJobMetadata,
+    createdAt?: number,
+  ): Promise<unknown>;
+};
+
+type MessageMetadataReader = (filter: {
+  messageId: string;
+  user: string;
+}) => Promise<ReadonlyArray<{ metadata?: unknown }> | null | undefined>;
 
 const pdfLimitKey = (entry: PdfImageLimitFile): string =>
   entry.file_id ? `id:${entry.file_id}` : `name:${entry.filename}`;
@@ -175,8 +200,9 @@ const pdfLimitKey = (entry: PdfImageLimitFile): string =>
 function notedPdfKeys(
   branchMessages?: readonly BranchMetadataMessage[],
   replacingMessageId?: string,
+  extraKeys?: readonly string[],
 ): Set<string> {
-  const noted = new Set<string>();
+  const noted = new Set<string>(extraKeys?.filter(Boolean));
   for (const msg of branchMessages ?? []) {
     if (
       msg?.isCreatedByUser !== false ||
@@ -224,41 +250,43 @@ function collectMarkedPdfs(
   }
 }
 
-/**
- * Collects PDFs in `messages` whose page images direct OpenAI drops past page 150, skipping any
- * file already noted on an earlier assistant answer in the branch. Call after {@link limitRequestPages}.
- */
+/** Collects >150-page direct OpenAI PDFs in `messages`, skipping files already noted in the branch. */
 export function collectPdfImageLimitNote(
   messages: ReadonlyArray<{ content?: string | readonly PagedContentPart[] | null }>,
   branchMessages?: readonly BranchMetadataMessage[],
-  options?: { replacingMessageId?: string; existing?: PdfImageLimitNote },
+  options?: {
+    replacingMessageId?: string;
+    existing?: PdfImageLimitNote;
+    notedKeys?: readonly string[];
+  },
 ): PdfImageLimitNote | undefined {
-  const noted = notedPdfKeys(branchMessages, options?.replacingMessageId);
+  const noted = notedPdfKeys(branchMessages, options?.replacingMessageId, options?.notedKeys);
   const entries: PdfImageLimitFile[] = [];
   for (const entry of options?.existing?.pdfImageLimit ?? []) {
     noted.add(pdfLimitKey(entry));
     entries.push(entry);
   }
   for (const message of messages) {
-    if (!Array.isArray(message?.content)) continue;
-    collectMarkedPdfs(message.content, noted, entries, { nodes: CONTENT_TRAVERSAL_MAX_NODES - 1 });
+    if (Array.isArray(message?.content))
+      collectMarkedPdfs(message.content, noted, entries, {
+        nodes: CONTENT_TRAVERSAL_MAX_NODES - 1,
+      });
   }
   return entries.length > 0 ? { pdfImageLimit: entries } : undefined;
 }
 
-export interface PdfImageLimitClient {
-  branchRows?: readonly BranchMetadataMessage[];
-  responseMessageId?: string;
-  pdfImageLimitMetadata?: PdfImageLimitNote;
+/** Captures branch-noted keys and collects this turn's over-limit OpenAI PDFs after `limitRequestPages`. */
+export function initializePdfImageLimitNote(
+  client: PdfImageLimitClient,
+  messages: ReadonlyArray<{ content?: string | readonly PagedContentPart[] | null }>,
+  branchMessages?: readonly BranchMetadataMessage[],
+): void {
+  const noted = notedPdfKeys(branchMessages, client.responseMessageId);
+  client.pdfImageLimitNoted = noted.size > 0 ? [...noted] : undefined;
+  client.pdfImageLimitMetadata = collectPdfImageLimitNote(messages, undefined, {
+    notedKeys: client.pdfImageLimitNoted,
+  });
 }
-
-type JobMetadataUpdater = {
-  updateMetadata(
-    streamId: string,
-    updates: PdfImageLimitNote,
-    createdAt?: number,
-  ): Promise<unknown>;
-};
 
 /** Merges over-limit OpenAI PDFs from live-steered media onto the active reply client. */
 export function recordPdfImageLimitNote(
@@ -269,48 +297,64 @@ export function recordPdfImageLimitNote(
   client.pdfImageLimitMetadata = collectPdfImageLimitNote([{ content: media }], client.branchRows, {
     replacingMessageId: client.responseMessageId,
     existing: client.pdfImageLimitMetadata,
+    notedKeys: client.pdfImageLimitNoted,
   });
 }
 
-/** Persists PDF image-limit metadata onto a paused job so HITL resume keeps the note. */
+/** Persists PDF image-limit notices and branch dedupe keys onto a paused job for HITL resume/stop. */
 export async function persistPdfImageLimitMetadata(
   jobManager: JobMetadataUpdater,
   streamId: string,
-  metadata?: Partial<PdfImageLimitNote> | null,
+  metadata?: PdfImageLimitJobMetadata | null,
   createdAt?: number,
 ): Promise<void> {
-  if (!metadata?.pdfImageLimit?.length) return;
-  await jobManager.updateMetadata(streamId, { pdfImageLimit: metadata.pdfImageLimit }, createdAt);
+  const updates: { pdfImageLimit?: PdfImageLimitFile[]; pdfImageLimitNoted?: string[] } = {};
+  if (metadata?.pdfImageLimit?.length) updates.pdfImageLimit = metadata.pdfImageLimit;
+  if (metadata?.pdfImageLimitNoted?.length)
+    updates.pdfImageLimitNoted = [...metadata.pdfImageLimitNoted];
+  if (updates.pdfImageLimit || updates.pdfImageLimitNoted)
+    await jobManager.updateMetadata(streamId, updates, createdAt);
 }
 
-/** Restores persisted PDF image-limit metadata onto the rebuilt client on HITL resume. */
+/** Restores persisted PDF image-limit notices and branch dedupe keys onto a resumed client. */
 export function restorePdfImageLimitMetadata(
-  client: Pick<PdfImageLimitClient, 'pdfImageLimitMetadata'>,
-  jobMetadata?: Partial<PdfImageLimitNote> | null,
+  client: Pick<PdfImageLimitClient, 'pdfImageLimitMetadata' | 'pdfImageLimitNoted'>,
+  jobMetadata?: PdfImageLimitJobMetadata | null,
 ): void {
-  if (!jobMetadata?.pdfImageLimit?.length) return;
-  client.pdfImageLimitMetadata = { pdfImageLimit: jobMetadata.pdfImageLimit };
+  if (jobMetadata?.pdfImageLimit?.length)
+    client.pdfImageLimitMetadata = { pdfImageLimit: jobMetadata.pdfImageLimit };
+  if (jobMetadata?.pdfImageLimitNoted?.length)
+    client.pdfImageLimitNoted = [...jobMetadata.pdfImageLimitNoted];
 }
 
-/**
- * Returns updated message metadata when a resumed turn's PDF image-limit list grew (for example
- * via live steering) before re-pausing, preserving any unrelated metadata keys already on the row.
- */
-export async function resolveRePausePdfImageLimitMetadata(
-  client: Pick<PdfImageLimitClient, 'pdfImageLimitMetadata'> | null | undefined,
-  persisted: readonly PdfImageLimitFile[] | undefined,
-  loadMessage: () => Promise<{ metadata?: Record<string, unknown> | null } | null | undefined>,
-): Promise<(Record<string, unknown> & PdfImageLimitNote) | undefined> {
+/** Merges newly steered PDF image-limit notices with existing paused message metadata on re-pause. */
+export async function resolveRePausePdfImageLimitMetadata({
+  client,
+  persisted,
+  getMessages,
+  messageId,
+  userId,
+}: {
+  client: Pick<PdfImageLimitClient, 'pdfImageLimitMetadata'> | null | undefined;
+  persisted: readonly PdfImageLimitFile[] | undefined;
+  getMessages: MessageMetadataReader;
+  messageId: string;
+  userId: string;
+}): Promise<(Record<string, unknown> & PdfImageLimitNote) | undefined> {
   const current = client?.pdfImageLimitMetadata?.pdfImageLimit;
-  if (!current?.length) return undefined;
   if (
-    persisted?.length === current.length &&
-    persisted.every(
-      (f, i) => f.file_id === current[i].file_id && f.filename === current[i].filename,
-    )
-  ) {
+    !current?.length ||
+    (persisted?.length === current.length &&
+      persisted.every(
+        (f, i) => f.file_id === current[i].file_id && f.filename === current[i].filename,
+      ))
+  )
     return undefined;
-  }
-  const existing = await loadMessage();
-  return { ...(existing?.metadata ?? {}), pdfImageLimit: current };
+  const rows = await getMessages({ messageId, user: userId });
+  const existing = Array.isArray(rows) ? rows[0] : undefined;
+  const base =
+    existing?.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+      ? (existing.metadata as Record<string, unknown>)
+      : {};
+  return { ...base, pdfImageLimit: current };
 }

@@ -184,6 +184,8 @@ export interface GenerationJobMetadata {
   contextMeta?: IAgentEventActorContextMeta;
   /** OpenAI PDFs over 150 pages noted before a HITL pause, restored onto the resumed client. */
   pdfImageLimit?: PdfImageLimitFile[];
+  /** Branch ancestor PDF keys already noted before this turn, kept across HITL pause/resume. */
+  pdfImageLimitNoted?: string[];
   /** This generation requires an assistant output policy even after reattachment. */
   assistantProtected?: true;
   /** Partial output from this generation is display-only. */

@@ -66,6 +66,12 @@ import {
   toWireRunSteps,
 } from '~/stream/interfaces/IJobStore';
 import {
+  parsePreviewTasks,
+  parsePdfImageLimit,
+  parsePdfImageLimitNoted,
+  parseTerminalPersistenceOwner,
+} from '~/stream/metadata';
+import {
   PROVIDER_LEASE_CLOCK_LUA,
   RENEW_PROVIDER_LEASE_LUA,
   EXPIRED_PAUSED_LEASE_LUA,
@@ -80,11 +86,6 @@ import {
   readChunkFrontier,
   parseChunkEmission,
 } from '~/stream/internal/chunkPublication';
-import {
-  parsePreviewTasks,
-  parsePdfImageLimit,
-  parseTerminalPersistenceOwner,
-} from '~/stream/metadata';
 import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
@@ -6547,6 +6548,7 @@ export class RedisJobStore implements IJobStoreV2 {
        *  every Redis deployment would resume with no tier to seed. */
       contextMeta: data.contextMeta ? JSON.parse(data.contextMeta) : undefined,
       pdfImageLimit: parsePdfImageLimit(data.pdfImageLimit),
+      pdfImageLimitNoted: parsePdfImageLimitNoted(data.pdfImageLimitNoted),
       ...(data.assistantProtected === '1' && { assistantProtected: true }),
       ...(data.assistantBatch === '1' && { assistantBatch: true }),
       assistantPolicyDigest: data.assistantPolicyDigest,

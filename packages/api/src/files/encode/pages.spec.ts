@@ -9,6 +9,7 @@ import {
   DocumentPageLimitError,
   recordPdfImageLimitNote,
   collectPdfImageLimitNote,
+  initializePdfImageLimitNote,
   persistPdfImageLimitMetadata,
   restorePdfImageLimitMetadata,
   resolveRePausePdfImageLimitMetadata,
@@ -17,6 +18,7 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { getUserFacingGenerationError } from '~/agents/failures/terminal';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { buildAbortedResponseMetadata } from '~/agents/usage';
 import { countFormattedMessageTokens } from '~/agents/client';
 import { encodeAndFormatDocuments } from './document';
 import { pdfPages } from '~/files/validation';
@@ -319,13 +321,22 @@ describe('collectPdfImageLimitNote', () => {
       pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }],
     });
 
-    // Live steering merges onto the client and HITL pause -> resume -> steer -> re-pause -> resume
-    // round-trips through the real GenerationJobManager and preserves existing message metadata.
-    const client: PdfImageLimitClient = { branchRows: [] };
-    recordPdfImageLimitNote(client, documents);
-    expect(client.pdfImageLimitMetadata).toEqual({
-      pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }],
-    });
+    // Earlier branch answer noted f3; Turn 2 pauses with NO initial over-limit PDF of its own,
+    // resumes, skips steering f3 (already noted on the branch), notes newly steered f4, re-pauses
+    // (preserving existing message metadata), and stops while preserving [f4] alongside usage.
+    const branchMessages = [
+      { messageId: 'u1', isCreatedByUser: true },
+      {
+        messageId: 'a1',
+        isCreatedByUser: false,
+        metadata: { pdfImageLimit: [{ file_id: 'f3', filename: 'handoff.pdf' }] },
+      },
+      { messageId: 'u2', isCreatedByUser: true },
+    ];
+    const turn2: PdfImageLimitClient = { responseMessageId: 'a2' };
+    initializePdfImageLimitNote(turn2, [{ content: documents }], branchMessages);
+    expect(turn2.pdfImageLimitMetadata).toBeUndefined();
+    expect(turn2.pdfImageLimitNoted).toEqual(['id:f3']);
 
     const steeredFile = {
       file_id: 'f4',
@@ -346,8 +357,9 @@ describe('collectPdfImageLimitNote', () => {
       jest.fn(),
     );
 
+    const jobStore = new InMemoryJobStore();
     GenerationJobManager.configure({
-      jobStore: new InMemoryJobStore(),
+      jobStore,
       eventTransport: new InMemoryEventTransport(),
       isRedis: false,
       cleanupOnComplete: false,
@@ -355,30 +367,58 @@ describe('collectPdfImageLimitNote', () => {
     GenerationJobManager.initialize();
     try {
       const job = await GenerationJobManager.createJob('pdf-limit-hitl-stream', 'user-1');
+      await jobStore.updateJob(
+        'pdf-limit-hitl-stream',
+        {
+          tokenUsage: JSON.stringify([
+            {
+              input_tokens: 100,
+              output_tokens: 25,
+              total_tokens: 125,
+              provider: Providers.OPENAI,
+              cost: 0.002,
+            },
+          ]),
+        },
+        job.createdAt,
+      );
       await persistPdfImageLimitMetadata(
         GenerationJobManager,
         'pdf-limit-hitl-stream',
-        client.pdfImageLimitMetadata,
+        {
+          pdfImageLimit: turn2.pdfImageLimitMetadata?.pdfImageLimit,
+          pdfImageLimitNoted: turn2.pdfImageLimitNoted,
+        },
         job.createdAt,
       );
       const loaded = await GenerationJobManager.getJob('pdf-limit-hitl-stream');
+      expect(loaded?.metadata.pdfImageLimit).toBeUndefined();
+      expect(loaded?.metadata.pdfImageLimitNoted).toEqual(['id:f3']);
+
       const resumed: PdfImageLimitClient = {};
       restorePdfImageLimitMetadata(resumed, loaded?.metadata);
-      expect(resumed.pdfImageLimitMetadata).toEqual(client.pdfImageLimitMetadata);
+      expect(resumed.pdfImageLimitMetadata).toBeUndefined();
+      expect(resumed.pdfImageLimitNoted).toEqual(['id:f3']);
 
-      // Steer another over-limit PDF during the resumed segment, then re-pause and resume again.
+      // Steering f3 (already noted on an earlier branch answer) must not emit a duplicate note.
+      recordPdfImageLimitNote(resumed, documents);
+      expect(resumed.pdfImageLimitMetadata).toBeUndefined();
+
+      // Steering a new over-limit PDF f4 records it, then re-pause persists it while preserving
+      // unrelated row metadata and keeping pdfImageLimitNoted intact across a second resume.
       recordPdfImageLimitNote(resumed, steeredDocs);
-      const rePauseMetadata = await resolveRePausePdfImageLimitMetadata(
-        resumed,
-        loaded?.metadata.pdfImageLimit,
-        async () => ({ metadata: { mcpRefused: ['Calendar'] } }),
-      );
+      const getMessages = jest.fn(async () => [{ metadata: { mcpRefused: ['Calendar'] } }]);
+      const rePauseMetadata = await resolveRePausePdfImageLimitMetadata({
+        client: resumed,
+        persisted: loaded?.metadata.pdfImageLimit,
+        getMessages,
+        messageId: 'a2',
+        userId: 'user-1',
+      });
+      expect(getMessages).toHaveBeenCalledWith({ messageId: 'a2', user: 'user-1' });
       expect(rePauseMetadata).toEqual({
         mcpRefused: ['Calendar'],
-        pdfImageLimit: [
-          { file_id: 'f3', filename: 'handoff.pdf' },
-          { file_id: 'f4', filename: 'steered.pdf' },
-        ],
+        pdfImageLimit: [{ file_id: 'f4', filename: 'steered.pdf' }],
       });
       await persistPdfImageLimitMetadata(
         GenerationJobManager,
@@ -390,10 +430,29 @@ describe('collectPdfImageLimitNote', () => {
       const resumedAgain: PdfImageLimitClient = {};
       restorePdfImageLimitMetadata(resumedAgain, reloaded?.metadata);
       expect(resumedAgain.pdfImageLimitMetadata).toEqual({
-        pdfImageLimit: [
-          { file_id: 'f3', filename: 'handoff.pdf' },
-          { file_id: 'f4', filename: 'steered.pdf' },
-        ],
+        pdfImageLimit: [{ file_id: 'f4', filename: 'steered.pdf' }],
+      });
+      expect(resumedAgain.pdfImageLimitNoted).toEqual(['id:f3']);
+      recordPdfImageLimitNote(resumedAgain, documents);
+      expect(resumedAgain.pdfImageLimitMetadata).toEqual({
+        pdfImageLimit: [{ file_id: 'f4', filename: 'steered.pdf' }],
+      });
+
+      // Stopping the re-paused turn preserves pdfImageLimit alongside cumulative usage.
+      const aborted = await GenerationJobManager.abortJob('pdf-limit-hitl-stream', {
+        expectedCreatedAt: job.createdAt,
+        stopped: true,
+      });
+      expect(aborted.success).toBe(true);
+      expect(buildAbortedResponseMetadata(aborted.jobData)).toEqual({
+        usage: {
+          input: 100,
+          output: 25,
+          cacheWrite: 0,
+          cacheRead: 0,
+          cost: 0.002,
+        },
+        pdfImageLimit: [{ file_id: 'f4', filename: 'steered.pdf' }],
       });
     } finally {
       await GenerationJobManager.destroy();

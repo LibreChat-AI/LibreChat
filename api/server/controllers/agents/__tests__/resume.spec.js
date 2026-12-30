@@ -1342,6 +1342,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       const job = makeToolApprovalJob({
         metadata: {
           pdfImageLimit: [{ file_id: 'f1', filename: 'initial.pdf' }],
+          pdfImageLimitNoted: ['id:f0'],
         },
       });
       mockGenerationJobManager.getJob.mockResolvedValue(job);
@@ -1354,6 +1355,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         pendingApproval: { actionId: NEXT_ACTION_ID },
         contentParts: [{ type: 'text', text: 'partial' }],
         resumeCompletion: jest.fn(async () => {
+          expect(resumedClient.pdfImageLimitNoted).toEqual(['id:f0']);
           resumedClient.pdfImageLimitMetadata = {
             pdfImageLimit: [
               ...resumedClient.pdfImageLimitMetadata.pdfImageLimit,

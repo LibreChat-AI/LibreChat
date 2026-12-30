@@ -346,14 +346,13 @@ async function persistRePauseProgress({
     conversationId,
     messageId: responseMessageId,
   });
-  const rePauseMetadata = await resolveRePausePdfImageLimitMetadata(
+  const rePauseMetadata = await resolveRePausePdfImageLimitMetadata({
     client,
-    meta.pdfImageLimit,
-    async () => {
-      const [existing] = (await getMessages({ messageId: responseMessageId, user: userId })) ?? [];
-      return existing;
-    },
-  );
+    persisted: meta.pdfImageLimit,
+    getMessages,
+    messageId: responseMessageId,
+    userId,
+  });
   if (content.length === 0 && attachments.length === 0 && !rePauseMetadata) {
     return;
   }

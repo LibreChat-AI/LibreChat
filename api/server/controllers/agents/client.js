@@ -179,7 +179,7 @@ const {
   collectFileIds,
   dedupeDocumentNames,
   limitRequestPages,
-  collectPdfImageLimitNote,
+  initializePdfImageLimitNote,
   processTextWithTokenLimit,
   logAgentMemorySnapshot,
   createAgentMemoryCallback,
@@ -2619,9 +2619,7 @@ class AgentClient extends BaseClient {
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
     limitRequestPages(payload, agentsById.values());
-    this.pdfImageLimitMetadata = collectPdfImageLimitNote(payload, orderedMessages, {
-      replacingMessageId: this.responseMessageId,
-    });
+    initializePdfImageLimitNote(this, payload, orderedMessages);
     const memoryPayload = history.memory(payload);
     if (memoryPayload != null) {
       /** The memory copy feeds `processMemory` through the same

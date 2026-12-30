@@ -3789,6 +3789,7 @@ class GenerationJobManagerClass {
         turnContextPin: jobData.turnContextPin,
         contextMeta: jobData.contextMeta,
         pdfImageLimit: jobData.pdfImageLimit,
+        pdfImageLimitNoted: jobData.pdfImageLimitNoted,
         // Surface the owning replica's seal capability so the steer route can
         // honour it instead of probing its own (possibly older) SDK.
         assistantProtected: jobData.assistantProtected,
@@ -5871,6 +5872,8 @@ class GenerationJobManagerClass {
         if (refreshed?.createdAt === jobData.createdAt) {
           if (refreshed.contextMeta != null)
             jobData = { ...jobData, contextMeta: refreshed.contextMeta };
+          if (refreshed.pdfImageLimit != null)
+            jobData = { ...jobData, pdfImageLimit: refreshed.pdfImageLimit };
           // Output can arrive after the initial read, but only after admission writes this pair.
           if (refreshed.eventProject != null) {
             jobData = {

@@ -394,6 +394,35 @@ describe('stopGeneration', () => {
     );
   });
 
+  it('preserves pdfImageLimit alongside usage when stopping a paused or re-paused turn', async () => {
+    const pdfImageLimit = [
+      { file_id: 'f1', filename: 'initial.pdf' },
+      { file_id: 'f2', filename: 'steered.pdf' },
+    ];
+    const jobData = makeJobData({
+      tokenUsage: JSON.stringify([
+        { input_tokens: 120, output_tokens: 30, total_tokens: 150, provider: 'openAI', cost: 0.01 },
+      ]),
+      pdfImageLimit,
+    });
+    const { deps, calls } = makeDeps({ jobData });
+    const job = makeJob({ status: 'requires_action' });
+
+    const result = await stopGeneration(input({ job }), deps);
+
+    expect(result).toEqual({ ok: true, value: { streamId: 'convo-1', persistenceFailed: false } });
+    expect(calls.saved).toContainEqual(
+      expect.objectContaining({
+        messageId: 'response-msg',
+        unfinished: true,
+        metadata: {
+          usage: { input: 120, output: 30, cacheWrite: 0, cacheRead: 0, cost: 0.01 },
+          pdfImageLimit,
+        },
+      }),
+    );
+  });
+
   it('keeps a batched prefix out of model history when Stop owns persistence', async () => {
     const { deps, calls } = makeDeps({ jobData: makeJobData({ assistantBatch: true }) });
     setPiiRegexProgramSizer(getPiiRegexProgramSize);

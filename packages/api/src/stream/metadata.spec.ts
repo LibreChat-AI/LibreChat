@@ -1,4 +1,4 @@
-import { sanitizeJobMetadata, ownsGeneration } from './metadata';
+import { sanitizeJobMetadata, ownsGeneration, parsePdfImageLimitNoted } from './metadata';
 
 const failure = {
   server: '',
@@ -117,5 +117,30 @@ describe('ownsGeneration', () => {
     expect(ownsGeneration(untenanted, { userId: 'user', tenantId: 'tenant', createdAt: 100 })).toBe(
       false,
     );
+  });
+});
+
+describe('parsePdfImageLimitNoted', () => {
+  it('parses, dedupes, filters, and bounds branch-noted PDF keys from arrays or JSON', () => {
+    expect(
+      parsePdfImageLimitNoted(
+        JSON.stringify(['id:f1', 'id:f1', '', '   ', 42, 'x'.repeat(513), 'name:scan.pdf']),
+      ),
+    ).toEqual(['id:f1', 'name:scan.pdf']);
+    expect(parsePdfImageLimitNoted('not-json')).toBeUndefined();
+    expect(parsePdfImageLimitNoted(['', '   '])).toBeUndefined();
+
+    const many = Array.from({ length: 250 }, (_, i) => `id:file-${i}`);
+    expect(parsePdfImageLimitNoted(many)).toHaveLength(200);
+
+    expect(
+      sanitizeJobMetadata({
+        pdfImageLimit: [{ file_id: 'f2', filename: 'new.pdf' }],
+        pdfImageLimitNoted: ['id:f1', 'id:f1'],
+      }),
+    ).toEqual({
+      pdfImageLimit: [{ file_id: 'f2', filename: 'new.pdf' }],
+      pdfImageLimitNoted: ['id:f1'],
+    });
   });
 });
