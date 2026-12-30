@@ -260,9 +260,11 @@ check('own-users', () => {
   const addressOf = (pod) =>
     read('-n', 'own-users', 'get', 'pod', pod, '-o', 'jsonpath={.status.podIP}');
   const mongodb = `${addressOf('mongodb')}:27017`;
+  const service = ['-n', 'default', 'get', 'service', 'kubernetes'];
+  const cluster = `${read(...service, '-o', 'jsonpath={.spec.clusterIP}')}:443`;
   const exec = ['-n', 'own-users', 'exec'];
   /** Otherwise an address that nobody reaches would look like a policy at work. */
-  const all = [mongodb, ...Object.values(outside).flat()];
+  const all = [mongodb, cluster, ...Object.values(outside).flat()];
   assert.deepEqual(reachedFrom('own-users', 'client', all), all);
   const isEnforced = reachedFrom('own-users', 'closed', [mongodb]).length === 0;
   if (!isEnforced) {
@@ -272,7 +274,7 @@ check('own-users', () => {
   const settings = ['GROUP=2000', `OPEN=${[`${addressOf('opened')}:5432`, ...open]}`];
   if (!isEnforced) settings.push('NO_POLICY=1');
   if (isEnforced) assert.deepEqual(reachedFrom('own-users', 'agent-host', all), open);
-  const forbidden = [mongodb, 'kubernetes.default.svc:443', ...outside.closed];
+  const forbidden = [mongodb, cluster, ...outside.closed];
   run(...exec, 'client', '--', 'env', ...settings, 'node', '/test/ask.cjs', '1', ...forbidden);
 });
 

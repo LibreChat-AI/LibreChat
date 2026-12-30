@@ -107,7 +107,8 @@ async function main() {
   );
 
   /** The socket answers nobody without a token, and stays the one of the service. */
-  if (MCP_PROGRAMS_URL.startsWith('unix:')) {
+  const isCompose = MCP_PROGRAMS_URL.startsWith('unix:');
+  if (isCompose) {
     const socket = MCP_PROGRAMS_URL.slice('unix:'.length);
     assert.equal(await second.ask('service', { path: socket }), 401);
     assert.equal(await second.ask('write', { path: '/run/mcp-programs/x' }), 'EACCES');
@@ -128,13 +129,16 @@ async function main() {
       JSON.stringify([open, reached]),
     );
   }
-  const names = ['api', 'mongodb', 'redis', 'meilisearch', 'rag_api', 'vectordb', 'extraction'];
-  const found = await second.ask('find', { names });
-  assert.ok(!found.includes('found'), found.join());
-  assert.deepEqual(
-    await second.ask('connect', { targets: [{ host: 'registry.npmjs.org', port: 443 }] }),
-    ['connected'],
-  );
+  /** In a cluster names are no border, and there `npx` and `uvx` below show the way out. */
+  if (isCompose) {
+    const names = ['api', 'mongodb', 'redis', 'meilisearch', 'rag_api', 'vectordb', 'extraction'];
+    const found = await second.ask('find', { names });
+    assert.ok(!found.includes('found'), found.join());
+    assert.deepEqual(
+      await second.ask('connect', { targets: [{ host: 'registry.npmjs.org', port: 443 }] }),
+      ['connected'],
+    );
+  }
 
   /** In its second round the shared folder is the same one with the same user. */
   if (round === '2')
