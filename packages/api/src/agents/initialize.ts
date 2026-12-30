@@ -1049,9 +1049,9 @@ export interface InitializeAgentParams {
   /** `false` when the first agent of the run does not use a project's instructions, which then
    *  reach none of the others. The project's files stay available. */
   useProjectInstructions?: boolean;
-  /** Accessible skill IDs for this user (pre-computed by the caller via ACL query) */
   /** Servers of the person's plugins, by name. Their tools are added to the agent's own. */
   pluginServers?: readonly string[];
+  /** Accessible skill IDs for this user (pre-computed by the caller via ACL query) */
   accessibleSkillIds?: import('mongoose').Types.ObjectId[];
   /** Whether skill file authoring should be exposed even before a user has viewable skills. */
   skillAuthoringAvailable?: boolean;
