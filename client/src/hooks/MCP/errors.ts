@@ -35,6 +35,10 @@ export function getMCPFailure(reason: MCPReinitializeResponse['failureReason']):
   return 'connect';
 }
 
+export function isSignInFailure(failure: MCPFailure | null) {
+  return failure != null && ['declined', 'cancelled', 'timeout', 'refused'].includes(failure);
+}
+
 export const mcpFailureKeys: Record<MCPFailure, TranslationKeys> = {
   save: 'com_ui_mcp_error_save',
   disconnect: 'com_ui_mcp_error_disconnect',
@@ -42,6 +46,8 @@ export const mcpFailureKeys: Record<MCPFailure, TranslationKeys> = {
   rejected: 'com_ui_mcp_error_rejected',
   sign_in: 'com_ui_mcp_error_sign_in',
   refused: 'com_ui_mcp_error_sign_in_refused',
+  declined: 'com_ui_mcp_sign_in_declined',
+  cancelled: 'com_ui_mcp_sign_in_cancelled',
   timeout: 'com_ui_mcp_error_timeout',
   connect: 'com_ui_mcp_error_connect',
 };

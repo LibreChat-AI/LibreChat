@@ -4,7 +4,7 @@ import { Button, TooltipAnchor } from '@librechat/client';
 import { Info, KeyRound, Settings, X } from 'lucide-react';
 import type { SecretLine } from '~/components/Secrets/line';
 import type { TranslationKeys } from '~/hooks/useLocalize';
-import type { AgentItem } from './items/types';
+import type { AgentItem, ItemStatus } from './items/types';
 import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { isTextTruncated } from '~/components/MCP/mcpServerUtils';
@@ -20,6 +20,7 @@ interface Props {
   onRemove?: (item: AgentItem) => void;
   /** Which secrets of the agent it uses, in a few words. */
   secrets?: SecretLine;
+  status?: Required<ItemStatus>;
 }
 
 function getSuffix(item: AgentItem): string | null {
@@ -64,7 +65,7 @@ function RowIcon({ item }: { item: AgentItem }) {
   );
 }
 
-function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
+function ToolRowImpl({ item, onInfo, onRemove, secrets, status }: Props) {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const hintId = useId();
@@ -124,19 +125,30 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
     return (
       <div className="hover:bg-surface-secondary flex h-12 items-center rounded-lg has-[[data-row-remove]:hover]:bg-transparent">
         <TooltipAnchor
-          description={hint || action}
-          enabled={isDescriptionTruncated}
+          description={
+            [status?.label, isDescriptionTruncated && hint].filter(Boolean).join(' · ') || action
+          }
+          enabled={!!status || isDescriptionTruncated}
           render={
             <button
               type="button"
               onClick={() => onInfo(item)}
               aria-describedby={hint ? hintId : undefined}
-              aria-label={`${displayName}, ${action}`}
+              aria-label={[displayName, status?.label, action].filter(Boolean).join(', ')}
               className="focus-visible:ring-focus-control flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-start focus-visible:ring-2 focus-visible:ring-inset"
             >
               <span className="relative shrink-0">
                 <RowIcon item={item} />
-                {item.status === 'needs_setup' && (
+                {status && (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'border-surface-dialog absolute -end-0.5 -bottom-0.5 size-3 rounded-full border-2',
+                      status.tone,
+                    )}
+                  />
+                )}
+                {!status && item.status === 'needs_setup' && (
                   <span className="absolute -inset-e-0.5 -bottom-0.5 flex">
                     <CompactStatusDot
                       isInitializing={false}
@@ -166,7 +178,7 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
             </button>
           }
         />
-        {item.status === 'needs_setup' && (
+        {!status && item.status === 'needs_setup' && (
           <span role="status" className="sr-only">
             {localize('com_ui_tools_needs_setup')}
           </span>

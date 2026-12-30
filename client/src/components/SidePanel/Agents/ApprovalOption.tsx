@@ -6,6 +6,7 @@ import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
 import { Check, Shield, ShieldCheck, ShieldQuestion, MessageCircle, Minus } from 'lucide-react';
 import type { AgentToolApprovalMode } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useLocalize } from '~/hooks';
 
 const LABELS: Record<AgentToolApprovalMode | 'inherit' | 'mixed', TranslationKeys> = {
@@ -44,6 +45,8 @@ export default function ApprovalOption({
   agentId?: string;
   toolName?: string;
 }) {
+  const workspace = useWorkspace();
+  const size = bulk ? 'size-7' : 'size-6';
   const localize = useLocalize();
   const menuId = useId();
   const [open, setOpen] = useState(false);
@@ -55,7 +58,9 @@ export default function ApprovalOption({
     id: `${menuId}-${value}`,
     label: localize(LABELS[value]),
     ariaChecked: selected === value,
-    disabled: value !== 'inherit' && (inactive || (constraint != null && value !== 'ask')),
+    disabled:
+      value !== 'inherit' &&
+      (inactive || constraint === 'deny' || (constraint === 'ask' && value !== 'ask')),
     icon: selected === value ? <Check className="size-4" aria-hidden="true" /> : undefined,
     onClick: () => onChange(value === 'inherit' ? undefined : value),
   }));
@@ -87,7 +92,7 @@ export default function ApprovalOption({
       unmountOnHide={true}
       items={[
         ...items,
-        ...(agentId && toolName && (mode === 'chat' || mode === 'always')
+        ...(constraint !== 'deny' && agentId && toolName && (mode === 'chat' || mode === 'always')
           ? [
               {
                 id: `${menuId}-reset`,
@@ -117,6 +122,7 @@ export default function ApprovalOption({
                   type="button"
                   variant={mode != null || constraint != null ? 'outline' : 'section-action'}
                   size={bulk ? 'icon-sm' : 'icon-xs'}
+                  className={workspace ? size : undefined}
                 />
               }
             >
