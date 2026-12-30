@@ -833,7 +833,7 @@ describe('marking for the agent', () => {
     expect(button('Mark for the agent')).toBeNull();
     await userEvent.click(drawing);
     expect(button(/^Drawing on/)).toBeNull();
-    expect(button('Mark for the agent')).toBeInTheDocument();
+    expect(button('Mark for the agent')).toHaveFocus();
   });
 
   it('gives way to the code, where there is nothing to draw on', async () => {

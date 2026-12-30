@@ -47,7 +47,7 @@ function Row({
       <GuardedLink
         to={artifactPath(entry.artifactId)}
         aria-labelledby={`${id}-title`}
-        aria-describedby={`${id}-facts`}
+        aria-describedby={changed ? `${id}-facts ${id}-changed` : `${id}-facts`}
         className="focus-visible:ring-text-primary flex h-14 min-w-0 flex-1 items-center gap-3 rounded-lg px-3 text-start focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
       >
         <Icon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
@@ -72,6 +72,7 @@ function Row({
         </span>
         {changed && (
           <time
+            id={`${id}-changed`}
             dateTime={changed.raw}
             className="text-text-secondary shrink-0 text-xs whitespace-nowrap tabular-nums"
           >

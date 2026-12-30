@@ -3139,6 +3139,7 @@
   "com_ui_exhibit_notes_deep": "Mark {{0}} is too far down the page to be kept. Remove it to keep the others.",
   "com_ui_exhibit_notes_delete": "Delete note {{0}}",
   "com_ui_exhibit_notes_delete_failed": "The note could not be deleted. Try again.",
+  "com_ui_exhibit_notes_deleted": "Note {{0}} was deleted.",
   "com_ui_exhibit_notes_error": "The notes could not be loaded.",
   "com_ui_exhibit_notes_full": "There are too many notes on this artifact. Delete some first.",
   "com_ui_exhibit_notes_keep": "Keep on artifact",
