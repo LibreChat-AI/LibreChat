@@ -182,23 +182,23 @@ for (const theme of ['light', 'dark'] as const) {
     await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
     const slackSection = settings.getByRole('region', { name: 'Slack', exact: true });
     await slackSection.getByRole('button', { name: 'Set up', exact: true }).click();
-    // Manage Slack is one dialog whose title follows the view: the list, Add workspace, a workspace.
+    // With no app saved yet, Manage Slack opens on the first of the four setup steps.
     const list = page.getByRole('dialog', { name: 'Slack', exact: true });
-    await list.getByRole('button', { name: 'Add workspace', exact: true }).click();
-    const add = page.getByRole('dialog', { name: 'Add workspace', exact: true });
-    await add.getByRole('button', { name: 'Add Slack app', exact: true }).click();
-    const appForm = page.getByRole('dialog', { name: 'Add Slack app', exact: true });
-    await expect(appForm.getByRole('link', { name: /Create in Slack/ })).toHaveAttribute(
+    await expect(list.getByRole('heading', { name: 'Create your Slack app' })).toBeVisible();
+    await expect(list.getByRole('link', { name: /Create in Slack/ })).toHaveAttribute(
       'href',
       /api\.slack\.com\/apps\?new_app=1&manifest_json=/,
     );
-    await appForm.getByLabel('Slack app ID', { exact: true }).fill('A123');
-    await appForm.getByLabel('Client ID', { exact: true }).fill('123.456');
-    await appForm.getByLabel('Client secret', { exact: true }).fill('test-client');
-    await appForm.getByLabel('Signing secret', { exact: true }).fill('test-signature');
-    await appForm.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(appForm).not.toBeVisible();
-    const connectApp = add.getByRole('button', { name: 'Connect a workspace with A123' });
+    await list.getByRole('button', { name: 'I already have an app', exact: true }).click();
+    await list.getByLabel('Slack app ID', { exact: true }).fill('A123');
+    await list.getByLabel('Client ID', { exact: true }).fill('123.456');
+    await list.getByLabel('Client secret', { exact: true }).fill('test-client');
+    await list.getByLabel('Signing secret', { exact: true }).fill('test-signature');
+    await list.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(list.getByRole('heading', { name: 'Check Slack connection' })).toBeVisible();
+    await list.getByRole('button', { name: 'Still waiting?', exact: true }).click();
+    await list.getByRole('button', { name: 'Continue without the check', exact: true }).click();
+    const connectApp = list.getByRole('button', { name: 'Add to workspace', exact: true });
     const cancelledPopup = context.waitForEvent('page');
     await connectApp.click();
     const first = await cancelledPopup;
@@ -207,6 +207,9 @@ for (const theme of ['light', 'dark'] as const) {
     await connecting.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(connecting).not.toBeVisible();
     expect(cancelled).toBe(1);
+    await expect(
+      list.getByText('Slack installation was cancelled.', { exact: false }),
+    ).toBeVisible();
     await first.close();
     const popupPromise = context.waitForEvent('page');
     await connectApp.click();
@@ -226,8 +229,11 @@ for (const theme of ['light', 'dark'] as const) {
     ];
     await popup.goto(`${baseURL}/oauth/success?serverName=Slack&flow=attempt-2`);
     await expect(connecting).not.toBeVisible();
-    // A finished connection returns to the first page, where the new workspace is listed.
-    await expect(add).toHaveCount(0);
+    // A finished connection goes on to the last step; leaving it there keeps the workspace.
+    await expect(list.getByRole('heading', { name: 'Choose an agent' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(list).not.toBeVisible();
+    await slackSection.getByRole('button', { name: 'Manage', exact: true }).click();
     const manageWorkspace = list.getByRole('button', {
       name: 'Manage Example engineering',
       exact: true,

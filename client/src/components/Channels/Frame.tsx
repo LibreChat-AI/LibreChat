@@ -17,7 +17,13 @@ export function Body({ children }: { children: ReactNode }) {
   );
 }
 
-/** A view's actions, under its body so they never scroll away; the dialog's padding lines them up. */
-export function Footer({ children }: { children: ReactNode }) {
+/** What never scrolls, above or below the body; the dialog's padding lines it up with the body. */
+function Fixed({ children }: { children: ReactNode }) {
   return <div className="shrink-0">{children}</div>;
 }
+
+/** A view's progress, over its body. */
+export const Head = Fixed;
+
+/** A view's actions, under its body so they never scroll away. */
+export const Footer = Fixed;

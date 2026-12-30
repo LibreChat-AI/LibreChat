@@ -49,6 +49,39 @@ interface ManifestViewProps {
   copyClassName?: string;
 }
 
+/** The line with an arrow that opens and closes what is below it. */
+export function Toggle({
+  open,
+  controls,
+  onToggle,
+  children,
+}: {
+  open: boolean;
+  controls: string;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="inline-link"
+      className="min-w-0 shrink text-start whitespace-normal"
+      aria-expanded={open}
+      aria-controls={controls}
+      onClick={onToggle}
+    >
+      <ChevronDown
+        className={cn(
+          'size-4 shrink-0 transition-transform duration-200 ease-(--resize-ease) motion-reduce:transition-none',
+          !open && '-rotate-90',
+        )}
+        aria-hidden="true"
+      />
+      {children}
+    </Button>
+  );
+}
+
 /**
  * The Slack app manifest: read-only, with a Copy control that stays on the header row. The
  * fallback variant sits inside the wizard's AutoHeight, which already eases the height, so it
@@ -93,25 +126,15 @@ export function ManifestView({
       {text !== '' && (
         <div className="w-full text-sm">
           <div className="flex items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="inline-link"
-              className="min-w-0 shrink text-start whitespace-normal"
-              aria-expanded={open}
-              aria-controls={`${id}-manifest-panel`}
-              onClick={() => setOpen((value) => !value)}
+            <Toggle
+              open={open}
+              controls={`${id}-manifest-panel`}
+              onToggle={() => setOpen((value) => !value)}
             >
-              <ChevronDown
-                className={cn(
-                  'size-4 shrink-0 transition-transform duration-200 ease-(--resize-ease) motion-reduce:transition-none',
-                  !open && '-rotate-90',
-                )}
-                aria-hidden="true"
-              />
               {localize(
                 fallback ? 'com_ui_channels_manifest_fallback' : 'com_ui_channels_manifest',
               )}
-            </Button>
+            </Toggle>
             <div className={cn('shrink-0', copyClassName)}>
               <CopyButton
                 isCopied={copied}

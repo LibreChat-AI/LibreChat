@@ -1,8 +1,8 @@
 import { RecoilRoot } from 'recoil';
 import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import Integrations from '../Integrations';
 
@@ -233,6 +233,21 @@ describe('Integrations', () => {
     expect(
       await screen.findByRole('dialog', { name: 'com_ui_slack_workspaces_title' }),
     ).toBeInTheDocument();
+  });
+
+  it('keeps an open Slack dialog to say the right to manage it is gone', async () => {
+    Object.assign(mockState, { slack: { configured: true, canManage: true, workspaces: [] } });
+    renderList();
+    const row = await screen.findByRole('region', { name: 'com_ui_slack_workspaces_title' });
+    await userEvent.click(within(row).getByRole('button', { name: 'com_ui_slack_setup' }));
+    await screen.findByRole('dialog');
+    Object.assign(mockState, { slack: { configured: true, canManage: false, workspaces: [] } });
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    expect(await screen.findByText('com_ui_slack_workspaces_admin')).toBeInTheDocument();
+    focusManager.setFocused(undefined);
   });
 
   it('keeps a disabled Discord listed when its stored apps fail to load', async () => {

@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
-import { Button } from '@librechat/client';
+import { Alert, Button } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import type { SlackWorkspace } from 'librechat-data-provider';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { useSlackRoutes } from '../useSlackWorkspaces';
 import { Body, Footer } from '../Frame';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
@@ -23,6 +24,8 @@ export default function Workspace({
   onReconnect,
   onRetired,
   onEditApp,
+  onCheck,
+  onChooseAgent,
 }: {
   workspace: SlackWorkspace;
   configured: boolean;
@@ -34,6 +37,10 @@ export default function Workspace({
   onRetired: () => void;
   /** Opens the Slack app's credentials and connection URLs in place. */
   onEditApp: () => void;
+  /** Present while Slack's address check is missing; opens that step of the setup. */
+  onCheck?: () => void;
+  /** Opens the agent step of the setup. */
+  onChooseAgent: () => void;
 }) {
   const localize = useLocalize();
   const client = useQueryClient();
@@ -42,6 +49,13 @@ export default function Workspace({
   const [confirm, setConfirm] = useState<SlackWorkspace | null>(null);
   const actionRef = useRef<HTMLButtonElement | null>(null);
   const disconnected = workspace.status === 'disconnected';
+  const routes = useSlackRoutes(principalKey, workspace.workspaceId);
+  /* Only with no route at all: a workspace that answers in its channels is set up as wanted. */
+  const unanswered =
+    canManage &&
+    routes.data != null &&
+    !routes.hasNextPage &&
+    !routes.data.pages.some((page) => page.routes.length > 0);
   const retire = useMutation({
     mutationKey: [MutationKeys.slackWorkspaces, principalKey, 'retire', workspace.workspaceId],
     mutationFn: (target: SlackWorkspace) =>
@@ -75,9 +89,37 @@ export default function Workspace({
 
   return (
     <>
+      {!configured && (
+        <Body>
+          <Alert variant="info" role="status">
+            {localize('com_ui_slack_off')}
+          </Alert>
+        </Body>
+      )}
       {configured && !disconnected && (
         <Body>
           <div className="flex flex-col gap-6">
+            {onCheck && (
+              <Alert variant="info" role="status">
+                <p>{localize('com_ui_slack_check_missing')}</p>
+                <Button type="button" variant="alert-action" disabled={busy} onClick={onCheck}>
+                  {localize('com_ui_slack_check_finish')}
+                </Button>
+              </Alert>
+            )}
+            {unanswered && (
+              <Alert variant="info" role="status">
+                <p>{localize('com_ui_slack_agent_unset')}</p>
+                <Button
+                  type="button"
+                  variant="alert-action"
+                  disabled={busy}
+                  onClick={onChooseAgent}
+                >
+                  {localize('com_ui_slack_agent_title')}
+                </Button>
+              </Alert>
+            )}
             <Status workspace={workspace} principalKey={principalKey} canManage={canManage} />
             <Routes workspace={workspace} principalKey={principalKey} disabled={busy} />
             {canManage && (

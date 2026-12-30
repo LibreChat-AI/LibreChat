@@ -127,6 +127,7 @@ export default function Integrations() {
   const principalKey = user ? JSON.stringify([user.tenantId ?? '_', user.id]) : '';
   const links = useLinksSummary(principalKey);
   const slack = useSlackWorkspaces(principalKey, user != null);
+  const [slackOpen, setSlackOpen] = useState(false);
   const discord = useDiscordApplications();
   const serverless = useDiscordServerless(
     discord.principal,
@@ -303,7 +304,9 @@ export default function Integrations() {
   /* A member with no workspace has nothing to set up, so no row leads them to it. */
   const offersSlack =
     slackFirst?.configured === true && (slackFirst.canManage || slack.hasNextPage === true);
-  const showSlack = user != null && (failedSlack || offersSlack || workspaces.length > 0);
+  /* An open Slack dialog stays when the right or Slack itself goes: it is what says so. */
+  const showSlack =
+    user != null && (slackOpen || failedSlack || offersSlack || workspaces.length > 0);
   const hasSlackLinks = links.data?.providers.some((row) => row.provider === 'slack');
   const hasDiscordLinks = links.data?.providers.some((row) => row.provider === 'discord');
   if (showSlack && !links.isInitialLoading && !hasSlackLinks) {
@@ -312,7 +315,7 @@ export default function Integrations() {
       name: localize('com_ui_slack_workspaces_title'),
       icon: null,
       connected: workspaces.some((one) => one.status === 'active'),
-      row: <Workspaces />,
+      row: <Workspaces onOpenChange={setSlackOpen} />,
     });
   }
   if (showLangfuse) {
@@ -342,7 +345,7 @@ export default function Integrations() {
       key={principalKey}
       principalKey={principalKey}
       summary={links}
-      slack={showSlack && <Workspaces hint="row" />}
+      slack={showSlack && <Workspaces hint="row" onOpenChange={setSlackOpen} />}
       discord={showDiscord && <DiscordSettings hint="row" />}
     />
   );
