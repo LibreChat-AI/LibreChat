@@ -186,7 +186,7 @@ function Session({
         target != null &&
         createPortal(
           sheet ? (
-            <PanelTransition id="session" from="end" className="fixed inset-0 z-[100]">
+            <PanelTransition id="session" from="end" className="absolute inset-0 z-[100]">
               {rail}
             </PanelTransition>
           ) : (

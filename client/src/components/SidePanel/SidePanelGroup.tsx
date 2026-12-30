@@ -62,27 +62,28 @@ const SidePanelGroup = memo(({ panel, children }: SidePanelProps) => {
     ),
   ];
 
+  /* The surface behind the panels is this group's host, not the group
+   * primitive: the resizer owns its own chrome, and the caller owns the
+   * backdrop the panels sit on. */
   return (
-    <>
-      {/* The surface behind the panels is this group's host, not the group
-          primitive: the resizer owns its own chrome, and the caller owns the
-          backdrop the panels sit on. */}
-      <div className="relative min-w-0 flex-1">
-        <ResizablePanelGroup
-          orientation="horizontal"
-          defaultLayout={defaultLayout}
-          onLayoutChanged={onLayoutChanged}
-          dir="ltr"
-        >
-          {reversed ? panels.reverse() : panels}
-        </ResizablePanelGroup>
-      </div>
+    <div className="relative min-w-0 flex-1">
+      <ResizablePanelGroup
+        orientation="horizontal"
+        defaultLayout={defaultLayout}
+        onLayoutChanged={onLayoutChanged}
+        dir="ltr"
+      >
+        {reversed ? panels.reverse() : panels}
+      </ResizablePanelGroup>
+      {/* Absolute in the group's container rather than fixed to the viewport, so
+          a site banner above the app stays above the sheet instead of covering
+          its toolbar. */}
       {panel != null && isSmallScreen && (
-        <PanelTransition id="sheet" from="end" className="fixed inset-0 z-[100]">
+        <PanelTransition id="sheet" from="end" className="absolute inset-0 z-[100]">
           {panel}
         </PanelTransition>
       )}
-    </>
+    </div>
   );
 });
 
