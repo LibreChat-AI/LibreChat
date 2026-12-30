@@ -27,7 +27,6 @@ import { createAgentSecretModel, createOwnAgentSecretModel } from './agentSecret
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
 import { createScheduleModel, createScheduleRunModel } from './schedule';
-import { getTenantIndexMigrationHint } from '~/migrations/tenantIndexes';
 import { createSkillSyncCredentialModel } from './skillSyncCredential';
 import { createOpenIDRefreshFlightModel } from './openidRefreshFlight';
 import { createAgentTriggerUserPurgeModel } from './triggerUserPurge';
@@ -66,6 +65,7 @@ import { createSharedLinkModel } from './sharedLink';
 import { createAccessRoleModel } from './accessRole';
 import { createToolFavoriteModel } from './favorite';
 import { createAgentChannelModel } from './channel';
+import { watchIndexBuilds } from '~/utils/indexes';
 import { createRunBudgetModel } from './runBudget';
 import { createMCPServerModel } from './mcpServer';
 import { createSkillFileModel } from './skillFile';
@@ -93,7 +93,6 @@ import { createUserModel } from './user';
 import { createRoleModel } from './role';
 import { createFileModel } from './file';
 import { createKeyModel } from './key';
-import logger from '~/config/winston';
 
 /**
  * Creates all database models for all collections
@@ -292,23 +291,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ResourceLock: createResourceLockModel(mongoose),
     ProcessPresence: createProcessPresenceModel(mongoose),
   };
-  /**
-   * Background index builds fail silently unless an 'index' listener is
-   * attached (e.g. Amazon DocumentDB <5.0 rejecting partialFilterExpression),
-   * leaving unique constraints unenforced with no trace in the logs.
-   */
   for (const model of Object.values(models)) {
     if (model.listenerCount('index') === 0) {
-      model.on('index', (error?: Error) => {
-        if (error) {
-          logger.error(`Index build failed for "${model.modelName}": ${error.message}`);
-          // eslint-disable-next-line no-restricted-syntax -- Collection name metadata only, no raw driver operations.
-          const hint = getTenantIndexMigrationHint(model.collection.collectionName, error);
-          if (hint) {
-            logger.warn(hint);
-          }
-        }
-      });
+      watchIndexBuilds(model);
     }
   }
   return models;
