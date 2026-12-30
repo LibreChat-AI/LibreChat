@@ -7387,6 +7387,50 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(source.instructionsPrompt.groupId).toBe(groupId);
       });
 
+      test('leaves nothing of the linked prompt in any field of a copy without the link', async () => {
+        const { groupId, promptId } = await createPromptGroupFixture();
+        mockGroupVisibility(new Set([groupId]));
+        mockReq.body = {
+          name: 'Linked Source',
+          provider: 'openai',
+          model: 'gpt-4',
+          instructions: 'Saved text',
+          model_parameters: { temperature: 0.5 },
+          instructionsPrompt: {
+            source: 'native',
+            groupId,
+            selection: { type: 'exact', promptId },
+          },
+        };
+        await createAgentHandler(mockReq, mockRes);
+        const { id } = mockRes.json.mock.calls[0][0];
+        mockReq.params = { id };
+        mockReq.body = { description: 'Second version' };
+        await updateAgentHandler(mockReq, mockRes);
+        const source = await Agent.findOne({ id }).lean();
+        expect(source.versions).toHaveLength(2);
+        expect(JSON.stringify(source)).toContain(groupId);
+
+        mockGroupVisibility(new Set());
+        mockRes.json.mockClear();
+        mockReq.body = {};
+        await duplicateAgentHandler(mockReq, mockRes);
+
+        const response = mockRes.json.mock.calls[0][0];
+        expect(response.instructionsPromptOmitted).toBe(true);
+        const persisted = await Agent.findOne({ id: response.agent.id }).lean();
+        expect(persisted).toMatchObject({
+          instructions: 'Saved text',
+          model_parameters: { temperature: 0.5 },
+        });
+        expect(persisted.versions).toHaveLength(1);
+        for (const copy of [JSON.stringify(persisted), JSON.stringify(response)]) {
+          expect(copy).not.toContain('You are a helpful assistant.');
+          expect(copy).not.toContain(groupId);
+          expect(copy).not.toContain(promptId);
+        }
+      });
+
       test('fails closed (201 with a restricted stub, never a 500) when the post-duplicate ACL lookup fails, and creates exactly one duplicate', async () => {
         const { groupId } = await createPromptGroupFixture();
         const instructionsPrompt = {
