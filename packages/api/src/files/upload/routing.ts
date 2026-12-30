@@ -8,11 +8,11 @@ import {
   isExplicitMimeConfig,
   isOpenAILikeProvider,
   isResponsesApiUpload,
-  isBedrockDocumentType,
   getEndpointFileConfig,
   isKnownProviderIdentifier,
   getCustomEndpointProvider,
   isSpeechProviderConfigured,
+  isBedrockDocumentOrTextType,
   resolveUploadLLMDeliveryPath,
   resolveDefaultUploadLLMDeliveryPath,
 } from 'librechat-data-provider';
@@ -201,13 +201,13 @@ export async function resolveEffectiveToolResource({
   ) {
     throw new UnsupportedProviderAudioError();
   }
-  /* The person chose the model as the only reader, and Bedrock is sent images and these documents
+  /* The person chose the model as the only reader, and Bedrock is sent images, documents and text
    * only. Without a choice a tool may still read the file, so that upload is not refused here. */
   if (
     endpointConfig?.legacyFileUploadUX === true &&
     provider?.toLowerCase() === Providers.BEDROCK &&
     !file.mimetype.startsWith('image/') &&
-    !isBedrockDocumentType(file.mimetype)
+    !isBedrockDocumentOrTextType(file.mimetype)
   ) {
     throw new UnsupportedProviderFileError();
   }

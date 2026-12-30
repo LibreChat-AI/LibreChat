@@ -9,6 +9,7 @@ import {
   isAnthropicDocumentType,
   isDocumentSupportedProvider,
   isAnthropicTextDocumentType,
+  isBedrockDocumentOrTextType,
 } from 'librechat-data-provider';
 import type { BedrockDocumentFormat } from 'librechat-data-provider';
 import type { PdfPageCountConfig } from 'librechat-data-provider';
@@ -451,7 +452,7 @@ function filterSharedDocumentFiles(
     const readable: DocumentInputFile[] = [];
     const skipped: string[] = [];
     for (const file of current) {
-      if (isAnthropicTextDocumentType(file.type) || isBedrockDocumentType(file.type)) {
+      if (isBedrockDocumentOrTextType(file.type)) {
         readable.push(file);
       } else {
         skipped.push(`"${file.filename}" (${file.type})`);
@@ -676,7 +677,7 @@ function filterProviderDocumentFiles(
     const processable: DocumentInputFile[] = [];
     const skipped: string[] = [];
     for (const file of files) {
-      if (isBedrockDocumentType(file.type) || isAnthropicTextDocumentType(file.type)) {
+      if (isBedrockDocumentOrTextType(file.type)) {
         processable.push(file);
       } else {
         skipped.push(`"${file.filename}" (${file.type})`);

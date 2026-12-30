@@ -7,8 +7,10 @@ import {
   resolveEffectiveToolResource,
   resolveUploadCodeInterpreterEnabled,
 } from './routing';
-import { UnsupportedProviderAudioError, UnsupportedProviderFileError } from './errors';
+import { encodeAndFormatDocuments } from '~/files/encode/document';
 import { encodeAndFormatAudios } from '~/files/encode/audio';
+import { createValidPdf } from '~/files/encode/pdf.fixture';
+import { UnsupportedProviderAudioError } from './errors';
 
 describe('resolveUploadEndpoint', () => {
   const req = { user: { id: 'user-1' } } as unknown as ServerRequest;
@@ -130,7 +132,7 @@ describe('files sent directly to Bedrock', () => {
       getAgent: jest.fn().mockResolvedValue({ provider: EModelEndpoint.bedrock }),
     });
 
-  it.each(['application/json', 'text/x-python', 'application/zip', 'audio/mpeg', 'video/mp4'])(
+  it.each(['application/zip', 'audio/mpeg', 'video/mp4'])(
     'refuses %s, which Bedrock is never sent',
     async (mimetype) => {
       await expect(upload(mimetype)).rejects.toMatchObject({
@@ -140,18 +142,25 @@ describe('files sent directly to Bedrock', () => {
     },
   );
 
-  it('refuses it for a saved agent that runs on Bedrock', async () => {
-    await expect(
-      upload('application/json', { endpoint: EModelEndpoint.agents, agent_id: 'agent_saved01' }),
-    ).rejects.toBeInstanceOf(UnsupportedProviderFileError);
+  it.each([
+    'application/pdf',
+    'text/plain',
+    'text/csv',
+    'text/markdown',
+    'image/png',
+    'application/json',
+    'text/x-python',
+  ])('takes %s', async (mimetype) => {
+    await expect(upload(mimetype)).resolves.toBeUndefined();
   });
 
-  it.each(['application/pdf', 'text/plain', 'text/csv', 'text/markdown', 'image/png'])(
-    'takes %s',
-    async (mimetype) => {
-      await expect(upload(mimetype)).resolves.toBeUndefined();
-    },
-  );
+  it('goes by the same types for a saved agent that runs on Bedrock', async () => {
+    const saved = { endpoint: EModelEndpoint.agents, agent_id: 'agent_saved01' };
+    await expect(upload('application/json', saved)).resolves.toBeUndefined();
+    await expect(upload('application/zip', saved)).rejects.toMatchObject({
+      message: 'com_error_files_provider_type',
+    });
+  });
 
   it.each([EToolResources.context, EToolResources.execute_code, EToolResources.file_search])(
     'takes JSON for %s',
@@ -168,6 +177,34 @@ describe('files sent directly to Bedrock', () => {
 
   it('takes JSON as text where no destination was chosen', async () => {
     await expect(upload('application/json', {}, false)).resolves.toBe(EToolResources.context);
+  });
+
+  it.each([
+    'application/pdf',
+    'application/msword',
+    'text/csv',
+    'application/json',
+    'application/json; charset=utf-8',
+    'Application/JSON',
+    'text/x-python; charset=utf-8',
+    'application/x-sh',
+    'application/zip',
+    'application/octet-stream',
+    'audio/mpeg',
+  ])('takes %s only if the model is then sent it', async (type) => {
+    const content = type === 'application/pdf' ? createValidPdf(1) : Buffer.from('abc');
+    const file = { file_id: 'file-1', filename: 'upload', filepath: '/uploads/upload' };
+    const { documents } = await encodeAndFormatDocuments(
+      Object.assign({} as ServerRequest, { config: {} }),
+      [Object.assign({} as IMongoFile, file, { source: 'local', type, bytes: content.length })],
+      { provider: Providers.BEDROCK, model: 'anthropic.claude-sonnet-4-20250514-v1:0' },
+      () => ({ getDownloadStream: async () => Readable.from([content]) }),
+    );
+    const taken = upload(type).then(
+      () => true,
+      () => false,
+    );
+    expect(await taken).toBe(documents.length === 1);
   });
 });
 
