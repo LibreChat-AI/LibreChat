@@ -1,4 +1,5 @@
 import {
+  ErrorTypes,
   CHANNEL_RUN_REFUSALS,
   CHANNEL_SIGN_IN_REQUIRED,
   CHANNEL_RUN_MAX_JSON_BYTES,
@@ -144,6 +145,7 @@ export class ServiceClient {
           (response.status === 409 && name === 'trace_unavailable') ||
           (response.status === 409 && name === 'event_conflict') ||
           (response.status === 409 && name === 'run_action_unavailable') ||
+          (response.status === 400 && name === ErrorTypes.CONTENT_FILTER_BLOCK) ||
           (response.status === 429 && namedLimits.has(name)) ||
           (response.status < 500 && (namedRefusals.has(name) || ADMISSION_REFUSALS.has(name)))
         )

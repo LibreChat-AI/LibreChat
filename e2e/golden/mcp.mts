@@ -221,9 +221,28 @@ const QUESTION = inputRequired({
   },
 });
 
+const BOOKING = inputRequired({
+  inputRequests: {
+    table: inputRequired.elicit({
+      message: 'Who comes, and when?',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          day: { type: 'string', format: 'date', title: 'Day' },
+          people: { type: 'integer', minimum: 1, maximum: 12, title: 'People' },
+          place: { type: 'string', enum: ['Inside', 'Terrace'], title: 'Where to sit' },
+          note: { type: 'string', title: 'Note' },
+        },
+        required: ['day', 'people', 'place'],
+      },
+    }),
+  },
+});
+
 /**
- * Both tools ask who the person is. The SDK refuses the question of `ask` where the call does not
- * say that somebody can answer. `insist` asks all the same, which is answered above, without it.
+ * `ask` and `insist` ask who the person is. The SDK refuses the question of `ask` where the call
+ * does not say that somebody can answer. `insist` asks all the same, which is answered above,
+ * without it. `book` returns what it was answered.
  */
 function createAsking() {
   const inputSchema = { type: 'object' as const, properties: {} };
@@ -232,13 +251,18 @@ function createAsking() {
       const info = { name: 'golden-asking', version: '1.0.0' };
       const server = new Server(info, { capabilities: { tools: {} } });
       server.setRequestHandler('tools/list', () => ({
-        tools: ['ask', 'insist'].map((name) => ({
+        tools: ['ask', 'insist', 'book'].map((name) => ({
           name,
-          description: `Asks who the person is (${name}).`,
+          description: `Asks the person something (${name}).`,
           inputSchema,
         })),
       }));
-      server.setRequestHandler('tools/call', () => QUESTION);
+      server.setRequestHandler('tools/call', ({ params }, { mcpReq }) => {
+        if (params.name !== 'book') return QUESTION;
+        const answers = mcpReq.inputResponses;
+        if (!answers) return BOOKING;
+        return { content: [{ type: 'text', text: `Booked with ${JSON.stringify(answers)}` }] };
+      });
       return server;
     },
     { legacy: 'reject' },
