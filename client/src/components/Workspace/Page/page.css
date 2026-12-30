@@ -1,4 +1,5 @@
-/* Layout of a full-page editor: the agent and the skill share it.
+/* Layout of a full-page editor, which the prompt, skill, server and automation pages share. The
+ * agent page takes its panes, bar and touch sizes from here and lays out its form on its own.
  *
  * It is plain CSS rather than utilities because two things here have no shared primitive:
  * the page switches between one and two columns by its own width, and the first column
@@ -83,23 +84,8 @@
   flex-direction: column;
 }
 
-/* A control that rides on a heading belongs to the column nearest the pane beside the form:
-   `data-page-split='single'` on the first column's heading while the form is one column,
-   `data-page-split='split'` on the second column's once it is two. */
-[data-page-columns] [data-page-split='split'] {
-  display: none;
-}
-
 /* Two columns once the form itself is wide enough for both. */
 @container page-build (min-width: 68.5rem) {
-  [data-page-columns] [data-page-split='single'] {
-    display: none;
-  }
-
-  [data-page-columns] [data-page-split='split'] {
-    display: inline-flex;
-  }
-
   [data-page-columns] {
     /* The form takes the larger share and the settings the rest, both growing with the
        page instead of sitting at fixed widths in the middle of it. */

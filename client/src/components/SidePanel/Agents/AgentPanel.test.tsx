@@ -216,6 +216,8 @@ jest.mock('./InstructionsPromptFields', () => ({
   ),
 }));
 
+jest.mock('./Page/Loading', () => () => 'Loading...');
+
 jest.mock('./AgentPanelSkeleton', () => ({
   __esModule: true,
   default: () => <div>{`Loading...`}</div>,
@@ -255,6 +257,23 @@ jest.mock('./AgentConfig', () => ({
       </div>
     );
   },
+}));
+
+jest.mock('./Page/Form', () => ({
+  __esModule: true,
+  default: (props: {
+    instructionsPromptStatus?: InstructionsPromptStatus;
+    channels?: React.ReactNode;
+    automations?: React.ReactNode;
+    history?: { open: boolean; onToggle: () => void };
+  }) => (
+    <div>
+      {`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}
+      {props.channels}
+      {props.automations}
+      {props.history && <button type="button" onClick={props.history.onToggle}>{`History`}</button>}
+    </div>
+  ),
 }));
 
 jest.mock('./AgentSelect', () => ({
@@ -2244,7 +2263,7 @@ describe('AgentPanel - full page', () => {
       'page',
       createPageWrapper,
       'com_agents_editor_view_only',
-      () => document.querySelector('[data-page-columns]'),
+      () => screen.queryByText('Loading...'),
     ],
   ] as const)(
     'holds the %s skeleton, not the denial, until the permissions request answers',

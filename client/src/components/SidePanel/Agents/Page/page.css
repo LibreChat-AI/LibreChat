@@ -1,6 +1,83 @@
-/* What the agent editor adds to the shared page layout in Workspace/Page/page.css: the
- * history pane beside the form, where the page is wide enough for it, and the bar's reach
- * over that pane. */
+/* What the agent editor adds to the shared page layout in Workspace/Page/page.css: its two
+ * columns of cards, the history pane beside them where the page is wide enough for it, and the
+ * bar's reach over that pane.
+ *
+ * It is plain CSS because the columns follow the width the form has rather than the window's,
+ * end on one line, and give the height that is left to one card each. */
+
+/* The space at both sides of the page is equal, so what the scrollbar takes at the end is
+   taken off the padding there. */
+[data-agent-page] [data-page-panes] {
+  --agent-edge: calc(var(--page-gutter) - var(--agent-scrollbar, 0rem));
+  /* Keep the visually hidden card headings inside this scroller. */
+  position: relative;
+  scrollbar-gutter: stable;
+}
+
+/* One column: the parts follow each other, and the page scrolls. */
+[data-agent-columns] {
+  --agent-instructions-min: 14rem;
+  display: grid;
+  box-sizing: border-box;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1rem;
+  padding-block: var(--page-gutter);
+  padding-inline: var(--page-gutter) var(--agent-edge);
+}
+
+/* An agent the viewer may use but not edit: what they may set up themselves, in the middle. */
+[data-agent-locked] {
+  padding-block: var(--page-gutter);
+  padding-inline: var(--page-gutter) var(--agent-edge);
+}
+
+[data-agent-column] {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+/* Two columns once the form is wide enough for both, which a window of 75rem is. Both end on
+   one line: with height to spare that is the end of the screen, and otherwise the end of the
+   longer one, with the page scrolling as a whole. */
+@container page-build (min-width: 60rem) {
+  [data-agent-columns] {
+    --agent-instructions-min: 6rem;
+    min-height: 100cqh;
+    grid-template-columns: clamp(19.75rem, 20.8cqi, 26rem) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-content: stretch;
+    gap: 0.625rem 1rem;
+  }
+
+  [data-agent-column] {
+    grid-column: 1;
+    gap: 0.625rem;
+  }
+
+  [data-agent-column='main'] {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+    gap: 1rem;
+  }
+
+  /* An agent that runs elsewhere has no instructions here, so the last card takes the height. */
+  [data-agent-column='main']:not(:has(> [data-agent-grow])) > :last-child {
+    flex: 1;
+  }
+}
+
+/* The version row opens the history below itself, or in the pane where there is one. */
+[data-agent-versions='pane'] {
+  display: none;
+}
+
+/* Brought back into sight, the row keeps its distance from the edge. */
+[data-agent-versions='pane'] > button {
+  scroll-margin-block: var(--page-gutter);
+}
 
 [data-workspace]:has([data-agent-page]) {
   /* The history pane's width where it sits beside the editor, and what the bar reserves
@@ -17,14 +94,16 @@
   overflow: hidden;
 }
 
+/* The pane stands still while the form scrolls, so it is in sight wherever it was opened from. */
 [data-agent-preview] > * {
-  /* Holds the pane's full width so the rows never rewrap when the column opens or closes.
-     The form's columns already end in a gutter, so the pane adds none at its start: the
-     gap before it matches the gap between the form's own columns. */
-  width: var(--agent-preview-width);
+  /* Holds the pane's full width so the rows never rewrap when the column opens or closes. */
+  display: flex;
+  width: calc(var(--agent-preview-width) - var(--agent-scrollbar, 0rem));
+  height: 100cqh;
   box-sizing: border-box;
-  padding-block: 1.5rem;
-  padding-inline: 0 var(--page-gutter);
+  flex-direction: column;
+  padding-block: var(--page-gutter);
+  padding-inline: 0 var(--agent-edge);
   transition:
     opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
     transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
@@ -37,71 +116,33 @@
   }
 
   [data-agent-page][data-preview='open'] [data-page-panes] {
-    grid-template-columns: minmax(0, 1fr) var(--agent-preview);
+    grid-template-columns: minmax(0, 1fr) calc(
+        var(--agent-preview) - min(var(--agent-preview), var(--agent-scrollbar, 0rem))
+      );
   }
 
   [data-agent-page][data-preview='open'] [data-agent-preview] {
     display: block;
+    position: sticky;
+    top: 0;
   }
 
-  [data-agent-page][data-preview='closed'] [data-agent-preview] {
-    display: none;
+  /* The pane brings the space at the end of the page, so the form ends in the gap between
+     two columns. */
+  [data-agent-page][data-preview='open'][data-history='open'] [data-agent-columns] {
+    padding-inline-end: 1rem;
   }
 
-  /* The history has its own pane here, so the form drops its copy. */
-  [data-agent-page][data-preview='open'] [data-agent-version-inline] {
-    display: none;
-  }
-}
-
-@media (min-width: 80rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 20rem;
-  }
-}
-
-@media (min-width: 99.75rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 22rem;
-  }
-
-  [data-workspace]:has([data-agent-page][data-preview='open']) {
-    --agent-preview: var(--agent-preview-width);
-  }
-
-  [data-agent-page][data-preview='open'] [data-page-panes] {
-    grid-template-columns: minmax(0, 1fr) var(--agent-preview);
-  }
-
-  [data-agent-page][data-preview='open'] [data-agent-preview] {
+  [data-agent-versions='pane'] {
     display: block;
   }
-}
 
-@media (min-width: 120rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 24rem;
-  }
-}
-
-@media (min-width: 140rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 26rem;
-  }
-}
-
-/* The history can be put away wherever it has a pane of its own beside the editor. */
-[data-agent-preview-toggle] {
-  display: none;
-}
-
-@media (min-width: 64rem) {
-  [data-agent-preview-toggle] {
-    display: inline-flex;
+  [data-agent-versions='inline'] {
+    display: none;
   }
 
   /* Put away: the pane's column snaps closed immediately while its content resets for the
-     next open slide. Listed after the width rules so it wins at every breakpoint. */
+     next open slide. */
   [data-workspace]:has([data-agent-page][data-preview='open'][data-history='closed']) {
     --agent-preview: 0rem;
   }
@@ -115,6 +156,30 @@
 
   [dir='rtl'] [data-agent-page][data-history='closed'] [data-agent-preview] > * {
     transform: translateX(-2rem);
+  }
+}
+
+@media (min-width: 80rem) {
+  [data-workspace]:has([data-agent-page]) {
+    --agent-preview-width: 20rem;
+  }
+}
+
+@media (min-width: 99.75rem) {
+  [data-workspace]:has([data-agent-page]) {
+    --agent-preview-width: 22rem;
+  }
+}
+
+@media (min-width: 120rem) {
+  [data-workspace]:has([data-agent-page]) {
+    --agent-preview-width: 24rem;
+  }
+}
+
+@media (min-width: 140rem) {
+  [data-workspace]:has([data-agent-page]) {
+    --agent-preview-width: 26rem;
   }
 }
 

@@ -1,0 +1,291 @@
+import { SlidersHorizontal } from 'lucide-react';
+import { Controller, useWatch, useFormContext } from 'react-hook-form';
+import { Button, Input, TextareaAutosize, TooltipAnchor } from '@librechat/client';
+import type { ReactNode } from 'react';
+import type { InstructionsPromptStatus } from '~/components/SidePanel/Agents/Instructions';
+import type { RemoteChoice } from '~/components/SidePanel/Agents/remote';
+import type { AgentForm, StringOption } from '~/common';
+import type { History } from './Versions';
+import AgentCategorySelector from '~/components/SidePanel/Agents/AgentCategorySelector';
+import { isRemoteChoice, showsLocalTools } from '~/components/SidePanel/Agents/remote';
+import SupportContact from '~/components/SidePanel/Agents/Advanced/SupportContact';
+import MaxAgentSteps from '~/components/SidePanel/Agents/Advanced/MaxAgentSteps';
+import { useAgentFileEntries } from '~/components/SidePanel/Agents/Tools/hooks';
+import ToolsSection from '~/components/SidePanel/Agents/Tools/ToolsSection';
+import AgentChain from '~/components/SidePanel/Agents/Advanced/AgentChain';
+import Instructions from '~/components/SidePanel/Agents/Instructions';
+import RemoteSelect from '~/components/SidePanel/Agents/RemoteSelect';
+import Callers from '~/components/SidePanel/Agents/Advanced/Callers';
+import FileContext from '~/components/SidePanel/Agents/FileContext';
+import AgentAvatar from '~/components/SidePanel/Agents/AgentAvatar';
+import ModelSelect from '~/components/SidePanel/Agents/ModelSelect';
+import { FieldLabel } from '~/components/Workspace/Page/Field';
+import Starters from '~/components/SidePanel/Agents/Starters';
+import { useLocalize, useAgentCapabilities } from '~/hooks';
+import { useAgentPanelContext } from '~/Providers';
+import Identifiers from './Identifiers';
+import useColumns from './columns';
+import Versions from './Versions';
+import { Panel } from '~/common';
+import Card from './Card';
+
+/** Who the agent is. */
+function Identity() {
+  const localize = useLocalize();
+  const { control, formState } = useFormContext<AgentForm>();
+  const agent = useWatch({ control, name: 'agent' });
+  const { errors } = formState;
+  return (
+    <Card title={localize('com_agents_section_profile')}>
+      <div className="flex items-center gap-4">
+        <div className="shrink-0">
+          <AgentAvatar avatar={agent?.['avatar'] ?? null} />
+        </div>
+        <Controller
+          name="name"
+          rules={{ required: localize('com_ui_agent_name_is_required') }}
+          control={control}
+          render={({ field }) => (
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <FieldLabel
+                htmlFor="name"
+                label={localize('com_ui_name')}
+                required={true}
+                error={errors.name?.message}
+                errorId="agent-name-error"
+              />
+              <Input
+                {...field}
+                value={field.value ?? ''}
+                maxLength={256}
+                id="name"
+                type="text"
+                placeholder={localize('com_agents_name_placeholder')}
+                aria-label={localize('com_ui_agent_name')}
+                aria-required={true}
+                aria-invalid={!!errors.name}
+                aria-describedby={errors.name ? 'agent-name-error' : undefined}
+              />
+            </div>
+          )}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <FieldLabel
+          id="agent-category-label"
+          htmlFor="category-selector"
+          label={localize('com_ui_category')}
+          required={true}
+        />
+        <AgentCategorySelector
+          className="w-full"
+          variant="field"
+          labelledBy="agent-category-label"
+          required={true}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <FieldLabel htmlFor="description" label={localize('com_ui_description')} />
+        <Controller
+          name="description"
+          control={control}
+          render={({ field }) => (
+            <TextareaAutosize
+              {...field}
+              value={field.value ?? ''}
+              maxLength={512}
+              minRows={2}
+              maxRows={6}
+              variant="field"
+              className="resize-none"
+              id="description"
+              placeholder={localize('com_agents_description_placeholder')}
+              aria-label={localize('com_ui_agent_description')}
+            />
+          )}
+        />
+      </div>
+    </Card>
+  );
+}
+
+/** What runs the agent, and what the people who use it may change about that. */
+function Behavior({
+  providers,
+  remote,
+  local,
+}: {
+  providers: StringOption[];
+  remote: RemoteChoice;
+  /** The agent runs here, so step limits and a chain mean something to it. */
+  local: boolean;
+}) {
+  const localize = useLocalize();
+  const { setActivePanel } = useAgentPanelContext();
+  const { control, formState } = useFormContext<AgentForm>();
+  const id = useWatch({ control, name: 'id' });
+  const model = useWatch({ control, name: 'model' });
+  const chain = useWatch({ control, name: 'agent_ids' });
+  const isRemote = isRemoteChoice(remote);
+  const missing = formState.isSubmitted && !model;
+  const parameters = localize('com_ui_parameters');
+
+  return (
+    <Card title={localize('com_agents_section_behavior')}>
+      {(remote.options.length > 0 || isRemote) && (
+        <div className="flex flex-col gap-1">
+          <RemoteSelect choice={remote} captionClassName="text-sm" />
+        </div>
+      )}
+      {!isRemote && (
+        <div className="flex flex-col gap-1">
+          <FieldLabel
+            id="agent-model-label"
+            htmlFor="provider"
+            label={localize('com_ui_model')}
+            required={true}
+            error={missing ? localize('com_agents_editor_model_required') : undefined}
+            errorId="agent-model-error"
+          />
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              {/* On the page the menus open over a surface their own edge matches, so they
+                  take a stronger one here. */}
+              <ModelSelect
+                providers={providers}
+                invalid={missing}
+                describedBy={missing ? 'agent-model-error' : undefined}
+                labelledBy="agent-model-label"
+                popoverClassName="border-border-medium"
+              />
+            </div>
+            <TooltipAnchor
+              description={parameters}
+              render={
+                <Button
+                  type="button"
+                  variant="outline-toggle"
+                  size="icon"
+                  className="shrink-0"
+                  aria-label={parameters}
+                  aria-haspopup="dialog"
+                  /* Parameters belong to a model, so there is nothing to tune until one is picked. */
+                  disabled={!model}
+                  onClick={() => setActivePanel(Panel.model)}
+                >
+                  <SlidersHorizontal className="size-4" aria-hidden="true" />
+                </Button>
+              }
+            />
+          </div>
+        </div>
+      )}
+      {local && (
+        <>
+          <MaxAgentSteps />
+          {(chain?.length ?? 0) > 0 && (
+            <Controller
+              name="agent_ids"
+              control={control}
+              defaultValue={[]}
+              render={({ field }) => <AgentChain field={field} currentAgentId={id} />}
+            />
+          )}
+          <Callers />
+        </>
+      )}
+    </Card>
+  );
+}
+
+/** The agent page's form. Left stands who the agent is, what runs it and what surrounds it;
+ *  right what it is told, how a chat opens, what it can use and where else it answers. */
+export default function Form({
+  instructionsPromptStatus,
+  onRetryInstructionsPrompt,
+  channels,
+  automations,
+  providers,
+  remote,
+  history,
+}: {
+  instructionsPromptStatus?: InstructionsPromptStatus;
+  onRetryInstructionsPrompt?: () => void;
+  /** Where else people can talk to the agent. */
+  channels?: ReactNode;
+  /** What starts a run of the agent without anybody asking. */
+  automations?: ReactNode;
+  /** The endpoints an agent may run on, which is all the model selector lists. */
+  providers: StringOption[];
+  /** The remote agents that can stand in for a model, and whether one does. */
+  remote: RemoteChoice;
+  /** Absent for an agent without one, such as a new agent. */
+  history?: History;
+}) {
+  const localize = useLocalize();
+  const { ref, split } = useColumns(history?.open);
+  const { agentsConfig } = useAgentPanelContext();
+  const { contextEnabled } = useAgentCapabilities(agentsConfig?.capabilities);
+  const { control, getValues } = useFormContext<AgentForm>();
+  const agent = useWatch({ control, name: 'agent' });
+  const id = useWatch({ control, name: 'id' });
+  const { contextFiles } = useAgentFileEntries();
+  const local = showsLocalTools(remote, { agent, sdk_runtime: getValues('sdk_runtime') });
+
+  const isRemote = isRemoteChoice(remote);
+  /* A remote agent has no instructions here to fill the wide column, so what starts it does. */
+  const starts = automations != null && isRemote;
+
+  const columns = {
+    lead: (
+      <>
+        <Identity />
+        <Behavior providers={providers} remote={remote} local={local} />
+      </>
+    ),
+    main: (
+      <>
+        {!isRemote && (
+          <Card grow>
+            <Instructions
+              promptStatus={instructionsPromptStatus}
+              onRetryLoad={onRetryInstructionsPrompt}
+            />
+          </Card>
+        )}
+        <Card>
+          <Starters />
+        </Card>
+        {local && (
+          <Card title={localize('com_agents_section_capabilities')}>
+            <ToolsSection agentId={id} />
+            {contextEnabled && <FileContext agent_id={id} files={contextFiles} />}
+          </Card>
+        )}
+        {channels != null && <Card>{channels}</Card>}
+        {starts && <Card grow>{automations}</Card>}
+      </>
+    ),
+    rest: (
+      <Card title={localize('com_ui_advanced')} grow>
+        {!starts && automations}
+        <div className="flex flex-col gap-1">
+          <SupportContact />
+          {history && <Versions version={agent?.version} history={history} split={split} />}
+          <Identifiers />
+        </div>
+      </Card>
+    ),
+  };
+  const order = split ? (['lead', 'rest', 'main'] as const) : (['lead', 'main', 'rest'] as const);
+
+  return (
+    <div ref={ref} data-agent-columns="">
+      {order.map((name) => (
+        <div key={name} data-agent-column={name}>
+          {columns[name]}
+        </div>
+      ))}
+    </div>
+  );
+}

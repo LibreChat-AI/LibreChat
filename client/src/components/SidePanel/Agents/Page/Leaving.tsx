@@ -17,9 +17,11 @@ type Target = { go: () => void; cancel?: () => void };
  *  section, and a move made from outside it, such as opening an automation editor, asks first. */
 export default function Leaving({
   onSaveAndLeave,
+  isSaving,
 }: {
   /** Saves, then calls back once the save has landed. */
-  onSaveAndLeave: (leave: () => void) => void;
+  onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
+  isSaving?: boolean;
 }) {
   const unsaved = useUnsaved();
   const { reset } = useFormContext<AgentForm>();
@@ -45,6 +47,7 @@ export default function Leaving({
     });
   return (
     <Leave
+      isSaving={isSaving}
       open={target != null}
       onOpenChange={(open) => {
         if (!open) {
@@ -63,7 +66,7 @@ export default function Leaving({
         setTarget(null);
         if (target != null) {
           reveal();
-          onSaveAndLeave(target.go);
+          onSaveAndLeave(target.go, target.cancel);
         }
       }}
     />

@@ -7,11 +7,13 @@ import { useLocalize } from '~/hooks';
 export default function Back({
   name,
   onSaveAndLeave,
+  isSaving,
   onBack,
 }: {
   name: string;
   /** Saves, then calls back once the save has landed. */
-  onSaveAndLeave: (leave: () => void) => void;
+  onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
+  isSaving?: boolean;
   /** Set while the agent's secrets are open, and leads from them to the agent. */
   onBack?: () => void;
 }) {
@@ -20,9 +22,11 @@ export default function Back({
   const [, setParams] = useSearchParams();
   return (
     <SharedBack
+      centered
       parent={localize('com_ui_agents')}
       backLabel={localize('com_agents_editor_back')}
       name={name || localize('com_agents_editor_untitled')}
+      isSaving={isSaving}
       unsaved={unsaved}
       onLeave={() => setParams({})}
       onSaveAndLeave={onSaveAndLeave}

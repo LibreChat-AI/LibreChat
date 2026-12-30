@@ -344,12 +344,20 @@ test.describe('workspace editor and history motion', () => {
         {
           url: `/workspace/prompts?prompt=${encodeURIComponent(groupId)}`,
           paneSelector: '[data-prompt-history]',
+          columnsSelector: '[data-page-columns]',
           storageKey: 'promptHistoryOpen',
+          hide: 'Hide version history',
+          show: 'Show version history',
+          width: 1420,
         },
         {
           url: `/workspace/agents?agent=${encodeURIComponent(agentId)}`,
           paneSelector: '[data-agent-preview]',
+          columnsSelector: '[data-agent-columns]',
           storageKey: 'agentHistoryOpen',
+          hide: 'Version history Version 2',
+          show: 'Version history Version 2',
+          width: 1300,
         },
       ];
 
@@ -369,53 +377,60 @@ test.describe('workspace editor and history motion', () => {
           continue;
         }
 
-        /** 1420x900 crosses the 68.5rem @container page-build threshold when toggling the pane. */
-        await page.setViewportSize({ width: 1420, height: 900 });
+        /** At this width toggling the pane crosses the form's own @container threshold. */
+        await page.setViewportSize({ width: surface.width, height: 900 });
         await page.evaluate(
           (key) => localStorage.setItem(key, JSON.stringify(true)),
           surface.storageKey,
         );
         await page.goto(surface.url, { timeout: 10000 });
 
-        const hide = page.getByRole('button', { name: 'Hide version history', exact: true });
-        const show = page.getByRole('button', { name: 'Show version history', exact: true });
+        /** The agent's version row keeps its name and says by its state which of the two it does. */
+        const hide = page.getByRole('button', { name: surface.hide, exact: true, expanded: true });
+        const show = page.getByRole('button', { name: surface.show, exact: true, expanded: false });
         await expect(hide).toBeVisible({ timeout: 30000 });
 
         const readLayout = () =>
-          page.evaluate((paneSelector) => {
-            const panes = document.querySelector('[data-page-panes]');
-            const cols = document.querySelector('[data-page-columns]');
-            const pane = document.querySelector(paneSelector);
-            const child = pane?.firstElementChild as HTMLElement | null;
-            const colCount = cols
-              ? getComputedStyle(cols).gridTemplateColumns.split(' ').length
-              : 0;
-            const gridAnims = document
-              .getAnimations({ subtree: true })
-              .filter(
-                (a) =>
-                  'transitionProperty' in a &&
-                  (a as CSSTransition).transitionProperty === 'grid-template-columns',
-              );
-            const childAnims = child
-              ? child.getAnimations().map((a) => ({
-                  prop: 'transitionProperty' in a ? (a as CSSTransition).transitionProperty : null,
-                  dur: a.effect?.getTiming().duration,
-                  easing: a.effect?.getTiming().easing,
-                }))
-              : [];
-            return {
-              panesTransition: panes ? getComputedStyle(panes).transitionProperty : '',
-              paneWidth: pane ? Math.round(pane.getBoundingClientRect().width) : 0,
-              paneInert: pane ? pane.hasAttribute('inert') : false,
-              colCount,
-              gridAnimCount: gridAnims.length,
-              childTransitionDuration: child ? getComputedStyle(child).transitionDuration : '',
-              childTransitionTiming: child ? getComputedStyle(child).transitionTimingFunction : '',
-              childTransform: child ? getComputedStyle(child).transform : '',
-              childAnims,
-            };
-          }, surface.paneSelector);
+          page.evaluate(
+            ([paneSelector, columnsSelector]) => {
+              const panes = document.querySelector('[data-page-panes]');
+              const cols = document.querySelector(columnsSelector);
+              const pane = document.querySelector(paneSelector);
+              const child = pane?.firstElementChild as HTMLElement | null;
+              const colCount = cols
+                ? getComputedStyle(cols).gridTemplateColumns.split(' ').length
+                : 0;
+              const gridAnims = document
+                .getAnimations({ subtree: true })
+                .filter(
+                  (a) =>
+                    'transitionProperty' in a &&
+                    (a as CSSTransition).transitionProperty === 'grid-template-columns',
+                );
+              const childAnims = child
+                ? child.getAnimations().map((a) => ({
+                    prop:
+                      'transitionProperty' in a ? (a as CSSTransition).transitionProperty : null,
+                    dur: a.effect?.getTiming().duration,
+                    easing: a.effect?.getTiming().easing,
+                  }))
+                : [];
+              return {
+                panesTransition: panes ? getComputedStyle(panes).transitionProperty : '',
+                paneWidth: pane ? Math.round(pane.getBoundingClientRect().width) : 0,
+                paneInert: pane ? pane.hasAttribute('inert') : false,
+                colCount,
+                gridAnimCount: gridAnims.length,
+                childTransitionDuration: child ? getComputedStyle(child).transitionDuration : '',
+                childTransitionTiming: child
+                  ? getComputedStyle(child).transitionTimingFunction
+                  : '',
+                childTransform: child ? getComputedStyle(child).transform : '',
+                childAnims,
+              };
+            },
+            [surface.paneSelector, surface.columnsSelector],
+          );
 
         const openState = await readLayout();
         expect(openState.panesTransition).not.toContain('grid-template-columns');
