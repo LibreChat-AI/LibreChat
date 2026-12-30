@@ -5,6 +5,7 @@ import type { InstalledPluginsDeps, PluginFinder, PluginUser } from './installed
 import type { StoredPackage } from './packages';
 import type { PluginServers } from './servers';
 import type { PluginSkills } from './skills';
+import { toSkillStatesRecord } from '~/skills/skillStates';
 import { pluginKey } from './installed';
 
 /** The plugins of an agent go by the access of its author, whoever uses the agent. */
@@ -24,6 +25,8 @@ export interface AgentParts<TId> {
   servers: string[];
   /** The skills that belong to the agent. */
   added: string[];
+  /** The person's saved switches, only if they brought no skill, as nobody has read them then. */
+  switches?: Record<string, boolean>;
 }
 
 export type AgentPluginProblem =
@@ -51,7 +54,7 @@ export interface AgentPluginsDeps<TId>
   extends PluginFinder,
     Pick<PluginServers, 'listServers'>,
     Pick<PluginSkills<TId>, 'listSkillIds' | 'pluginOfSkill'> {
-  db: Pick<InstalledPluginsDeps['db'], 'getPlugins'>;
+  db: Pick<InstalledPluginsDeps['db'], 'getPlugins' | 'getUserById'>;
   findAccessibleResources: InstalledPluginsDeps['findAccessibleResources'];
   logger: { warn: (...args: unknown[]) => void };
 }
@@ -117,7 +120,12 @@ export function createAgentPlugins<TId extends { toString(): string }>({
       if (!withSkills && !withServers) {
         return { skillIds: [...own.skillIds], servers: [...own.servers], added: [] };
       }
-      const agreed = await findAgreed(author, plugins);
+      const [agreed, person] = await Promise.all([
+        findAgreed(author, plugins),
+        withSkills && own.skillIds.length === 0
+          ? db.getUserById(user.userId, 'skillStates')
+          : undefined,
+      ]);
       const missing = plugins.filter((plugin) => !agreed.has(pluginKey(plugin)));
       if (missing.length > 0) {
         logger.warn('[plugins] An agent runs without plugins that its author cannot use now', {
@@ -134,6 +142,7 @@ export function createAgentPlugins<TId extends { toString(): string }>({
         skillIds: [...others, ...ids],
         servers: [...new Set([...own.servers, ...servers])],
         added: ids.map(String),
+        ...(person && ids.length > 0 && { switches: toSkillStatesRecord(person.skillStates) }),
       };
     },
 

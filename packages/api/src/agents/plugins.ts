@@ -43,7 +43,7 @@ export async function withAgentPlugins<TId>(
     return { accessibleSkillIds, pluginServers, skillStates };
   }
   const capabilities = appConfig?.endpoints?.[EModelEndpoint.agents]?.capabilities;
-  const { skillIds, servers, added } = await addParts(
+  const { skillIds, servers, added, switches } = await addParts(
     source,
     { userId: user.id, role: user.role, idOnTheSource: user.idOnTheSource },
     {
@@ -57,7 +57,11 @@ export async function withAgentPlugins<TId>(
     pluginServers: servers,
     accessibleSkillIds: skillIds,
     /** On for everybody who uses the agent, until somebody switches one off for themselves. */
-    skillStates: { ...Object.fromEntries(added.map((id) => [id, true])), ...skillStates },
+    skillStates: {
+      ...Object.fromEntries(added.map((id) => [id, true])),
+      ...switches,
+      ...skillStates,
+    },
   };
 }
 

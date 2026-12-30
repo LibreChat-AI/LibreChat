@@ -49,6 +49,18 @@ describe('the plugins of an agent in its run', () => {
     expect(found.skillStates).toEqual(off);
   });
 
+  it('leave a skill off for a person who has no other skill', async () => {
+    const off = { [added.toString()]: false };
+    addParts.mockResolvedValueOnce({
+      skillIds: [added],
+      servers: [],
+      added: [added.toString()],
+      switches: off,
+    });
+    const found = await withAgentPlugins({ author, plugins }, { skillStates: {} }, context);
+    expect(found.skillStates).toEqual(off);
+  });
+
   it('bring no skills where the deployment has none', async () => {
     await withAgentPlugins({ author, plugins }, parts, { ...context, appConfig: configWith([]) });
     expect(addParts.mock.calls[0][2]).toMatchObject({ withSkills: false });

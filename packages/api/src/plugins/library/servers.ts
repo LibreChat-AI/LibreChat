@@ -38,7 +38,8 @@ const cut = (text: string): string =>
 
 /**
  * The name of a server in LibreChat and in its tools. Sign-ins and keys are kept under it, so a
- * server with another address has another name and never gets what a person gave to the first one.
+ * server with another address or other headers has another name and never gets what a person gave to
+ * the first one. So two versions of a plugin, each in its own agent, never share a connection either.
  * It depends on nothing else a person has.
  *
  * It ends with `-_` and 64 bits of the hash. A server that a person names has only letters, digits
@@ -48,9 +49,17 @@ const cut = (text: string): string =>
  */
 export function namePluginServer(
   { pluginId, name: plugin }: Pick<StoredPackage, 'pluginId' | 'name'>,
-  { name, url, type }: { name: string; url: string; type?: string },
+  {
+    name,
+    url,
+    type,
+    headers = {},
+  }: { name: string; url: string; type?: string; headers?: Record<string, string> },
 ): string {
-  const hash = createHash('sha256').update(JSON.stringify([pluginId, name, type, url]));
+  const sent = Object.keys(headers)
+    .sort()
+    .map((key) => [key, headers[key]]);
+  const hash = createHash('sha256').update(JSON.stringify([pluginId, name, type, url, sent]));
   const words = name === plugin ? name : `${plugin}-${name}`;
   return `${cut(words)}-_${hash.digest('hex').slice(0, 16)}`;
 }
@@ -83,7 +92,7 @@ export async function readServers(root: string, stored: StoredPackage): Promise<
       oauthPrompt: 'on_use',
       pluginId: stored.pluginId,
     };
-    return [{ options, name: namePluginServer(stored, { name, type, url }) }];
+    return [{ options, name: namePluginServer(stored, { name, type, url, headers }) }];
   });
 }
 

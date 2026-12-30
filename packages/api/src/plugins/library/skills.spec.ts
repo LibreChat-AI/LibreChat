@@ -914,10 +914,10 @@ describe('the plugins of an agent', () => {
     });
     return caller(user._id.toString());
   };
-  const server = (url: string): Files => ({
+  const server = (url: string, headers?: Record<string, string>): Files => ({
     'mcp.json': JSON.stringify({
       $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
-      mcpServers: { docs: { type: 'streamable-http', url } },
+      mcpServers: { docs: { type: 'streamable-http', url, headers } },
     }),
   });
   const files = kit(server('https://docs.example.com/mcp'));
@@ -926,13 +926,18 @@ describe('the plugins of an agent', () => {
     author: author.user.id,
     plugins: [{ id, version }],
   });
-  async function saveAgent(author: PluginCaller, id: string, users: PluginCaller[] = []) {
+  async function saveAgent(
+    author: PluginCaller,
+    id: string,
+    users: PluginCaller[] = [],
+    version = 1,
+  ) {
     const agent = await db.createAgent({
       id: `agent_${newId()}`,
       provider: 'openAI',
       model: 'a-model',
       author: new mongoose.Types.ObjectId(author.user.id),
-      plugins: [{ id, version: 1 }],
+      plugins: [{ id, version }],
     });
     for (const { user } of users) {
       await db.grantPermission(
@@ -1035,6 +1040,23 @@ describe('the plugins of an agent', () => {
     expect(await findServers(userOf(reader))).toEqual({});
   });
 
+  it('keep the servers of two versions apart that differ only in their headers', async () => {
+    const [author, reader] = [await makeUser(), await makeUser()];
+    const url = 'https://docs.example.com/mcp';
+    const pluginId = await add(author, kit(server(url)));
+    await saveAgent(author, pluginId, [reader]);
+    await update(author, pluginId, kit(server(url, { 'X-Project': 'two' })));
+    await saveAgent(author, pluginId, [reader], 2);
+    const { agents, findServers } = start();
+    const inAgent = async (version: number) =>
+      (await agents.addParts(source(author, pluginId, version), userOf(reader), nothing)).servers;
+    const [[first], [second]] = [await inAgent(1), await inAgent(2)];
+    const found = await findServers(userOf(reader));
+    expect(Object.keys(found).sort()).toEqual([first, second].sort());
+    expect(found[first]).not.toHaveProperty('headers');
+    expect(found[second]).toMatchObject({ headers: { 'X-Project': 'two' } });
+  });
+
   it('cost a lookup of any other server nothing, and one read where no agent has any', async () => {
     const who = await makeUser();
     const { findServers } = start();
@@ -1076,6 +1098,8 @@ describe('the plugins of an agent', () => {
         'groups.find',
         'plugins.find',
         'pluginversions.find',
+        /** The author, and the switches of the person, who has no skill of their own. */
+        'users.findOne',
         'users.findOne',
       ]);
       for (let number = 1; number < 10; number++) {
@@ -1140,6 +1164,12 @@ describe('the plugins of an agent', () => {
         },
       );
     expect(await save(reader)).toEqual({ [added[0]]: false });
+    /** Nobody has read the switches of somebody without a skill, so they come with the agent's. */
+    await db.updateUser(reader.user.id, { skillStates: { [added[0]]: false } });
+    const parts = (skillIds: mongoose.Types.ObjectId[]) =>
+      agents.addParts(source(author, pluginId), userOf(reader), { ...nothing, skillIds });
+    expect((await parts([])).switches).toEqual({ [added[0]]: false });
+    expect(await parts([new mongoose.Types.ObjectId()])).not.toHaveProperty('switches');
     expect(await save(author)).toEqual({ [added[0]]: false });
     expect(await save(stranger)).toEqual({});
     mayUse = false;
