@@ -52,6 +52,41 @@ not let other programs of the same user, such as MCP servers of type `stdio`, re
 or memory. A program that you start yourself with `docker compose exec` gets the same environment
 without that.
 
+## Linux without Docker
+
+Make the same copy as the image. Repeat after every Node.js update and restart the service,
+or the run process stays on the old version.
+
+```sh
+sudo install -D -o root -g root -m 0111 "$(command -v node)" /usr/local/libexec/librechat/node
+```
+
+The run process reads `LIBRECHAT_ENV_PATH` (default `.env.agent-host`). Some dependencies
+also read `.env`. Put the run process's variables only in `/etc/librechat/agent-host.env`
+(owned by root, mode `0600`), and give the web process the same `AGENT_HOST_TOKEN` and
+`AGENT_SIGNING_KEY`.
+
+Save this as `/etc/systemd/system/librechat-agent-host.service`, using your regular LibreChat
+account and installation directory.
+
+```ini
+[Unit]
+Description=LibreChat run process
+
+[Service]
+User=librechat
+WorkingDirectory=/opt/librechat
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/librechat/agent-host.env
+ExecStart=/usr/local/libexec/librechat/node api/server/agent-host.js
+TimeoutStopSec=75s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Run `sudo systemctl daemon-reload` and `sudo systemctl enable --now librechat-agent-host`.
+
 ## Set up
 
 The overlay is for `docker-compose.yml` and starts both processes from the image
