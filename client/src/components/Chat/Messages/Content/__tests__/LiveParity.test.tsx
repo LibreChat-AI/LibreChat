@@ -801,13 +801,16 @@ describe('live fold parity with the cards it hides', () => {
       expect(header.querySelector('.lucide-x')).not.toBeNull();
     });
 
-    it.each(['failed', 'cancelled'] as const)('retains %s after a span settles', (status) => {
+    it.each([
+      ['failed', 'Reviewed the work'],
+      ['cancelled', 'Reviewed the work, 1 cancelled'],
+    ] as const)('retains %s after a span settles', (status, name) => {
       mount(
         [toPart({ name: 'read_file', output: 'done', runStepStatus: status }), summary(1)],
         undefined,
         true,
       );
-      const header = screen.getByRole('button', { name: 'Reviewed the work' });
+      const header = screen.getByRole('button', { name });
       expect(
         header.querySelector(status === 'failed' ? '.lucide-circle-x' : '.lucide-x'),
       ).not.toBeNull();
