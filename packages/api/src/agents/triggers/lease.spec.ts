@@ -116,6 +116,36 @@ describe('event child generation lease', () => {
     await release?.();
   });
 
+  it('stops at the last confirmed deadline even while the next renewal is pending', async () => {
+    const slow = Promise.withResolvers<boolean>();
+    const stalled = Promise.withResolvers<boolean>();
+    renewSubagentThreadLease.mockReturnValueOnce(slow.promise).mockReturnValueOnce(stalled.promise);
+    const release = await acquireEventChildGenerationLease({
+      userId: 'user-1',
+      conversationId: 'child-1',
+      streamId: 'child-1',
+      jobCreatedAt: 123,
+    });
+
+    await jest.advanceTimersByTimeAsync(29_000);
+    slow.resolve(true);
+    await jest.advanceTimersByTimeAsync(10_999);
+    expect(abortGeneration).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(abortGeneration).toHaveBeenCalledWith('child-1', {
+      expectedCreatedAt: 123,
+      awaitProviderDrain: true,
+    });
+    const releasing = release?.();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(releaseSubagentThreadLease).toHaveBeenCalledWith(
+      expect.objectContaining({ token: acquireSubagentThreadLease.mock.calls[0][0].token }),
+    );
+    stalled.resolve(true);
+    await releasing;
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it('aborts when a renewal lands after continuous ownership expired', async () => {
     let resolveRenewal: (renewed: boolean) => void = () => undefined;
     renewSubagentThreadLease.mockImplementation(
