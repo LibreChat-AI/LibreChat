@@ -315,13 +315,24 @@ async function resolveFiles(
         ? new Date(conversationExpiredAt)
         : undefined;
     const expiredAt = parsed != null && !Number.isNaN(parsed.getTime()) ? parsed : undefined;
-    await deps.holdFiles(ids, { user: user.id, tenantId: user.tenantId ?? null }, { expiredAt });
+    try {
+      await deps.holdFiles(ids, { user: user.id, tenantId: user.tenantId ?? null }, { expiredAt });
+    } catch (error) {
+      logger.warn('[queuedTurns] Failed to hold queued turn files', error);
+      return { error: { status: 503, body: { code: 'FILE_RETENTION_FAILED' } } };
+    }
   }
-  const retained = await deps.updateFilesUsage(
-    ids.map((file_id) => ({ file_id })),
-    undefined,
-    { user: user.id, tenantId: user.tenantId },
-  );
+  let retained: unknown[];
+  try {
+    retained = await deps.updateFilesUsage(
+      ids.map((file_id) => ({ file_id })),
+      undefined,
+      { user: user.id, tenantId: user.tenantId },
+    );
+  } catch (error) {
+    logger.warn('[queuedTurns] Failed to mark queued turn files used', error);
+    return { error: { status: 503, body: { code: 'FILE_RETENTION_FAILED' } } };
+  }
   const retainedIds = new Set<string>();
   for (const file of retained) {
     if (
@@ -334,7 +345,24 @@ async function resolveFiles(
     }
   }
   if (!ids.every((id) => retainedIds.has(id))) {
-    return { error: { status: 400, body: { code: 'INVALID_FILES' } } };
+    const unretained = ids.filter((id) => !retainedIds.has(id));
+    const recheckFilter = buildOwnerFilter(unretained, user);
+    if (recheckFilter != null) {
+      try {
+        const current = (await deps.getFiles(recheckFilter, {}, {})) ?? [];
+        const liveIds = new Set(
+          current
+            .filter((doc) => sameTenant(doc.tenantId, user.tenantId) && !isFileDeleting(doc))
+            .map((doc) => doc.file_id),
+        );
+        if (unretained.some((id) => !liveIds.has(id))) {
+          return { error: { status: 400, body: { code: 'INVALID_FILES' } } };
+        }
+      } catch (error) {
+        logger.warn('[queuedTurns] Failed to verify unretained queued turn files', error);
+      }
+    }
+    return { error: { status: 503, body: { code: 'FILE_RETENTION_FAILED' } } };
   }
   return { files: resolved };
 }

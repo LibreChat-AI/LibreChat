@@ -26,6 +26,8 @@ interface TurnRequest {
     parentMessageId?: unknown;
     overrideParentMessageId?: unknown;
     overrideUserMessageId?: unknown;
+    recoverySteerId?: unknown;
+    clientRequestId?: unknown;
   };
   config?: Pick<AppConfig, 'filters' | 'messageFilter'>;
   user?: { id?: string; tenantId?: string };
@@ -53,7 +55,9 @@ function isNewUserAttachmentTurn(body: TurnRequest['body']): boolean {
     isAnswerEdit(body) ||
     body.isRegenerate === true ||
     body.isContinued === true ||
-    body.overrideParentMessageId != null
+    body.overrideParentMessageId != null ||
+    body.recoverySteerId != null ||
+    (typeof body.clientRequestId === 'string' && body.clientRequestId.startsWith('steer-recovery:'))
   ) {
     return false;
   }
@@ -91,7 +95,7 @@ async function findCarriedSiblingFileIds(
   return new Set(matches.filter((id): id is string => id != null));
 }
 
-/** Holds newly attached files before persistence and refuses any that are missing, trashed, or being deleted. */
+/** Holds newly attached files before persistence and refuses any existing owned file being deleted. */
 async function admitTurnFiles(
   req: TurnRequest,
   { conversationId, isNew, expiredAt }: Pick<ChatTurn, 'conversationId' | 'isNew' | 'expiredAt'>,
@@ -112,12 +116,9 @@ async function admitTurnFiles(
         .filter((id): id is string => typeof id === 'string' && id.length > 0 && !excluded.has(id)),
     ),
   ];
-  if (fileIds.length === 0) {
-    return;
-  }
   const userId = req.user?.id;
-  if (!userId) {
-    throw new AttachmentObjectNotFoundError(fileIds[0]);
+  if (fileIds.length === 0 || !userId) {
+    return;
   }
   const tenantId = req.user?.tenantId;
   await deps.holdFiles?.(
@@ -131,13 +132,14 @@ async function admitTurnFiles(
       null,
       { file_id: 1, tenantId: 1, storageOperations: 1 },
     )) ?? [];
-  const liveIds = new Set(
-    docs
-      .filter((doc) => sameTenant(doc.tenantId, tenantId) && !isFileDeleting(doc))
-      .map((doc) => doc.file_id),
-  );
-  const missingIds = fileIds.filter((fileId) => !liveIds.has(fileId));
-  if (missingIds.length === 0) {
+  const deletingIds = [
+    ...new Set(
+      docs
+        .filter((doc) => sameTenant(doc.tenantId, tenantId) && isFileDeleting(doc))
+        .map((doc) => doc.file_id),
+    ),
+  ];
+  if (deletingIds.length === 0) {
     return;
   }
   if (!isNew && conversationId && deps.getMessages) {
@@ -150,17 +152,16 @@ async function admitTurnFiles(
       parentMessageId,
       userId,
       tenantId,
-      missingIds,
+      deletingIds,
       deps.getMessages,
     );
-    const unmatched = missingIds.find((fileId) => !carried.has(fileId));
+    const unmatched = deletingIds.find((fileId) => !carried.has(fileId));
     if (unmatched == null) {
-      updateChatTurnState(req, { carriedOverFileIds: carried });
       return;
     }
     throw new AttachmentObjectNotFoundError(unmatched);
   }
-  throw new AttachmentObjectNotFoundError(missingIds[0]);
+  throw new AttachmentObjectNotFoundError(deletingIds[0]);
 }
 
 /** An answer that is changed brings no message, so its question keeps what plugins say. */
@@ -220,11 +221,9 @@ export async function admitChatTurn(
   const origin = readChatTurnOrigin(req);
   const { delivery, schedule, kind = 'user' } = origin ?? {};
   if (delivery?.agentCompletion != null || schedule?.retryConversationId != null) {
-    await admitTurnFiles(req, { conversationId, isNew, expiredAt }, deps);
     return;
   }
   if (kind === 'queued' && delivery?.pluginContext !== undefined) {
-    await admitTurnFiles(req, { conversationId, isNew, expiredAt }, deps);
     const notes = pluginNoteSchema.array().parse(delivery.pluginContext);
     updateChatTurnState(req, {
       pluginContext: [...(await start()), ...filterPluginNotes(notes, req.config)],
@@ -246,7 +245,9 @@ export async function admitChatTurn(
   if (!admission.ok) {
     throw new SubmissionRefusedError(admission.body);
   }
-  await admitTurnFiles(req, { conversationId, isNew, expiredAt }, deps);
+  if (kind !== 'queued') {
+    await admitTurnFiles(req, { conversationId, isNew, expiredAt }, deps);
+  }
   const pluginContext = [...(await start()), ...(admission.pluginContext ?? [])];
   if (pluginContext.length > 0) {
     updateChatTurnState(req, { pluginContext });

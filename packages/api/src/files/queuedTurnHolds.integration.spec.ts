@@ -3,11 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { IAgentQueuedTurn, IMongoFile } from '@librechat/data-schemas';
+import type { Agent } from 'librechat-data-provider';
+import type { Response } from 'express';
+import type { ServerRequest } from '~/types';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
 import { createFileProvisionRecovery, withFileDeletion } from './operations';
 import { getInitializationFailure } from '~/agents/failures/initialization';
 import { handleAgentQueuedTurnEnqueue } from '~/agents/queuedTurnHttp';
 import { AttachmentObjectNotFoundError } from './encode/utils';
+import { discoverConnectedAgents } from '~/agents/discovery';
 import { admitChatTurn } from '~/agents/chat/admission';
+import { initializeAgent } from '~/agents/initialize';
 import { sweepExpiredFiles } from './sweep';
 
 const HOUR = 60 * 60 * 1000;
@@ -394,9 +400,41 @@ it('refuses files being deleted on queueing, handles sweep race, and keeps clien
   expect((replayed.body.receipt as IAgentQueuedTurn & { queuedTurnId: string }).queuedTurnId).toBe(
     (first.body.receipt as { queuedTurnId: string }).queuedTurnId,
   );
+
+  // A transient retention failure on a live file keeps 503 FILE_RETENTION_FAILED.
+  const transientId = await createUpload();
+  const unretainedRes = await handleAgentQueuedTurnEnqueue(
+    { id: user },
+    {
+      conversationId,
+      parentMessageId: 'parent-1',
+      clientRequestId: 'req-transient-unretained',
+      text: 'transient miss',
+      files: [{ file_id: transientId }],
+    },
+    queuedTurnDeps({ updateFilesUsage: jest.fn(async () => []) }),
+  );
+  expect(unretainedRes).toEqual({ status: 503, body: { code: 'FILE_RETENTION_FAILED' } });
+
+  const holdErrorRes = await handleAgentQueuedTurnEnqueue(
+    { id: user },
+    {
+      conversationId,
+      parentMessageId: 'parent-1',
+      clientRequestId: 'req-transient-hold',
+      text: 'transient hold error',
+      files: [{ file_id: transientId }],
+    },
+    queuedTurnDeps({
+      holdFiles: jest.fn(async () => {
+        throw new Error('temporary database hiccup');
+      }),
+    }),
+  );
+  expect(holdErrorRes).toEqual({ status: 503, body: { code: 'FILE_RETENTION_FAILED' } });
 });
 
-it('refuses files being deleted on normal send before saving while allowing history regenerate and continue', async () => {
+it('refuses only newly attached deleting files on send while allowing unknown ids, queued dispatch, edits, and paused resume with a connected agent', async () => {
   const conversationId = await createConversation();
   const deletingId = await createUpload({
     storageOperations: { deleting: 'tok-active', deletionPending: true },
@@ -409,7 +447,8 @@ it('refuses files being deleted on normal send before saving while allowing hist
   const otherTenantId = await createUpload({ tenantId: 'tenant-other' });
   const recoveredId = await createUpload({ storageOperations: {} });
 
-  for (const file_id of [deletingId, pendingId, trashedId, foreignId, otherTenantId]) {
+  // Newly attached deleting and pending-deletion files are refused before anything is saved.
+  for (const file_id of [deletingId, pendingId]) {
     let caught: unknown;
     try {
       await admitChatTurn(
@@ -430,14 +469,16 @@ it('refuses files being deleted on normal send before saving while allowing hist
     });
   }
 
-  // A file whose deletion failed before touching storage (both flags cleared) is usable again.
-  await expect(
-    admitChatTurn(
-      { user: { id: user }, body: { files: [{ file_id: recoveredId }] } },
-      { text: 'hello again', conversationId, isNew: false },
-      admissionDeps(),
-    ),
-  ).resolves.toBeUndefined();
+  // Unknown, trashed, other-user, other-tenant, and cleanly recovered ids stay as on dev.
+  for (const file_id of ['unknown-file-id', trashedId, foreignId, otherTenantId, recoveredId]) {
+    await expect(
+      admitChatTurn(
+        { user: { id: user }, body: { files: [{ file_id }] } },
+        { text: 'hello again', conversationId, isNew: false },
+        admissionDeps(),
+      ),
+    ).resolves.toBeUndefined();
+  }
 
   // Regenerating or continuing history that names a file being deleted keeps working.
   await expect(
@@ -470,7 +511,7 @@ it('refuses files being deleted on normal send before saving while allowing hist
     ),
   ).resolves.toBeUndefined();
 
-  // Editing or retrying an existing user message carrying a trashed or deleting file keeps working.
+  // Editing or retrying an existing user message carrying a deleting file keeps working.
   await models.Message.create({
     messageId: 'saved-user-msg',
     conversationId,
@@ -479,7 +520,7 @@ it('refuses files being deleted on normal send before saving while allowing hist
     sender: 'User',
     text: 'original prompt',
     isCreatedByUser: true,
-    files: [{ file_id: trashedId }, { file_id: deletingId }],
+    files: [{ file_id: deletingId }],
   });
   await expect(
     admitChatTurn(
@@ -487,7 +528,7 @@ it('refuses files being deleted on normal send before saving while allowing hist
         user: { id: user },
         body: {
           parentMessageId: '00000000-0000-0000-0000-000000000000',
-          files: [{ file_id: trashedId }, { file_id: deletingId }],
+          files: [{ file_id: deletingId }],
         },
       },
       { text: 'edited prompt', conversationId, isNew: false },
@@ -502,11 +543,127 @@ it('refuses files being deleted on normal send before saving while allowing hist
         user: { id: user },
         body: {
           parentMessageId: '00000000-0000-0000-0000-000000000000',
-          files: [{ file_id: trashedId }, { file_id: pendingId }],
+          files: [{ file_id: deletingId }, { file_id: pendingId }],
         },
       },
       { text: 'edited with bad new file', conversationId, isNew: false },
       admissionDeps(),
     ),
   ).rejects.toThrow(AttachmentObjectNotFoundError);
+});
+
+it('allows a paused-run connected agent and an already-queued turn to run when a file is being deleted', async () => {
+  const conversationId = await createConversation();
+  const deletingId = await createUpload({
+    storageOperations: { deleting: 'tok-active', deletionPending: true },
+  });
+  const recoveredId = await createUpload({ storageOperations: {} });
+
+  // Approving a paused run with a connected agent succeeds while its file is being deleted.
+  const prevApiKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'sk-test-key';
+  try {
+    const loadTools = jest.fn(async () => ({
+      tools: [],
+      toolContextMap: {},
+      dynamicToolContextMap: {},
+      toolDefinitions: [],
+      hasDeferredTools: false,
+    }));
+    const initDb = {
+      getFiles: methods.getFiles,
+      getConvoFiles: methods.getConvoFiles,
+      getProjectFiles: jest.fn(async () => []),
+      getToolFilesByIds: jest.fn(async () => []),
+      getUserKey: jest.fn(async () => 'sk-test-key'),
+      getUserKeyValues: jest.fn(async () => ({})),
+      updateFilesUsage: methods.updateFilesUsage,
+      recordFilesUsage: jest.fn(async () => undefined),
+    };
+    const connectedAgent = {
+      _id: new mongoose.Types.ObjectId(),
+      id: 'agent_connected',
+      name: 'Connected',
+      provider: 'openAI',
+      model: 'gpt-4o',
+      tools: [],
+      model_parameters: { model: 'gpt-4o' },
+    } as unknown as Agent;
+
+    const resumeReq = {
+      user: { id: user, role: 'USER' },
+      body: { files: [{ file_id: deletingId }, { file_id: recoveredId }] },
+      config: {},
+    } as unknown as ServerRequest;
+    const primaryConfig = {
+      id: 'agent_primary',
+      provider: 'openAI',
+      model: 'gpt-4o',
+      tools: [],
+      edges: [{ from: 'agent_primary', to: 'agent_connected', edgeType: 'handoff' }],
+    };
+    const requestFiles = [{ file_id: deletingId }, { file_id: recoveredId }] as IMongoFile[];
+    const discovered = await discoverConnectedAgents(
+      {
+        req: resumeReq,
+        res: {} as Response,
+        primaryConfig: primaryConfig as never,
+        allowedProviders: new Set(['openAI']),
+        getEndpointModels: async () => ({ openAI: ['gpt-4o'] }),
+        loadTools,
+        requestFiles,
+        conversationId,
+        recordLinkedPromptUsage: false,
+      },
+      {
+        getAgent: jest.fn(async ({ id }) => (id === 'agent_connected' ? connectedAgent : null)),
+        checkPermission: jest.fn(async () => true),
+        validateAgentModel: jest.fn(async () => ({ isValid: true })),
+        db: initDb as never,
+      },
+    );
+    const connectedConfig = discovered.agentConfigs.get('agent_connected');
+    expect(connectedConfig).toBeDefined();
+    expect((connectedConfig?.attachments ?? []).map((f) => f.file_id)).toEqual([recoveredId]);
+
+    // An already-accepted queued turn whose file started deleting meanwhile still runs.
+    const queuedReq = {
+      user: { id: user },
+      body: { files: [{ file_id: deletingId }, { file_id: recoveredId }] },
+      config: {},
+    };
+    captureChatTurnOrigin(queuedReq, {
+      triggered: true,
+      body: {
+        agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE, sourceId: 'turn-1' },
+      },
+    });
+    await expect(
+      admitChatTurn(
+        queuedReq,
+        { text: 'queued prompt', conversationId, isNew: false },
+        admissionDeps(),
+      ),
+    ).resolves.toBeUndefined();
+    const queuedInitialized = await initializeAgent(
+      {
+        req: queuedReq as unknown as ServerRequest,
+        res: {} as Response,
+        agent: connectedAgent,
+        loadTools,
+        requestFiles,
+        conversationId,
+        endpointOption: { endpoint: 'agents' },
+        allowedProviders: new Set(['openAI']),
+      },
+      initDb as never,
+    );
+    expect((queuedInitialized.attachments ?? []).map((f) => f.file_id)).toEqual([recoveredId]);
+  } finally {
+    if (prevApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = prevApiKey;
+    }
+  }
 });

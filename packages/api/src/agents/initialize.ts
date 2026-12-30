@@ -183,7 +183,6 @@ import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { workspaceLifecycleDefinitions } from '~/code/worktree-tools';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
-import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
 import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
@@ -221,7 +220,6 @@ import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
-import { readChatTurnState } from './chat/state';
 import { nameRunProject } from './host/context';
 import { resolveA2ATools } from './a2a/context';
 import { getProviderConfig } from '~/endpoints';
@@ -1082,8 +1080,6 @@ export interface InitializeAgentParams {
    * generation is being replayed, not repeated.
    */
   recordLinkedPromptUsage?: boolean;
-  /** True when replaying a paused (HITL) turn whose user message was already persisted. */
-  isResume?: boolean;
   /**
    * Whether the `run_in_background` capability is enabled for this run. When
    * true, tools the agent opted in via `tool_options[name].run_in_background`
@@ -2092,37 +2088,11 @@ export async function initializeAgent(
         {},
         {},
       )) as IMongoFile[] | null) ?? [];
-    const reqBody = params.req?.body as
-      | {
-          isRegenerate?: unknown;
-          isContinued?: unknown;
-          editedContent?: unknown;
-          compact?: unknown;
-          overrideParentMessageId?: unknown;
-        }
-      | undefined;
-    const isReplayedTurn =
-      params.isResume === true ||
-      reqBody?.isRegenerate === true ||
-      reqBody?.isContinued === true ||
-      reqBody?.editedContent != null ||
-      reqBody?.compact === true ||
-      reqBody?.overrideParentMessageId != null;
-    const requestedSet = new Set(requestFileIds);
-    const carriedOver = readChatTurnState(params.req).carriedOverFileIds;
-    const hydratedFilesById = new Map<string, IMongoFile>();
-    for (const file of hydratedFiles) {
-      if (!snapshotFileIds.includes(file.file_id)) {
-        continue;
-      }
-      if (isFileDeleting(file)) {
-        if (!isReplayedTurn && requestedSet.has(file.file_id) && !carriedOver?.has(file.file_id)) {
-          throw new AttachmentObjectNotFoundError(file.file_id);
-        }
-        continue;
-      }
-      hydratedFilesById.set(file.file_id, file);
-    }
+    const hydratedFilesById = new Map(
+      hydratedFiles
+        .filter((file) => snapshotFileIds.includes(file.file_id) && !isFileDeleting(file))
+        .map((file) => [file.file_id, file]),
+    );
     requestUsageFiles = requestFileIds
       .map((fileId) => hydratedFilesById.get(fileId))
       .filter((file): file is IMongoFile => file != null);

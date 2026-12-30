@@ -179,9 +179,6 @@ export function shouldPersistEventInitializationError(
   input: Parameters<typeof shouldPersistCodeWorkspaceInitializationError>[0],
   handoff?: HandoffAdmission,
 ): boolean {
-  if (input.failureCode === 'ATTACHMENT_OBJECT_NOT_FOUND') {
-    return false;
-  }
   return (
     handoff == null &&
     canPersistEventFireError(req) &&
