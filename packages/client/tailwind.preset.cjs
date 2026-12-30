@@ -210,6 +210,8 @@ module.exports = {
         'theme-auth-control': 'var(--theme-auth-control-radius, 0.75rem)',
         'theme-auth-action': 'var(--theme-auth-action-radius, 0.5rem)',
         'theme-surface-lg': 'var(--theme-large-surface-radius, 1.5rem)',
+        'theme-composer': 'var(--theme-composer-radius, 1.75rem)',
+        'theme-call': 'var(--theme-call-radius, 1rem)',
         'theme-tab': 'var(--theme-tab-radius, 0.185rem)',
         'theme-checkbox': 'var(--theme-checkbox-radius, calc(0.5rem - 4px))',
       },

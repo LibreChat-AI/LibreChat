@@ -117,7 +117,7 @@ export default function MemoryCall({
             <div
               className={cn(
                 toolPanelSpacingClassName,
-                'border-border-light bg-surface-secondary overflow-hidden rounded-lg border p-3',
+                'border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border p-3',
               )}
             >
               {phase === 'failed' ? (

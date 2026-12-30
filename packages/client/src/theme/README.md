@@ -73,9 +73,11 @@ stop buttons `composerActionRadius` (a full circle, `rounded-theme-composer-acti
 onto `menuRadius` or a square corner without moving the control or surface radii. An inline code
 chip in Markdown takes its weight from `inlineCodeWeight` (600).
 
-The list a text field opens reads `comboboxRadius` (1rem, `rounded-theme-combobox`) and its rows
-`comboboxItemRadius` (0.5rem, `rounded-theme-combobox-item`), which follow `radiusMd` and
-`radiusSm`.
+The message box reads `composerRadius` (1.75rem, `rounded-theme-composer`), which follows
+`largeSurfaceRadius` when a theme names that and not this. The box of a tool call reads `callRadius`
+(1rem, `rounded-theme-call`), which follows `radiusLg` the same way. The list a text field opens
+reads `comboboxRadius` (1rem, `rounded-theme-combobox`) and its rows `comboboxItemRadius` (0.5rem,
+`rounded-theme-combobox-item`), which follow `radiusMd` and `radiusSm`.
 
 The checkbox reads `checkboxRadius` (`rounded-theme-checkbox`), which follows `radiusSm`, the
 `rounded-sm` it drew before, when a theme names that and not this.

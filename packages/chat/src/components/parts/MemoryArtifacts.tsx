@@ -137,7 +137,7 @@ const MemoryArtifacts: NamedExoticComponent<MemoryArtifactsProps> = memo(functio
           <div
             className={cn(
               toolPanelSpacingClassName,
-              'border-border-light bg-surface-secondary overflow-hidden rounded-lg border',
+              'border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border',
             )}
           >
             {showInfo && <MemoryInfo key="memory-info" memoryArtifacts={memoryArtifacts} />}

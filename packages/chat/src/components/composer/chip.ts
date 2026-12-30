@@ -28,7 +28,7 @@ export function composerChipClasses(): ComposerChipClasses {
   );
   const chipMenuClasses = [
     'z-50 flex max-w-[min(340px,calc(100vw-2rem))] min-w-[240px] flex-col rounded-theme-popover',
-    'border-border-menu bg-surface-menu max-h-[var(--popover-available-height)] overflow-y-auto border p-1 shadow-lg',
+    'border-border-menu bg-surface-menu max-h-[var(--popover-available-height)] overflow-y-auto border p-1.75 shadow-lg',
     'origin-[var(--popover-transform-origin,bottom_left)] rtl:origin-[var(--popover-transform-origin,bottom_right)] scale-95 opacity-0',
     'transition-[opacity,scale,translate] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:scale-100 motion-reduce:transition-none motion-reduce:duration-0',
     'data-[enter]:scale-100 data-[enter]:opacity-100',
@@ -39,7 +39,8 @@ export function composerChipClasses(): ComposerChipClasses {
     const classes = [
       'group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5',
       'outline-hidden transition-colors duration-theme-fast motion-reduce:transition-none motion-reduce:duration-0',
-      'hover:bg-surface-hover data-[active-item]:bg-surface-hover',
+      // A growing menu can put an item under a stationary pointer. Ariakit tracks actual moves.
+      'data-[active-item]:bg-surface-hover',
       'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
       disabledInkClasses,
     ];

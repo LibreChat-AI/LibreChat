@@ -651,6 +651,9 @@ export interface IThemeAppearance {
   roundControlRadius: string;
   surfaceRadius: string;
   largeSurfaceRadius: string;
+  /** The corners of the chat's message field, and of the box a tool call opens. */
+  composerRadius: string;
+  callRadius: string;
   /** The corners of a menu panel (`.popover-ui`), a tooltip and a tab trigger, apart from the
    *  control and surface radii. */
   menuRadius: string;

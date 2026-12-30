@@ -81,7 +81,7 @@ export const StreamingThoughtPeek: NamedExoticComponent<{ text: string }> = memo
     return (
       <div
         aria-hidden="true"
-        className="border-border-light mt-1 overflow-hidden rounded-lg border px-4 py-3"
+        className="border-border-light rounded-theme-call mt-1 overflow-hidden border px-4 py-3"
         data-testid="streaming-thought-peek"
       >
         <div
@@ -449,7 +449,7 @@ export const ReasoningCompact: NamedExoticComponent<ReasoningCompactProps> = mem
               <div
                 className={classes(
                   toolPanelSpacingClassName,
-                  'border-border-light bg-surface-secondary text-text-secondary relative rounded-lg border p-3',
+                  'border-border-light bg-surface-secondary rounded-theme-call text-text-secondary relative border p-3',
                 )}
               >
                 <p className={classes('leading-6.5 whitespace-pre-wrap', fontSize)}>

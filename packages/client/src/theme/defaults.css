@@ -260,6 +260,8 @@ html {
   --theme-round-control-radius: 9999px;
   --theme-surface-radius: 1rem;
   --theme-large-surface-radius: 1.5rem;
+  --theme-composer-radius: 1.75rem;
+  --theme-call-radius: 1rem;
   --theme-menu-radius: 1rem;
   --theme-popover-radius: var(--theme-radius-2xl, 1rem);
   --theme-menu-panel-radius: var(--theme-menu-radius, 1rem);
