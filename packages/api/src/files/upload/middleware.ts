@@ -132,12 +132,12 @@ export function wrapFileUploadMiddleware(parse: RequestHandler): RequestHandler 
             res.status(413).json({ message: 'com_error_files_server_size_limit' });
             return;
           }
-          res.status(400).json({ message: 'Invalid file upload' });
+          res.status(400).json({ message: 'com_error_files_upload' });
           return;
         }
       }
       if (isMalformedMultipartError(error)) {
-        res.status(400).json({ message: 'Invalid file upload' });
+        res.status(400).json({ message: 'com_error_files_upload' });
         return;
       }
       next(error);
