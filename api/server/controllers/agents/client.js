@@ -108,7 +108,7 @@ const {
   LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY,
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
-  stampPausedQuestion,
+  stampPausedCalls,
   locateToolInputs,
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
@@ -3677,7 +3677,7 @@ class AgentClient extends BaseClient {
     if (resumeModelParameters) {
       resumeContext.model_parameters = resumeModelParameters;
     }
-    stampPausedQuestion(this, interrupt.payload);
+    stampPausedCalls(this, interrupt.payload);
     const reachableAgents = collectReachableAgents([
       this.options.agent,
       ...(this.agentConfigs?.values() ?? []),

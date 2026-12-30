@@ -508,9 +508,9 @@ function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
         tool_call: {
           ...call,
           output:
-            call.name === Constants.SUBAGENT || Array.isArray(call.subagent_content)
-              ? 'The subagent stopped because nobody answered in time. Some steps may have run'
-              : 'The tool did not run because nobody answered in time',
+            call.awaitingApproval === true && !Array.isArray(call.subagent_content)
+              ? 'The tool did not run because nobody answered in time'
+              : 'The tool stopped because nobody answered in time. Some steps may have run',
         },
       };
     }

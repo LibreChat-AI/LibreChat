@@ -1,5 +1,5 @@
 import { AIMessageChunk } from '@langchain/core/messages';
-import { APPROVAL_EXPIRED_ERROR } from 'librechat-data-provider';
+import { APPROVAL_EXPIRED_ERROR, ContentTypes } from 'librechat-data-provider';
 import type { OutputTruncationSink, TruncationContentPart } from './truncation';
 import {
   isModelTruncated,
@@ -10,6 +10,8 @@ import {
   dropUnresolvedToolCallParts,
   stripUnresolvedToolCallParts,
 } from './truncation';
+import { buildToolApprovalPayload } from './hitl/__fixtures__/approval';
+import { stampPausedCalls } from './hitl/resume';
 
 /** A streamed Gemini turn as the SDK aggregates it: each chunk carries its candidate's fields. */
 function streamed(chunks: ConstructorParameters<typeof AIMessageChunk>[0][]): AIMessageChunk {
@@ -22,7 +24,15 @@ const code = JSON.stringify({ type: 'output_budget_exhausted' });
 const think: TruncationContentPart = { type: 'think', think: 'Reasoning so far' };
 
 it('explains an unanswered call on replay without changing a real empty result or stored history', () => {
-  const call = { type: 'tool_call', tool_call: { id: 'waiting', name: 'shell', args: '{}' } };
+  const call = {
+    type: ContentTypes.TOOL_CALL as const,
+    tool_call: { id: 'waiting', name: 'shell', args: '{}' },
+  };
+  const client = { contentParts: [call], finalizeSubagentContent: jest.fn() };
+  stampPausedCalls(
+    client,
+    buildToolApprovalPayload([{ tool_call_id: 'waiting', name: 'shell', arguments: {} }]),
+  );
   const done = { type: 'tool_call', tool_call: { id: 'done', name: 'shell', output: '' } };
   const notice = { type: 'error', error: APPROVAL_EXPIRED_ERROR };
   const child = {
@@ -41,6 +51,12 @@ it('explains an unanswered call on replay without changing a real empty result o
   expect(message.content[0]).toEqual(done);
   expect(call.tool_call).not.toHaveProperty('output');
   expect(stripUnresolvedToolCallParts([{ content }])[0].content).toEqual(message.content);
+
+  // The same call may later ask for input after its permission was granted.
+  stampPausedCalls(client, { type: 'tool_input', id: 'later', requests: [] });
+  expect(stripUnresolvedToolCallParts([{ content }])[0].content[1]).toMatchObject({
+    tool_call: { output: expect.stringContaining('Some steps may have run') },
+  });
 });
 
 describe('isModelTruncated', () => {

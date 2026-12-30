@@ -998,12 +998,25 @@ export function attachAskUserQuestionAnswers<
   return next ?? content;
 }
 
-/** Collect the child transcripts before recording an ask that may never reach resume. */
-export function stampPausedQuestion(
+/** Record the current permission gate or unanswered question before saving the pause. */
+export function stampPausedCalls(
   client: { contentParts: TMessageContentParts[]; finalizeSubagentContent(): void },
   payload?: Agents.HumanInterruptPayload,
 ): void {
-  if (payload?.type !== 'ask_user_question' || !Array.isArray(client.contentParts)) return;
+  if (!payload || !Array.isArray(client.contentParts)) return;
+  // Only a permission gate proves execution never started. A later pause can be
+  // a request for input from the same tool after it has already done work.
+  const gated =
+    payload.type === 'tool_approval'
+      ? new Set(payload.action_requests.map((request) => request.tool_call_id))
+      : undefined;
+  for (const part of client.contentParts) {
+    if (part?.type !== 'tool_call' || !part.tool_call || !('name' in part.tool_call)) continue;
+    const call = part.tool_call;
+    if (call.id && gated?.has(call.id)) call.awaitingApproval = true;
+    else if (call.awaitingApproval) delete call.awaitingApproval;
+  }
+  if (payload.type !== 'ask_user_question') return;
   client.finalizeSubagentContent();
   const content = client.contentParts;
   const stamped = attachAskUserQuestionArgs(
