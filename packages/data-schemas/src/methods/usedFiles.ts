@@ -255,10 +255,18 @@ export async function findReusedFiles<T extends Candidate>(
   tenantId: string | null,
   options?: FindReusedFilesOptions,
 ): Promise<ReusedFiles<T>> {
-  const signal = options?.signal;
+  const callerSignal = options?.signal;
+  const scanController = new AbortController();
+  const onCallerAbort = () => scanController.abort(callerSignal?.reason);
+  if (callerSignal?.aborted) {
+    scanController.abort(callerSignal.reason);
+  } else {
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const signal = scanController.signal;
   const deadline = options?.maxTimeMS != null ? Date.now() + options.maxTimeMS : undefined;
   const remainingMs = () => {
-    if (signal?.aborted) {
+    if (signal.aborted) {
       throw signal.reason ?? new Error('[findReusedFiles] Aborted');
     }
     if (deadline == null) return undefined;
@@ -279,93 +287,105 @@ export async function findReusedFiles<T extends Candidate>(
   const unmarkedTurnAt = new Map<T, Date>();
   const chats = new Map<string, Set<T>>();
   const now = new Date();
-  await Promise.all(
-    CHAT_FILES.map(async ([name, paths]) => {
-      const budgetMs = remainingMs();
-      const model = mongoose.models[name] as Model<Holder> | undefined;
-      const dated = name === 'Conversation' || name === 'Message';
-      const fields =
-        name === 'Message'
-          ? [
-              'trashAware',
-              'files.user',
-              'attachments.user',
-              'content.files.user',
-              'content.file.user',
-              'content.image_file.user',
-            ]
-          : [];
-      const query = model
-        ?.find({
-          tenantId,
-          $or: paths.map((path) => ({ [path]: { $in: ids } })),
-          ...(dated && { $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }] }] }),
-        })
-        .select(['createdAt', 'conversationId', ...fields, ...paths].join(' '))
-        .lean<Holder[]>();
-      if (budgetMs != null) {
-        query?.maxTimeMS?.(budgetMs);
-      }
-      const cursor = query?.cursor();
-      await iterateCursor(cursor, signal, (row) => {
-        for (const path of paths) {
-          for (const { id, user } of references(row, name, path)) {
-            if (typeof id !== 'string') continue;
-            for (const file of candidates.get(id) ?? []) {
-              if (user && file.user !== user) continue;
-              if (!file.trashedAt) continue;
-              if (
-                name === 'Message' &&
-                !row.trashAware &&
-                // A fork can retain the original date. Its ObjectId dates the copy
-                // only to a second, so count it only when clearly newer.
-                ((row.createdAt && row.createdAt >= file.trashedAt) ||
-                  row._id.getTimestamp() > file.trashedAt)
-              ) {
-                certain.add(file);
-              } else if (file.trashUsage != null && row.conversationId) {
-                // Keep turn-grace discovery whenever a Trash-aware server has ever stamped the row;
-                // usage-based auto-restore still requires `trashUsageAt === trashedAt`.
-                const chat = chats.get(row.conversationId) ?? new Set<T>();
-                chat.add(file);
-                chats.set(row.conversationId, chat);
+  try {
+    await Promise.all(
+      CHAT_FILES.map(async ([name, paths]) => {
+        try {
+          const budgetMs = remainingMs();
+          const model = mongoose.models[name] as Model<Holder> | undefined;
+          const dated = name === 'Conversation' || name === 'Message';
+          const fields =
+            name === 'Message'
+              ? [
+                  'trashAware',
+                  'files.user',
+                  'attachments.user',
+                  'content.files.user',
+                  'content.file.user',
+                  'content.image_file.user',
+                ]
+              : [];
+          const query = model
+            ?.find({
+              tenantId,
+              $or: paths.map((path) => ({ [path]: { $in: ids } })),
+              ...(dated && {
+                $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }] }],
+              }),
+            })
+            .select(['createdAt', 'conversationId', ...fields, ...paths].join(' '))
+            .lean<Holder[]>();
+          if (budgetMs != null) {
+            query?.maxTimeMS?.(budgetMs);
+          }
+          const cursor = query?.cursor();
+          await iterateCursor(cursor, signal, (row) => {
+            for (const path of paths) {
+              for (const { id, user } of references(row, name, path)) {
+                if (typeof id !== 'string') continue;
+                for (const file of candidates.get(id) ?? []) {
+                  if (user && file.user !== user) continue;
+                  if (!file.trashedAt) continue;
+                  if (
+                    name === 'Message' &&
+                    !row.trashAware &&
+                    // A fork can retain the original date. Its ObjectId dates the copy
+                    // only to a second, so count it only when clearly newer.
+                    ((row.createdAt && row.createdAt >= file.trashedAt) ||
+                      row._id.getTimestamp() > file.trashedAt)
+                  ) {
+                    certain.add(file);
+                  } else if (file.trashUsage != null && row.conversationId) {
+                    // Keep turn-grace discovery whenever a Trash-aware server has ever stamped the row;
+                    // usage-based auto-restore still requires `trashUsageAt === trashedAt`.
+                    const chat = chats.get(row.conversationId) ?? new Set<T>();
+                    chat.add(file);
+                    chats.set(row.conversationId, chat);
+                  }
+                }
               }
             }
+          });
+        } catch (error) {
+          scanController.abort(error);
+          throw error;
+        }
+      }),
+    );
+    // Continuing an old chat on v0.8.9 can resend its attachments without copying them
+    // to the new message or incrementing usage, while v0.9.0 writes the same unmarked
+    // turn without reading trashed files. Record the newest unmarked turn timestamp so
+    // callers can keep the file restorable in Trash without restoring it automatically.
+    // Only moves with a usage baseline postdate the marker.
+    if (chats.size) {
+      const budgetMs = remainingMs();
+      const query = mongoose.models.Message.find({
+        tenantId,
+        conversationId: { $in: [...chats.keys()] },
+        trashAware: { $ne: true },
+        $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }],
+      })
+        .select('conversationId createdAt')
+        .lean<Holder[]>();
+      if (budgetMs != null) {
+        query.maxTimeMS?.(budgetMs);
+      }
+      await iterateCursor(query.cursor(), signal, (turn) => {
+        if (!turn.conversationId || !turn.createdAt) return;
+        for (const file of chats.get(turn.conversationId) ?? []) {
+          if (!file.trashedAt || turn.createdAt < file.trashedAt) continue;
+          const previous = unmarkedTurnAt.get(file);
+          if (!previous || turn.createdAt > previous) {
+            unmarkedTurnAt.set(file, turn.createdAt);
           }
         }
       });
-    }),
-  );
-  // Continuing an old chat on v0.8.9 can resend its attachments without copying them
-  // to the new message or incrementing usage, while v0.9.0 writes the same unmarked
-  // turn without reading trashed files. Record the newest unmarked turn timestamp so
-  // callers can keep the file restorable in Trash without restoring it automatically.
-  // Only moves with a usage baseline postdate the marker.
-  if (chats.size) {
-    const budgetMs = remainingMs();
-    const query = mongoose.models.Message.find({
-      tenantId,
-      conversationId: { $in: [...chats.keys()] },
-      trashAware: { $ne: true },
-      $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }],
-    })
-      .select('conversationId createdAt')
-      .lean<Holder[]>();
-    if (budgetMs != null) {
-      query.maxTimeMS?.(budgetMs);
     }
-    await iterateCursor(query.cursor(), signal, (turn) => {
-      if (!turn.conversationId || !turn.createdAt) return;
-      for (const file of chats.get(turn.conversationId) ?? []) {
-        if (!file.trashedAt || turn.createdAt < file.trashedAt) continue;
-        const previous = unmarkedTurnAt.get(file);
-        if (!previous || turn.createdAt > previous) {
-          unmarkedTurnAt.set(file, turn.createdAt);
-        }
-      }
-    });
+    return { certain, unmarkedTurnAt };
+  } finally {
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+    scanController.abort();
   }
-  return { certain, unmarkedTurnAt };
 }
 
 /**

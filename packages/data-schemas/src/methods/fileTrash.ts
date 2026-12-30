@@ -630,6 +630,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       } finally {
         clearTimeout(timer);
         settled = true;
+        controller.abort();
         if (!reuseResolved) {
           for (const row of legacyRows) {
             unverifiedIds.add(row.file_id);

@@ -901,9 +901,41 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
     releases.forEach((release) => release());
   }
 
-  // A failing findReusedFiles in the extra step must not fail GET /trash and marks due rows unverified.
-  const lookupSpy = jest.spyOn(mongoose.models.Message, 'find').mockImplementationOnce(() => {
-    throw new Error('message lookup unavailable');
+  // A failing findReusedFiles in the extra step must not fail GET /trash, marks due rows
+  // unverified, and immediately closes sibling collection cursors.
+  let siblingClosed = false;
+  let siblingConsumed = 0;
+  let siblingTimer: ReturnType<typeof setTimeout> | undefined;
+  let releaseSibling: (() => void) | undefined;
+  const siblingCursor = {
+    close: async () => {
+      siblingClosed = true;
+      clearTimeout(siblingTimer);
+      releaseSibling?.();
+    },
+    async *[Symbol.asyncIterator]() {
+      while (!siblingClosed) {
+        siblingConsumed += 1;
+        await new Promise<void>((resolve) => {
+          releaseSibling = resolve;
+          siblingTimer = setTimeout(resolve, 100);
+        });
+        if (siblingClosed) return;
+        yield { _id: new mongoose.Types.ObjectId(), conversationId: 'sibling-chat' };
+      }
+    },
+  };
+  const siblingQuery = {
+    select: () => siblingQuery,
+    lean: () => siblingQuery,
+    maxTimeMS: () => siblingQuery,
+    cursor: () => siblingCursor,
+  };
+  const siblingSpy = jest
+    .spyOn(mongoose.models.Conversation, 'find')
+    .mockReturnValueOnce(siblingQuery as never);
+  const lookupSpy = jest.spyOn(mongoose.models.ToolCall, 'find').mockImplementationOnce(() => {
+    throw new Error('toolcall lookup unavailable');
   });
   try {
     const fallbackRows = await listed(slowServer);
@@ -911,8 +943,15 @@ it('bounds Trash list verification when storage never answers, tolerates reuse l
     expect(fallbackRows.every((r) => r.restorable === undefined && r.unverified === true)).toBe(
       true,
     );
+    expect(siblingClosed).toBe(true);
+    const afterSiblingFail = siblingConsumed;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(siblingConsumed).toBe(afterSiblingFail);
   } finally {
     lookupSpy.mockRestore();
+    siblingSpy.mockRestore();
+    clearTimeout(siblingTimer);
+    releaseSibling?.();
   }
 
   // Slow reuse cursors close and stop consuming rows when the Trash list budget expires.
