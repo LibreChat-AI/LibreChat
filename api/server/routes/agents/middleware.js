@@ -30,6 +30,7 @@ const requireRemoteAgentAuth = createRemoteAgentAuth({
   isPrincipalActive: db.isAgentTriggerPrincipalActive,
   getAppConfig,
   recordAuditEntry: db.recordAuditEntry,
+  loginClientId: process.env.OPENID_CLIENT_ID,
 });
 
 /** Takes personal agent API keys only: without `authorizeBinding`, the key of a channel is refused. */
