@@ -128,7 +128,7 @@
     "sanitize-html": "^2.18.2",
     "sharp": "^0.35.5",
     "swagger-ui-dist": "^5.32.15",
-    "ua-parser-js": "^1.0.36",
+    "ua-parser-js": "^1.0.42",
     "undici": "^7.30.5",
     "winston": "^3.11.0",
     "winston-daily-rotate-file": "^5.0.0",
