@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TSkill } from 'librechat-data-provider';
 import { LoadError, NotFound, useUnopened, useRestFocus, RETRY_ID, CLOSE_ID } from '../Unopened';
 import { useGetSkillQuery } from '~/data-provider/Skills/queries';
+import en from '~/locales/en/translation.json';
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 
@@ -65,12 +66,16 @@ describe('an item that cannot be opened', () => {
 
     await userEvent.click(retry);
 
+    const retrying = screen.getByRole('button', { name: en.com_agents_error_retrying });
     expect(screen.getByText('load error')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    );
-    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveFocus();
+    expect(retrying).toBe(retry);
+    expect(retrying).toHaveAttribute('aria-busy', 'true');
+    expect(retrying).toHaveAttribute('aria-disabled', 'true');
+    expect(retrying).toHaveFocus();
+
+    get.mockClear();
+    await userEvent.click(retrying);
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('asks again when it is opened after a refusal, so restored access shows', async () => {

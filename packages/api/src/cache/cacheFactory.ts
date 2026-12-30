@@ -79,6 +79,10 @@ async function clearRedisNamespace(namespace: string): Promise<void> {
   }
 }
 
+/** Whether `standardCache` keeps this namespace in Redis, where other processes can read it. */
+export const isSharedCache = (namespace: string): boolean =>
+  keyvRedisClient != null && !cacheConfig.FORCED_IN_MEMORY_CACHE_NAMESPACES?.includes(namespace);
+
 /**
  * Creates a cache instance using Redis or a fallback store. Suitable for general caching needs.
  *
@@ -106,11 +110,7 @@ export const standardCache = (
   // Author orders are disposable pagination hints. A per-process budget keeps user-shaped
   // keys from consuming shared Redis memory. A cache miss already falls back to the database.
   const authorOrder = namespace === CacheKeys.AGENT_AUTHOR_ORDER;
-  if (
-    !authorOrder &&
-    keyvRedisClient &&
-    !cacheConfig.FORCED_IN_MEMORY_CACHE_NAMESPACES?.includes(namespace)
-  ) {
+  if (!authorOrder && keyvRedisClient && isSharedCache(namespace)) {
     const byTtl = redisCacheMap.get(namespace);
     const existing = byTtl?.get(ttl);
     if (existing) {

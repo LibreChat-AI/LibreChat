@@ -47,6 +47,7 @@ const {
 const { getLdapConfig } = require('~/server/services/Config/ldap');
 const { getAppConfig } = require('~/server/services/Config');
 const getLogStores = require('~/cache/getLogStores');
+const { getSealer } = require('~/cache/sealer');
 const { getOpenIdConfig } = require('~/strategies');
 const middleware = require('~/server/middleware');
 
@@ -615,7 +616,7 @@ router.post('/oauth/exchange', middleware.loginLimiter, async (req, res) => {
 
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const requestOrigin = resolveRequestOrigin(req);
-    const result = await exchangeAdminCode(cache, code, requestOrigin, codeVerifier);
+    const result = await exchangeAdminCode(cache, code, requestOrigin, codeVerifier, getSealer());
 
     if (!result) {
       return res.status(401).json({

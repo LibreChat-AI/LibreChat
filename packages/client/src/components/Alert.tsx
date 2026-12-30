@@ -25,7 +25,7 @@ const alertVariants: (
   {
     variants: {
       variant: {
-        info: 'border-status-info-border bg-status-info-subtle text-status-info',
+        info: 'border-status-info-border bg-status-info-subtle text-status-info has-[button]:text-[color:color-mix(in_srgb,rgb(var(--status-info))_76%,rgb(var(--text-primary)))]',
         success: 'border-status-success-border bg-status-success-subtle text-status-success',
         warning: 'border-status-warning-border bg-status-warning-subtle text-status-warning',
         error: 'border-alert-error-border bg-alert-error-fill text-status-error',
@@ -54,6 +54,9 @@ const alertVariants: (
 );
 
 type AlertVariant = NonNullable<VariantProps<typeof alertVariants>['variant']>;
+
+export const AlertTone: React.Context<AlertVariant | null> =
+  React.createContext<AlertVariant | null>(null);
 
 const defaultIcons: Record<AlertVariant, React.ComponentType<{ className?: string }>> = {
   info: Info,
@@ -97,7 +100,9 @@ const Alert: React.ForwardRefExoticComponent<AlertProps & React.RefAttributes<HT
               {icon ?? <DefaultIcon className="size-4" />}
             </span>
           )}
-          <div className="min-w-0 flex-1">{children}</div>
+          <AlertTone.Provider value={resolvedVariant}>
+            <div className="min-w-0 flex-1">{children}</div>
+          </AlertTone.Provider>
         </div>
       );
     },

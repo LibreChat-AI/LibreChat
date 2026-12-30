@@ -1423,6 +1423,17 @@ endpoints:
   #   # /api/agents/a2a/v1/<agent id>. A client signs in with an agent API key and reaches the agents
   #   # that are shared with the key's owner for remote use. Needs `background` too. Off by default.
   #   remoteApi:
+  #     # Sign in with access tokens of your identity provider, beside agent API keys.
+  #     auth:
+  #       oidc:
+  #         enabled: true
+  #         issuer: 'https://identity.example.com/'
+  #         # Best an audience of the API's own, or a required scope: both keep every other token out.
+  #         audience: 'https://librechat.example.com/agents'
+  #         scope: 'agents.run'
+  #         # Without `tokenUse`, a token recognized as an ID token is refused. `access` requires the
+  #         # claim `token_use: access` (Cognito), `any` leaves the check out.
+  #         # tokenUse: any
   #     background:
   #       enabled: true
   #     a2a:

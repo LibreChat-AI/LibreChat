@@ -140,52 +140,8 @@ jest.mock('../ItemDialog/ItemDialog', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
-  Alert: jest.requireActual('@librechat/client').Alert,
-  EmptyState: jest.requireActual('@librechat/client').EmptyState,
-  InfoHoverCard: jest.requireActual('@librechat/client').InfoHoverCard,
+  ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: jest.fn() }),
-  Button: ({
-    children,
-    variant: _variant,
-    size: _size,
-    ...rest
-  }: React.ComponentProps<'button'> & { variant?: string; size?: string }) => (
-    <button type="button" {...rest}>
-      {children}
-    </button>
-  ),
-  Label: ({ children }: { children?: React.ReactNode }) => <span>{children}</span>,
-  OGDialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  OGDialogTemplate: () => null,
-  Switch: ({
-    id,
-    checked,
-    disabled,
-    'aria-labelledby': ariaLabelledBy,
-    onCheckedChange,
-  }: {
-    id?: string;
-    checked?: boolean;
-    disabled?: boolean;
-    'aria-labelledby'?: string;
-    onCheckedChange?: (value: boolean) => void;
-  }) => (
-    <button
-      type="button"
-      id={id}
-      role="switch"
-      aria-checked={checked}
-      aria-labelledby={ariaLabelledBy}
-      disabled={disabled}
-      onClick={() => onCheckedChange?.(!checked)}
-    />
-  ),
-  HoverCard: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-  HoverCardPortal: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-  HoverCardContent: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-  HoverCardTrigger: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
-  CircleHelpIcon: () => <svg aria-hidden="true" />,
 }));
 
 jest.mock('../ToolsMarketplaceDialog', () => ({

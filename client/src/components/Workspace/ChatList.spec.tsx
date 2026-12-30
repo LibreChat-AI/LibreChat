@@ -1,26 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
 import ChatList from './ChatList';
 
 let mockActiveJobIds: string[] = [];
-
-jest.mock('@librechat/client', () => ({
-  Alert: jest.requireActual('@librechat/client').Alert,
-  Button: jest.requireActual('@librechat/client').Button,
-  RetryableError: jest.requireActual('@librechat/client').RetryableError,
-  EmptyState: ({ title, description, action }) => (
-    <div>
-      {title != null && <p>{title}</p>}
-      {description != null && <p>{description}</p>}
-      {action}
-    </div>
-  ),
-  Spinner: () => <div data-testid="spinner" />,
-  Skeleton: () => <div data-testid="skeleton" />,
-  Shimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  SectionIcons: { chats: () => null },
-}));
 
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
