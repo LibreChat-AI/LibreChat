@@ -1,13 +1,14 @@
 import { useEffect, useId, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types.js';
+import { JSONRPCMessageSchema } from '@modelcontextprotocol/core';
 import { QueryKeys, DEFAULT_MCP_APP_ACTION_PREVIEW_CHARS } from 'librechat-data-provider';
 import { AppBridge, buildAllowAttribute } from '@modelcontextprotocol/ext-apps/app-bridge';
 import type {
   Transport,
+  JSONRPCMessage,
+  MessageExtraInfo,
   TransportSendOptions,
-} from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { JSONRPCMessage, MessageExtraInfo } from '@modelcontextprotocol/sdk/types.js';
+} from '@modelcontextprotocol/client';
 import type { UIResource } from 'librechat-data-provider';
 import type { AppToolResult } from '~/utils/mcpApps';
 import type { MCPAppAction } from './approval';
@@ -400,7 +401,7 @@ export function useAppBridge({
       return AbortSignal.any([signal, viewAbort.signal]);
     };
 
-    bridge.onopenlink = async ({ url }, { signal }) => {
+    bridge.onopenlink = async ({ url }, { mcpReq: { signal } }) => {
       if (signal.aborted || viewAbort.signal.aborted || cancelled) {
         return { isError: true };
       }
@@ -420,7 +421,7 @@ export function useAppBridge({
     // Host-bound actions (tool calls, resource reads/lists, model messages) run with the viewer's
     // auth, so they are only wired in interactive views, never in shared transcripts or /search.
     if (interactive) {
-      bridge.oncalltool = async (params, { signal }) => {
+      bridge.oncalltool = async (params, { mcpReq: { signal } }) => {
         if (signal.aborted || viewAbort.signal.aborted || cancelled || !requestActionRef.current)
           return { content: [], isError: true };
         // Snapshot the arguments shown to the user: the App must not mutate them while waiting.
@@ -470,13 +471,13 @@ export function useAppBridge({
         }
       };
 
-      bridge.onreadresource = async (params, { signal }) =>
+      bridge.onreadresource = async (params, { mcpReq: { signal } }) =>
         readMCPResource(serverName, serverBinding, params.uri, liveRequestSignal(signal));
 
-      bridge.onlistresources = async (params, { signal }) =>
+      bridge.onlistresources = async (params, { mcpReq: { signal } }) =>
         listMCPResources(serverName, serverBinding, params?.cursor, liveRequestSignal(signal));
 
-      bridge.onlistresourcetemplates = async (params, { signal }) =>
+      bridge.onlistresourcetemplates = async (params, { mcpReq: { signal } }) =>
         listMCPResourceTemplates(
           serverName,
           serverBinding,
@@ -484,7 +485,7 @@ export function useAppBridge({
           liveRequestSignal(signal),
         );
 
-      bridge.onmessage = async ({ content }, { signal }) => {
+      bridge.onmessage = async ({ content }, { mcpReq: { signal } }) => {
         const text = (content as MessageContentBlock[])
           .filter((block) => block.type === 'text' && typeof block.text === 'string')
           .map((block) => block.text)
