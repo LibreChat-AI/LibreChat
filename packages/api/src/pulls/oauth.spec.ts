@@ -647,8 +647,6 @@ describe('token', () => {
     const shortened = { ...github, retentionDays: 1 };
     /** Used now: served, and the row is cut down to the new retention. */
     await expect(oauth.token(user, shortened)).resolves.toBe('kept');
-    await settle();
-    await settle();
     const row = await tokens().findOne({ userId: new mongoose.Types.ObjectId(user) });
     /** The store stamps the row on its own clock. */
     expect(new Date(row?.expiresAt).getTime()).toBeLessThanOrEqual(
@@ -826,7 +824,6 @@ describe('token', () => {
 
     /** Used early: nothing to extend. */
     await expect(oauth.token(user, config)).resolves.toBe('forever');
-    await new Promise((resolve) => setImmediate(resolve));
     expect(
       ((await tokens.findOne({ type: PULL_REQUEST_OAUTH_TYPE }))!.expiresAt as Date).getTime(),
     ).toBe(first.getTime());
@@ -838,7 +835,6 @@ describe('token', () => {
       { $set: { expiresAt: new Date(Date.now() + 8 * 86_400_000) } },
     );
     await expect(oauth.token(user, config)).resolves.toBe('forever');
-    await new Promise((resolve) => setTimeout(resolve, 100));
     const extended = (await tokens.findOne({ type: PULL_REQUEST_OAUTH_TYPE }))!.expiresAt as Date;
     expect(extended.getTime() - Date.now()).toBeGreaterThan(9.9 * 86_400_000);
     await expect(oauth.token(user, config)).resolves.toBe('forever');

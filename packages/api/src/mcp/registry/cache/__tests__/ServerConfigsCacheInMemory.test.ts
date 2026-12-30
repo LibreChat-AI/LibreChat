@@ -1,14 +1,11 @@
 import { expect } from '@playwright/test';
-import { ParsedServerConfig } from '~/mcp/types';
+import type { ParsedServerConfig } from '~/mcp/types';
+import { ServerConfigsCacheInMemory } from '../ServerConfigsCacheInMemory';
+
 const FIXED_TIME = 1699564800000;
-const originalDateNow = Date.now;
-Date.now = jest.fn(() => FIXED_TIME);
 
 describe('ServerConfigsCacheInMemory Integration Tests', () => {
-  let ServerConfigsCacheInMemory: typeof import('../ServerConfigsCacheInMemory').ServerConfigsCacheInMemory;
-  let cache: InstanceType<
-    typeof import('../ServerConfigsCacheInMemory').ServerConfigsCacheInMemory
-  >;
+  let cache: ServerConfigsCacheInMemory;
 
   // Test data
   const mockConfig1: ParsedServerConfig = {
@@ -36,18 +33,8 @@ describe('ServerConfigsCacheInMemory Integration Tests', () => {
     updatedAt: FIXED_TIME,
   };
 
-  beforeAll(async () => {
-    // Import modules
-    const cacheModule = await import('../ServerConfigsCacheInMemory');
-    ServerConfigsCacheInMemory = cacheModule.ServerConfigsCacheInMemory;
-  });
-
-  afterAll(() => {
-    Date.now = originalDateNow;
-  });
-
   beforeEach(() => {
-    // Create a fresh instance for each test
+    jest.spyOn(Date, 'now').mockReturnValue(FIXED_TIME);
     cache = new ServerConfigsCacheInMemory();
   });
 
@@ -206,7 +193,7 @@ describe('ServerConfigsCacheInMemory Integration Tests', () => {
 
     it('leaves a newer stub written after the inspected one', async () => {
       await cache.add('server1', stub);
-      (Date.now as jest.Mock).mockReturnValueOnce(FIXED_TIME + 1);
+      jest.mocked(Date.now).mockReturnValueOnce(FIXED_TIME + 1);
       await cache.update('server1', stub);
 
       await expect(cache.replaceStub('server1', mockConfig2, FIXED_TIME)).resolves.toBeUndefined();
