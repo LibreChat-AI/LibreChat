@@ -8,13 +8,14 @@ import {
   MAX_QUEUED_TURN_REQUEST_ID_LENGTH,
 } from 'librechat-data-provider';
 import type { TFile, CodeApprovalMode } from 'librechat-data-provider';
-import type { FileRecord } from '@librechat/data-schemas';
+import type { AppConfig, FileRecord } from '@librechat/data-schemas';
 import type {
   GenerationProtocolVersion,
   SteerQueueItem,
   SteerReceipt,
 } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ImportRetentionDependencies } from '~/conversations/retention';
 import type { SteerRequestUser } from './refs';
 import {
   STEER_ENQUEUE_NOT_RUNNING,
@@ -178,9 +179,9 @@ export interface SteerRequestDeps {
     scope: { user: string; tenantId?: string | null },
     holder?: { expiredAt?: Date | null },
   ) => Promise<number>;
-  /** Temporary chat deadline computed from interface config when the running temporary turn
+  /** Computes the temporary chat deadline from interface config when the running temporary turn
    *  has no stored `retentionExpiresAt` yet (first turn under default temporary mode). */
-  temporaryExpiredAt?: Date;
+  createChatExpirationDate?: ImportRetentionDependencies['createChatExpirationDate'];
   /** Marks resolved uploads used so the upload-window TTL cannot reap a file
    *  the persisted steer part references (parity with normal sends). */
   updateFilesUsage?: (
@@ -191,8 +192,10 @@ export interface SteerRequestDeps {
   /** Agent authorization for the originating run (role + per-agent ACL),
    *  mirroring the chat route's middlewares. `false` → 403 FORBIDDEN. */
   checkAgentAccess?: (run: SteerRunContext) => Promise<boolean>;
-  /** The content rules, for text that plugins add. */
-  config?: Parameters<typeof admitSubmission>[1];
+  /** The content rules, for text that plugins add, and interface config for temporary deadlines. */
+  config?: Parameters<typeof admitSubmission>[1] & {
+    interfaceConfig?: AppConfig['interfaceConfig'];
+  };
 }
 
 interface SanitizedFilesResult {
@@ -376,7 +379,13 @@ async function markSteerFilesUsed(
 
   try {
     if (deps.holdFiles != null && owner.id != null && retention != null) {
-      const hold = resolveHoldExpiredAt(retention, deps.temporaryExpiredAt);
+      const { createChatExpirationDate } = deps;
+      const hold = resolveHoldExpiredAt(
+        retention,
+        createChatExpirationDate
+          ? () => createChatExpirationDate(deps.config?.interfaceConfig, true)
+          : undefined,
+      );
       if (hold.skip !== true) {
         await deps.holdFiles(
           fileIds,

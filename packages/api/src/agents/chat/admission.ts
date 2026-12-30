@@ -2,17 +2,20 @@ import { isFileDeleting, logger } from '@librechat/data-schemas';
 import { Constants, pluginNoteSchema } from 'librechat-data-provider';
 import type { AppConfig, AllMethods } from '@librechat/data-schemas';
 import type { PluginNote } from 'librechat-data-provider';
+import type { ImportRetentionDependencies } from '~/conversations/retention';
 import type { NotedMessage } from '~/agents/hooks/start';
 import { keepStartNotes, startSession, startStored } from '~/agents/hooks/start';
 import { admitSubmission, filterPluginNotes } from '~/agents/hooks/submission';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { readChatTurnState, updateChatTurnState } from './state';
+import { resolveHoldExpiredAt } from '~/conversations/retention';
 import { SubmissionRefusedError } from '~/agents/hooks/refusal';
 import { readChatTurnOrigin } from './origin';
 import { isAnswerEdit } from '../turn';
 
 type AdmissionDeps = Pick<AllMethods, 'claimSessionStart' | 'saveStartNotes' | 'addPluginNotes'> &
-  Partial<Pick<AllMethods, 'getFiles' | 'holdFiles' | 'getMessages'>>;
+  Partial<Pick<AllMethods, 'getFiles' | 'holdFiles' | 'getMessages'>> &
+  Partial<Pick<ImportRetentionDependencies, 'createChatExpirationDate'>>;
 
 interface TurnRequest {
   body?: {
@@ -29,7 +32,9 @@ interface TurnRequest {
     recoverySteerId?: unknown;
     clientRequestId?: unknown;
   };
-  config?: Pick<AppConfig, 'filters' | 'messageFilter'>;
+  config?: Pick<AppConfig, 'filters' | 'messageFilter'> & {
+    interfaceConfig?: AppConfig['interfaceConfig'];
+  };
   user?: { id?: string; tenantId?: string };
   resolvedConversation?: { excludedFiles?: readonly string[] } | null;
 }
@@ -39,8 +44,8 @@ interface ChatTurn {
   conversationId: string;
   /** Nothing of the chat is stored yet. */
   isNew: boolean;
-  /** Conversation retention deadline when temporary or under all-data retention. */
-  expiredAt?: Date | null;
+  /** Conversation retention metadata when temporary or under all-data retention. */
+  retention?: Parameters<typeof resolveHoldExpiredAt>[0];
 }
 
 function sameTenant(actual: unknown, expected: string | undefined): boolean {
@@ -122,7 +127,7 @@ async function findCarriedSiblingFileIds(
 /** Refreshes retention holds before a turn is admitted or persisted. Best-effort for already-accepted turns. */
 async function holdTurnFiles(
   req: TurnRequest,
-  expiredAt: Date | null | undefined,
+  retention: ChatTurn['retention'],
   deps: AdmissionDeps,
   bestEffort: boolean,
 ): Promise<string[]> {
@@ -131,9 +136,19 @@ async function holdTurnFiles(
   if (fileIds.length === 0 || !userId || !deps.holdFiles) {
     return fileIds;
   }
+  const { createChatExpirationDate } = deps;
+  const hold = resolveHoldExpiredAt(
+    retention,
+    createChatExpirationDate
+      ? () => createChatExpirationDate(req.config?.interfaceConfig, true)
+      : undefined,
+  );
+  if (hold.skip === true) {
+    return fileIds;
+  }
   const scope = { user: userId, tenantId: req.user?.tenantId ?? null };
   try {
-    await deps.holdFiles(fileIds, scope, { expiredAt: expiredAt ?? undefined });
+    await deps.holdFiles(fileIds, scope, { expiredAt: hold.expiredAt });
   } catch (error) {
     if (!bestEffort) {
       throw error;
@@ -222,7 +237,7 @@ async function keepNotes(
  */
 export async function admitChatTurn(
   req: TurnRequest,
-  { text, conversationId, isNew, expiredAt }: ChatTurn,
+  { text, conversationId, isNew, retention }: ChatTurn,
   deps: AdmissionDeps,
 ): Promise<void> {
   const { quotes, compact, sendUnchecked } = req.body ?? {};
@@ -250,11 +265,11 @@ export async function admitChatTurn(
   const origin = readChatTurnOrigin(req);
   const { delivery, schedule, kind = 'user' } = origin ?? {};
   if (delivery?.agentCompletion != null || schedule?.retryConversationId != null) {
-    await holdTurnFiles(req, expiredAt, deps, true);
+    await holdTurnFiles(req, retention, deps, true);
     return;
   }
   if (kind === 'queued' && delivery?.pluginContext !== undefined) {
-    await holdTurnFiles(req, expiredAt, deps, true);
+    await holdTurnFiles(req, retention, deps, true);
     const notes = pluginNoteSchema.array().parse(delivery.pluginContext);
     updateChatTurnState(req, {
       pluginContext: [...(await start()), ...filterPluginNotes(notes, req.config)],
@@ -277,7 +292,7 @@ export async function admitChatTurn(
     throw new SubmissionRefusedError(admission.body);
   }
   const alreadyAccepted = kind === 'queued' || isRecoveredSteer(req.body);
-  const fileIds = await holdTurnFiles(req, expiredAt, deps, alreadyAccepted);
+  const fileIds = await holdTurnFiles(req, retention, deps, alreadyAccepted);
   if (!alreadyAccepted) {
     await rejectDeletingTurnFiles(req, { conversationId, isNew }, fileIds, deps);
   }

@@ -126,7 +126,7 @@ const runSteerController = async (req, res, requireIdempotentDelivery) => {
       ...(requireIdempotentDelivery && { requireIdempotentDelivery: true }),
       getFiles: db.getFiles,
       holdFiles: db.holdFiles,
-      temporaryExpiredAt: createChatExpirationDate(req.config?.interfaceConfig, true),
+      createChatExpirationDate,
       updateFilesUsage: db.updateFilesUsage,
       checkAgentAccess: requireIdempotentDelivery
         ? async (run) =>

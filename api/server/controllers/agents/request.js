@@ -18,7 +18,6 @@ const {
   getViolationInfo,
   applyForcedTemporaryRequest,
   resolveResumableRetention,
-  resolveHoldExpiredAt,
   buildMessageFiles,
   getReferencedQuotes,
   resolveTitleTiming,
@@ -1857,18 +1856,23 @@ async function continueRequest({
     const executionContext = createTriggerExecutionContext(req);
     updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
     const resumableRetention = resolveResumableRetention(req, createChatExpirationDate);
-    const hold = resolveHoldExpiredAt(resumableRetention, () =>
-      createChatExpirationDate(req.config?.interfaceConfig, true),
-    );
     await admitChatTurn(
       req,
       {
         text,
         conversationId: effectiveConversationId,
         isNew: isNewConvo || req.resolvedConversation === null,
-        expiredAt: hold.expiredAt,
+        retention: resumableRetention,
       },
-      { claimSessionStart, saveStartNotes, addPluginNotes, getFiles, holdFiles, getMessages },
+      {
+        claimSessionStart,
+        saveStartNotes,
+        addPluginNotes,
+        getFiles,
+        holdFiles,
+        getMessages,
+        createChatExpirationDate,
+      },
     );
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })

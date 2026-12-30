@@ -105,7 +105,7 @@ describe('SteerController (wrapper)', () => {
         signal: expect.any(AbortSignal),
         getFiles: expect.any(Function),
         holdFiles: expect.any(Function),
-        temporaryExpiredAt: expect.any(Date),
+        createChatExpirationDate: expect.any(Function),
         updateFilesUsage: expect.any(Function),
         checkAgentAccess: expect.any(Function),
       },

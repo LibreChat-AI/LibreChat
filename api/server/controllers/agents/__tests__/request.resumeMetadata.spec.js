@@ -331,7 +331,6 @@ jest.mock('@librechat/api', () => ({
   applyForcedTemporaryRequest: jest.fn(),
   settleStoppedTurn: (...args) => jest.requireActual('@librechat/api').settleStoppedTurn(...args),
   resolveResumableRetention: jest.requireActual('@librechat/api').resolveResumableRetention,
-  resolveHoldExpiredAt: jest.requireActual('@librechat/api').resolveHoldExpiredAt,
   planDisconnectSnapshot: (...args) =>
     jest.requireActual('@librechat/api').planDisconnectSnapshot(...args),
   createDisconnectSnapshotQueue: (...args) =>
