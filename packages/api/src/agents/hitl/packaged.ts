@@ -1,4 +1,5 @@
 import { Constants, Tools } from 'librechat-data-provider';
+import { Constants as AgentConstants } from '@librechat/agents';
 import { digestMCPAuthorityValue, logger } from '@librechat/data-schemas';
 import type {
   Agents,
@@ -21,6 +22,7 @@ import {
 } from '~/tools/approval';
 import { getPluginTool, isSkillFilePath } from '~/agents/skills';
 import { isStatefulCodeEnvironmentToolName } from './byom';
+import { FILE_AUTHORING_TOOL_NAMES } from '~/agents/tools';
 import { pluginGrantOwner } from '~/plugins/library/ids';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -72,7 +74,10 @@ function getReviewedTool(
     return getPluginTool(tools, toolName);
   }
   const { path } = toolInput;
-  return typeof path === 'string' && isSkillFilePath(path)
+  /** As the calls are routed: only these tools reach the stored files of skills by such a path. */
+  const isFileTool =
+    toolName === AgentConstants.READ_FILE || FILE_AUTHORING_TOOL_NAMES.has(toolName);
+  return isFileTool && typeof path === 'string' && isSkillFilePath(path)
     ? undefined
     : getPluginTool(tools, Tools.execute_code);
 }

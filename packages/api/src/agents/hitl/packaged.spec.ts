@@ -441,7 +441,14 @@ describe('the tools that skills of plugins bring', () => {
     const storage = createStore();
     const use = { path: 'skills/count/notes.md' };
     const first = start({ agents, storage });
-    expect(await first.callTool('zero', 'main', undefined, 'read_file', use)).toEqual({});
+    for (const file of ['read_file', 'create_file', 'edit_file']) {
+      expect(await first.callTool('zero', 'main', undefined, file, use)).toEqual({});
+    }
+    /** Only those are sent there by the path. Any other tool runs code, whatever else it is given. */
+    for (const other of ['bash_tool', 'execute_code', 'run_tools_with_code', 'write_file']) {
+      const ask = { decision: 'ask' };
+      expect(await first.callTool('zero', 'main', undefined, other, use)).toEqual(ask);
+    }
     const yes = approve('one', true);
     const reviewed = await pauseAt(first, 'one', yes, 'main', undefined, 'bash_tool');
     const resumed = start({ agents, storage, reviewed });
