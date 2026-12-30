@@ -247,6 +247,22 @@ it('shows saved answers to a tool as answers, not as data', () => {
   expect(screen.queryByText(/replies/)).not.toBeInTheDocument();
 });
 
+it('ignores inherited prototype keys on saved tool input call ids', () => {
+  const review = toolInput();
+  const { payload } = review.pendingAction!;
+  if (payload.type !== 'tool_input') throw new Error('Expected a question');
+  payload.requests[0].tool_call_id = 'toString';
+  mount({
+    ...review,
+    canSubmitDecision: false,
+    pendingDecision: {
+      intentId: 'intent',
+      decision: { actionId, inputs: { 'call-1': accepted('Atlas') } },
+    } as ResponseReviewView['pendingDecision'],
+  });
+  expect(screen.getByText('Atlas')).toBeInTheDocument();
+});
+
 it('uses the existing batch stepper and submits all answers together', async () => {
   const review = question();
   if (!review.pendingAction || review.pendingAction.payload.type !== 'ask_user_question')

@@ -234,8 +234,12 @@ function ToolInputs({
   return payload.requests.map(({ tool_call_id: id, request }) => {
     const server = servers?.[request.server]?.title?.trim() || request.server;
     const form = { ...request, server };
+    const answer =
+      answers != null && Object.prototype.hasOwnProperty.call(answers, id)
+        ? answers[id]
+        : undefined;
     return answers ? (
-      <AnsweredInputs key={id} server={server} inputs={[{ actionId, form, answer: answers[id] }]} />
+      <AnsweredInputs key={id} server={server} inputs={[{ actionId, form, answer }]} />
     ) : (
       <ToolInputCard
         key={id}

@@ -6,6 +6,7 @@ import { useSentToolInputs } from '../../../react/parts/inputs';
 import { useMessagesHost } from '../../../react/messages/host';
 import { ChatContext } from '../../../react/chat/context';
 import { HostedToolInput } from '../../approval/hosted';
+import { own } from '../../../core/parts/inputs';
 
 /**
  * What the tools of a subagent ask while it runs. Its steps are kept apart from the message until
@@ -42,7 +43,7 @@ export default function NestedInputs({
   if (!subagent) return null;
   const path = subagent.path ?? [subagent.parent_tool_call_id];
   if (isPanel ? !path.includes(toolCallId) : path[0] !== toolCallId) return null;
-  const agent = agentsMap?.[subagent.agent_id ?? '']?.name ?? undefined;
+  const agent = own(agentsMap, subagent.agent_id ?? '')?.name ?? undefined;
   return waiting.map(({ id, inputs }) => (
     <HostedToolInput key={id} toolCallId={id} inputs={inputs} agent={agent} />
   ));

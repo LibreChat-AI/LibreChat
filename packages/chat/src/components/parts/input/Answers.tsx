@@ -8,7 +8,7 @@ import type {
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
 import type { ReactNode } from 'react';
-import { describePage, isDeclined } from '../../../core/parts/inputs';
+import { describePage, isDeclined, own } from '../../../core/parts/inputs';
 
 type Localize = (key: TranslationKeys, options?: Record<string, string | number>) => string;
 
@@ -53,7 +53,7 @@ export function Answers({
       </p>
     );
   }
-  const given = question.fields.filter((field) => reply.content?.[field.name] != null);
+  const given = question.fields.filter((field) => own(reply.content, field.name) != null);
   if (given.length === 0) {
     return <p className="text-text-secondary p-3 text-sm">{localize('com_ui_tool_input_empty')}</p>;
   }
@@ -63,7 +63,7 @@ export function Answers({
         <div key={field.name} className="contents">
           <dt className="text-text-secondary wrap-anywhere">{field.label}</dt>
           <dd className="text-text-primary wrap-anywhere whitespace-pre-wrap">
-            {describeValue(field, reply.content?.[field.name], localize)}
+            {describeValue(field, own(reply.content, field.name), localize)}
           </dd>
         </div>
       ))}
@@ -91,7 +91,7 @@ export default function AnsweredInputs({
           })}
         </p>
         {form.questions.map((question) => {
-          const reply = answer.replies[question.key];
+          const reply = own(answer.replies, question.key);
           return (
             reply && (
               <div key={question.key}>
