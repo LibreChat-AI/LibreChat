@@ -11,6 +11,7 @@ import ApprovalProvider, {
   useResumeSubmit,
 } from '../ApprovalContext';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { getCardDraftId, getDraft, setDraft } from '~/utils/drafts';
 import { recordSavedApproval } from '~/utils/draftApproval';
 import { ChatContext } from '~/Providers/ChatContext';
 
@@ -165,6 +166,41 @@ describe('app approval resume host', () => {
     expect(mockAskMutate).toHaveBeenCalledWith(
       expect.objectContaining({ actionId: 'chat-action', answer: 'ordinary' }),
     );
+  });
+
+  test.each([
+    ['decision', mockApprovalMutate],
+    ['answer', mockAskMutate],
+  ] as const)('keeps the text saved for a card until its %s is sent', async (kind, mutate) => {
+    const id = getCardDraftId('conversation-1', 'action-1');
+    setDraft({ id, value: 'typed words' });
+    const { result } = renderHook(
+      () => ({ approval: useApprovalContext(), resume: useResumeSubmit() }),
+      { wrapper: createWrapper(1000) },
+    );
+    const decision = { tool_call_id: 'call-1', decision: 'reject' } as const;
+    act(() => {
+      result.current.approval.registerToolCall('action-1', 'call-1');
+      result.current.approval.setDecision('action-1', 'call-1', decision);
+    });
+    const send = () => {
+      const request = Promise.withResolvers<void>();
+      mutate.mockReturnValueOnce(request.promise);
+      act(() => {
+        if (kind === 'answer') result.current.resume.submitAskAnswer('action-1', 'typed words');
+        else result.current.resume.submitToolApproval('action-1');
+      });
+      expect(getDraft(id)).toBe('typed words');
+      return request;
+    };
+
+    const refused = send();
+    await act(async () => refused.reject({ response: { status: 503 } }));
+    expect(getDraft(id)).toBe('typed words');
+
+    const accepted = send();
+    await act(async () => accepted.resolve());
+    expect(getDraft(id)).toBeFalsy();
   });
 
   test('an answer refused after the chat was left can be sent again', async () => {
