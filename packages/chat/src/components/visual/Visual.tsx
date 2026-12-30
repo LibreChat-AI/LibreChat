@@ -81,6 +81,8 @@ export default function Visual({ children }: { children: ReactNode }): ReactElem
       yes: localize('com_ui_yes'),
       no: localize('com_ui_no'),
       estimate: localize('com_ui_visual_estimate'),
+      hidden: localize('com_ui_visual_hidden'),
+      overlap: localize('com_ui_visual_overlap'),
       recommended: localize('com_ui_visual_recommended'),
       now: localize('com_ui_visual_now'),
     }),

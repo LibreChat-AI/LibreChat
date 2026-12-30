@@ -1,8 +1,9 @@
 import { cn } from '@librechat/client';
 import type { ReactElement } from 'react';
 import type { ChartVisual, VisualWords } from '../../core/visual';
+import type { VisualSeries } from '../../core/visual/format';
 import { formatNumber, formatTick } from '../../core/visual/number';
-import { inkOf, measuredUntil, ticksOf } from './series';
+import { EDGE, inkOf, measuredUntil, ticksOf } from './series';
 import { Legend, needsLegend } from './Legend';
 import { Explorer } from './Explorer';
 import { useWidth } from './size';
@@ -10,7 +11,7 @@ import { useWidth } from './size';
 const HEIGHT = 256;
 const LEGEND = 24;
 const TOP = 24;
-const BOTTOM = 26;
+const BOTTOM = 28;
 const LETTER = 7;
 const THICKEST = 40;
 /** Past this many the bars stay upright, and only some of their names are written. */
@@ -38,8 +39,8 @@ function Columns({
   const low = ticks[0];
   const high = ticks[ticks.length - 1];
   const labels = ticks.map((tick) => formatTick(tick, unit));
-  const left = Math.max(...labels.map((label) => label.length)) * LETTER + 10;
-  const band = Math.max(width - left, 1) / x.length;
+  const left = Math.max(...labels.map((label) => label.length)) * LETTER + 10 + EDGE;
+  const band = Math.max(width - left - EDGE, 1) / x.length;
   const gap = series.length > 1 && band > 16 ? 2 : 0;
   const thick = Math.min(THICKEST, (band * 0.7) / series.length - gap);
   const place = (index: number) => left + band * (index + 0.5);
@@ -74,7 +75,7 @@ function Columns({
           {ticks.map((tick, index) => (
             <g key={tick}>
               <path
-                d={`M${left} ${rise(tick)}H${width}`}
+                d={`M${left} ${rise(tick)}H${width - EDGE}`}
                 className={tick === 0 ? 'stroke-border-heavy' : 'stroke-border-light'}
               />
               <text
@@ -93,7 +94,7 @@ function Columns({
                 <text
                   key={index}
                   x={place(index)}
-                  y={height - 6}
+                  y={height - 8}
                   textAnchor="middle"
                   className="fill-text-secondary text-xs"
                 >
@@ -149,7 +150,14 @@ function Columns({
 }
 
 /** Bars that lie, each beside its name and value, for names too long to stand under a bar. */
-function Rows({ visual: { x, series, unit }, low, high }: { visual: ChartVisual } & Range) {
+function Rows({ visual: { x, series, unit }, words, low, high }: BarsProps & Range) {
+  const textOf = ({ values, hidden }: VisualSeries, index: number) => {
+    const value = values[index];
+    if (value != null) {
+      return formatNumber(value, unit);
+    }
+    return hidden.includes(index) ? words.hidden : '–';
+  };
   const share = (value: number) => (Math.abs(value) / (high - low)) * 100;
   const zero = (-low / (high - low)) * 100;
   return (
@@ -190,7 +198,7 @@ function Rows({ visual: { x, series, unit }, low, high }: { visual: ChartVisual 
           <div className="flex flex-col gap-1">
             {series.map((item, order) => (
               <div key={order} className="text-end text-xs leading-3 font-medium tabular-nums">
-                {item.values[index] == null ? '–' : formatNumber(item.values[index] ?? 0, unit)}
+                {textOf(item, index)}
               </div>
             ))}
           </div>
@@ -215,7 +223,12 @@ export function Bars({ visual, words }: BarsProps): ReactElement {
       {legend && <Legend series={series} estimate={words.estimate} bars />}
       <div ref={box}>
         {width > 0 && lying && (
-          <Rows visual={visual} low={Math.min(0, ...values)} high={Math.max(0, ...values) || 1} />
+          <Rows
+            visual={visual}
+            words={words}
+            low={Math.min(0, ...values)}
+            high={Math.max(0, ...values) || 1}
+          />
         )}
         {width > 0 && !lying && (
           <Columns visual={visual} words={words} ticks={ticks} width={width} height={height} />

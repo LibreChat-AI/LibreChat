@@ -65,6 +65,22 @@ describe('visualsToText', () => {
     ).toContain('$2 (estimate)');
   });
 
+  it('says that a value is hidden, and that areas do not add up', () => {
+    const area = {
+      kind: 'area',
+      x: ['Q1', 'Q2'],
+      series: [
+        { name: 'A', values: ['[PHONE_1]', 2] },
+        { name: 'B', values: [3, null] },
+      ],
+    };
+    const text = visualsToText(fence(area));
+    expect(text).toContain('| Q1 | hidden | 3 |\n| Q2 | 2 | – |');
+    expect(text).toContain('The areas overlap. They do not add up to a total.');
+    expect(visualsToText(fence({ ...area, kind: 'line' }))).not.toContain('overlap');
+    expect(visualsToText(fence({ ...area, series: [area.series[1]] }))).not.toContain('overlap');
+  });
+
   it('keeps the sentence of a newer version', () => {
     expect(visualsToText(fence({ ...bar, v: 9 }))).toBe('**Costs**\n\nHosting costs most.');
   });

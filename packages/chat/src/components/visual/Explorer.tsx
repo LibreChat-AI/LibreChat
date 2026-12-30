@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { cn } from '@librechat/client';
 import type { KeyboardEvent, PointerEvent, ReactElement, ReactNode } from 'react';
-import type { ChartVisual } from '../../core/visual';
-import type { VisualWords } from '../../core/visual';
+import type { ChartVisual, VisualWords } from '../../core/visual';
 import { formatNumber } from '../../core/visual/number';
 import { inkOf } from './series';
 
@@ -42,7 +41,7 @@ export function Explorer({
     series.flatMap((item) => {
       const value = item.values[index];
       if (value == null) {
-        return [];
+        return item.hidden.includes(index) ? [{ item, text: words.hidden, estimated: false }] : [];
       }
       const estimated = item.projectedFrom !== undefined && index >= item.projectedFrom;
       return [{ item, text: formatNumber(value, unit), estimated }];

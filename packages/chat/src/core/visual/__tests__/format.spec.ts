@@ -43,9 +43,18 @@ describe('readJson', () => {
   });
 
   it('reads a value it does not know as nothing and goes on', () => {
-    expect(readJson('{"a":[1,[PHONE_1],3],"b":2}').value).toEqual({ a: [1, [null], 3], b: 2 });
-    expect(readJson('{"a":[EMAIL_1],"b":2}').value).toEqual({ a: [null], b: 2 });
+    expect(readJson('{"a":[1,what?,3],"b":2}').value).toEqual({ a: [1, null, 3], b: 2 });
   });
+
+  it.each(['[PHONE_1]', '[CARD_12_abcdefghijklmnop]', '24[PHONE_1]', '[PHONE_1].50'])(
+    'keeps the marker of a hidden value as one text: %s',
+    (marker) => {
+      expect(readJson(`{"a":[1,${marker},3],"b":${marker}}`)).toEqual({
+        value: { a: [1, marker, 3], b: marker },
+        closed: true,
+      });
+    },
+  );
 
   it('comes to an end on brackets that do not fit', () => {
     for (const text of ['{]]]}', '{"a":}}', '{"a":[}]', '{{{{', '{"a" "b"}', '{,,,}']) {
@@ -101,12 +110,15 @@ describe('readVisual', () => {
     expect(read({ ...line, kind: 'globe' })).toMatchObject({ visual: null, title: 'Sign-ups' });
   });
 
-  it('keeps the drawing when a value was replaced by a marker', () => {
-    const text = JSON.stringify(line).replace('[1,2,3]', '[1,[PHONE_1],3]');
-    const { visual, drawable } = readVisual(text);
-    expect(drawable).toBe(true);
-    expect(visual).toMatchObject({ series: [{ values: [1, null, 3] }] });
-  });
+  it.each(['[PHONE_1]', '"[PHONE_1]"', '24[PHONE_1]'])(
+    'keeps the drawing when a value was replaced by a marker: %s',
+    (marker) => {
+      const text = JSON.stringify(line).replace('[1,2,3]', `[1,${marker},null]`);
+      const { visual, drawable } = readVisual(text);
+      expect(drawable).toBe(true);
+      expect(visual).toMatchObject({ series: [{ values: [1, null, null], hidden: [1] }] });
+    },
+  );
 
   it.each([
     ['points', { ...line, x: Array(VISUAL_LIMITS.points + 1).fill('a') }],
@@ -139,6 +151,8 @@ describe('readVisual', () => {
       drawable: true,
       visual: { inputs: [{ value: 10, step: 0.1 }] },
     });
+    const start = { ...calculator.inputs[0], value: '[PHONE_1]' };
+    expect(read({ ...calculator, inputs: [start] }).drawable).toBe(false);
     expect(read({ ...calculator, outputs: [{ label: 'Bad', formula: 'fetch(a)' }] }).drawable).toBe(
       false,
     );

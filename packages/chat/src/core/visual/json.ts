@@ -7,6 +7,10 @@ export interface JsonReading {
 
 /** Deep enough for every visual, and far from the depth at which a browser's stack ends. */
 const MAX_DEPTH = 12;
+/** What stands for a private value that was taken out of a message, such as `[PHONE_1]`. */
+const MARKER = /\[[A-Z][A-Z\d_]*_\d+(?:_[a-z]{16})?\]/;
+/** One where a bare value should be, with what is left of the value around it. */
+const BARE_MARKER = new RegExp(`[^\\s,:"[\\]{}]*${MARKER.source}[^\\s,:"[\\]{}]*`, 'y');
 const NUMBER = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const ESCAPES: Record<string, string> = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' };
 
@@ -35,6 +39,12 @@ class Reader {
   }
 
   private value(depth: number): unknown {
+    BARE_MARKER.lastIndex = this.at;
+    const marker = BARE_MARKER.exec(this.text);
+    if (marker) {
+      this.at = BARE_MARKER.lastIndex;
+      return marker[0];
+    }
     const next = this.text[this.at];
     if (next === '"') {
       return this.string();
@@ -149,9 +159,13 @@ class Reader {
   }
 }
 
+/** Whether a value that was read stands for one that is hidden. */
+export const isHidden = (value: unknown): boolean =>
+  typeof value === 'string' && MARKER.test(value);
+
 /**
  * Reads one JSON object from a text that may still be arriving, or that had something in it
- * replaced. A value it cannot read becomes `null` and the rest is kept, so a hidden number leaves a
- * gap instead of taking the whole object away.
+ * replaced. A value it cannot read becomes `null` and the rest is kept, and the marker of a
+ * hidden one is read as text, so neither takes the whole object away.
  */
 export const readJson = (text: string): JsonReading => new Reader(text).read();

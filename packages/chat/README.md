@@ -244,7 +244,9 @@ of one sentence, and the values of its kind:
 ````
 
 `v` is the version of the format. The host needs nothing for it, and a page without a visual loads no
-code for one. A calculator's formulas are read by the package and never run as code.
+code for one. A calculator's formulas are read by the package and never run as code. The series of an
+`area` overlap and are never stacked, so it does not show the parts of a whole. A number that was
+replaced by a marker such as `[PHONE_1]` leaves a gap, and the values and the table say "hidden".
 
 A block is shown in words, its sentence and a table of its values, where it cannot be drawn: when its
 version or kind is unknown, when it was cut off, or when it holds more than `VISUAL_LIMITS` allows. A

@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import type { ChartVisual, VisualWords } from '../../core/visual';
 import type { VisualSeries } from '../../core/visual/format';
 import { formatNumber, formatTick } from '../../core/visual/number';
-import { inkOf, measuredUntil, ticksOf } from './series';
+import { EDGE, inkOf, measuredUntil, ticksOf } from './series';
 import { Legend, needsLegend } from './Legend';
 import { Explorer } from './Explorer';
 import { useWidth } from './size';
@@ -10,7 +10,7 @@ import { useWidth } from './size';
 const HEIGHT = 256;
 const LEGEND = 24;
 const TOP = 24;
-const BOTTOM = 26;
+const BOTTOM = 28;
 const RIGHT = 14;
 /** The mean width of a character of the axis, in its 12 pixel text. */
 const LETTER = 7;
@@ -86,7 +86,7 @@ export function Lines({
   const labels = ticks.map((tick) => formatTick(tick, unit));
   const legend = needsLegend(series);
   const height = HEIGHT - (legend ? LEGEND : 0);
-  const left = Math.max(...labels.map((label) => label.length)) * LETTER + 10;
+  const left = Math.max(...labels.map((label) => label.length)) * LETTER + 10 + EDGE;
   const inner = Math.max(width - left - RIGHT, 1);
   const last = x.length - 1;
   const step = inner / Math.max(last, 1);
@@ -147,7 +147,7 @@ export function Lines({
                       <text
                         key={index}
                         x={place(index)}
-                        y={height - 6}
+                        y={height - 8}
                         textAnchor={anchorOf(index)}
                         className="fill-text-secondary text-xs"
                       >

@@ -1,5 +1,5 @@
 import { MAX_FORMULA_LENGTH, readFormula } from './formula';
-import { readJson } from './json';
+import { isHidden, readJson } from './json';
 
 /** The language of the fenced block a visual is written in. */
 export const VISUAL_LANGUAGE = 'visual';
@@ -54,6 +54,8 @@ export interface VisualSeries {
   name: string;
   /** `null` is a point without a value. */
   values: (number | null)[];
+  /** Which of them have a value that was taken out as private. */
+  hidden: number[];
   /** The first point that is an estimate. */
   projectedFrom?: number;
   /** Which of the theme's eight series colors it has, from 0. */
@@ -182,11 +184,11 @@ function seriesOf(fields: Fields, index: number): VisualSeries | undefined {
     return undefined;
   }
   const from = numberOf(fields.projectedFrom);
+  const values = fields.values.filter((value) => value !== undefined);
   return {
     name: textOf(fields.name) ?? '',
-    values: fields.values
-      .filter((value) => value !== undefined)
-      .map((value) => numberOf(value) ?? null),
+    values: values.map((value) => numberOf(value) ?? null),
+    hidden: values.flatMap((value, at) => (isHidden(value) ? at : [])),
     projectedFrom: from !== undefined && from >= 0 ? Math.trunc(from) : undefined,
     color: COLORS.get(textOf(fields.color)?.toLowerCase() ?? '') ?? index % COLORS.size,
   };
@@ -232,7 +234,11 @@ function inputOf(fields: Fields): VisualInput | undefined {
     return undefined;
   }
   const step = numberOf(fields.step);
-  const value = numberOf(fields.value) ?? min;
+  const value = numberOf(fields.value ?? min);
+  /* Without the value it starts from, a result would be one that nobody wrote. */
+  if (value === undefined) {
+    return undefined;
+  }
   return {
     id,
     label,

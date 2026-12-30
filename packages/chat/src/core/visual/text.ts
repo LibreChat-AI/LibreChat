@@ -11,6 +11,10 @@ export interface VisualWords {
   no: string;
   /** Beside a value that is not measured. */
   estimate: string;
+  /** In place of a value that was taken out as private. */
+  hidden: string;
+  /** Says of an area chart that its series do not add up. */
+  overlap: string;
   /** Beside the option a comparison advises. */
   recommended: string;
   /** Beside the event a timeline has reached. */
@@ -21,6 +25,8 @@ export interface VisualWords {
 export interface VisualText {
   title?: string;
   summary?: string;
+  /** How to read the values, where that is not plain from them. */
+  note?: string;
   /** The heads of the columns. The first cell of every row names the row. */
   head?: string[];
   rows: string[][];
@@ -30,6 +36,8 @@ const EN: VisualWords = {
   yes: 'yes',
   no: 'no',
   estimate: 'estimate',
+  hidden: 'hidden',
+  overlap: 'The areas overlap. They do not add up to a total.',
   recommended: 'recommended',
   now: 'now',
 };
@@ -56,19 +64,20 @@ function flowRows(nodes: VisualBox[], edges: VisualArrow[]): string[][] {
   ]);
 }
 
-function tableOf(visual: Visual, words: VisualWords): Pick<VisualText, 'head' | 'rows'> {
+function tableOf(visual: Visual, words: VisualWords): Pick<VisualText, 'note' | 'head' | 'rows'> {
   switch (visual.kind) {
     case 'line':
     case 'area':
     case 'bar':
       return {
+        note: visual.kind === 'area' && visual.series.length > 1 ? words.overlap : undefined,
         head: ['', ...visual.series.map(({ name }) => name)],
         rows: visual.x.map((label, index) => [
           label,
-          ...visual.series.map(({ values, projectedFrom }) => {
+          ...visual.series.map(({ values, hidden, projectedFrom }) => {
             const value = values[index];
             if (value == null) {
-              return '–';
+              return hidden.includes(index) ? words.hidden : '–';
             }
             const text = formatNumber(value, visual.unit);
             return projectedFrom !== undefined && index >= projectedFrom
@@ -127,14 +136,14 @@ export function describeVisual(
 const escapeCell = (text: string): string => text.replace(/[\\|]/g, '\\$&');
 const line = (cells: string[]): string => `| ${cells.map(escapeCell).join(' | ')} |`;
 
-function toMarkdown({ title, summary, head, rows }: VisualText): string {
+function toMarkdown({ title, summary, note, head, rows }: VisualText): string {
   const width = Math.max(head?.length ?? 0, ...rows.map((row) => row.length));
   const blank = Array.from({ length: width }, () => '');
   const table =
     rows.length > 0
       ? [line(head ?? blank), `|${' --- |'.repeat(width)}`, ...rows.map(line)].join('\n')
       : undefined;
-  return [title && `**${title}**`, summary, table].filter(Boolean).join('\n\n');
+  return [title && `**${title}**`, summary, note, table].filter(Boolean).join('\n\n');
 }
 
 const HAS_VISUAL = new RegExp(`(?:\`{3}|~{3})[ \\t]*${VISUAL_LANGUAGE}(?:\\s|$)`);

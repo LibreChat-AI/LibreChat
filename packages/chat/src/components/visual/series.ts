@@ -1,5 +1,8 @@
 import type { VisualSeries } from '../../core/visual/format';
 
+/** Room between the axis and the edge of a chart, where the frame of the keyboard focus runs. */
+export const EDGE = 6;
+
 /** Written out, because Tailwind cannot see a class that is put together. */
 const INKS = [
   'text-series-1',

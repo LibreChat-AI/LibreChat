@@ -102,6 +102,19 @@ describe('a visual in a reply', () => {
     expect(slider).toHaveAttribute('aria-valuetext', 'Feb, Sign-ups 200');
   });
 
+  it('says of a hidden value that it is hidden', async () => {
+    const text = JSON.stringify(chart).replace('[100,200,300]', '[100,[PHONE_1],300]');
+    show(text);
+    const slider = await screen.findByRole('slider');
+    fireEvent.keyDown(slider, { key: 'Home' });
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(slider).toHaveAttribute('aria-valuetext', 'Feb, Sign-ups hidden');
+    expect(within(slider).getByText('hidden')).toBeVisible();
+    expect(screen.getByRole('rowheader', { name: 'Feb' }).closest('tr')).toHaveTextContent(
+      'hidden',
+    );
+  });
+
   it('keeps the values of a tapped point after the finger has left', async () => {
     show(chart);
     const slider = await screen.findByRole('slider');

@@ -6,6 +6,7 @@ import type { VisualText as Text } from '../../core/visual';
 export function VisualText({
   title,
   summary,
+  note,
   head,
   rows,
   hidden = false,
@@ -16,6 +17,11 @@ export function VisualText({
       {summary && (
         <p dir="auto" className="text-text-secondary mb-2">
           {summary}
+        </p>
+      )}
+      {note && (
+        <p dir="auto" className="text-text-secondary mb-2">
+          {note}
         </p>
       )}
       {rows.length > 0 && (
