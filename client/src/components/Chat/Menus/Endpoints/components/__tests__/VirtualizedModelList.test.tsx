@@ -79,6 +79,10 @@ it('uses logical positions when two virtualized groups share a listbox', async (
   const list = screen.getByRole('listbox');
   const input = screen.getByRole('textbox');
   fireEvent.scroll(list, { target: { scrollTop: 1800 } });
+  mockActiveId = 'item-3';
+  expect(fireEvent.keyDown(input, { key: 'ArrowDown' })).toBe(true);
+  expect(list.scrollTop).toBe(1800);
+
   mockActiveId = 'before';
   fireEvent.keyDown(input, { key: 'ArrowDown' });
   fireEvent.scroll(list);

@@ -124,10 +124,6 @@ export default function VirtualizedModelList({
         return;
       }
       pending.current = null;
-      const activeId = combobox.getState().activeId;
-      const active = activeId ? document.getElementById(activeId) : null;
-      const position = Number(active?.getAttribute('aria-posinset'));
-      const size = listboxSetSize ?? precedingOptionCount + rowCount;
       const edge = key === 'Home' || key === 'End';
       if (
         (key === 'Home' && input.selectionStart !== 0) ||
@@ -138,16 +134,22 @@ export default function VirtualizedModelList({
       let target: number;
       switch (key) {
         case 'ArrowDown':
-          target = position + 1;
+        case 'ArrowUp': {
+          const activeId = combobox.getState().activeId;
+          const active = activeId ? document.getElementById(activeId) : null;
+          const position = Number(active?.getAttribute('aria-posinset'));
+          // Scrolling can unmount the active option. Let Ariakit pick a mounted row.
+          if (!Number.isInteger(position) || position < 1) {
+            return;
+          }
+          target = position + (key === 'ArrowDown' ? 1 : -1);
           break;
-        case 'ArrowUp':
-          target = position - 1;
-          break;
+        }
         case 'Home':
           target = 1;
           break;
         case 'End':
-          target = size;
+          target = listboxSetSize ?? precedingOptionCount + rowCount;
           break;
         default:
           return;
