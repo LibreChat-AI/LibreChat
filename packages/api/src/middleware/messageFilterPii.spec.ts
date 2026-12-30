@@ -813,16 +813,28 @@ describe('configureMessageFilterRegexValidator (RE2 config-load validation)', ()
       '(?i)a*',
       '\\b',
       '\\ba*',
+      '\\b\\w*',
+      '^\\b\\w*?',
       '^\\b[A-Ya-z0-9_]*',
       '^\\b(?:\\w$)?',
       '^\\b(?:\\w\\b)?',
+      '^\\b(?:\\w\\w)*',
+      '\\A\\w+|(?m)^\\b',
     ]) {
       expect(parse('redact', regex)).toBe(false);
       expect(parse(undefined, regex)).toBe(true);
       expect(parse('block', regex)).toBe(true);
       expect(parse('audit', regex)).toBe(true);
     }
-    for (const regex of ['\\bORG-[A-Z0-9]{6,}', '^\\b\\w+', 'SECRET-[0-9]+']) {
+    for (const regex of [
+      '\\bORG-[A-Z0-9]{6,}',
+      '^\\b\\w+',
+      '^\\b\\w*',
+      '(?m)^\\b\\w*',
+      '\\A\\b[0-9A-Za-z_]*',
+      '^\\b(?:sk-\\w+)?\\w*',
+      'SECRET-[0-9]+',
+    ]) {
       expect(parse('redact', regex)).toBe(true);
     }
   });
