@@ -113,6 +113,7 @@ export default function VirtualizedModelList({
     const handleBoundaryNavigation = (event: KeyboardEvent) => {
       const { key } = event;
       if (
+        event.target !== input ||
         event.defaultPrevented ||
         event.isComposing ||
         event.shiftKey ||
@@ -176,10 +177,12 @@ export default function VirtualizedModelList({
           : Math.max(top + rowHeight - list.clientHeight, Math.min(list.scrollTop, top));
       pending.current = target;
     };
-    input.addEventListener('keydown', handleBoundaryNavigation, true);
+    // Intercept before Ariakit forwards the key to the active option in React's
+    // capture phase. At the input it has already moved to the next mounted row.
+    document.addEventListener('keydown', handleBoundaryNavigation, true);
     return () => {
       pending.current = null;
-      input.removeEventListener('keydown', handleBoundaryNavigation, true);
+      document.removeEventListener('keydown', handleBoundaryNavigation, true);
     };
   }, [combobox, listboxSetSize, precedingOptionCount, rowCount, rowHeight]);
 
