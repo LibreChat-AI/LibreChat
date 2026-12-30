@@ -1437,11 +1437,11 @@ endpoints:
   #     graceMs: 2000
   #     recoverAfterMs: 30000
   #     startWithinMs: 120000
-  #   # (optional) Default recursion depth for agents, defaults to 25
+  #   # (optional) Default recursion depth for agents, defaults to 50
   #   recursionLimit: 50
   #   # Maximum provider error characters retained without content protection (0 hides detail).
   #   maxProviderErrorChars: 2000
-  #   # (optional) Max recursion depth for agents, defaults to 25
+  #   # (optional) Max recursion depth for agents, no maximum by default
   #   maxRecursionLimit: 100
   #   # (optional) Abort a run once a single streamed tool call's arguments exceed this many bytes.
   #   # Guards against runaway malformed tool-call generation. Defaults to 65536 (64 KiB); 0 disables.
