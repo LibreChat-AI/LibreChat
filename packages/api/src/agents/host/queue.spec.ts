@@ -146,9 +146,12 @@ describe('work a run queues from another process', () => {
     await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).rejects.toThrow('403');
   });
 
-  it('schedules a parked steer when the owner process shuts down', async () => {
-    const { ticketId } = mintRunTicket(
-      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: true },
+  it.each([
+    ['after a restart', true],
+    ['during a handover from an earlier release', false],
+  ] as const)('schedules a parked steer %s', async (_name, restarted) => {
+    const { ticketId, ticket: current } = mintRunTicket(
+      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: restarted || undefined },
       secret,
     );
     const jobs = new GenerationJobManagerClass();
@@ -157,7 +160,8 @@ describe('work a run queues from another process', () => {
       delivery = (await client.enqueue(envelope)).deliveryKey;
     });
     await jobs.createJob('chat', user, 'chat', { initialMetadata: { runTicketId: ticketId } });
-    await jobs.destroy();
+    if (restarted) await jobs.destroy();
+    else await withRunTicket(current, () => jobs.destroy());
     expect(delivery).toBe(receipt.deliveryKey);
   });
 

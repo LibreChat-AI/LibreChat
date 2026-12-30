@@ -227,7 +227,11 @@ export function withRunRecovery<T>(id: string | undefined, work: () => T): T {
 }
 
 export function getRecoveryTicket(): string | undefined {
-  return recoveries.getStore() ?? getRunTicket();
+  const id = recoveries.getStore();
+  // Earlier releases recorded a UUID. Keep using the request for those jobs and for
+  // its own cleanup during a rolling update, when either web version may answer.
+  if (!id?.includes('.') || id === getRunTicketId()) return getRunTicket();
+  return id;
 }
 
 /** Keeps which project this run's files come from, for the run's own questions. */
