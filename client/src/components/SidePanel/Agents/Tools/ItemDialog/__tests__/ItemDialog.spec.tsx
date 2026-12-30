@@ -48,11 +48,13 @@ jest.mock('@librechat/client', () => {
           children,
           onOpenAutoFocus,
           onCloseAutoFocus: _onCloseAutoFocus,
+          onEscapeKeyDown: _onEscapeKeyDown,
           focusOutline: _focusOutline,
           ...rest
         }: {
           children: React.ReactNode;
           onOpenAutoFocus?: (event: Event) => void;
+          onEscapeKeyDown?: (event: Event) => void;
           onCloseAutoFocus?: (event: Event) => void;
           focusOutline?: string;
         },

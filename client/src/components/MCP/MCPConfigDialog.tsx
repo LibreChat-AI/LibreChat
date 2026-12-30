@@ -5,8 +5,6 @@ import {
   Button,
   Spinner,
   OGDialog,
-  CustomIcon,
-  SectionIcons,
   OGDialogTitle,
   OGDialogFooter,
   OGDialogContent,
@@ -20,6 +18,7 @@ import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import { mcpFailureKeys } from '~/hooks/MCP/errors';
 import { mcpDialogServerAtom } from '~/store/mcp';
 import ErrorCard from '~/components/ui/ErrorCard';
+import ServerIcon from './ServerIcon';
 import Revoke from './Revoke';
 import SignIn from './SignIn';
 import { cn } from '~/utils';
@@ -67,6 +66,7 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
     disconnectServer,
     connectionStatus,
     availableMCPServersMap,
+    getServerStatusIconProps,
   } = useMCPServerManager({ conversationId, storageContextKey, observeToolAuthorization: true });
   useMCPRefresh({ enabled: availableMCPServersMap?.[serverName] != null });
 
@@ -193,18 +193,7 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
 
   const header = (
     <div className="flex items-start gap-3 pe-10">
-      {server?.iconPath ? (
-        <span className="shrink-0 overflow-hidden rounded-lg">
-          <CustomIcon src={server.iconPath} className="block size-8 object-cover" alt="" />
-        </span>
-      ) : (
-        <span
-          className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-lg"
-          aria-hidden="true"
-        >
-          <SectionIcons.mcp className="size-5" />
-        </span>
-      )}
+      <ServerIcon src={getServerStatusIconProps(serverName).tool?.icon || server?.iconPath} />
       <div className="flex min-w-0 flex-col gap-0.5">
         <OGDialogTitle className="break-words">{title}</OGDialogTitle>
         <div role="status" className="text-text-secondary text-sm">
@@ -296,13 +285,14 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
         {hasActions && (
           <OGDialogFooter>
             {waiting && (
-              <Button type="button" variant="outline" onClick={cancel}>
+              <Button type="button" className="h-10" variant="outline" onClick={cancel}>
                 {localize('com_ui_cancel')}
               </Button>
             )}
             {showsSecond && (
               <Button
                 ref={revokeRef}
+                className="h-10"
                 type="button"
                 variant="outline"
                 disabled={busy}
@@ -315,6 +305,7 @@ function Server({ serverName, conversationId, storageContextKey, onCancel }: Ser
             {showsMain && (
               <Button
                 ref={mainRef}
+                className="h-10"
                 data-autofocus
                 type={reconnects ? 'button' : 'submit'}
                 variant={reconnects ? 'outline' : 'submit'}

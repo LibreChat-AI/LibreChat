@@ -1,7 +1,27 @@
-import { useState, useMemo, useEffect, useCallback } from 'react';
-import { Clock, Code2, Captions, Zap } from 'lucide-react';
+import { useId, useState, useMemo, useEffect, useCallback } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Button, Spinner, Checkbox, Skeleton } from '@librechat/client';
+import {
+  Clock,
+  Code2,
+  Captions,
+  Zap,
+  Search,
+  Wrench,
+  PlugZap,
+  RefreshCw,
+  KeyRound,
+} from 'lucide-react';
+import {
+  Button,
+  Spinner,
+  Checkbox,
+  Skeleton,
+  Radio,
+  FilterInput,
+  OGDialogTitle,
+  OGDialogDescription,
+  TooltipAnchor,
+} from '@librechat/client';
 import {
   AgentCapabilities,
   getToolApprovalConstraint,
@@ -11,18 +31,9 @@ import {
   buildServerNameAliases,
   stripServerNamePrefix,
 } from 'librechat-data-provider';
-import type { MCPServerStatus } from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
-import type { MCPConnectionView } from '~/hooks/MCP/connection';
-import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { McpItem } from '../../items/types';
 import type { AgentForm } from '~/common';
-import {
-  getMCPStatusColor,
-  getMCPDisplayStatus,
-  getMCPStatusLabelKey,
-  shouldShowActionButton,
-} from '~/components/MCP/mcpServerUtils';
 import {
   useAgentCapabilities,
   useGetAgentsConfig,
@@ -35,23 +46,21 @@ import {
   mcpAllToken,
   mcpServerToken,
 } from '../../items/selectors';
-import MCPServerStatusIcon from '~/components/MCP/MCPServerStatusIcon';
 import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
-import MCPServerContact from '~/components/MCP/MCPServerContact';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import ApprovalOption from '../../../ApprovalOption';
+import ServerIcon from '~/components/MCP/ServerIcon';
 import Choices from '~/components/Secrets/Choices';
 import { useAgentPanelContext } from '~/Providers';
 import OptionToggle from '../../../OptionToggle';
+import { getMcpStatus } from '../../items/auth';
 import MCPToolItem from '../../../MCPToolItem';
 import { Collapse } from '~/components/ui';
+import { CompactEmpty } from '../../List';
+import ServerMenu from '../ServerMenu';
 import { useLocalize } from '~/hooks';
+import Options from '../Options';
 import { cn } from '~/utils';
-
-interface StatusDisplay {
-  labelKey: TranslationKeys;
-  dotClass: string;
-}
 
 const toolNameCollator = new Intl.Collator(undefined, {
   numeric: true,
@@ -68,27 +77,6 @@ function compareCodeUnits(a: string, b: string): number {
   return 0;
 }
 
-function getStatusDisplay(
-  serverStatus: MCPServerStatus | undefined,
-  isInitializing: boolean,
-  isConfigured: boolean,
-  view: MCPConnectionView | undefined,
-  waiting: boolean,
-): StatusDisplay | undefined {
-  if (!serverStatus && !isInitializing && !isConfigured) {
-    return { labelKey: 'com_ui_tools_mcp_status_unconfigured', dotClass: 'bg-status-neutral' };
-  }
-  const labelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view, waiting);
-  if (!labelKey) return;
-  return {
-    labelKey,
-    dotClass: cn(
-      getMCPStatusColor(getMCPDisplayStatus(serverStatus, view), isInitializing, waiting),
-      (isInitializing || serverStatus?.connectionState === 'connecting') && 'animate-pulse',
-    ),
-  };
-}
-
 interface Props {
   item: McpItem;
   agentId: string;
@@ -98,12 +86,17 @@ export default function McpSection({ item, agentId }: Props) {
   const localize = useLocalize();
   const { control, getValues, setValue } = useFormContext<AgentForm>();
   const {
+    availableMCPServers,
+    disconnectServer,
     getServerStatusIconProps,
     getConfigDialogProps,
     initializeServer,
     isConnectionDeferred,
     resetConnectionDeferred,
   } = useMCPServerManager();
+  const searchId = useId();
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('all');
   const [oauthOpen, setOauthOpen] = useState(false);
   const [prevReadyForAgent, setPrevReadyForAgent] = useState(false);
   const [autoSelectPending, setAutoSelectPending] = useState(false);
@@ -283,10 +276,6 @@ export default function McpSection({ item, agentId }: Props) {
    */
   const formToolOptions = useWatch({ control, name: 'tool_options' });
   const approvalsEnabled = agentsConfig?.toolApproval?.agentModes === true;
-  const approvalModes = new Set(
-    tools.map((tool) => formToolOptions?.[tool.tool_id]?.approval_mode),
-  );
-  const bulkApprovalMode = approvalModes.size > 1 ? 'mixed' : approvalModes.values().next().value;
   useEffect(() => {
     if (!formToolOptions) {
       return;
@@ -369,22 +358,59 @@ export default function McpSection({ item, agentId }: Props) {
     [getValues, isServerSelection, serverAllToken, serverToken, setValue],
   );
 
+  const selected = new Set(getSelectedTools());
   const toggleToolSelect = (toolId: string) => {
-    const selected = getSelectedTools();
-    const next = selected.includes(toolId)
-      ? selected.filter((t) => t !== toolId)
-      : [...selected, toolId];
-    updateFormTools(next);
+    const next = new Set(selected);
+    if (!next.delete(toolId)) next.add(toolId);
+    updateFormTools([...next]);
   };
-
+  const query = search.trim().toLowerCase();
+  const visible = tools.filter(({ tool_id, metadata }) => {
+    if (filter === 'selected' && !selected.has(tool_id)) return false;
+    if (
+      filter === 'customized' &&
+      !(
+        (deferredToolsEnabled && formToolOptions?.[tool_id]?.defer_loading != null) ||
+        (programmaticToolsEnabled && isToolProgrammatic(tool_id)) ||
+        (backgroundToolsEnabled && isToolBackground(tool_id)) ||
+        (toolIntentsEnabled && isToolIntent(tool_id) && !isToolProgrammaticOnly(tool_id)) ||
+        (approvalsEnabled && formToolOptions?.[tool_id]?.approval_mode != null)
+      )
+    )
+      return false;
+    return (
+      !query ||
+      metadata?.name?.toLowerCase().includes(query) ||
+      metadata?.description?.toLowerCase().includes(query)
+    );
+  });
+  const targets = visible.filter(({ tool_id }) => selected.has(tool_id));
+  const allSelected = visible.length > 0 && targets.length === visible.length;
   const toggleAll = (checked: boolean) => {
-    updateFormTools(checked ? tools.map((t) => t.tool_id) : []);
+    const next = new Set(selected);
+    for (const { tool_id } of visible) {
+      if (checked) next.add(tool_id);
+      else next.delete(tool_id);
+    }
+    updateFormTools([...next]);
   };
-
-  const selectedTools = getSelectedTools();
-  const allSelected = hasTools && selectedTools.length === tools.length;
-  const allDeferred = areAllToolsDeferred(tools);
-  const allProgrammatic = areAllToolsProgrammatic(tools);
+  const options = {
+    defer: deferredToolsEnabled,
+    programmatic: programmaticToolsEnabled,
+    background: backgroundToolsEnabled,
+    intent: toolIntentsEnabled,
+    approvals: approvalsEnabled,
+  };
+  const approvalModes = new Set(
+    targets.map(({ tool_id }) => formToolOptions?.[tool_id]?.approval_mode),
+  );
+  const bulkApprovalMode = approvalModes.size > 1 ? 'mixed' : approvalModes.values().next().value;
+  const constraints = new Set(
+    targets.map(({ tool_id }) => getToolApprovalConstraint(agentsConfig?.toolApproval, tool_id)),
+  );
+  const bulkConstraint = (['deny', 'ask'] as const).find((rule) => constraints.has(rule));
+  const allDeferred = areAllToolsDeferred(targets);
+  const allProgrammatic = areAllToolsProgrammatic(targets);
   const programmaticBulkLabel = localize(
     allProgrammatic ? 'com_ui_mcp_unprogrammatic_all' : 'com_ui_mcp_programmatic_all',
   );
@@ -392,35 +418,36 @@ export default function McpSection({ item, agentId }: Props) {
     programmaticToolsAvailable || allProgrammatic
       ? programmaticBulkLabel
       : localize('com_ui_mcp_programmatic_requires_code');
-  const allBackground = areAllToolsBackground(tools);
+  const allBackground = areAllToolsBackground(targets);
   /** Programmatic-only tools can never carry an intent label (the backend's
    *  `canInjectIntentParam` skips non-direct tools), so both the bulk toggle
    *  and its all-state only consider tools the label can actually reach. */
-  const intentEligibleTools = tools.filter((tool) => !isToolProgrammaticOnly(tool.tool_id));
+  const intentEligibleTools = targets.filter((tool) => !isToolProgrammaticOnly(tool.tool_id));
   const allIntent = areAllToolsIntent(intentEligibleTools);
   const statusIconProps = getServerStatusIconProps(serverName);
   const configDialogProps = getConfigDialogProps();
   const connectionState = statusIconProps?.serverStatus?.connectionState;
   const presentation = statusIconProps?.view?.state ?? connectionState;
   const isInitializing = statusIconProps?.isInitializing ?? false;
-  const statusDisplay = getStatusDisplay(
-    statusIconProps?.serverStatus,
-    isInitializing,
-    liveServer.isConfigured,
-    statusIconProps?.view,
-    statusIconProps?.canCancel === true,
-  );
+  const status = getMcpStatus(liveServer, statusIconProps, localize);
+  const definition = availableMCPServers?.find((entry) => entry.serverName === serverName);
   /** A connected server's tools arrive with the (cold-cache) MCP tools fetch, and
    * the server is also briefly toolless while initializing — show a skeleton in
    * both cases instead of a misleading "no tools" message. */
   const toolsLoading =
     !hasTools && (mcpToolsLoading || isInitializing || presentation === 'connecting');
-  const isConnected = connectionState === 'connected' || liveServer.isConnected === true;
+  const isConnected =
+    presentation === 'connected' ||
+    presentation === 'succeeded' ||
+    presentation === 'authorized' ||
+    (presentation == null && liveServer.isConnected === true);
   const isReadyForAgent =
     statusIconProps?.view?.canUse ?? liveServer.isReadyForAgent ?? isConnected;
   const isBusy = isInitializing || presentation === 'connecting';
-  const showStatusAction =
-    isReadyForAgent && statusIconProps != null && shouldShowActionButton(statusIconProps);
+  const configure = statusIconProps?.hasCustomUserVars === true;
+  const reconnect =
+    isReadyForAgent ||
+    (presentation === 'needs_authorization' && statusIconProps?.serverStatus?.signInEnded);
   const canCancel = statusIconProps?.canCancel === true;
 
   /** Close + clear the OAuth dialog once the server is ready, and don't let it
@@ -451,14 +478,15 @@ export default function McpSection({ item, agentId }: Props) {
     if (!autoSelectPending) {
       return;
     }
-    const current = (getValues('tools') ?? []) as string[];
-    if (hasServerToolChoice(current)) {
+    if (hasServerToolChoice(getValues('tools') ?? [])) {
       setAutoSelectPending(false);
       return;
     }
     if (!hasTools && (initConnectionDeferred || (!toolsLoading && isReadyForAgent))) {
       setAutoSelectPending(false);
-      toggleRuntimeTools(true);
+      if (!isWildcardAttached) {
+        toggleRuntimeTools(true);
+      }
       return;
     }
     if (!isReadyForAgent || !hasTools) {
@@ -477,6 +505,7 @@ export default function McpSection({ item, agentId }: Props) {
     tools,
     updateFormTools,
     toggleRuntimeTools,
+    isWildcardAttached,
   ]);
 
   /** Connect inline from this first dialog. Servers with custom user variables are
@@ -484,9 +513,9 @@ export default function McpSection({ item, agentId }: Props) {
    * connect directly. `autoOpenOAuth=false` shows the link in the server's dialog
    * (continue / copy / QR) instead of the browser silently opening a tab. */
   const handleConnect = async (e: MouseEvent) => {
-    const current = (getValues('tools') ?? []) as string[];
-    setAutoSelectPending(!hasServerToolChoice(current));
-    if (statusIconProps != null && statusIconProps.hasCustomUserVars) {
+    setOauthOpen(false);
+    setAutoSelectPending(!isReadyForAgent && !hasServerToolChoice(formTools));
+    if (statusIconProps != null && configure && !isReadyForAgent) {
       /** A stale deferred flag from an earlier attempt must not fire the
        * auto-attach effect while the config dialog is open — only this
        * attempt's outcome (recorded on save → initialize) counts. The direct
@@ -515,86 +544,170 @@ export default function McpSection({ item, agentId }: Props) {
     statusIconProps?.onCancel(e);
   };
 
+  const connectLabel = localize(reconnect ? 'com_nav_mcp_reconnect' : 'com_nav_mcp_connect');
+  const action = canCancel ? localize('com_ui_cancel') : connectLabel;
+  const busy = isBusy && !canCancel;
+  const showConfigure = configure && isReadyForAgent;
+  const showConnect =
+    !isReadyForAgent || (!liveServer.requestScoped && !statusIconProps?.view?.requestScoped);
+  const attention =
+    statusIconProps?.serverStatus?.signInEnded ||
+    canCancel ||
+    presentation === 'error' ||
+    presentation === 'failed';
   return (
-    <div className="flex flex-col gap-5">
-      {item.description && (
-        <p className="text-text-secondary max-h-40 overflow-y-auto text-sm leading-relaxed whitespace-pre-wrap">
-          {item.description}
-        </p>
-      )}
-
-      <MCPServerContact server={liveServer} className="text-sm" />
-
-      <div className="flex flex-col">
-        {(statusDisplay || showStatusAction) && (
-          <div
-            className={cn(
-              'flex items-center',
-              statusDisplay
-                ? 'border-border-light bg-surface-secondary justify-between rounded-xl border px-3 py-2.5'
-                : 'justify-end',
-            )}
-          >
-            {statusDisplay && (
-              <div className="flex items-center gap-2">
+    <div className="@container flex min-h-0 min-w-0 flex-col gap-3">
+      <div className="-m-1 flex max-h-[35dvh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto p-1 @[39rem]:pe-9">
+        <div className="flex min-w-0 basis-full items-center gap-3 pe-8 @[39rem]:flex-1 @[39rem]:pe-0">
+          <span className="relative shrink-0">
+            <ServerIcon src={liveServer.metadata?.icon || definition?.config?.iconPath} />
+            <TooltipAnchor
+              description={status.label}
+              tabIndex={-1}
+              render={
                 <span
-                  className={cn('size-2.5 rounded-full', statusDisplay.dotClass)}
                   aria-hidden="true"
+                  className={cn(
+                    'border-surface-dialog absolute end-0 bottom-0 size-3.5 rounded-full border-2',
+                    status.tone,
+                  )}
                 />
-                <span className="text-text-primary text-sm font-medium">
-                  {localize(statusDisplay.labelKey)}
-                </span>
-              </div>
-            )}
-            {showStatusAction && <MCPServerStatusIcon {...statusIconProps} />}
-          </div>
-        )}
-
-        {/* Connect collapses smoothly once ready. Its top spacing lives inside
-         * the reveal so the parent's flex gap never leaves a hole when it's gone,
-         * and the auto-height dialog follows the grid-rows tween in one motion. */}
-        <div
-          className={cn(
-            'resize-rows grid motion-reduce:transition-none',
-            isReadyForAgent ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]',
-          )}
-        >
-          <div className="min-h-0 overflow-hidden">
-            <Button
-              type="button"
-              variant={canCancel ? 'outline' : 'submit'}
-              className="mt-5 w-full gap-2"
-              disabled={isBusy && !canCancel}
-              tabIndex={isReadyForAgent ? -1 : undefined}
-              aria-hidden={isReadyForAgent || undefined}
-              onClick={canCancel ? handleCancel : handleConnect}
-            >
-              {isBusy && !canCancel && <Spinner className="size-4" />}
-              {canCancel
-                ? localize('com_ui_cancel')
-                : localize('com_nav_mcp_connect_server', { 0: displayName })}
-            </Button>
+              }
+            />
+          </span>
+          <div className="min-w-0">
+            <OGDialogTitle className="max-h-[12dvh] overflow-y-auto text-base font-semibold wrap-anywhere">
+              {displayName}
+            </OGDialogTitle>
+            <OGDialogDescription className={attention ? undefined : 'sr-only'}>
+              <span role="status">{status.label}</span>
+            </OGDialogDescription>
           </div>
         </div>
+        {showConnect && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={canCancel ? handleCancel : handleConnect}
+          >
+            {busy ? (
+              <Spinner className="size-4" />
+            ) : (
+              !canCancel &&
+              (reconnect ? (
+                <RefreshCw className="size-4" aria-hidden="true" />
+              ) : (
+                <PlugZap className="size-4" aria-hidden="true" />
+              ))
+            )}
+            {action}
+          </Button>
+        )}
+        {showConfigure && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isBusy}
+            onClick={statusIconProps.onConfigClick}
+          >
+            <KeyRound className="size-4" aria-hidden="true" />
+            {localize('com_ui_configure')}
+          </Button>
+        )}
+        <ServerMenu
+          server={liveServer}
+          definition={definition}
+          connected={isConnected}
+          onRevoke={
+            statusIconProps?.serverStatus?.requiresOAuth &&
+            (isConnected || statusIconProps.serverStatus.signInEnded) &&
+            !isBusy
+              ? () => void disconnectServer(serverName, isConnected ? 'disconnect' : 'remove')
+              : undefined
+          }
+        />
       </div>
+      <div
+        data-options=""
+        className="-mx-4 flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto px-1 @[22rem]:-mx-1 [&>*]:shrink-0"
+      >
+        {liveServer.metadata?.description?.trim() && (
+          <p className="text-text-secondary max-h-40 overflow-y-auto text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
+            {liveServer.metadata?.description}
+          </p>
+        )}
 
-      <Choices agentId={agentId} toolKey={`${Constants.mcp_prefix}${serverName}`} />
+        <Choices agentId={agentId} toolKey={`${Constants.mcp_prefix}${serverName}`} />
 
-      <div className="flex flex-col gap-2">
-        <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <span className="text-text-secondary text-2xs font-medium tracking-wide uppercase">
-            {localize('com_ui_tools_mcp_tools_section')}
-          </span>
-          {(hasTools || runtimeToolsAvailable) && (
-            <div className="flex items-center gap-0.5">
+        {hasTools && (
+          <>
+            <div className="flex flex-col gap-2 @[39rem]:flex-row">
+              <FilterInput
+                inputId={searchId}
+                label={localize('com_ui_tools_marketplace_search')}
+                surface="dialog"
+                className="h-9"
+                containerClassName="min-w-0 flex-1"
+                value={search}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setSearch('');
+                }}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+              <div className="border-border-control flex max-w-full self-start rounded-lg border">
+                <Radio
+                  aria-label={localize('com_ui_tools')}
+                  className="min-h-[2.125rem]"
+                  size="sm"
+                  wrap
+                  options={[
+                    { value: 'all', label: localize('com_ui_all_proper') },
+                    { value: 'selected', label: localize('com_ui_mcp_selected') },
+                    { value: 'customized', label: localize('com_ui_mcp_customized') },
+                  ]}
+                  value={filter}
+                  onChange={setFilter}
+                />
+              </div>
+            </div>
+            <Options {...options} />
+          </>
+        )}
+        {(visible.length > 0 || runtimeToolsAvailable) && (
+          <div className="bg-surface-secondary flex flex-col gap-1 rounded-lg py-2 pe-1 @[39rem]:flex-row @[39rem]:items-center @[39rem]:justify-between @[39rem]:pe-9">
+            <label className="text-text-secondary flex cursor-pointer items-center gap-2.5 px-2 text-sm font-medium">
+              <Checkbox
+                checked={
+                  hasTools
+                    ? allSelected || (targets.length ? 'indeterminate' : false)
+                    : isWildcardAttached
+                }
+                onCheckedChange={(checked) =>
+                  hasTools ? toggleAll(checked === true) : toggleRuntimeTools(checked === true)
+                }
+                aria-label={
+                  (hasTools ? allSelected : isWildcardAttached)
+                    ? localize('com_ui_tools_mcp_deselect_all')
+                    : localize('com_ui_tools_mcp_select_all')
+                }
+              />
+              {(hasTools ? allSelected : isWildcardAttached)
+                ? localize('com_ui_tools_mcp_deselect_all')
+                : localize('com_ui_tools_mcp_select_all')}
+            </label>
+            <div className="grid auto-cols-fr grid-flow-col grid-cols-(--option-columns) place-items-center gap-x-0.5">
               {hasTools && deferredToolsEnabled && (
                 <OptionToggle
                   icon={Clock}
                   size="md"
+                  disabled={!targets.length}
                   pressed={allDeferred}
                   label={localize(allDeferred ? 'com_ui_mcp_undefer_all' : 'com_ui_mcp_defer_all')}
                   activeClass="border-series-4 text-series-4 hover:text-series-4"
-                  onToggle={() => toggleDeferAll(tools)}
+                  onToggle={() => toggleDeferAll(targets)}
                 />
               )}
               {hasTools && programmaticToolsEnabled && (
@@ -605,20 +718,21 @@ export default function McpSection({ item, agentId }: Props) {
                   label={programmaticBulkLabel}
                   activeClass="border-series-6 text-series-6 hover:text-series-6"
                   tooltip={programmaticBulkTooltip}
-                  disabled={!programmaticToolsAvailable && !allProgrammatic}
-                  onToggle={() => toggleProgrammaticAll(tools)}
+                  disabled={!targets.length || (!programmaticToolsAvailable && !allProgrammatic)}
+                  onToggle={() => toggleProgrammaticAll(targets)}
                 />
               )}
               {hasTools && backgroundToolsEnabled && (
                 <OptionToggle
                   icon={Zap}
                   size="md"
+                  disabled={!targets.length}
                   pressed={allBackground}
                   label={localize(
                     allBackground ? 'com_ui_mcp_unbackground_all' : 'com_ui_mcp_background_all',
                   )}
                   activeClass="border-series-1 text-series-1 hover:text-series-1"
-                  onToggle={() => toggleBackgroundAll(tools)}
+                  onToggle={() => toggleBackgroundAll(targets)}
                 />
               )}
               {hasTools && toolIntentsEnabled && (
@@ -636,51 +750,27 @@ export default function McpSection({ item, agentId }: Props) {
                 <ApprovalOption
                   bulk={true}
                   mode={bulkApprovalMode}
+                  constraint={bulkConstraint}
                   disabled={!approvalsEnabled}
+                  inactive={!targets.length}
                   onChange={(mode) =>
                     setToolApprovalMode(
-                      tools.map((tool) => tool.tool_id),
+                      targets.map((tool) => tool.tool_id),
                       mode,
                     )
                   }
                 />
               )}
-              {hasTools &&
-                (deferredToolsEnabled ||
-                  programmaticToolsEnabled ||
-                  backgroundToolsEnabled ||
-                  toolIntentsEnabled) && (
-                  <span className="bg-border-light mx-1 h-4 w-px" aria-hidden="true" />
-                )}
-              <label className="text-text-secondary flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs">
-                <Checkbox
-                  checked={hasTools ? allSelected : isWildcardAttached}
-                  onCheckedChange={(checked) =>
-                    hasTools ? toggleAll(checked === true) : toggleRuntimeTools(checked === true)
-                  }
-                  aria-label={
-                    (hasTools ? allSelected : isWildcardAttached)
-                      ? localize('com_ui_tools_mcp_deselect_all')
-                      : localize('com_ui_tools_mcp_select_all')
-                  }
-                  className="border-border-medium rounded"
-                />
-                <span>
-                  {(hasTools ? allSelected : isWildcardAttached)
-                    ? localize('com_ui_tools_mcp_deselect_all')
-                    : localize('com_ui_tools_mcp_select_all')}
-                </span>
-              </label>
             </div>
-          )}
-        </div>
-        {/* Loading skeleton, tool list, and empty state share one slot and
-         * cross-swap via stacked collapses so their differing heights morph
-         * smoothly; the dialog's auto-height follows in a single motion. */}
+          </div>
+        )}
         <div>
-          <Collapse open={hasTools}>
-            <div className="flex flex-col gap-1">
-              {tools.map((tool) => (
+          {hasTools && !visible.length && (
+            <CompactEmpty icon={Search} title={localize('com_ui_no_results_found')} />
+          )}
+          <Collapse open={visible.length > 0}>
+            <div className="max-h-[9.5rem] overflow-y-auto @[39rem]:max-h-48">
+              {visible.map((tool) => (
                 <MCPToolItem
                   key={tool.tool_id}
                   tool={tool}
@@ -692,7 +782,7 @@ export default function McpSection({ item, agentId }: Props) {
                   approvalMode={formToolOptions?.[tool.tool_id]?.approval_mode}
                   approvalsEnabled={approvalsEnabled}
                   onApprovalModeChange={(mode) => setToolApprovalMode([tool.tool_id], mode)}
-                  isSelected={selectedTools.includes(tool.tool_id)}
+                  isSelected={selected.has(tool.tool_id)}
                   isDeferred={deferredToolsEnabled && isToolDeferred(tool.tool_id)}
                   isProgrammatic={programmaticToolsEnabled && isToolProgrammatic(tool.tool_id)}
                   isBackground={backgroundToolsEnabled && isToolBackground(tool.tool_id)}
@@ -733,14 +823,27 @@ export default function McpSection({ item, agentId }: Props) {
             </div>
           </Collapse>
           <Collapse open={!hasTools && !toolsLoading}>
-            <p className="border-border-light text-text-tertiary rounded-xl border border-dashed p-3 text-center text-xs">
-              {localize(runtimeToolsAvailable ? runtimeToolsMessage : 'com_ui_tools_mcp_no_tools')}
-            </p>
+            <CompactEmpty
+              icon={Wrench}
+              title={localize(
+                runtimeToolsAvailable ? runtimeToolsMessage : 'com_ui_tools_mcp_no_tools',
+              )}
+            />
           </Collapse>
         </div>
+        {hasTools && <Options {...options} summary />}
       </div>
 
-      {configDialogProps && <MCPConfigDialog {...configDialogProps} />}
+      {configDialogProps && (
+        <MCPConfigDialog
+          {...configDialogProps}
+          onCancel={() => setAutoSelectPending(false)}
+          onOpenChange={(open) => {
+            if (!open && !isBusy && !isReadyForAgent) setAutoSelectPending(false);
+            configDialogProps.onOpenChange(open);
+          }}
+        />
+      )}
       <MCPConfigDialog
         serverName={serverName}
         isOpen={oauthOpen && !isReadyForAgent}
