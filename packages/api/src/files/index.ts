@@ -37,6 +37,7 @@ export * from './upload/routing';
 export * from './upload/diagnostics';
 export * from './upload/fallback';
 export * from './upload/middleware';
+export * from './upload/validate';
 export * from './rag';
 export * from './embeddingRecovery';
 export * from './codeUploadRecovery';

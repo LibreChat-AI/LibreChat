@@ -140,6 +140,7 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/code'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/errors'),
+    ...jest.requireActual('../../../../packages/api/src/files/upload/validate'),
     extractContextText: jest.requireActual('../../../../packages/api/src/files/extract')
       .extractContextText,
     persistExtractedTextFile: jest.requireActual('../../../../packages/api/src/files/extract')

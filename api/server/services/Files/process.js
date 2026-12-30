@@ -2,8 +2,6 @@ const fs = require('fs');
 const mime = require('mime');
 const { v4 } = require('uuid');
 const {
-  isUUID,
-  megabyte,
   FileContext,
   FileSources,
   EToolResources,
@@ -75,6 +73,7 @@ const {
   uploadImageBuffer: uploadImageBufferWithDeps,
   saveBase64Image: saveBase64ImageWithDeps,
   UploadRefusalError,
+  validateUploadedFile,
 } = require('@librechat/api');
 const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
@@ -1249,83 +1248,14 @@ function saveBase64Image(url, params) {
  *   rejects files the provider allows.
  */
 function filterFile({ req, image, isAvatar, endpoint: endpointOverride }) {
-  const { file } = req;
-  const {
-    endpoint: requestEndpoint,
-    endpointType: requestEndpointType,
-    file_id,
-    width,
-    height,
-  } = req.body;
-  const endpoint = endpointOverride ?? requestEndpoint;
-  /* getEndpointFileConfig consults endpointType ahead of endpoint, so a composer upload
-   * carrying `agents` would keep the Agents policy and shadow the provider the override
-   * names. The override replaces both or neither. */
-  const endpointType = endpointOverride != null ? undefined : requestEndpointType;
-
-  if (!file_id && !isAvatar) {
-    throw new UploadRefusalError('No file_id provided', 400);
-  }
-
-  if (file.size === 0) {
-    throw new UploadRefusalError('com_error_files_empty', 400);
-  }
-
-  /* parse to validate api call, throws refusal on fail */
-  if (!isAvatar && !isUUID.safeParse(file_id).success) {
-    throw new UploadRefusalError('Invalid file_id provided', 400);
-  }
-
-  if (!endpoint && !isAvatar) {
-    throw new UploadRefusalError('No endpoint provided', 400);
-  }
-
-  const appConfig = req.config;
-  const fileConfig = mergeFileConfig(appConfig.fileConfig);
-
-  const endpointFileConfig = getEndpointFileConfig({
-    endpoint,
-    fileConfig,
-    endpointType,
+  validateUploadedFile({
+    file: req.file,
+    body: req.body,
+    fileConfig: req.config ? mergeFileConfig(req.config.fileConfig) : undefined,
+    image,
+    isAvatar,
+    endpointOverride,
   });
-  if (isAvatar !== true && endpointFileConfig?.disabled === true) {
-    throw new UploadRefusalError(`File uploads are disabled for ${endpoint} endpoint`, 403, {
-      redactedMessage: 'com_ui_attach_error_disabled',
-    });
-  }
-  const fileSizeLimit =
-    isAvatar === true ? fileConfig.avatarSizeLimit : endpointFileConfig.fileSizeLimit;
-
-  if (file.size > fileSizeLimit) {
-    throw new UploadRefusalError(
-      `File size limit of ${fileSizeLimit / megabyte} MB exceeded for ${
-        isAvatar ? 'avatar upload' : `${endpoint} endpoint`
-      }`,
-      413,
-      { redactedMessage: 'com_error_files_server_size_limit' },
-    );
-  }
-
-  const isSupportedMimeType = fileConfig.checkType(
-    file.mimetype,
-    endpointFileConfig.supportedMimeTypes,
-  );
-
-  if (!isSupportedMimeType) {
-    throw new UploadRefusalError('com_error_files_unsupported', 415);
-  }
-
-  if (!image || isAvatar === true) {
-    return;
-  }
-
-  if (!width) {
-    throw new UploadRefusalError('No width provided', 400);
-  }
-
-  if (!height) {
-    throw new UploadRefusalError('No height provided', 400);
-  }
 }
 
 module.exports = {
