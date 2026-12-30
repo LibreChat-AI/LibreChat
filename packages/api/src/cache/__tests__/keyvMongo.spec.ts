@@ -39,8 +39,9 @@ describe('KeyvMongo key index', () => {
   });
 
   it('builds the indexes that `migrate:indexes` looks for in the same collection', async () => {
+    await mongoose.connect(mongoServer.getUri());
     const logs = mongoose.connection.db!.collection('logs');
-    await keyvMongo.get('anything');
+    await keyvMongo.set('ban:user-1', 'value');
     await waitFor(async () => (await logs.indexes()).length === 3);
     await expect(
       buildMissingIndexes({ models: {}, connection: mongoose.connection }),
