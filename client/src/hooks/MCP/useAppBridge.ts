@@ -31,7 +31,7 @@ import {
   useMCPAppsPolicy,
 } from '~/Providers';
 import { buildHostStyleVariables, readHostTheme } from './styles';
-import { createWidthReader } from './width';
+import { createWidthReader, isWidth } from './width';
 import { logger } from '~/utils';
 
 type MessageContentBlock = { type?: string; text?: string };
@@ -654,9 +654,10 @@ export function useAppBridge({
     };
 
     bridge.addEventListener('sizechange', (params) => {
-      if (!cancelled) {
-        onSizeChangedRef.current({ ...params, width: widths.read(params.width) });
-      }
+      if (cancelled) return;
+      // Any width shows that the App runs, also one that must not fix the frame.
+      if (isWidth(params.width)) onLoadedRef.current?.();
+      onSizeChangedRef.current({ ...params, width: widths.read(params.width) });
     });
 
     bridge.addEventListener('requestteardown', async () => {

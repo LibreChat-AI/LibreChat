@@ -215,6 +215,7 @@ function mountBridge(
     userId?: string;
     withoutApproval?: boolean;
     onSizeChanged?: jest.Mock;
+    onLoaded?: jest.Mock;
     withholdPostApprovalProof?: boolean;
   } = {},
 ) {
@@ -259,7 +260,7 @@ function mountBridge(
         onRequestAction: callbacks.withoutApproval ? undefined : mockApproveAction,
         attempt: 0,
         onSizeChanged: callbacks.onSizeChanged ?? jest.fn(),
-        onLoaded: jest.fn(),
+        onLoaded: callbacks.onLoaded ?? jest.fn(),
         onTeardown: callbacks.onTeardown ?? jest.fn(),
         onFailed: callbacks.onFailed ?? jest.fn(),
       }),
@@ -1522,8 +1523,15 @@ describe('useAppBridge', () => {
       const measure = jest.spyOn(HTMLIFrameElement.prototype, 'getBoundingClientRect');
       measure.mockReturnValue(new DOMRect(0, 0, 600, 320));
       const onSizeChanged = jest.fn();
-      mountBridge(makeResource(), client, { onSizeChanged });
+      const onLoaded = jest.fn();
+      mountBridge(makeResource(), client, { onSizeChanged, onLoaded });
       await flush();
+      act(() => latest().emit('sizechange', { width: 0 }));
+      expect(onLoaded).not.toHaveBeenCalled();
+      // An App that never says "initialized" is shown once it reports a width, whichever it is.
+      act(() => latest().emit('sizechange', { width: 600 }));
+      expect(onLoaded).toHaveBeenCalledTimes(1);
+      onSizeChanged.mockClear();
       for (const width of [600, 480]) {
         act(() => latest().emit('sizechange', { width, height: 200 }));
       }

@@ -1,6 +1,9 @@
 /** Browsers round the width of a frame and of the window inside it differently. */
 const isSame = (left: number, right: number): boolean => Math.abs(left - right) <= 1;
 
+export const isWidth = (width: number | undefined): width is number =>
+  width !== undefined && Number.isFinite(width) && width > 0;
+
 /**
  * Tells the width an App asks for from an echo. The library reports the width of an App's own
  * window with every height, sometimes after the frame has already changed again. A frame that is
@@ -20,9 +23,9 @@ export function createWidthReader(initial: number) {
       current = width;
       if (wish === undefined) own.add(width);
     },
-    /** The width the App asks for, or nothing for an echo. */
+    /** The width the App asks for, or nothing for an echo and for what is no width. */
     read(width: number | undefined): number | undefined {
-      if (width === undefined || isEcho(width)) return undefined;
+      if (!isWidth(width) || isEcho(width)) return undefined;
       wish = width;
       return width;
     },

@@ -30,7 +30,12 @@ describe('createWidthReader', () => {
     }
   });
 
-  it('has nothing to read in a report without a width', () => {
-    expect(createWidthReader(738).read(undefined)).toBeUndefined();
+  it('reads nothing from a report without a usable width, and forgets it', () => {
+    const widths = createWidthReader(738);
+    for (const width of [undefined, 0, -1, NaN, Infinity]) {
+      expect(widths.read(width)).toBeUndefined();
+    }
+    for (const width of [350, 738]) widths.resized(width);
+    expect(widths.read(350)).toBeUndefined();
   });
 });
