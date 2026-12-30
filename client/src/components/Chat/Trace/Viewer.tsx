@@ -358,19 +358,16 @@ export default function Viewer({
     </Button>
   );
 
-  const selectionText = () => {
-    if (view == null) {
-      return null;
-    }
+  const selectionText = (selection: TraceWindow) => {
     if (scale === 'sequence') {
       return localize('com_ui_trace_selection_records', {
-        0: String(Math.floor(view.start) + 1),
-        1: String(Math.ceil(view.end)),
+        0: String(Math.floor(selection.start) + 1),
+        1: String(Math.ceil(selection.end)),
       });
     }
     return localize('com_ui_trace_selection', {
-      0: format.duration(view.start - model.start),
-      1: format.duration(view.end - model.start),
+      0: format.duration(selection.start - model.start),
+      1: format.duration(selection.end - model.start),
     });
   };
 
@@ -491,7 +488,7 @@ export default function Viewer({
             <div className="ms-auto flex items-center gap-1">
               {view != null && (
                 <span className="text-text-secondary text-xs tabular-nums" aria-live="polite">
-                  {selectionText()}
+                  {selectionText(view)}
                 </span>
               )}
               <Button

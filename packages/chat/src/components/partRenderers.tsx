@@ -226,31 +226,28 @@ const renderRetrieval: ToolRenderer = ({ toolCall, attachments, isSubmitting, on
   />
 );
 
-const renderBashProgrammatic: ToolRenderer = ({
-  toolCall,
-  toolCallId,
-  attachments,
-  isSubmitting,
-  hideAttachments,
-  onToolExpand,
-}) => (
-  <BashCall
-    stepId={toolCall.stepId}
-    args={toolCall.args}
-    output={toolCall.output ?? ''}
-    initialProgress={toolCall.progress ?? 0.1}
-    isSubmitting={isSubmitting}
-    runStepStatus={toolCall.runStepStatus}
-    runStepDurationMs={toolCall.runStepDurationMs}
-    backgrounded={toolCall.backgrounded}
-    backgroundCancelled={toolCall.backgroundTask?.cancelled === true}
-    attachments={attachments}
-    commandField="code"
-    hideAttachments={hideAttachments}
-    onExpand={onToolExpand}
-    toolCallId={toolCallId}
-  />
-);
+const renderBash =
+  (commandField: 'command' | 'code'): ToolRenderer =>
+  ({ toolCall, toolCallId, attachments, isSubmitting, hideAttachments, onToolExpand }) => (
+    <BashCall
+      stepId={toolCall.stepId}
+      args={toolCall.args}
+      output={toolCall.output ?? ''}
+      initialProgress={toolCall.progress ?? 0.1}
+      isSubmitting={isSubmitting}
+      runStepStatus={toolCall.runStepStatus}
+      runStepDurationMs={toolCall.runStepDurationMs}
+      backgrounded={toolCall.backgrounded}
+      backgroundCancelled={toolCall.backgroundTask?.cancelled === true}
+      {...(commandField === 'code' ? { commandField } : { executor: toolCall.executor })}
+      attachments={attachments}
+      hideAttachments={hideAttachments}
+      onExpand={onToolExpand}
+      toolCallId={toolCallId}
+    />
+  );
+
+const renderBashProgrammatic = renderBash('code');
 
 const renderWebSearch: ToolRenderer = ({
   toolCall,
@@ -406,31 +403,7 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   )),
   create_file: renderFileAuthoring('create_file'),
   edit_file: renderFileAuthoring('edit_file'),
-  [Tools.bash_tool]: ({
-    toolCall,
-    toolCallId,
-    attachments,
-    isSubmitting,
-    hideAttachments,
-    onToolExpand,
-  }) => (
-    <BashCall
-      stepId={toolCall.stepId}
-      args={toolCall.args}
-      output={toolCall.output ?? ''}
-      initialProgress={toolCall.progress ?? 0.1}
-      isSubmitting={isSubmitting}
-      runStepStatus={toolCall.runStepStatus}
-      runStepDurationMs={toolCall.runStepDurationMs}
-      backgrounded={toolCall.backgrounded}
-      backgroundCancelled={toolCall.backgroundTask?.cancelled === true}
-      executor={toolCall.executor}
-      attachments={attachments}
-      hideAttachments={hideAttachments}
-      onExpand={onToolExpand}
-      toolCallId={toolCallId}
-    />
-  ),
+  [Tools.bash_tool]: renderBash('command'),
   file_search: renderRetrieval,
   retrieval: renderRetrieval,
   [Tools.web_search]: renderWebSearch,

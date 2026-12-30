@@ -77,10 +77,6 @@ export function CompositeCitation(props: CompositeCitationProps) {
   const totalPages = sources.length;
 
   const getCitationLabel = () => {
-    if (!sources || sources.length === 0) {
-      return localize('com_citation_source');
-    }
-
     const firstSource = sources[0] as FileCitationSource;
     const remainingCount = sources.length - 1;
     const attribution =

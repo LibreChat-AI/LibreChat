@@ -365,9 +365,6 @@ const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] 
 
   if (count === 1) {
     const [attachment] = visibleAttachments;
-    if (!attachment) {
-      return null;
-    }
     return (
       <div className="my-2 flex flex-wrap items-center gap-2.5">
         <FileAttachment attachment={attachment} key={renderAttachmentKey('file', attachment, 0)} />

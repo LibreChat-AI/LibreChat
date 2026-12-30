@@ -41,6 +41,15 @@ export function useCitation({
   if (!_refType) {
     return undefined;
   }
+  return lookupCitation(searchResults, turn, index, _refType);
+}
+
+function lookupCitation(
+  searchResults: ReturnType<typeof useSearchContext>['searchResults'],
+  turn: number,
+  index: number,
+  _refType: string,
+): (t.Citation & t.Reference) | undefined {
   const refType = refTypeMap[_refType.toLowerCase()]
     ? refTypeMap[_refType.toLowerCase()]
     : _refType;
@@ -75,28 +84,10 @@ export function useCompositeCitations(
   const result: Array<t.Citation & t.Reference> = [];
 
   for (const { turn, refType: _refType, index } of citations) {
-    const refType = refTypeMap[_refType.toLowerCase()]
-      ? refTypeMap[_refType.toLowerCase()]
-      : _refType;
-
-    if (!searchResults || !searchResults[turn] || !searchResults[turn][refType]) {
-      continue;
+    const source = lookupCitation(searchResults, turn, index, _refType);
+    if (source) {
+      result.push(source);
     }
-    const source: CitationSource = searchResults[turn][refType][index];
-    if (!source) {
-      continue;
-    }
-
-    result.push({
-      ...source,
-      turn,
-      refType: _refType.toLowerCase(),
-      index,
-      link: source.link ?? '',
-      title: source.title ?? '',
-      snippet: source['snippet'] ?? '',
-      attribution: source.attribution ?? '',
-    });
   }
 
   return result;

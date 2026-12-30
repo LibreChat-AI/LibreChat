@@ -41,7 +41,7 @@ function isStandaloneMarker(text: string, position: number): boolean {
 function findNextMatch(
   text: string,
   position: number,
-): { type: string; match: RegExpExecArray | null; index: number } | null {
+): { type: string; match: RegExpExecArray | null } | null {
   // Reset regex lastIndex to start from current position
   SPAN_REGEX.lastIndex = position;
   COMPOSITE_REGEX.lastIndex = position;
@@ -55,21 +55,17 @@ function findNextMatch(
   let nextMatch: RegExpExecArray | null = null;
   let matchType = '';
   let matchIndex = -1;
-  let typeIndex = -1;
 
   if (spanMatch && (!nextMatch || spanMatch.index < matchIndex || matchIndex === -1)) {
     nextMatch = spanMatch;
     matchType = 'span';
     matchIndex = spanMatch.index;
-    // We can use a counter for typeIndex if needed
-    typeIndex = 0;
   }
 
   if (compositeMatch && (!nextMatch || compositeMatch.index < matchIndex || matchIndex === -1)) {
     nextMatch = compositeMatch;
     matchType = 'composite';
     matchIndex = compositeMatch.index;
-    typeIndex = 0;
   }
 
   // Anchors are ordered, so only those before the winning span or composite can win.
@@ -79,13 +75,13 @@ function findNextMatch(
       break;
     }
     if (isStandaloneMarker(text, match.index)) {
-      return { type: 'standalone', match, index: 0 };
+      return { type: 'standalone', match };
     }
   }
 
   if (!nextMatch) return null;
 
-  return { type: matchType, match: nextMatch, index: typeIndex };
+  return { type: matchType, match: nextMatch };
 }
 
 function processTree(tree: Node) {
@@ -101,9 +97,6 @@ function processTree(tree: Node) {
     // Single-pass processing through the string
     let currentPosition = 0;
 
-    // Important change: Create a map to track citation IDs by their position
-    // This ensures consistent IDs across multiple segments
-    const citationIds = new Map<number, string>();
     const typeCounts = { span: 0, composite: 0, standalone: 0 };
 
     while (currentPosition < originalValue.length) {
@@ -135,7 +128,6 @@ function processTree(tree: Node) {
 
       // Generate a unique ID for this citation based on its position in the text
       const citationId = `${type}-${typeCounts[type as keyof typeof typeCounts]}-${matchIndex}`;
-      citationIds.set(matchIndex, citationId);
 
       // Process based on match type
       switch (type) {

@@ -786,6 +786,7 @@ export function buildTraceModel(
   const shared = new Set<string>();
   const privateWrappers = new Set<string>();
   for (const node of nodes.values()) {
+    node.childIds.sort(compare);
     const { parentId, role, origin, messageId } = node.record;
     if (parentId == null || nodes.has(parentId)) {
       continue;
@@ -806,18 +807,6 @@ export function buildTraceModel(
   let sequence = 0;
   for (const turn of turns) {
     turn.rootIds.sort(compare);
-    for (const id of turn.rootIds) {
-      const stack = [{ id, depth: 0 }];
-      while (stack.length > 0) {
-        const entry = stack.pop();
-        const node = entry ? nodes.get(entry.id) : undefined;
-        if (!entry || !node) {
-          continue;
-        }
-        node.childIds.sort(compare);
-        stack.push(...node.childIds.map((childId) => ({ id: childId, depth: entry.depth + 1 })));
-      }
-    }
     const namedCalls = groupSteps(
       turn,
       nodes,
