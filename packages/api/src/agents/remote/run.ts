@@ -404,15 +404,15 @@ function collectAnswer(
   const collecting: RunParams['customHandlers'] = { ...handlers };
   for (const event of ANSWER_EVENTS) {
     collecting[event] = {
-      handle: (name, data: AnswerEvent | undefined, metadata, ...rest) => {
+      handle: (name, data: AnswerEvent | undefined, ...rest) => {
         if (data) {
           aggregateContent({ event, data });
-          live.write(event, data, metadata);
+          live.write(event, data, rest[0]);
           const activity = preview && activityOf(event, data);
           if (activity) preview?.report(activity);
           preview?.update(contentParts);
         }
-        return handlers?.[event]?.handle(name, data, metadata, ...rest);
+        return handlers?.[event]?.handle(name, data, ...rest);
       },
     };
   }
@@ -546,10 +546,10 @@ function collectAnswer(
   /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
   const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
   collecting[GraphEvents.ON_REASONING_DELTA] = {
-    handle: (name, data, metadata, ...rest) => {
-      live.write(GraphEvents.ON_REASONING_DELTA, data, metadata);
+    handle: (name, data, ...rest) => {
+      live.write(GraphEvents.ON_REASONING_DELTA, data, rest[0]);
       preview?.report('thinking');
-      return reasoning?.handle(name, data, metadata, ...rest);
+      return reasoning?.handle(name, data, ...rest);
     },
   };
   return {
