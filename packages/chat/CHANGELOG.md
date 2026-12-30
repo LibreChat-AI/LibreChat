@@ -12,6 +12,8 @@
 - The header of a titled group of steps still shows how many calls were stopped once the work ends. The count disappeared then.
 - A queued message stays in the queue when nobody can tell whether its start reached the server, and says "May already have been sent". It was lost.
 - A tool call that the rules refuse inside a running program shows as not run, with the reason, while the program still runs.
+- A tool call that a rule or a hook refused reads as not run in every place, also in the thread of a background subagent. It read as run.
+- `AnsweredQuestions` is exported from `@librechat/chat/components`: an agent's questions, each with its answer below. `ApprovalCard` takes `decision`, for a decision that was already sent.
 - A finished answer names the PDFs with more than 150 pages, from which OpenAI reads only the text after page 150. It needs a LibreChat server that counts the pages.
 - The form for a tool's input refuses times that do not exist, and treats a number field with only spaces as empty. It sent the spaces as 0.
 - Disabled entries of a menu are dimmed in the default theme too.
