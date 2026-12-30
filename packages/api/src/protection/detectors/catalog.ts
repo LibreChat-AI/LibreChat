@@ -101,7 +101,7 @@ const narrowMid = `[[\\p{L}\\p{N}\\-]--[${spacelessScripts}]]`;
 const narrowLetter = `[\\p{L}--[${spacelessScripts}]]`;
 const narrowTail = `[[\\p{L}\\p{N}_]--[${spacelessScripts}]]`;
 const narrowDomainShape = new RegExp(
-  `^(?:${narrowAtom}(?:${narrowMid}{0,61}${narrowAtom})?\\.){1,8}(${narrowLetter}{2,24})(?!${narrowTail}|-${narrowAtom}|\\.${narrowAtom})`,
+  `^(?:${narrowAtom}(?:${narrowMid}{0,61}${narrowAtom})?\\.){1,8}(${narrowLetter}{2,24})(?!${narrowTail}|-${narrowAtom}|\\.[\\p{L}\\p{N}])`,
   'v',
 );
 const domainShape =

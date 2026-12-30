@@ -57,6 +57,7 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['กรุณาติดต่อได้ที่alice@example.comขอบคุณ', 'alice@example.com'],
     ['ติดต่อalice@example.comขอบคุณ', 'alice@example.com'],
     ['用户@例子.中国', '用户@例子.中国'],
+    ['user@example.com.中国', 'user@example.com.中国'],
   ],
   phone_international: [
     ['tel:+4917012345678', '+4917012345678'],
