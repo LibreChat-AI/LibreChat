@@ -52,6 +52,7 @@ import { createConcurrencyLimiter } from '~/utils/promise';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from './limits';
 import { resolveGitHubSkill } from './githubImport';
 import { withSkillUploadIntent } from './intent';
+import { isDuplicateKeyError } from './errors';
 import { parseSkillMarkdown } from './parse';
 import { isBinaryBuffer } from './binary';
 import { readZipEntry } from './archive';
@@ -150,16 +151,6 @@ function isValidationError(error: unknown): error is Error & { code: string; iss
   return (
     error instanceof Error &&
     (error as Error & { code?: string }).code === 'SKILL_VALIDATION_FAILED'
-  );
-}
-
-/** Type guard for MongoDB duplicate key errors. */
-function isDuplicateKeyError(error: unknown): boolean {
-  return (
-    error != null &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code: unknown }).code === 11000
   );
 }
 

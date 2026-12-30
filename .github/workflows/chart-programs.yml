@@ -1,0 +1,58 @@
+name: MCP programs in the chart
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'helm/librechat/**'
+      - '!helm/librechat/**.md'
+      - 'packages/api/src/program-service.ts'
+      - 'packages/api/src/mcp/programs/**'
+      - 'packages/api/src/agents/host/program.ts'
+      - '.github/scripts/chart-programs.mjs'
+      - '.github/scripts/ask-programs.cjs'
+      - '.github/scripts/program-probe.mjs'
+      - '.github/workflows/chart-programs.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cluster:
+    name: MCP programs in a cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+      - name: Install the YAML parser of the check
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/js-yaml'].version")
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --prefix "$RUNNER_TEMP/yaml" "js-yaml@$version"
+      - uses: azure/setup-helm@v5
+      - uses: docker/setup-buildx-action@v4
+        with:
+          cleanup: false
+      # Reuse the dev branch registry buildcache read-only.
+      - name: Build production image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.multi
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: localhost/librechat:ci
+          cache-from: type=registry,ref=ghcr.io/librechat-ai/lc-dev-api:buildcache-amd64
+      - name: Run programs the way the chart does
+        run: |
+          ln -s "$RUNNER_TEMP/yaml/node_modules" node_modules
+          kind create cluster --wait 120s
+          kind load docker-image localhost/librechat:ci
+          node .github/scripts/chart-programs.mjs localhost/librechat:ci

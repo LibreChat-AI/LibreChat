@@ -1,60 +1,37 @@
 import { Types } from 'mongoose';
 import { validateSkillName } from '@librechat/data-schemas';
-import {
-  Permissions,
-  ResourceType,
-  PermissionBits,
-  PermissionTypes,
-  SKILL_NAME_MAX_LENGTH,
-} from 'librechat-data-provider';
-import type { PluginMethods } from '@librechat/data-schemas';
+import { SKILL_NAME_MAX_LENGTH } from 'librechat-data-provider';
 import type {
   DeploymentSkillBaseMethods,
   LayeredSkillMethods,
   DeploymentSkill,
   SkillLayer,
 } from '~/skills/deployment';
-import type { StoredPackage, PackageContent, PackageCacheDeps } from './packages';
-import type { CheckAccessParams } from '~/middleware/access';
+import type { FindInstalledPlugins, FindPluginsOptions, PluginUser } from './installed';
+import type { StoredPackage, PackageContent, PackageCache } from './packages';
 import { DeploymentSkillRegistry, layerSkillMethods } from '~/skills/deployment';
 import { PLUGIN_SKILL_SOURCE, isPluginSkillId, pluginSkillId } from './ids';
-import { createPackageCache, hasCode } from './packages';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { checkAccess } from '~/middleware/access';
 import { loadPluginSkills } from '../skills';
 
-export interface PluginUser {
-  userId: string;
-  role?: string | null;
-  idOnTheSource?: string | null;
-}
-
-export interface PluginSkillsDeps<TId>
-  extends Pick<PackageCacheDeps<never>, 'store' | 'loadConfig'> {
+export interface PluginSkillsDeps<TId> {
   /** An id as the caller's database has it. */
   toId: (id: string) => TId;
-  db: Pick<
-    PluginMethods,
-    'listPluginInstalls' | 'getPlugins' | 'getCurrentPluginVersions' | 'getAgreedPluginVersion'
-  >;
-  getRoleByName: CheckAccessParams['getRoleByName'];
-  findAccessibleResources: (
-    params: PluginUser & { resourceType: ResourceType; requiredPermissions: number },
-  ) => Promise<{ toString(): string }[]>;
-  logger: { warn: (...args: unknown[]) => void; error: (...args: unknown[]) => void };
-}
-
-export interface FindSkillsOptions {
-  /** Also the plugins in the person's list that are switched off. */
-  withOff?: boolean;
+  findPlugins: FindInstalledPlugins;
+  packages: PackageCache<{ skills: ReadonlyMap<string, DeploymentSkill> }>;
+  logger: { error: (...args: unknown[]) => void };
 }
 
 export interface PluginSkills<TId> {
   /**
-   * The skills of the plugins a person has switched on, in the versions they agreed to. This is the
-   * only place that reads the database; everything else goes by the ids it returned.
+   * The skills of the plugins a person has switched on, in the versions they agreed to. Everything
+   * else goes by the ids it returned.
    */
-  findSkillIds: (user: PluginUser, options?: FindSkillsOptions) => Promise<TId[]>;
+  findSkillIds: (user: PluginUser, options?: FindPluginsOptions) => Promise<TId[]>;
+  /** The skills of these versions, which can be read from now on. */
+  listSkillIds: (versions: readonly StoredPackage[]) => TId[];
+  /** The plugin of a skill whose id came from here. */
+  pluginOfSkill: (id: { toString(): string }) => string | undefined;
   /** Adds the skills of plugins to the methods that read stored ones. */
   withSkills: <T extends DeploymentSkillBaseMethods>(base: T) => T & LayeredSkillMethods;
   /** Reads a file of such a skill, and refuses every other path. */
@@ -102,65 +79,58 @@ export function namePluginSkills(names: readonly string[], plugin: string): Map<
   return chosen;
 }
 
-const COLLECTIONS = ['plugins', 'pluginversions', 'plugininstalls'] as const;
-
-/** MongoDB's answer to a login that may not read a collection, as before its rights are renewed. */
-const isRefused = (error: unknown): boolean => hasCode(error, 13);
+/** The skills of an unpacked package as the ones LibreChat uses, by id. */
+export async function readSkills(
+  root: string,
+  stored: StoredPackage,
+): Promise<PackageContent<Map<string, DeploymentSkill>>> {
+  const { skills } = await loadPluginSkills(root, `${stored.pluginId}:${stored.number}`);
+  const names = namePluginSkills(
+    skills.map(({ name }) => name),
+    stored.name,
+  );
+  const shared = { createdAt: stored.createdAt, updatedAt: stored.createdAt };
+  const sizes = new Map(
+    skills.flatMap(({ files }) => files.map(({ filepath, bytes }) => [filepath, bytes])),
+  );
+  const value = new Map(
+    skills.map((skill): [string, DeploymentSkill] => {
+      const id = pluginSkillId(stored, skill.name);
+      const _id = new Types.ObjectId(id);
+      return [
+        id,
+        {
+          ...skill,
+          ...shared,
+          _id,
+          name: names.get(skill.name) ?? skill.name,
+          version: stored.number,
+          source: PLUGIN_SKILL_SOURCE,
+          authorName: stored.displayName ?? stored.name,
+          isPublic: false,
+          deployment: false,
+          sourceMetadata: {
+            plugin: stored.name,
+            directory: skill.sourceMetadata.directory,
+          },
+          /** The text of a file is kept once it is asked for, not for all of them. */
+          files: skill.files.map(({ content: _content, isBinary: _isBinary, ...file }) => ({
+            ...file,
+            ...shared,
+            skillId: _id,
+            source: PLUGIN_SKILL_SOURCE,
+          })),
+        },
+      ];
+    }),
+  );
+  return { value, sizes };
+}
 
 export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkills<TId> {
-  const { db, logger } = deps;
+  const { findPlugins, packages, logger } = deps;
   /** The versions behind an id, newest first. */
   const known = new Map<string, StoredPackage[]>();
-  let isMissingRights = false;
-  const packages = createPackageCache({ ...deps, read: readSkills });
-
-  /** The skills of an unpacked package as the ones LibreChat uses, by id. */
-  async function readSkills(
-    root: string,
-    stored: StoredPackage,
-  ): Promise<PackageContent<Map<string, DeploymentSkill>>> {
-    const { skills } = await loadPluginSkills(root, `${stored.pluginId}:${stored.number}`);
-    const names = namePluginSkills(
-      skills.map(({ name }) => name),
-      stored.name,
-    );
-    const shared = { createdAt: stored.createdAt, updatedAt: stored.createdAt };
-    const sizes = new Map(
-      skills.flatMap(({ files }) => files.map(({ filepath, bytes }) => [filepath, bytes])),
-    );
-    const value = new Map(
-      skills.map((skill): [string, DeploymentSkill] => {
-        const id = pluginSkillId(stored, skill.name);
-        const _id = new Types.ObjectId(id);
-        return [
-          id,
-          {
-            ...skill,
-            ...shared,
-            _id,
-            name: names.get(skill.name) ?? skill.name,
-            version: stored.number,
-            source: PLUGIN_SKILL_SOURCE,
-            authorName: stored.displayName ?? stored.name,
-            isPublic: false,
-            deployment: false,
-            sourceMetadata: {
-              plugin: stored.name,
-              directory: skill.sourceMetadata.directory,
-            },
-            /** The text of a file is kept once it is asked for, not for all of them. */
-            files: skill.files.map(({ content: _content, isBinary: _isBinary, ...file }) => ({
-              ...file,
-              ...shared,
-              skillId: _id,
-              source: PLUGIN_SKILL_SOURCE,
-            })),
-          },
-        ];
-      }),
-    );
-    return { value, sizes };
-  }
 
   function remember(id: string, stored: StoredPackage): void {
     const others = (known.get(id) ?? []).filter(({ number }) => number !== stored.number);
@@ -174,81 +144,14 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
     }
   }
 
-  async function findVersions(
-    user: PluginUser,
-    { withOff = false }: FindSkillsOptions = {},
-  ): Promise<StoredPackage[]> {
-    const installs = new Map(
-      (await db.listPluginInstalls(user.userId))
-        .filter(({ enabled }) => enabled || withOff)
-        .map(({ pluginId, version }) => [pluginId, version]),
-    );
-    if (installs.size === 0) {
-      return [];
-    }
-    const [found, viewable] = await Promise.all([
-      db.getPlugins([...installs.keys()]),
-      deps.findAccessibleResources({
-        ...user,
-        resourceType: ResourceType.PLUGIN,
-        requiredPermissions: PermissionBits.VIEW,
-      }),
-    ]);
-    const visible = new Set(viewable.map(String));
-    const plugins = found.filter(({ pluginId }) => visible.has(pluginId));
-    const current = await db.getCurrentPluginVersions(plugins);
-    const versions = await Promise.all(
-      plugins.map(async (plugin): Promise<StoredPackage[]> => {
-        const agreed = installs.get(plugin.pluginId) ?? 0;
-        const latest = current.get(plugin.pluginId);
-        const { owner, name, displayName } = plugin;
-        if (latest && latest.since <= agreed) {
-          return [{ ...latest, owner, name, displayName }];
-        }
-        const earlier = await db.getAgreedPluginVersion(plugin, agreed);
-        if (!earlier) {
-          return [];
-        }
-        const { contents: _contents, grants: _grants, ...version } = earlier;
-        return [{ ...version, owner, name, displayName }];
+  const listSkillIds = (versions: readonly StoredPackage[]): TId[] =>
+    versions.flatMap((stored) =>
+      stored.summary.skills.map((name) => {
+        const id = pluginSkillId(stored, name);
+        remember(id, stored);
+        return deps.toId(id);
       }),
     );
-    return versions.flat();
-  }
-
-  async function findSkillIds(user: PluginUser, options?: FindSkillsOptions): Promise<TId[]> {
-    const { userId, role } = user;
-    const isAllowed = await checkAccess({
-      user: { id: userId, role: role ?? undefined },
-      permissionType: PermissionTypes.PLUGINS,
-      permissions: [Permissions.USE],
-      getRoleByName: deps.getRoleByName,
-    });
-    if (!isAllowed) {
-      return [];
-    }
-    try {
-      const versions = await findVersions(user, options);
-      return versions.flatMap((stored) =>
-        stored.summary.skills.map((name) => {
-          const id = pluginSkillId(stored, name);
-          remember(id, stored);
-          return deps.toId(id);
-        }),
-      );
-    } catch (error) {
-      if (!isRefused(error)) {
-        throw error;
-      }
-      if (!isMissingRights) {
-        isMissingRights = true;
-        logger.warn(
-          `[plugins] Plugins people added are left out of runs: the database login of this process may not read ${COLLECTIONS.join(', ')}. Renew its rights.`,
-        );
-      }
-      return [];
-    }
-  }
 
   async function open(
     ids: readonly { toString(): string }[],
@@ -267,8 +170,10 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
     /** By name, with the id. */
     const unreadable = new Map<string, string>();
     const loaded = await Promise.all(
-      [...stored].map((item) =>
-        packages.get(item).catch((error) => {
+      [...stored].map(async (item): Promise<ReadonlyMap<string, DeploymentSkill>> => {
+        try {
+          return (await packages.get(item)).skills;
+        } catch (error) {
           /** The other plugins still work. */
           logger.error('[plugins] The skills of a plugin cannot be read', {
             pluginId: item.pluginId,
@@ -280,9 +185,9 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
               unreadable.set(name, id);
             }
           }
-          return new Map<string, DeploymentSkill>();
-        }),
-      ),
+          return new Map();
+        }
+      }),
     );
     const skills = new Map<string, DeploymentSkill>();
     for (const [id, skill] of loaded.flatMap((entries) => [...entries])) {
@@ -318,7 +223,9 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
   };
 
   return {
-    findSkillIds,
+    listSkillIds,
+    pluginOfSkill: (id) => known.get(id.toString())?.[0].pluginId,
+    findSkillIds: async (user, options) => listSkillIds(await findPlugins(user, options)),
     withSkills: (base) => layerSkillMethods(base, layer),
     openFile: packages.open,
   };

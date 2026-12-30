@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import useLocalize from '~/hooks/useLocalize';
-import { hasLostFocus } from './focus';
+import { hasLostFocus } from '../focus';
 
 /** Puts text where the cursor is, keeping the browser's undo where it can. */
 function insert(field: HTMLTextAreaElement, text: string): string {

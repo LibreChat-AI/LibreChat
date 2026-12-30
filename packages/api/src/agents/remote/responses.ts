@@ -123,6 +123,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { copySubagentBuffers } from '../aggregation';
 import { getTransactionsConfig } from '~/app/config';
 import { answersWithConfiguredModel } from '../sdk';
+import { joinSkillScopes } from '~/agents/plugins';
 import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { withArticle } from '~/protection/label';
@@ -681,7 +682,7 @@ export async function runRemoteResponse(
         payload: previousMessages,
         signal: execution.signal,
         agentId: primaryConfig.id,
-        accessibleSkillIds,
+        ...joinSkillScopes(accessibleSkillIds, runAgents),
         executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
           userId: principal.userId,
           conversationId,

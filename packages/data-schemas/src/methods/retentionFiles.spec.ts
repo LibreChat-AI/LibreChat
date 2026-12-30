@@ -613,6 +613,18 @@ describe('releasing files kept by a permanent holder', () => {
     expect((await hold(file))?.getTime()).toBeGreaterThanOrEqual(deadline.getTime());
   });
 
+  it('keeps a queued upload for good once a permanent chat references it', async () => {
+    const user = objectId();
+    const file = randomUUID();
+    const mark = new Date(Date.now() - DAY);
+    await upload(user, file, { retentionHold: mark, queuedUploadHold: mark });
+    await chat(user, [file]);
+
+    expect(await methods.releaseHeldFiles()).toEqual({ examined: 1, released: 0 });
+    expect(await hold(file)).toBeNull();
+    expect(await expiry(file)).toBeNull();
+  });
+
   it('counts a schedule that references the upload as a holder', async () => {
     const { user, file, original, fork, deadline } = await shared();
     await gone(original);

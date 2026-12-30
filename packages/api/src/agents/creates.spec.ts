@@ -129,6 +129,7 @@ function makeDeps(overrides: Partial<CreateAgentDeps> = {}): CreateAgentDeps {
         sort as Parameters<Methods['getFiles']>[1],
         select as Parameters<Methods['getFiles']>[2],
       ),
+    checkPlugins: async () => null,
     pruneToolResourceFileIds: jest.fn().mockResolvedValue(0),
     replaceSubagentGraphAgentId: (subagents) => subagents,
     classifyAgentReferences: async (agentIds) => {

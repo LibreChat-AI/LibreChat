@@ -23,11 +23,13 @@ export interface SkillAccessParams extends Pick<LoadSkillStatesParams, 'appConfi
   idOnTheSource?: string | null;
 }
 
-export type FindPluginSkillIds<TId> = (user: {
+export interface SkillAccessUser {
   userId: string;
   role?: string | null;
   idOnTheSource?: string | null;
-}) => Promise<TId[]>;
+}
+
+export type FindPluginSkillIds<TId> = (user: SkillAccessUser) => Promise<TId[]>;
 
 /**
  * Adding a plugin is what turns its skills on, so they count as switched on by the user until
@@ -53,6 +55,8 @@ export interface SkillAccessDeps<TId> extends Pick<LoadSkillStatesParams, 'getUs
   withDeploymentSkillIds: (ids: TId[]) => TId[];
   /** The skills of the plugins the user has switched on. */
   findPluginSkillIds: FindPluginSkillIds<TId>;
+  /** The MCP servers of those plugins, by name. */
+  findPluginServers?: FindPluginSkillIds<string>;
   canCreateSkill: () => Promise<boolean>;
   /** Whether the user's role may use skills at all, deployment skills included. */
   canUseSkills: () => Promise<boolean>;
@@ -62,6 +66,8 @@ export interface SkillAccess<TId> extends LoadedSkillStates {
   accessibleSkillIds: TId[];
   editableSkillIds: TId[];
   skillCreateAllowed: boolean;
+  /** They follow the skills: an agent has them where it has all skills of the person. */
+  pluginServers: string[];
 }
 
 /**
@@ -81,13 +87,14 @@ export async function loadSkillAccess<TId extends { toString(): string }>(
     ...(await loadStates([])),
     accessibleSkillIds: [],
     editableSkillIds: [],
+    pluginServers: [],
     skillCreateAllowed: false,
   });
   if (!enabled) {
     return none();
   }
   const plugged = deps.findPluginSkillIds({ userId, role, idOnTheSource });
-  const [allowed, pluginSkillIds, viewable, editableSkillIds, skillCreateAllowed] =
+  const [allowed, pluginSkillIds, viewable, editableSkillIds, skillCreateAllowed, pluginServers] =
     await Promise.all([
       deps.canUseSkills(),
       plugged,
@@ -111,12 +118,14 @@ export async function loadSkillAccess<TId extends { toString(): string }>(
         requiredPermissions: PermissionBits.EDIT,
       }),
       deps.canCreateSkill(),
+      deps.findPluginServers?.({ userId, role, idOnTheSource }) ?? [],
     ]);
   if (!allowed) {
     return none();
   }
   const { ids, skillStates, defaultActiveOnShare } = viewable;
   return {
+    pluginServers,
     editableSkillIds,
     skillCreateAllowed,
     defaultActiveOnShare,
@@ -175,6 +184,11 @@ export interface SkillUseDeps<TPrincipal> {
   >;
   getRoleByName: CheckAccessParams['getRoleByName'];
   findPluginSkillIds: FindPluginSkillIds<{ toString(): string }>;
+  /** The skills of the plugins that belong to an agent. */
+  findAgentSkillIds?: (
+    agent: NonNullable<SkillScope['plugins']>,
+    user: SkillAccessUser,
+  ) => Promise<string[]>;
   getUserPrincipals: (params: {
     userId: string;
     role?: string;
@@ -226,6 +240,7 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
     let loaded: Promise<SkillUser | null> | undefined;
     let membership: Promise<TPrincipal[]> | undefined;
     let plugged: Promise<Set<string>> | undefined;
+    let conveyed: Promise<Set<string>> | undefined;
     const unavailable = (error: unknown): never => {
       logger.warn('[skillUse] Could not check access to a skill', getSafeErrorMetadata(error));
       throw new Error('Could not check skill access. Please try again.');
@@ -243,7 +258,17 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
       plugged ??= deps
         .findPluginSkillIds({ userId: id, role, idOnTheSource })
         .then((ids) => new Set(ids.map(String)), unavailable);
-      return (await plugged).has(skillId);
+      if ((await plugged).has(skillId)) {
+        return true;
+      }
+      conveyed ??= Promise.all(
+        (scopes ?? []).map(async ({ plugins }) =>
+          plugins && deps.findAgentSkillIds
+            ? deps.findAgentSkillIds(plugins, { userId: id, role, idOnTheSource })
+            : [],
+        ),
+      ).then((found) => new Set(found.flat()), unavailable);
+      return (await conveyed).has(skillId);
     };
 
     const accept = async (skill: SkillCandidate): Promise<boolean> => {

@@ -1,5 +1,6 @@
 import os from 'node:os';
 import JSZip from 'jszip';
+import { Keyv } from 'keyv';
 import path from 'node:path';
 import mongoose from 'mongoose';
 import { AxiosError } from 'axios';
@@ -25,9 +26,15 @@ import type { PluginDetail, PluginPreview } from 'librechat-data-provider';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { PluginCaller, PluginOutcome, PluginServiceDeps } from './service';
 import type { ArtifactStorageStrategy } from '~/exhibit/store';
+import type { SignInCleanerDeps } from './signins';
 import type { PackageRequest } from './read';
+import { cleanupMCPServerOAuth, MCPOAuthRevocationError } from '~/mcp/oauth/cleanup';
 import { createArtifactStore } from '~/exhibit/store';
+import { MCPOAuthHandler } from '~/mcp/oauth/handler';
+import { MCPTokenStorage } from '~/mcp/oauth/tokens';
+import { FlowStateManager } from '~/flow/manager';
 import { createPluginService } from './service';
+import { createSignInCleaner } from './signins';
 import { createPluginCleaner } from './clear';
 
 const COMMIT = 'a'.repeat(40);
@@ -107,6 +114,32 @@ const grantPermission: PluginServiceDeps['grantPermission'] = async (grant) =>
     roles[grant.accessRoleId] ?? 0,
     grant.grantedBy,
   );
+/** Stands in for the part that asks the provider, with the real tokens. */
+const deleteSignIn: SignInCleanerDeps['uninstallOAuthMCP'] = async (userId, key) => {
+  const identifier = key.replace('mcp_', 'mcp:');
+  for (const [type, end] of [
+    ['mcp_oauth_client', ':client'],
+    ['mcp_oauth', ''],
+    ['mcp_oauth_refresh', ':refresh'],
+  ]) {
+    await db.deleteTokens({ userId, type, identifier: `${identifier}${end}` });
+  }
+};
+const uninstall = jest.fn(deleteSignIn);
+const disconnect = jest.fn(async (_userId: string, _serverName: string) => undefined);
+const invalidateTools = jest.fn(
+  async (_holder: { userId: string; serverName: string }) => undefined,
+);
+const refusals = jest.fn();
+const clearSignIns: PluginServiceDeps['clearSignIns'] = (...input) =>
+  createSignInCleaner({
+    disconnect,
+    invalidateTools,
+    logger: { warn: refusals },
+    uninstallOAuthMCP: uninstall,
+    resolveAllowlists: async () => ({}),
+    findHolders: db.findMCPServerOAuthTokenUserIds,
+  })(...input);
 const service = (overrides: Partial<PluginServiceDeps> = {}) =>
   createPluginService({
     db,
@@ -114,6 +147,8 @@ const service = (overrides: Partial<PluginServiceDeps> = {}) =>
     download,
     hasCapability,
     grantPermission,
+    findServers: async () => ({}),
+    clearSignIns,
     logger: { error: errors },
     ...overrides,
   });
@@ -157,12 +192,17 @@ async function update(who: PluginCaller, pluginId: string, files: Files) {
 const stored = async () =>
   (await fs.readdir(root, { recursive: true })).filter((name) => name.endsWith('.zip'));
 const records = ['Plugin', 'PluginVersion', 'PluginInstall', 'AclEntry'];
+const signIns = async () =>
+  (await mongoose.models.Token.find({}, { userId: 1, identifier: 1 }).lean())
+    .map(({ userId, identifier }) => `${userId} ${identifier}`)
+    .sort();
 const rows = async () =>
   Promise.all(records.map((name) => mongoose.models[name].countDocuments({})));
 const clear = (region?: string) =>
   createPluginCleaner({
     db,
     store,
+    clearSignIns,
     logger: { error: errors },
     getRegion: () => region,
     loadConfig: async () => undefined,
@@ -186,7 +226,8 @@ afterAll(async () => {
 
 afterEach(async () => {
   jest.clearAllMocks();
-  await Promise.all(records.map((name) => mongoose.models[name].deleteMany({})));
+  uninstall.mockImplementation(deleteSignIn);
+  await Promise.all([...records, 'Token'].map((name) => mongoose.models[name].deleteMany({})));
   await fs.rm(root, { recursive: true, force: true });
   await fs.mkdir(root);
 });
@@ -278,13 +319,16 @@ describe('looking at a package', () => {
   });
 
   it('leaves no folder behind, whether it works or not', async () => {
-    const left = async () =>
-      (await fs.readdir(os.tmpdir())).filter((name) => name.startsWith('librechat-plugin-'));
-    const before = await left();
+    /** Other tests that run now use the shared folder. */
+    const own = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-look-'));
+    const tmpdir = jest.spyOn(os, 'tmpdir').mockReturnValue(own);
     await look(caller(), { origin: { file: await zip(basic) } });
     const broken = await zip({ 'plugin.json': manifest('kit'), 'skills/a:b/SKILL.md': 'x' });
     expect(codeOf(await service().preview(caller(), { origin: { file: broken } }))).not.toBe('ok');
-    expect(await left()).toEqual(before);
+    expect(tmpdir).toHaveBeenCalled();
+    expect(await fs.readdir(own)).toEqual([]);
+    tmpdir.mockRestore();
+    await fs.rm(own, { recursive: true });
   });
 
   it('gives the same checksum for the same files, however they were packed', async () => {
@@ -408,9 +452,9 @@ describe('looking at a package', () => {
     value(await service().saveInstall(who, other.id, input));
   });
 
-  it('reads only so many packages at once, each for the request it belongs to', async () => {
+  it('downloads only so many at once, each for the request it belongs to', async () => {
     const config = await AppService({
-      config: { agentPlugins: { library: { maxReadsAtOnce: 2 } } },
+      config: { agentPlugins: { library: { maxDownloadsAtOnce: 2 } } },
     });
     const request = new AsyncLocalStorage<number>();
     const archive = await zip(basic, COMMIT);
@@ -434,6 +478,47 @@ describe('looking at a package', () => {
     expect(shown.map(codeOf)).toEqual(Array(5).fill('ok'));
     expect(seen).toEqual([1, 2, 3, 4, 5]);
     expect(most).toBe(2);
+  });
+
+  it('holds the limit of a person who uploads several at once', async () => {
+    const config = await AppService({
+      config: { agentPlugins: { library: { maxReadsAtOnce: 1, maxPerUser: 1 } } },
+    });
+    const who = { ...caller(), config };
+    const origin = { file: await zip(basic) };
+    const { checksum } = await look(who, { origin });
+    const library = service();
+    const added = await Promise.all([1, 2, 3].map(() => library.add(who, { origin, checksum })));
+    expect(added.map(codeOf).sort()).toEqual(['ok', 'plugin_limit', 'plugin_limit']);
+  });
+
+  it('stores only so many packages at once, whatever is still being downloaded', async () => {
+    const config = await AppService({
+      config: { agentPlugins: { library: { maxReadsAtOnce: 1, maxDownloadsAtOnce: 1 } } },
+    });
+    const who = { ...caller(), config };
+    const library = service();
+    let finish = (_archive: Buffer): void => undefined;
+    download.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const waiting = library.preview(who, { origin: { address: 'acme/kits' } });
+    const origin = { file: await zip(basic) };
+    const { checksum } = await look(who, { origin });
+    let [active, most] = [0, 0];
+    const save = disk.saveBuffer.getMockImplementation();
+    disk.saveBuffer.mockImplementation(async (params) => {
+      most = Math.max(most, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active--;
+      return save?.(params) ?? '';
+    });
+    const added = await Promise.all([1, 2, 3].map(() => library.add(who, { origin, checksum })));
+    if (save) {
+      disk.saveBuffer.mockImplementation(save);
+    }
+    expect(added.map(codeOf)).toEqual(['ok', 'ok', 'ok']);
+    expect(most).toBe(1);
+    finish(await zip(basic, COMMIT));
+    expect(codeOf(await waiting)).toBe('ok');
   });
 
   it('checks the files against the content filters', async () => {
@@ -864,6 +949,160 @@ describe('removing', () => {
     await clear();
     expect(await rows()).toEqual([0, 0, 0, 0]);
     expect(await stored()).toEqual([]);
+  });
+
+  describe('and the sign-ins to its servers', () => {
+    const url = 'https://docs.example.com/mcp';
+    const files: Files = {
+      ...basic,
+      'mcp.json': servers({ docs: { type: 'streamable-http', url } }),
+    };
+    const signIn = async (who: PluginCaller, name: string) => {
+      for (const [type, end] of [
+        ['mcp_oauth_client', ':client'],
+        ['mcp_oauth', ''],
+      ]) {
+        const identifier = `mcp:${name}${end}`;
+        await db.createToken({ userId: who.user.id, type, identifier, token: 'x', expiresIn: 600 });
+      }
+    };
+    const heldBy = (who: PluginCaller, name: string) => [
+      `${who.user.id} mcp:${name}`,
+      `${who.user.id} mcp:${name}:client`,
+    ];
+
+    it('go for everybody, also those of earlier versions, and no others', async () => {
+      const [owner, reader] = [caller(), caller()];
+      const plugin = await add(owner, files);
+      const moved = { docs: { type: 'streamable-http', url: `${url}/new` } };
+      value(await update(owner, plugin.id, { ...files, 'mcp.json': servers(moved) }));
+      const kept = await add(owner, files);
+      const names = (await db.listPluginServers(plugin.id)).map(({ name }) => name);
+      const [other] = await db.listPluginServers(kept.id);
+      expect(new Set([...names, other.name]).size).toBe(3);
+      await signIn(owner, names[0]);
+      await signIn(reader, names[1]);
+      await signIn(reader, other.name);
+      await service().remove(owner, plugin.id);
+      await clear();
+      expect(await signIns()).toEqual(heldBy(reader, other.name));
+      expect(await rows()).toEqual([1, 1, 1, 1]);
+      expect(uninstall).toHaveBeenCalledTimes(2);
+      expect(uninstall.mock.calls[0][3]).toMatchObject({ url, requiresOAuth: true });
+      expect(disconnect.mock.calls).toEqual([
+        [owner.user.id, names[0]],
+        [reader.user.id, names[1]],
+      ]);
+      expect(invalidateTools).toHaveBeenCalledWith({
+        userId: owner.user.id,
+        serverName: names[0],
+      });
+    });
+
+    it('keep the plugin in the queue while one of them cannot be deleted', async () => {
+      const owner = caller();
+      const plugin = await add(owner, files);
+      const [{ name }] = await db.listPluginServers(plugin.id);
+      await signIn(owner, name);
+      await service().remove(owner, plugin.id);
+      const deleteTokens = jest.fn(db.deleteTokens);
+      deleteTokens.mockRejectedValueOnce(new Error('down'));
+      uninstall.mockImplementation((userId, pluginKey, _config, server, teardown) =>
+        cleanupMCPServerOAuth({
+          userId,
+          pluginKey,
+          teardown,
+          serverConfigOverride: server,
+          dependencies: {
+            deleteTokens,
+            findToken: db.findToken,
+            tokenStorage: MCPTokenStorage,
+            oauthHandler: MCPOAuthHandler,
+            flowManager: new FlowStateManager(new Keyv(), { ttl: 1000, ci: true }),
+            getServerConfig: async () => undefined,
+            ensureConfigServers: async () => ({}),
+            isRegisteredOAuthServer: async () => false,
+          },
+        }),
+      );
+      await clear();
+      expect(await signIns()).not.toEqual([]);
+      expect(await rows()).toEqual([1, 1, 1, 1]);
+      await clear();
+      expect(await signIns()).toEqual([]);
+      expect(await rows()).toEqual([0, 0, 0, 0]);
+    });
+
+    it('do not keep the plugin when a provider refuses to revoke one', async () => {
+      const owner = caller();
+      const plugin = await add(owner, files);
+      const [{ name }] = await db.listPluginServers(plugin.id);
+      await signIn(owner, name);
+      await service().remove(owner, plugin.id);
+      uninstall.mockRejectedValueOnce(new MCPOAuthRevocationError(name, ['refresh']));
+      await clear();
+      expect(await rows()).toEqual([0, 0, 0, 0]);
+      expect(errors).not.toHaveBeenCalled();
+      expect(refusals).toHaveBeenCalledWith(expect.stringContaining('did not revoke'), {
+        userId: owner.user.id,
+        serverName: name,
+        tokenTypes: ['refresh'],
+      });
+    });
+
+    it('are tried again before the plugin is forgotten', async () => {
+      const owner = caller();
+      const plugin = await add(owner, files);
+      const [{ name }] = await db.listPluginServers(plugin.id);
+      await signIn(owner, name);
+      await service().remove(owner, plugin.id);
+      uninstall.mockRejectedValueOnce(new Error('down'));
+      await clear();
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(await stored()).toHaveLength(1);
+      expect(await rows()).toEqual([1, 1, 1, 1]);
+      await clear();
+      expect(await signIns()).toEqual([]);
+      expect(await rows()).toEqual([0, 0, 0, 0]);
+    });
+
+    it('go for a person who removes it from their list, unless an agent still has it', async () => {
+      const [owner, reader] = [caller(), caller()];
+      const plugin = await add(owner, files);
+      const [{ name }] = await db.listPluginServers(plugin.id);
+      await share(plugin.id, reader);
+      const join = async () =>
+        value(await service().saveInstall(reader, plugin.id, { enabled: true, accept: 1 }));
+      await join();
+      await signIn(owner, name);
+      await signIn(reader, name);
+      const both = [...heldBy(owner, name), ...heldBy(reader, name)].sort();
+
+      value(await service().saveInstall(reader, plugin.id, { enabled: false }));
+      expect(await signIns()).toEqual(both);
+
+      const options = { type: 'streamable-http' as const, url, source: 'user' as const };
+      const findServers: PluginServiceDeps['findServers'] = async ({ name: asked = '' }) => ({
+        [asked]: { ...options, pluginId: plugin.id, oauthPrompt: 'on_use', consumeOnly: true },
+      });
+      value(await service({ findServers }).removeInstall(reader, plugin.id));
+      expect(await signIns()).toEqual(both);
+
+      await join();
+      value(await service().removeInstall(reader, plugin.id));
+      expect(await signIns()).toEqual(heldBy(owner, name));
+    });
+
+    it('do not keep a person from removing it when they cannot be cleared', async () => {
+      const owner = caller();
+      const plugin = await add(owner, files);
+      const [{ name }] = await db.listPluginServers(plugin.id);
+      await signIn(owner, name);
+      uninstall.mockRejectedValueOnce(new Error('down'));
+      value(await service().removeInstall(owner, plugin.id));
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(await db.getPluginInstall(owner.user.id, plugin.id)).toBeNull();
+    });
   });
 
   it('leaves the files of another region to its servers', async () => {

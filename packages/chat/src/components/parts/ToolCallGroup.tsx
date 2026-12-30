@@ -717,15 +717,17 @@ export default function ToolCallGroup({
   /** A stopped action is settled but not successful, and its only other notice
    *  lives inside the panel the group is about to collapse, so the header has
    *  to say so. */
-  if (activitySummary.cancelledCount > 0) {
-    groupDetailParts.push(
-      localize(
-        activitySummary.cancelledCount === 1
-          ? 'com_ui_one_action_cancelled'
-          : 'com_ui_n_actions_cancelled',
-        { 0: String(activitySummary.cancelledCount) },
-      ),
-    );
+  const cancelledNote =
+    activitySummary.cancelledCount > 0
+      ? localize(
+          activitySummary.cancelledCount === 1
+            ? 'com_ui_one_action_cancelled'
+            : 'com_ui_n_actions_cancelled',
+          { 0: String(activitySummary.cancelledCount) },
+        )
+      : '';
+  if (cancelledNote !== '') {
+    groupDetailParts.push(cancelledNote);
   }
   /** The label of a lone call says so, unless it was written for it. */
   const notRunNote =
@@ -763,11 +765,11 @@ export default function ToolCallGroup({
   ]
     .filter(Boolean)
     .join(', ');
-  const visibleGroupDetail = groupDetailParts
-    .filter((part) => part && part !== failedNote && part !== emptyNote && part !== notRunNote)
-    .join(' · ');
   /** Never cut. In the order of the phase header. */
-  const headerNote = [emptyNote, notRunNote].filter(Boolean).join(' · ');
+  const headerNotes = [cancelledNote, emptyNote, notRunNote].filter(Boolean);
+  const visibleGroupDetail = groupDetailParts
+    .filter((part) => part && part !== failedNote && !headerNotes.includes(part))
+    .join(' · ');
   /** Single category glyph for homogeneous groups (else StackedToolIcons). */
   let CategoryIcon = ListChecks;
   if (allSubagents) {
@@ -810,7 +812,7 @@ export default function ToolCallGroup({
           label={groupLabel}
           detail={visibleGroupDetail}
           waiting={hasLiveAskPause}
-          note={headerNote}
+          note={headerNotes.join(' · ')}
           doubt={doubtfulCount > 0 && <DoubtCount count={doubtfulCount} />}
           ariaLabel={groupAriaLabel}
           expanded={isExpanded}

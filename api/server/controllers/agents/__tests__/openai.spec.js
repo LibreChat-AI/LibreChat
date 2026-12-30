@@ -33,6 +33,10 @@ function resetMockExecution() {
     signal: controller.signal,
     abort: jest.fn((reason) => controller.abort(reason)),
     track: jest.fn((promise) => promise),
+    openAnswer: jest.fn(),
+    announceChat: jest.fn().mockResolvedValue(undefined),
+    endAnswer: jest.fn(),
+    live: { limit: jest.fn(), write: jest.fn() },
     beginProviderExecution: jest.fn(async () => {
       if (controller.signal.aborted) {
         throw Object.assign(new Error('request disconnected'), {

@@ -30,13 +30,17 @@ import type { SkillRepoDownload } from '~/skills/githubImport';
 import type { PackageRequest, ReadPackage } from './read';
 import type { GrantPermission } from '~/agents/host/own';
 import type { ArtifactStore } from '~/exhibit/store';
+import type { PluginServers } from './servers';
+import type { ClearSignIns } from './signins';
 import { PLUGIN_SKILLS_DIR, SKILL_MANIFEST_FILE } from '../constants';
 import { PackageError, packPackage, readPackedFile } from './package';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { fetchPackage, readPackage } from './read';
 import { newGrants, summarize } from './contents';
+import { toPluginServers } from './servers';
+import { needsDownload } from './source';
 import { pluginLimits } from './limits';
-import { readPackage } from './read';
 
 /** Who is asking, and the configuration that applies to them. */
 export interface PluginCaller {
@@ -46,6 +50,7 @@ export interface PluginCaller {
 
 export type PluginOutcome<T> = { ok: true; value: T } | { ok: false; error: PluginError };
 type Outcome<T> = Promise<PluginOutcome<T>>;
+type PreviewOutcome = Outcome<PluginPreview | PluginChoices>;
 
 /** The package as it was shown: the same files, or nothing is stored. */
 export interface PackageOrder extends PackageRequest {
@@ -76,6 +81,7 @@ export interface PluginServiceDeps {
     | 'listPluginInstalls'
     | 'listRetiredPlugins'
     | 'listPluginVersions'
+    | 'listPluginServers'
     | 'getUserPrincipals'
     | 'dropPluginVersion'
     | 'savePluginInstall'
@@ -95,6 +101,11 @@ export interface PluginServiceDeps {
   download: SkillRepoDownload;
   hasCapability: HasCapabilityFn;
   grantPermission: GrantPermission;
+  /** The servers a person gets from plugins, theirs and those of agents. */
+  findServers: PluginServers['findServers'];
+  clearSignIns: ClearSignIns;
+  /** Called after what somebody gets from plugins has changed. */
+  onChange?: () => Promise<void>;
   logger: { error: (...args: unknown[]) => void };
 }
 
@@ -176,16 +187,36 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
   const { db, store, logger } = deps;
 
   const limitReads = createConcurrencyLimiter(1);
+  const limitDownloads = createConcurrencyLimiter(1);
 
   /**
-   * Reads a package once it is its turn: each one is held in memory until it is stored or shown.
-   * Turns what it can be refused for into an answer; everything else stays an error.
+   * Downloads the package if it comes from a repository, and works with it once it is its turn: each
+   * one is held in memory until it is stored or shown. A slow download holds up other downloads
+   * only. It keeps its place until the work is done, so that no more archives than that wait.
    */
-  async function attempt<T>({ config }: PluginCaller, run: () => Outcome<T>): Outcome<T> {
+  function withPackage<T>(
+    { config }: PluginCaller,
+    request: PackageRequest,
+    work: (request: PackageRequest) => Outcome<T>,
+  ): Outcome<T> {
+    const { maxReadsAtOnce, maxDownloadsAtOnce } = pluginLimits(config);
+    limitReads.setConcurrency(maxReadsAtOnce);
+    limitDownloads.setConcurrency(maxDownloadsAtOnce);
+    /** Bound to its own request: it is started by whichever one ended before it. */
+    const inTurn = (ready: PackageRequest) => limitReads(AsyncResource.bind(() => work(ready)));
+    return needsDownload(request.origin)
+      ? limitDownloads(
+          AsyncResource.bind(async () =>
+            inTurn(await fetchPackage(request, deps.download, config)),
+          ),
+        )
+      : inTurn(request);
+  }
+
+  /** Turns what a package can be refused for into an answer; everything else stays an error. */
+  async function attempt<T>(run: () => Outcome<T>): Outcome<T> {
     try {
-      limitReads.setConcurrency(pluginLimits(config).maxReadsAtOnce);
-      /** Bound to its own request: it is started by whichever one ended before it. */
-      return await limitReads(AsyncResource.bind(run));
+      return await run();
     } catch (error) {
       if (error instanceof PackageError) {
         return { ok: false, error: error.error };
@@ -274,7 +305,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     { config }: PluginCaller,
     { checksum, ...request }: PackageOrder,
   ): Promise<ReadPackage> {
-    const read = await readPackage(request, deps.download, config);
+    const read = await readPackage(request, config);
     if (read.type === 'choices') {
       throw new PackageError('invalid_request');
     }
@@ -329,6 +360,9 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       summary: summarize(read.contents),
       contents: read.contents,
       grants: read.grants,
+      servers: toPluginServers(read.servers, { pluginId, name: read.contents.info.name }).map(
+        ({ name, options: { type, url } }) => ({ name, type, url }),
+      ),
       fileCount: read.files.size,
       size: read.size,
     });
@@ -358,8 +392,14 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     return (await db.countUserPlugins(user.id)) < pluginLimits(config).maxPerUser;
   }
 
-  async function add(caller: PluginCaller, input: PackageOrder): Outcome<PluginDetail> {
+  const add = async (caller: PluginCaller, { checksum, ...input }: PackageOrder) =>
+    (await hasRoom(caller))
+      ? withPackage(caller, input, (request) => storeNew(caller, { ...request, checksum }))
+      : failed('plugin_limit');
+
+  async function storeNew(caller: PluginCaller, input: PackageOrder): Outcome<PluginDetail> {
     const { user } = caller;
+    /** Again, since others of the same person may have been stored while this one waited. */
     if (!(await hasRoom(caller))) {
       return failed('plugin_limit');
     }
@@ -409,22 +449,24 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       return opened;
     }
     const { plugin } = opened.value;
-    const read = await readPackage(originOf(plugin, input), deps.download, caller.config);
-    if (read.type === 'choices') {
-      return { ok: true, value: read };
-    }
-    if (read.contents.info.name !== plugin.name) {
-      return failed('plugin_name_changed');
-    }
-    const current = await currentOf(plugin);
-    return {
-      ok: true,
-      value: {
-        ...show(read),
-        added: newGrants(current.grants, read.grants),
-        isCurrent: read.checksum === current.checksum,
-      },
-    };
+    return withPackage(caller, originOf(plugin, input), async (request): PreviewOutcome => {
+      const read = await readPackage(request, caller.config);
+      if (read.type === 'choices') {
+        return { ok: true, value: read };
+      }
+      if (read.contents.info.name !== plugin.name) {
+        return failed('plugin_name_changed');
+      }
+      const current = await currentOf(plugin);
+      return {
+        ok: true,
+        value: {
+          ...show(read),
+          added: newGrants(current.grants, read.grants),
+          isCurrent: read.checksum === current.checksum,
+        },
+      };
+    });
   }
 
   async function update(
@@ -432,13 +474,22 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     id: string,
     { checksum, ...input }: UpdateOrder,
   ): Outcome<PluginDetail> {
-    const { user } = caller;
     const opened = await open(caller, id, PermissionBits.EDIT);
-    if (!opened.ok) {
-      return opened;
-    }
-    const { plugin, permissions } = opened.value;
-    const read = await readOrdered(caller, { ...originOf(plugin, input), checksum });
+    return opened.ok
+      ? withPackage(caller, originOf(opened.value.plugin, input), (request) =>
+          storeUpdate(caller, opened.value, { ...request, checksum }),
+        )
+      : opened;
+  }
+
+  async function storeUpdate(
+    caller: PluginCaller,
+    { plugin, permissions }: { plugin: PluginRecord; permissions: number },
+    order: PackageOrder,
+  ): Outcome<PluginDetail> {
+    const { user } = caller;
+    const id = plugin.pluginId;
+    const read = await readOrdered(caller, order);
     const { info } = read.contents;
     if (info.name !== plugin.name) {
       return failed('plugin_name_changed');
@@ -483,16 +534,50 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     return { ok: true, value: await detail(caller, published, permissions) };
   }
 
-  return {
-    add: (caller, input) => attempt(caller, () => add(caller, input)),
-    update: (caller, id, input) => attempt(caller, () => update(caller, id, input)),
-    previewUpdate: (caller, id, input) => attempt(caller, () => previewUpdate(caller, id, input)),
+  /** The change is stored already, so a failure here must not look like one of the change. */
+  async function announce<T>(change: Outcome<T>): Outcome<T> {
+    const result = await change;
+    if (result.ok) {
+      try {
+        await deps.onChange?.();
+      } catch (error) {
+        deps.logger.error('[plugins] A change was not announced', getSafeErrorMetadata(error));
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Removes the person's sign-ins to the servers of a plugin that is no longer in their list, apart
+   * from those an agent still gives them. What fails here goes with the plugin.
+   */
+  async function forget({ user: { id: userId, role, idOnTheSource } }: PluginCaller, id: string) {
+    try {
+      const servers = await db.listPluginServers(id);
+      const kept = await Promise.all(
+        servers.map(({ name }) => deps.findServers({ userId, role, idOnTheSource, name })),
+      );
+      await deps.clearSignIns(
+        servers.filter(({ name }, index) => !(name in kept[index])),
+        { userId },
+      );
+    } catch (error) {
+      deps.logger.error('[plugins] Sign-ins were not removed', getSafeErrorMetadata(error));
+    }
+  }
+
+  const service: PluginService = {
+    add: (caller, input) => attempt(() => add(caller, input)),
+    update: (caller, id, input) => attempt(() => update(caller, id, input)),
+    previewUpdate: (caller, id, input) => attempt(() => previewUpdate(caller, id, input)),
 
     preview: (caller, input) =>
-      attempt(caller, async () => {
-        const read = await readPackage(input, deps.download, caller.config);
-        return { ok: true, value: read.type === 'choices' ? read : show(read) };
-      }),
+      attempt(() =>
+        withPackage(caller, input, async (request) => {
+          const read = await readPackage(request, caller.config);
+          return { ok: true, value: read.type === 'choices' ? read : show(read) };
+        }),
+      ),
 
     async list({ user }) {
       const principals = await principalsOf(user);
@@ -588,6 +673,20 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       }
       await db.retirePlugin(id);
       return { ok: true, value: null };
+    },
+  };
+  return {
+    ...service,
+    add: (...input) => announce(service.add(...input)),
+    update: (...input) => announce(service.update(...input)),
+    remove: (...input) => announce(service.remove(...input)),
+    saveInstall: (...input) => announce(service.saveInstall(...input)),
+    async removeInstall(...input) {
+      const removed = await announce(service.removeInstall(...input));
+      if (removed.ok) {
+        await forget(...input);
+      }
+      return removed;
     },
   };
 }

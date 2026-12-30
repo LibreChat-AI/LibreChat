@@ -42,15 +42,18 @@ async function seedTied(conversationId: string, count: number, at: Date): Promis
   return rows.map((row) => row.messageId);
 }
 
-async function readAll(options: {
-  sortField: string;
-  sortOrder: 1 | -1;
-  conversationId: string;
-  limit: number;
-}): Promise<string[]> {
+async function readAll(
+  options: {
+    sortField: string;
+    sortOrder: 1 | -1;
+    conversationId: string;
+    limit: number;
+  },
+  maxPages = 20,
+): Promise<string[]> {
   const ids: string[] = [];
   let cursor: string | null = null;
-  for (let page = 0; page < 20; page++) {
+  for (let page = 0; page < maxPages; page++) {
     const result = await methods.getMessagesByCursor(
       { conversationId: options.conversationId, user: 'user-1' },
       { sortField: options.sortField, sortOrder: options.sortOrder, limit: options.limit, cursor },
@@ -125,19 +128,10 @@ describe('getMessagesByCursor', () => {
       updatedAt: at,
     }));
     await mongoose.models.Message.collection.insertMany(rows);
-    const seen: string[] = [];
-    let cursor: string | null = null;
-    for (let page = 0; page < 10; page++) {
-      const result = await methods.getMessagesByCursor(
-        { conversationId, user: 'user-1' },
-        { sortField: 'endpoint', sortOrder: 1, limit: 2, cursor },
-      );
-      seen.push(...result.messages.map((message) => message.messageId));
-      if (result.nextCursor == null) {
-        break;
-      }
-      cursor = result.nextCursor;
-    }
+    const seen = await readAll(
+      { conversationId, sortField: 'endpoint', sortOrder: 1, limit: 2 },
+      10,
+    );
     expect(seen).toHaveLength(5);
     expect(new Set(seen)).toEqual(new Set(rows.map((row) => row.messageId)));
   });
@@ -156,19 +150,10 @@ describe('getMessagesByCursor', () => {
       ...(endpoint ? { endpoint } : {}),
     }));
     await mongoose.models.Message.collection.insertMany(rows);
-    const seen: string[] = [];
-    let cursor: string | null = null;
-    for (let page = 0; page < 10; page++) {
-      const result = await methods.getMessagesByCursor(
-        { conversationId, user: 'user-1' },
-        { sortField: 'endpoint', sortOrder: -1, limit: 2, cursor },
-      );
-      seen.push(...result.messages.map((message) => message.messageId));
-      if (result.nextCursor == null) {
-        break;
-      }
-      cursor = result.nextCursor;
-    }
+    const seen = await readAll(
+      { conversationId, sortField: 'endpoint', sortOrder: -1, limit: 2 },
+      10,
+    );
     expect(seen).toHaveLength(5);
     expect(new Set(seen)).toEqual(new Set(rows.map((row) => row.messageId)));
   });
@@ -194,19 +179,7 @@ describe('getMessagesByCursor', () => {
         ...(endpoint === undefined ? {} : { endpoint }),
       }));
       await mongoose.models.Message.collection.insertMany(rows);
-      const seen: string[] = [];
-      let cursor: string | null = null;
-      for (let page = 0; page < 20; page++) {
-        const result = await methods.getMessagesByCursor(
-          { conversationId, user: 'user-1' },
-          { sortField: 'endpoint', sortOrder, limit, cursor },
-        );
-        seen.push(...result.messages.map((message) => message.messageId));
-        if (result.nextCursor == null) {
-          break;
-        }
-        cursor = result.nextCursor;
-      }
+      const seen = await readAll({ conversationId, sortField: 'endpoint', sortOrder, limit });
       expect(seen).toHaveLength(rows.length);
       expect(new Set(seen)).toEqual(new Set(rows.map((row) => row.messageId)));
     },
@@ -227,19 +200,10 @@ describe('getMessagesByCursor', () => {
         ...(updatedAt ? { updatedAt } : {}),
       }));
       await mongoose.models.Message.collection.insertMany(rows);
-      const seen: string[] = [];
-      let cursor: string | null = null;
-      for (let page = 0; page < 10; page++) {
-        const result = await methods.getMessagesByCursor(
-          { conversationId, user: 'user-1' },
-          { sortField: 'updatedAt', sortOrder, limit: 1, cursor },
-        );
-        seen.push(...result.messages.map((message) => message.messageId));
-        if (result.nextCursor == null) {
-          break;
-        }
-        cursor = result.nextCursor;
-      }
+      const seen = await readAll(
+        { conversationId, sortField: 'updatedAt', sortOrder, limit: 1 },
+        10,
+      );
       expect(new Set(seen)).toEqual(new Set(rows.map((row) => row.messageId)));
       expect(seen).toHaveLength(rows.length);
     },

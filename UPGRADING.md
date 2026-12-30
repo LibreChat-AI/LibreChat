@@ -46,33 +46,45 @@ who use the app cannot make its owner get these questions.
 
 ## Deleting files from File Search and the Code Interpreter
 
-A file in File Search or the Code Interpreter has a second copy in the vector
-store or the code service. LibreChat deletes such a file only after an
-administrator has said that it is safe to. Until then, deleting the file or
-removing it from an agent fails, it stays in Trash, and the account that owns it
-cannot be deleted. Other files are not affected.
+Back up the database and stop all v0.8.9 and v0.9.0 servers and workers
+before starting the new version. Older servers can miss file references
+created by the new version. Do not run them together.
+
+Clean-up of Code Interpreter and File Search copies is on by default.
+
+To keep clean-up off, set `fileConfig.retainedFileCleanup` to `false` on every
+server before the update. While it is `false`, deleting a file with one of those
+copies fails, it stays in Trash, and the account that owns it cannot be deleted.
+Other files are not affected.
+
+Expired and Trash files that an older version's scheduled clean-up refused wait
+once before they are deleted. They wait for the Trash period
+(`fileTrashRetentionDays`), at most 30 days. Files whose date has passed and
+that no server refused during scheduled clean-up are deleted at the first pass.
+
+Before going back to v0.8.8 or older, finish any interrupted deletions and set
+`fileConfig.retainedFileCleanup` to `false`. Those versions cannot read records
+left by partly finished deletions. Turning clean-up off alone does not repair
+those records.
+
+Without `vectorOwnershipTrackingStart`, File Search files stay protected and are
+refused. To delete File Search files, set that date in `librechat.yaml`:
 
 ```yaml
 fileConfig:
-  retainedFileCleanup: true
   vectorOwnershipTrackingStart: '2026-12-01T00:00:00Z' # example: use your own time, never one in the future
 ```
 
-- `retainedFileCleanup` covers both kinds of file. Set it once every running
-  server, and every version you might roll back to, is v0.8.9 or newer. Older
-  versions do not understand the records that a partly finished deletion leaves.
-- `vectorOwnershipTrackingStart` is also needed for File Search files. It is the
-  UTC time from which only v0.8.9 or newer servers have written files, so that
-  each upload since then recorded who owns the file in the vector store. Use the
-  time the last older server stopped, once you no longer plan to roll back below
-  v0.8.9. If you do roll back further, move the date to when the last older
-  server stopped again. A time that is too early can leave a file's vectors
-  behind; a time in the future is refused.
+- `vectorOwnershipTrackingStart` is the UTC time from which only v0.8.9 or newer
+  servers have written files, so that each upload since then recorded who owns
+  the file in the vector store. Use the time the last older server stopped, once
+  you no longer plan to roll back below v0.8.9. If you do roll back further,
+  move the date to when the last older server stopped again. A time that is too
+  early can leave a file's vectors behind; a time in the future is refused.
 
-Set both in `librechat.yaml`, not in per-role or per-tenant overrides: they
-describe the whole deployment, and scheduled clean-up does not read overrides.
-File Search files also need `RAG_API_URL` to be set. The server log says what a
-refused deletion needs.
+File Search files also need `RAG_API_URL` to be set. Set these keys in
+`librechat.yaml`, because they describe the whole deployment. The server log
+says what a refused deletion needs.
 
 Files in File Search whose owners were recorded before that time, or not at all,
 stay refused. The server log names the File `_id` of each. For each one:

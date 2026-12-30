@@ -23,7 +23,7 @@ import type {
   ProjectionType,
   Types,
 } from 'mongoose';
-import type { AgentSortOption, AgentToolResources } from 'librechat-data-provider';
+import type { AgentPlugin, AgentSortOption, AgentToolResources } from 'librechat-data-provider';
 import type { IAgent, IAclEntry, IMongoFile, IUser, ActionQuery, CacheStore } from '~/types';
 import type { AuthorOrderRecord, AuthorOversizeRecord } from '~/utils/authorOrder';
 import {
@@ -355,6 +355,7 @@ export const RESTORE_UNSET_FIELDS = [
   'skills_enabled',
   'skill_authoring_enabled',
   'skills_scope',
+  'plugins',
   'tool_kwargs',
   'hide_sequential_outputs',
   'end_after_tools',
@@ -1014,6 +1015,15 @@ export type AgentModelSummary = Pick<IAgent, '_id' | 'id' | 'name' | 'descriptio
   createdAt?: Date;
 };
 
+/** An agent as far as its plugins need it. */
+export interface AgentPluginSource {
+  id: string;
+  /** What access entries know the agent by. */
+  resourceId: string;
+  author: string;
+  plugins: AgentPlugin[];
+}
+
 export interface AgentGraphNode {
   id: string;
   provider: string;
@@ -1509,6 +1519,8 @@ export function createAgentMethods(
   getAgentsWithMCPServerNames: () => Promise<
     Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>
   >;
+  /** Every agent with a plugin. */
+  getAgentsWithPlugins: () => Promise<AgentPluginSource[]>;
   getAgentModelSummaries: (
     agentIds: Array<Types.ObjectId | string>,
   ) => Promise<AgentModelSummary[]>;
@@ -1974,6 +1986,20 @@ export function createAgentMethods(
       { mcpServerNames: { $type: 'string' } },
       { author: 1, mcpServerNames: 1, mcpServerGrants: 1 },
     ).lean<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>>();
+  }
+
+  async function getAgentsWithPlugins(): Promise<AgentPluginSource[]> {
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const agents = await Agent.find(
+      { 'plugins.id': { $exists: true } },
+      { id: 1, author: 1, plugins: 1 },
+    ).lean<Array<Pick<IAgent, '_id' | 'id' | 'author' | 'plugins'>>>();
+    return agents.map(({ _id, id, author, plugins = [] }) => ({
+      id,
+      plugins,
+      author: String(author),
+      resourceId: String(_id),
+    }));
   }
 
   /** The hash a version entry records for the metadata of the agent's actions, if it has any. */
@@ -4098,6 +4124,7 @@ export function createAgentMethods(
     createAgent,
     getAgentsByMCPServerName,
     getAgentsWithMCPServerNames,
+    getAgentsWithPlugins,
     getAgentModelSummaries,
     updateAgent,
     updateAgentAvatar,

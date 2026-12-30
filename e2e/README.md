@@ -385,7 +385,8 @@ renamed during the run, which breaks npm's links between the workspaces on Windo
 
 It is not a test and needs a quiet machine: 1,000 runs per side for three scenes (a plain agent; an
 agent with an MCP tool, a subagent and an attached file; a later turn of a long conversation), once
-as they are and once with 5 ms added to each query. The rule a change must pass:
+as they are and once with 5 ms added to each query. Those three start in chat. A change that API runs
+meet needs `--scenes completions,responses` as well, by the same rule. The rule a change must pass:
 
 | Check                                                   | Passes when                                                                                                                                                                  |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

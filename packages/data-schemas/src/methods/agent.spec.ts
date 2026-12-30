@@ -836,6 +836,19 @@ describe('Agent Methods', () => {
         expect(Object.keys(candidates[0]).sort()).toEqual(['_id', 'author', 'mcpServerNames']);
       });
 
+      test('getAgentsWithPlugins returns only agents that have some, without other fields', async () => {
+        const { agentId, authorId } = createTestIds();
+        const base = { name: 'Agent', provider: 'test', model: 'test-model', author: authorId };
+        const plugins = [{ id: 'a-plugin', version: 2 }];
+        const agent = await createAgent({ ...base, id: agentId, plugins });
+        await createAgent({ ...base, id: `none-${agentId}` });
+        await createAgent({ ...base, id: `empty-${agentId}`, plugins: [] });
+
+        expect(await methods.getAgentsWithPlugins()).toEqual([
+          { id: agentId, resourceId: String(agent._id), author: String(authorId), plugins },
+        ]);
+      });
+
       test('getAgentsWithMCPServerNames returns empty when no agent references MCP servers', async () => {
         const { agentId, authorId } = createTestIds();
         await createAgent({

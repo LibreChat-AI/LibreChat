@@ -184,10 +184,12 @@ export interface ReplayStreamJobs {
     options?: Pick<SubscribeOptions, 'signal' | 'expectedCreatedAt'>,
   ): Promise<SubscribeWithResumeResult>;
   markSyncSent(streamId: string, expectedCreatedAt?: number): void;
+  follow(streamId: string, createdAt: number): void;
 }
 
 export async function attachReplayStream(params: {
   jobs: ReplayStreamJobs;
+  job: Pick<GenerationJob, 'metadata'>;
   streamId: string;
   isResume: boolean;
   res: Pick<Response, 'writableEnded'>;
@@ -197,6 +199,17 @@ export async function attachReplayStream(params: {
   onDone: DoneHandler;
   onError: ErrorHandler;
 }): Promise<StreamSubscription | null> {
+  const attached = await attach(params);
+  const { jobs, job, streamId, signal, expectedCreatedAt } = params;
+  /** Last, so that all that the run then writes reaches this page. */
+  if (attached && !signal.aborted && job.metadata.writesChat)
+    jobs.follow(streamId, expectedCreatedAt);
+  return attached;
+}
+
+async function attach(
+  params: Parameters<typeof attachReplayStream>[0],
+): Promise<StreamSubscription | null> {
   const { jobs, streamId, isResume, res, signal, expectedCreatedAt, writeEvent, onDone, onError } =
     params;
   const markSynced = () => jobs.markSyncSent(streamId, expectedCreatedAt);

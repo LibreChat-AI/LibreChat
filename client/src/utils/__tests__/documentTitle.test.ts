@@ -13,10 +13,6 @@ describe('document title', () => {
     document.title = '';
   });
 
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
   it('uses a conversation title when chat titles are enabled', () => {
     setDocumentTitle('Project status', true);
 

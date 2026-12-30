@@ -762,11 +762,7 @@ function getDefaultHandlers({
  */
 function writeAttachment(res, streamId, attachment, expectedCreatedAt) {
   if (streamId) {
-    GenerationJobManager.emitChunk(
-      streamId,
-      { event: 'attachment', data: attachment },
-      { expectedCreatedAt },
-    );
+    GenerationJobManager.emitAttachment(streamId, attachment, expectedCreatedAt);
   } else {
     writeGuarded(
       res,

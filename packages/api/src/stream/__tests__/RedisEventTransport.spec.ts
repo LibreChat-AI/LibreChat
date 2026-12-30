@@ -1050,6 +1050,40 @@ describe('RedisEventTransport', () => {
     }
   });
 
+  it('keeps ordered delivery through repeated subscriber failures and a gap timeout', () => {
+    jest.useFakeTimers();
+    const subscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      createMockPublisher() as unknown as Redis,
+      subscriber as unknown as Redis,
+    );
+    const receive = getMessageHandler(subscriber);
+    const streamId = 'subscriber-failure';
+    const received: unknown[] = [];
+    const fail = () => {
+      throw new Error('viewer disconnected');
+    };
+    try {
+      transport.subscribe(streamId, { onChunk: fail, onDone: fail });
+      transport.subscribe(streamId, {
+        onChunk: (chunk) => received.push(chunk),
+        onDone: () => received.push('done'),
+      });
+      receive(
+        `stream:{${streamId}}:events`,
+        JSON.stringify({ type: 'chunk_batch', baseSeq: 0, events: [{ n: 0 }, { n: 1 }] }),
+      );
+      deliverSequencedMessage(receive, streamId, { type: 'chunk', seq: 1, data: { n: 1 } });
+      deliverSequencedMessage(receive, streamId, { type: 'chunk', seq: 3, data: { n: 3 } });
+      deliverSequencedMessage(receive, streamId, { type: 'done', seq: 4 });
+      jest.advanceTimersByTime(501);
+      expect(received).toEqual([{ n: 0 }, { n: 1 }, { n: 3 }, 'done']);
+    } finally {
+      transport.destroy();
+      jest.useRealTimers();
+    }
+  });
+
   it('defers ordered delivery until the replay frontier is synchronized', async () => {
     const mockPublisher = createMockPublisher();
     const mockSubscriber = createMockSubscriber();
@@ -2616,7 +2650,7 @@ describe('RedisEventTransport', () => {
     }
 
     expect(received).toHaveLength(3);
-    expect(received.map(readChunkEmission)).toEqual([undefined, undefined, undefined]);
+    expect(received.map(readChunkEmission)).toStrictEqual([undefined, undefined, undefined]);
     transport.destroy();
   });
 });

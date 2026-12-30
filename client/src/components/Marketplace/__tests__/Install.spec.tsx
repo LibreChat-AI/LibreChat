@@ -2,9 +2,9 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { SystemRoles, dataService, roleDefaults } from 'librechat-data-provider';
 import type { TListingSummary } from 'librechat-data-provider';
 import en from '~/locales/en/translation.json';
 import InstallDialog from '../InstallDialog';
@@ -13,12 +13,17 @@ jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
     ...actual,
-    dataService: { ...actual.dataService, installListing: jest.fn(), getListingInstall: jest.fn() },
+    dataService: {
+      ...actual.dataService,
+      installListing: jest.fn(),
+      getListingInstall: jest.fn(),
+      getRole: jest.fn(),
+    },
   };
 });
 
 jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: { id: 'me' } }),
+  useAuthContext: () => ({ user: { id: 'me', role: 'USER' }, isAuthenticated: true }),
   useLocalize: () => {
     const english: Record<string, string> = jest.requireActual('~/locales/en/translation.json');
     return (key: string, params: Record<string, string> = {}) =>
@@ -30,7 +35,10 @@ jest.mock('~/hooks', () => ({
 }));
 jest.mock('../Connect', () => ({ __esModule: true, default: () => null }));
 
-const service = dataService as unknown as Record<'installListing' | 'getListingInstall', jest.Mock>;
+const service = dataService as unknown as Record<
+  'installListing' | 'getListingInstall' | 'getRole',
+  jest.Mock
+>;
 
 const listing: TListingSummary = {
   id: 'l1',
@@ -50,6 +58,8 @@ describe('InstallDialog recovery', () => {
   beforeEach(() => {
     service.installListing.mockReset();
     service.getListingInstall.mockReset();
+    service.getRole.mockReset();
+    service.getRole.mockResolvedValue(roleDefaults[SystemRoles.USER]);
   });
 
   it('waits for the reviewed dependency version after a failed preview', async () => {

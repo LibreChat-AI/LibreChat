@@ -69,6 +69,7 @@ export * from './mcp/agent';
 export * from './mcp/arguments';
 export * from './mcp/contact';
 export * from './mcp/configs';
+export * from './mcp/editable';
 export * from './mcp/obo';
 export * from './mcp/reinitialize';
 export * from './mcp/readiness';

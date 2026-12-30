@@ -1289,18 +1289,9 @@ function buildReadFileDef(
 function buildFileAuthoringDefs(
   includeSkillFileInstructions: boolean,
   includeCodeEnvInstructions: boolean,
-  workspaceTools: boolean,
 ): LCTool[] {
   if (!includeSkillFileInstructions && !includeCodeEnvInstructions) {
     return [];
-  }
-  if (workspaceTools) {
-    if (!includeCodeEnvInstructions) {
-      return [SKILL_ONLY_CREATE_FILE_DEF, SKILL_ONLY_EDIT_FILE_DEF];
-    }
-    return includeSkillFileInstructions
-      ? [ATTACHED_SKILL_CREATE_FILE_DEF, ATTACHED_SKILL_EDIT_FILE_DEF]
-      : [ATTACHED_CODE_CREATE_FILE_DEF, ATTACHED_CODE_EDIT_FILE_DEF];
   }
   if (includeSkillFileInstructions && !includeCodeEnvInstructions) {
     return [SKILL_ONLY_CREATE_FILE_DEF, SKILL_ONLY_EDIT_FILE_DEF];
@@ -1584,11 +1575,7 @@ export function registerFileAuthoringTools(
 
   const supportsWorkspaceOperation = (operation: CodeWorkspaceOperation): boolean =>
     !workspaceTools || workspaceOperations?.has(operation) === true;
-  let candidates = buildFileAuthoringDefs(
-    includeSkillFileInstructions,
-    includeCodeEnvInstructions,
-    false,
-  );
+  let candidates = buildFileAuthoringDefs(includeSkillFileInstructions, includeCodeEnvInstructions);
   if (workspaceTools) {
     candidates = [];
     if (includeSkillFileInstructions) {

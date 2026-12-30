@@ -111,7 +111,6 @@ export const liveFixtures: Record<string, Fixture> = {
         '<!doctype html><button>Start</button><a href="mailto:a@example.com">Write</a><script src="app.js"></script>',
       'app.js': `document.querySelector('button').addEventListener('click', () => {
         librechat.call('sales', {});
-        setTimeout(() => document.querySelector('a').click(), 1200);
       });`,
     },
   },

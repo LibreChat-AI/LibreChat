@@ -212,6 +212,50 @@ it('leaves a refused upload temporary and keeps it once accepted even if schedul
   }
 });
 
+it('queues nothing when an upload vanishes while the turn is saved', async () => {
+  const conversationId = await createConversation();
+  const expiresAt = new Date(Date.now() + HOUR);
+  const [kept, early, late] = await Promise.all(
+    [0, 1, 2].map(() => createUpload({ expiresAt, temp_file_id: 'draft' })),
+  );
+  const enqueue = (file_id: string, overrides?: Parameters<typeof queuedTurnDeps>[0]) =>
+    handleAgentQueuedTurnEnqueue(
+      { id: user },
+      {
+        conversationId,
+        parentMessageId: 'parent-1',
+        clientRequestId: file_id,
+        text: 'follow up',
+        files: [{ file_id: kept }, { file_id }],
+      },
+      queuedTurnDeps(overrides),
+    );
+  const refused = { status: 400, body: { code: 'INVALID_FILES' } };
+
+  const getFiles: typeof methods.getFiles = async (...args) => {
+    const files = await methods.getFiles(...args);
+    await models.File.deleteOne({ file_id: early });
+    return files;
+  };
+  expect(
+    await enqueue(early, { getFiles: getFiles as ReturnType<typeof queuedTurnDeps>['getFiles'] }),
+  ).toEqual(refused);
+  // The other upload is still the draft it was.
+  expect(await models.File.findOne({ file_id: kept }).lean()).toMatchObject({
+    expiresAt,
+    temp_file_id: 'draft',
+    usage: 0,
+  });
+
+  const create = models.AgentQueuedTurn.create.bind(models.AgentQueuedTurn);
+  jest.spyOn(models.AgentQueuedTurn, 'create').mockImplementationOnce((async (row: object) => {
+    await models.File.deleteOne({ file_id: late });
+    return create(row);
+  }) as unknown as typeof models.AgentQueuedTurn.create);
+  expect(await enqueue(late)).toEqual(refused);
+  expect(await models.AgentQueuedTurn.countDocuments()).toBe(0);
+});
+
 it('keeps a dated file for a waiting queued turn past its end date and releases it after cancellation', async () => {
   const now = Date.now();
   const expiredAt = new Date(now + HOUR);

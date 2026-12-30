@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react';
-import { hasLostFocus } from './focus';
+import { hasLostFocus } from '../focus';
 import { useDraft } from './drafts';
 import { useSave } from './save';
 

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
 import type { StoredContentPart } from './types/content';
 import type { SearchResultData } from './types/web';
+import type { AgentPlugin } from './types/agents';
 import type { A2ADroppedFileReason } from './a2a';
 import type { FunctionTool } from './types/tools';
 import type { PlacedFile } from './placeholders';
@@ -523,6 +524,7 @@ export const defaultAgentFormValues = {
   allow_caller_instructions: undefined as boolean | null | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
+  plugins: undefined as AgentPlugin[] | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
   subagents: undefined as
     | {
@@ -556,7 +558,7 @@ export const isImageVisionTool = (tool: { type?: string; function?: { name?: str
 
 export const openAISettings = {
   model: {
-    default: 'gpt-4o-mini' as const,
+    default: 'gpt-6-luna' as const,
   },
   temperature: {
     min: 0 as const,
@@ -613,7 +615,7 @@ const getGoogleDefaultOutputTokens = (modelName: string): number => {
   }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {
-      return GOOGLE_IMAGE_MAX_OUTPUT;
+      return /gemini-3\.1-flash-lite-image/i.test(modelName) ? 4096 : GOOGLE_IMAGE_MAX_OUTPUT;
     }
     return GEMINI_STANDARD_MAX_OUTPUT_TOKENS;
   }

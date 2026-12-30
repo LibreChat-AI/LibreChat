@@ -67,8 +67,6 @@ const ALLOWED_TEXT_APPLICATION_MIMES = new Set([
   'application/json',
   'application/xml',
   'application/yaml',
-  'application/x-yaml',
-  'application/javascript',
   'application/typescript',
   'application/sql',
   'application/x-sh',

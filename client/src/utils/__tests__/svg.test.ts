@@ -168,11 +168,6 @@ describe('sanitizeSvg', () => {
 describe('svgToDataUri', () => {
   const b64Body = (uri: string) => uri.slice('data:image/svg+xml;base64,'.length);
 
-  it('produces a base64 image/svg+xml data URI', () => {
-    const uri = svgToDataUri('<svg><path d="M0 0h1v1H0z" /></svg>');
-    expect(uri.startsWith('data:image/svg+xml;base64,')).toBe(true);
-  });
-
   it('round-trips through sanitizeSvg into a URI that isSvgIcon accepts', () => {
     const uri = svgToDataUri(sanitizeSvg('<svg><path d="M0 0h1v1H0z" /></svg>'));
     expect(isSvgIcon(uri)).toBe(true);

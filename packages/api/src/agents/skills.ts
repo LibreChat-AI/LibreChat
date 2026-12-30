@@ -16,6 +16,7 @@ import type {
 } from 'librechat-data-provider';
 import type { LCToolRegistry, LCTool, InjectedMessage } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { AgentPluginSource } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { CommandSecretsDescription } from '~/code/command';
@@ -500,6 +501,8 @@ export interface SkillScope {
   ids: string[];
   /** See `hasSelectedSkills`. */
   selectedByAgent: boolean;
+  /** Where some of these skills come from: the agent's own plugins, not the person's. */
+  plugins?: Pick<AgentPluginSource, 'author' | 'plugins'>;
 }
 
 export interface ResolveSkillActiveParams {

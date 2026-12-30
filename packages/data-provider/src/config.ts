@@ -302,6 +302,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'endpoints.agents.sessionRunBudget': 'operator',
   'endpoints.agents.signInRenewal': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
+  'endpoints.agents.liveAnswer': 'operator',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.host': 'startup',
   'endpoints.agents.events': 'operator',
@@ -2548,6 +2549,17 @@ export const subagentActivityConfigSchema = z.object({
 
 export type TSubagentActivityConfig = z.infer<typeof subagentActivityConfigSchema>;
 
+/** The answer of an API run in the open chat it writes into. It is kept in the server's memory
+ *  until somebody opens that chat, and dropped past these limits, in characters. */
+export const liveAnswerConfigSchema = z.object({
+  /** For one run. 0 never shows an answer before it is complete. */
+  maxRunChars: z.number().int().min(0).max(67_108_864).default(1_048_576),
+  /** For all runs of one server process together. */
+  maxTotalChars: z.number().int().min(0).max(1_073_741_824).default(67_108_864),
+});
+
+export type TLiveAnswerConfig = z.infer<typeof liveAnswerConfigSchema>;
+
 /** The longest `endpoints.agents.eventDriven.idlePolling.maxIntervalMs` may ask a loop to wait: one hour. */
 export const MAX_IDLE_POLLING_INTERVAL_MS = 60 * 60_000;
 
@@ -3264,6 +3276,8 @@ export const agentsEndpointSchema = baseEndpointSchema
       sessionReadBudgets: sessionReadBudgetsSchema.optional(),
       /** Live replay retention, publication recovery and process-local cache budgets. */
       subagentActivity: subagentActivityConfigSchema.optional(),
+      /** How much of an API run's answer is kept for a chat that somebody opens meanwhile. */
+      liveAnswer: liveAnswerConfigSchema.optional(),
       /** Run-scoped file access for explicitly opted-in subagent delegations. */
       fileSharing: z
         .object({
@@ -7156,6 +7170,8 @@ export const agentPluginsConfigSchema = z
         /** Unpacked packages each server process keeps on its disk for the runs that use them. Those
          * it just dropped stay for ten minutes and may take as much again. */
         cacheBytes: z.number().int().min(1024).max(100_000_000_000).default(1_073_741_824),
+        /** Repositories one server process downloads at the same time. Uploads do not wait for them. */
+        maxDownloadsAtOnce: z.number().int().min(1).max(100).default(4),
         /** Packages one server process reads at the same time. Each is held in memory meanwhile. */
         maxReadsAtOnce: z.number().int().min(1).max(100).default(2),
       })

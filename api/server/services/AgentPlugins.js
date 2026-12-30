@@ -5,6 +5,7 @@ const {
   createPluginService,
   createPluginHandlers,
   createAxiosInstance,
+  createSignInCleaner,
   createSkillRepoDownload,
   getLocalStorageRegion,
 } = require('@librechat/api');
@@ -13,15 +14,29 @@ const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { grantPermission } = require('~/server/services/PermissionService');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
-const { getAppConfig } = require('~/server/services/Config');
+const { getAppConfig, invalidateCachedTools } = require('~/server/services/Config');
+const { maybeUninstallOAuthMCP } = require('~/server/services/MCP/oauthCleanup');
+const { getMCPManager, getMCPServersRegistry } = require('~/config');
+const { findServers } = require('~/server/services/pluginLibrary');
 const db = require('~/models');
 
 const store = createArtifactStore({ getFileStrategy, getStrategyFunctions });
+
+const clearSignIns = createSignInCleaner({
+  logger,
+  findHolders: db.findMCPServerOAuthTokenUserIds,
+  uninstallOAuthMCP: maybeUninstallOAuthMCP,
+  resolveAllowlists: (userId) => getMCPServersRegistry().resolveAllowlists({ userId }),
+  invalidateTools: invalidateCachedTools,
+  disconnect: async (userId, serverName) =>
+    getMCPManager()?.disconnectUserConnection(userId, serverName),
+});
 
 const clearPlugins = createPluginCleaner({
   db,
   store,
   logger,
+  clearSignIns,
   getRegion: getLocalStorageRegion,
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
@@ -36,8 +51,11 @@ const pluginHandlers = createPluginHandlers({
     db,
     store,
     logger,
+    findServers,
+    clearSignIns,
     hasCapability,
     grantPermission,
+    onChange: () => getMCPServersRegistry().invalidateAddedServers(),
     download: createSkillRepoDownload(createAxiosInstance()),
   }),
 });

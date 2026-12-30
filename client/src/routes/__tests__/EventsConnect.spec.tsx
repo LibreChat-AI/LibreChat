@@ -29,6 +29,7 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventSetupAccess: jest.fn(),
     getAgentEventSetupConnections: jest.fn(),
     getAgentEventDeadLetters: jest.fn(),
+    getAgentEventSources: jest.fn(),
     bindAgentEventConnection: jest.fn(),
   },
 }));
@@ -95,6 +96,7 @@ beforeEach(() => {
     configured: true,
   });
   service.bindAgentEventConnection.mockResolvedValue(CONNECTION);
+  service.getAgentEventSources.mockResolvedValue({ sources: [], configured: true });
 });
 
 describe('EventsConnect', () => {

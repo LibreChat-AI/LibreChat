@@ -36,6 +36,13 @@ export interface PluginSummary {
   label?: string;
 }
 
+/** A remote server of a version, by the name that sign-ins are stored under. */
+export interface PluginServerRecord {
+  name: string;
+  type: 'streamable-http' | 'sse';
+  url: string;
+}
+
 /** Never changed after writing. */
 export interface PluginVersionRecord {
   pluginId: string;
@@ -50,6 +57,8 @@ export interface PluginVersionRecord {
   summary: PluginSummary;
   contents: PluginContents;
   grants: PluginGrant[];
+  /** Kept with the version, so that sign-ins are found when its package cannot be read. */
+  servers: PluginServerRecord[];
   fileCount: number;
   size: number;
   storage: ArtifactStorage;
@@ -58,8 +67,8 @@ export interface PluginVersionRecord {
   createdAt: Date;
 }
 
-/** A version without its two large fields. */
-export type PluginVersionEntry = Omit<PluginVersionRecord, 'contents' | 'grants'>;
+/** A version without what only its own page and the cleaner need. */
+export type PluginVersionEntry = Omit<PluginVersionRecord, 'contents' | 'grants' | 'servers'>;
 
 /** A person's own entry for a plugin, theirs or shared. */
 export interface PluginInstallRecord {

@@ -6,6 +6,8 @@ const { tool } = require('@librechat/agents/langchain/tools');
 const { ContentTypes, EImageOutputType } = require('librechat-data-provider');
 const {
   geminiToolkit,
+  supportsGeminiImageSize,
+  getGeminiImageModel,
   loadServiceKey,
   ToolInputError,
   EMPTY_IMAGE_MESSAGE,
@@ -76,6 +78,7 @@ function replaceUnwantedChars(inputString) {
  * @param {Object} options - Initialization options
  * @param {string} [options.GEMINI_API_KEY] - Gemini API key (resolved by loadAuthValues)
  * @param {string} [options.GOOGLE_KEY] - Google API key (resolved by loadAuthValues)
+ * @param {string} options.location - Vertex AI location
  * @returns {Promise<GoogleGenAI>} - The initialized client
  */
 async function initializeGeminiClient(options = {}) {
@@ -105,7 +108,7 @@ async function initializeGeminiClient(options = {}) {
   return new GoogleGenAI({
     vertexai: true,
     project: serviceKey.project_id,
-    location: process.env.GOOGLE_CLOUD_LOCATION || process.env.GOOGLE_LOC || 'global',
+    location: options.location,
     googleAuthOptions: { credentials: serviceKey },
   });
 }
@@ -326,11 +329,13 @@ function createGeminiImageTool(fields = {}) {
         return [[{ type: ContentTypes.TEXT, text: gate.message }], { content: [], file_ids: [] }];
       }
 
+      const location = process.env.GOOGLE_CLOUD_LOCATION || process.env.GOOGLE_LOC || 'global';
       let ai;
       try {
         ai = await initializeGeminiClient({
           GEMINI_API_KEY,
           GOOGLE_KEY,
+          location,
         });
       } catch (error) {
         return [
@@ -355,12 +360,16 @@ function createGeminiImageTool(fields = {}) {
       }
 
       let apiResponse;
-      const geminiModel = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+      const geminiModel = getGeminiImageModel(
+        process.env.GEMINI_IMAGE_MODEL,
+        location,
+        Boolean(GEMINI_API_KEY || GOOGLE_KEY),
+      );
       const config = {
         responseModalities: ['TEXT', 'IMAGE'],
       };
 
-      const supportsImageSize = !geminiModel.includes('gemini-2.5-flash-image');
+      const supportsImageSize = supportsGeminiImageSize(geminiModel);
       if (aspectRatio || (imageSize && supportsImageSize)) {
         config.imageConfig = {};
         if (aspectRatio) {

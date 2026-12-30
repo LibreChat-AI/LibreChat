@@ -512,7 +512,7 @@ describe('createRun code-tool eager/session wiring', () => {
     },
   );
 
-  it('excludes side-effecting/large-arg tools from eager execution', async () => {
+  it('sets eager exclusions, code-session tools and the subagent failure reporter', async () => {
     const runConfig = await captureRunConfig();
     const eager = runConfig.eagerEventToolExecution as {
       enabled?: boolean;
@@ -522,6 +522,10 @@ describe('createRun code-tool eager/session wiring', () => {
     expect(eager.excludeToolNames).toEqual(
       expect.arrayContaining(['create_file', 'edit_file', 'execute_code', 'bash_tool']),
     );
+    expect(runConfig.codeSessionToolNames).toEqual(
+      expect.arrayContaining(['create_file', 'edit_file', 'read_file']),
+    );
+    expect(runConfig.onSubagentResolutionFailure).toBe(reportSubagentResolutionFailure);
   });
 
   it('lets observed Chat results defer tool execution until model acceptance', async () => {
@@ -536,18 +540,6 @@ describe('createRun code-tool eager/session wiring', () => {
         excludeToolNames: expect.arrayContaining(['create_file', 'execute_code']),
       }),
     );
-  });
-
-  it('declares create_file/edit_file/read_file as code-session participants', async () => {
-    const runConfig = await captureRunConfig();
-    expect(runConfig.codeSessionToolNames).toEqual(
-      expect.arrayContaining(['create_file', 'edit_file', 'read_file']),
-    );
-  });
-
-  it('reports why a subagent could not start instead of leaving the SDK to guess', async () => {
-    const runConfig = await captureRunConfig();
-    expect(runConfig.onSubagentResolutionFailure).toBe(reportSubagentResolutionFailure);
   });
 
   it('passes the trusted per-agent code-session partition to the SDK', async () => {

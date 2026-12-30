@@ -1196,6 +1196,26 @@ function releaseRecoveredActivity(progress: SubagentProgress): SubagentProgress 
   return { ...progress, activityReplayFrom: undefined, activityReplayThrough: undefined };
 }
 
+function trimReplay(segments: Array<{ progress: SubagentProgress }>): void {
+  let items = 0;
+  let bytes = 0;
+  let keepFrom = segments.length;
+  for (let index = segments.length - 1; index >= 0; index--) {
+    const progress = segments[index].progress;
+    const addedBytes = encodedBytes(progress.contentParts) + encodedBytes(progress.tickerState);
+    if (
+      items + progress.contentParts.length > MAX_LIVE_ACTIVITY_ITEMS ||
+      bytes + addedBytes > 2 * MAX_LIVE_ACTIVITY_BYTES
+    )
+      break;
+    items += progress.contentParts.length;
+    bytes += addedBytes;
+    keepFrom = index;
+  }
+  if (keepFrom > 0) segments.splice(0, Math.min(keepFrom, segments.length - 1));
+  while (segments.length > MAX_LIVE_ACTIVITY_ITEMS) segments.shift();
+}
+
 function foldReplaySegments(
   previous: SubagentProgress | null,
   events: SubagentUpdateEvent[],
@@ -1262,23 +1282,7 @@ function foldReplaySegments(
   }
   /** Sum projection budgets before retaining ranges. Trimming old ranges cannot erase
    * newer displayed content; dropped coverage is not treated as a continuous prefix. */
-  let items = 0;
-  let bytes = 0;
-  let keepFrom = segments.length;
-  for (let index = segments.length - 1; index >= 0; index--) {
-    const progress = segments[index].progress;
-    const addedBytes = encodedBytes(progress.contentParts) + encodedBytes(progress.tickerState);
-    if (
-      items + progress.contentParts.length > MAX_LIVE_ACTIVITY_ITEMS ||
-      bytes + addedBytes > 2 * MAX_LIVE_ACTIVITY_BYTES
-    )
-      break;
-    items += progress.contentParts.length;
-    bytes += addedBytes;
-    keepFrom = index;
-  }
-  if (keepFrom > 0) segments.splice(0, Math.min(keepFrom, segments.length - 1));
-  while (segments.length > MAX_LIVE_ACTIVITY_ITEMS) segments.shift();
+  trimReplay(segments);
   const latest = segments[segments.length - 1];
   let projection: SubagentProgress = latest.progress;
   for (let index = segments.length - 2; index >= 0; index--)
@@ -1387,23 +1391,7 @@ function foldLegacyInvocations(
       (left, right) => anchored.indexOf(left.invocation) - anchored.indexOf(right.invocation),
     );
   }
-  let items = 0;
-  let bytes = 0;
-  let keepFrom = invocations.length;
-  for (let index = invocations.length - 1; index >= 0; index--) {
-    const progress = invocations[index].progress;
-    const added = encodedBytes(progress.contentParts) + encodedBytes(progress.tickerState);
-    if (
-      items + progress.contentParts.length > MAX_LIVE_ACTIVITY_ITEMS ||
-      bytes + added > 2 * MAX_LIVE_ACTIVITY_BYTES
-    )
-      break;
-    items += progress.contentParts.length;
-    bytes += added;
-    keepFrom = index;
-  }
-  if (keepFrom > 0) invocations.splice(0, Math.min(keepFrom, invocations.length - 1));
-  while (invocations.length > MAX_LIVE_ACTIVITY_ITEMS) invocations.shift();
+  trimReplay(invocations);
   let projection: SubagentProgress = invocations[invocations.length - 1].progress;
   for (let index = invocations.length - 2; index >= 0; index--)
     projection = prependSubagentReplay(projection, invocations[index].progress, false);

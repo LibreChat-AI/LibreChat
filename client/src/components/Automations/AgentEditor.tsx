@@ -17,7 +17,7 @@ export default function AgentEditor({
 }: {
   selection: Selection;
   columns: Ref<HTMLDivElement>;
-  onClose: () => void;
+  onClose: (reason?: 'deleted') => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   // Follow the list's cached results even as the list moves between page sections.
@@ -50,8 +50,8 @@ export default function AgentEditor({
               }
               agentId={agentId}
               consentEnabled={schedules.data?.limits.mcpConsent === true}
-              onBack={onClose}
-              onDeleted={onClose}
+              onBack={() => onClose()}
+              onDeleted={() => onClose('deleted')}
             />
           ) : (
             <EventPanelEditor
@@ -64,8 +64,8 @@ export default function AgentEditor({
               placeholders={data?.placeholders === true}
               ruleLimit={data?.rules}
               manualRuns={data?.manualRuns === true && data.recorded !== false}
-              onBack={onClose}
-              onDeleted={onClose}
+              onBack={() => onClose()}
+              onDeleted={() => onClose('deleted')}
             />
           )}
         </div>

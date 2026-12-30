@@ -304,6 +304,16 @@ const agentInstructionsPromptFieldSchema: z.ZodOptional<
   z.ZodNullable<typeof agentInstructionsPromptSchema>
 > = agentInstructionsPromptSchema.nullable().optional();
 
+const agentPluginSchema: z.ZodObject<{ id: z.ZodString; version: z.ZodNumber }> = z
+  .object({ id: z.string().min(1).max(64), version: z.number().int().min(1) })
+  .strict();
+
+const agentPluginsSchema: z.ZodArray<typeof agentPluginSchema> = z
+  .array(agentPluginSchema)
+  .refine((plugins) => new Set(plugins.map(({ id }) => id)).size === plugins.length, {
+    message: 'An agent has each plugin once',
+  });
+
 /** Fields shared by the agent create and update schemas. */
 type AgentBaseShape = {
   name: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -317,6 +327,7 @@ type AgentBaseShape = {
   skills_enabled: z.ZodOptional<z.ZodBoolean>;
   skill_authoring_enabled: z.ZodOptional<z.ZodBoolean>;
   skills_scope: z.ZodOptional<z.ZodEnum<typeof SkillsScope>>;
+  plugins: z.ZodOptional<typeof agentPluginsSchema>;
   text_only: z.ZodOptional<z.ZodBoolean>;
   allow_parameter_overrides: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   allow_caller_instructions: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
@@ -359,6 +370,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   skills_enabled: z.boolean().optional(),
   skill_authoring_enabled: z.boolean().optional(),
   skills_scope: z.nativeEnum(SkillsScope).optional(),
+  plugins: agentPluginsSchema.optional(),
   text_only: z.boolean().optional(),
   /** `null` goes back to the default, `CALLER_DEFAULTS`. */
   allow_parameter_overrides: z.boolean().nullable().optional(),

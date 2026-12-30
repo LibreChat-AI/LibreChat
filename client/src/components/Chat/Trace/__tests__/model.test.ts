@@ -272,7 +272,7 @@ describe('buildTraceModel', () => {
     const stepCosts = (turn: typeof first) =>
       turn.stepKeys.map((key) => model.steps.get(key)?.cost);
 
-    expect(stepCosts(first)).toEqual([expect.closeTo(0.012), undefined]);
+    expect(stepCosts(first)).toStrictEqual([expect.closeTo(0.012), undefined]);
     /** One unpriced model call leaves its step, its response and the trace without a total. */
     expect(first.cost).toBeUndefined();
     expect(model.summary.cost).toBeUndefined();

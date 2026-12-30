@@ -125,8 +125,7 @@ function matchAgentQuery(agents: readonly SlackHomeAgent[], rawQuery: string): S
   const exactName = agents.filter((agent) => agent.name.toLowerCase() === query);
   if (exactName.length) return exactName;
   const prefix = agents.filter((agent) => agent.name.toLowerCase().startsWith(query));
-  if (prefix.length === 1) return prefix;
-  if (prefix.length > 1) return prefix;
+  if (prefix.length) return prefix;
   return agents.filter((agent) => agent.name.toLowerCase().includes(query));
 }
 

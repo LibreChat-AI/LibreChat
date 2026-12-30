@@ -4,6 +4,7 @@ import type {
   SavePluginVersionInput,
   PluginInstallRecord,
   PluginVersionRecord,
+  PluginServerRecord,
   PluginVersionEntry,
   PublishPluginInput,
   CreatePluginInput,
@@ -57,6 +58,8 @@ export interface PluginMethods {
   deleteUserPlugins: (user: string) => Promise<void>;
   listRetiredPlugins: (limit: number) => Promise<Pick<PluginRecord, 'pluginId' | 'tenantId'>[]>;
   listPluginVersions: (pluginId: string) => Promise<PluginVersionRecord[]>;
+  /** The remote servers of all its versions, each once. */
+  listPluginServers: (pluginId: string) => Promise<PluginServerRecord[]>;
   /** Deletes the records of a retired plugin. Its stored packages have to be gone by then. */
   purgePlugin: (pluginId: string) => Promise<void>;
 }
@@ -159,7 +162,7 @@ export function createPluginMethods(
       number: currentVersion,
     }));
     const found = await versions()
-      .find({ $or: wanted }, { ...plain, contents: 0, grants: 0 })
+      .find({ $or: wanted }, { ...plain, contents: 0, grants: 0, servers: 0 })
       .lean<PluginVersionEntry[]>();
     return new Map(found.map((version) => [version.pluginId, version]));
   }
@@ -263,6 +266,14 @@ export function createPluginMethods(
     return versions().find({ pluginId }, plain).lean<PluginVersionRecord[]>();
   }
 
+  async function listPluginServers(pluginId: string): Promise<PluginServerRecord[]> {
+    const found = await versions()
+      .find({ pluginId }, { servers: 1, _id: 0 })
+      .lean<Partial<Pick<PluginVersionRecord, 'servers'>>[]>();
+    const servers = found.flatMap((version) => version.servers ?? []);
+    return [...new Map(servers.map((server) => [server.name, server])).values()];
+  }
+
   async function purgePlugin(pluginId: string): Promise<void> {
     await Promise.all([
       installs().deleteMany({ pluginId }),
@@ -293,6 +304,7 @@ export function createPluginMethods(
     deleteUserPlugins,
     listRetiredPlugins,
     listPluginVersions,
+    listPluginServers,
     purgePlugin,
   };
 }
