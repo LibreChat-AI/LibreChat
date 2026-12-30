@@ -16,7 +16,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { Keyv } from 'keyv';
-import type { SlackWorkspacePrincipal, SlackWorkspaceFetch } from './workspaces';
+import type { SlackWorkspacePrincipal, SlackWorkspaceFetch, SlackGatewayState } from './workspaces';
 import type { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
 import { decryptCredential } from '~/crypto/credentials';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -28,6 +28,7 @@ const GATEWAY_STALE_MS = 120_000;
 /** A team's last event is stored at most this often; the status only asks whether one arrived. */
 const EVENT_MARK_MS = 10 * 60_000;
 const EVENT_MARKS = 10_000;
+const ANSWER_MARK_MS = 60_000;
 /** The picker reads at most this many channels from Slack, and keeps them briefly per workspace. */
 const CHANNEL_PAGES = 5;
 const CHANNEL_PAGE_SIZE = 200;
@@ -95,8 +96,7 @@ const slackPermalink = z.object({ ok: z.boolean(), permalink: z.string().optiona
 export interface SlackGatewayPulse {
   /** `tenantAddresses`: this gateway reads callback addresses that name no app. */
   beat(features?: { tenantAddresses?: boolean }): void;
-  seen(): Promise<boolean>;
-  readsTenantAddresses(): Promise<boolean>;
+  read(): Promise<SlackGatewayState>;
 }
 
 export function createSlackGatewayPulse(
@@ -105,11 +105,15 @@ export function createSlackGatewayPulse(
   now: () => number = Date.now,
 ): SlackGatewayPulse {
   const last = new Map<string, number>();
+  /* `gateway` and the kind's own entry share one time, so they also expire together. */
   const stamp = (key: string) => {
     const at = now();
     if (at - (last.get(key) ?? 0) < GATEWAY_BEAT_MS) return;
     last.set(key, at);
-    cache.set(key, at, GATEWAY_STALE_MS).catch((error: unknown) => {
+    Promise.all([
+      cache.set(key, at, GATEWAY_STALE_MS),
+      cache.set('gateway', at, GATEWAY_STALE_MS),
+    ]).catch((error: unknown) => {
       last.delete(key);
       logError(getSafeErrorMetadata(error));
     });
@@ -120,11 +124,16 @@ export function createSlackGatewayPulse(
   };
   return {
     beat(features) {
-      stamp('gateway');
-      if (features?.tenantAddresses) stamp('gateway:tenant-addresses');
+      /* Servers of the release before write and read `gateway` and the addresses key. */
+      stamp(features?.tenantAddresses ? 'gateway:tenant-addresses' : 'gateway:old');
     },
-    seen: () => fresh('gateway'),
-    readsTenantAddresses: () => fresh('gateway:tenant-addresses'),
+    async read() {
+      const [seen, addressed, old] = await Promise.all(
+        ['gateway', 'gateway:tenant-addresses', 'gateway:old'].map(fresh),
+      );
+      /* Such a server records an old gateway as `gateway` alone. */
+      return { seen, addressed, outdated: old || (seen && !addressed) };
+    },
   };
 }
 
@@ -148,6 +157,23 @@ export function createSlackEventMarker(
       marked.delete(key);
       logError(getSafeErrorMetadata(error));
     });
+  };
+}
+
+/**
+ * Stamps when Slack last accepted a whole answer of a team's bot, without delaying the delivery.
+ * The write alone keeps it to once per interval, so an answer after the time was cleared, as by a
+ * new signing secret, counts at once.
+ */
+export function createSlackAnswerMarker(
+  storage: Pick<SlackWorkspaceStorage, 'markAnswer'>,
+  logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void,
+  now: () => number = Date.now,
+): (workspaceId: string) => void {
+  return (workspaceId) => {
+    storage
+      .markAnswer(workspaceId, new Date(now()), ANSWER_MARK_MS)
+      .catch((error: unknown) => logError(getSafeErrorMetadata(error)));
   };
 }
 

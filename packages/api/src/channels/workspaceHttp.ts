@@ -12,7 +12,11 @@ import type {
   SlackWorkspaceManifest,
 } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
-import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
+import type {
+  SlackWorkspaceService,
+  SlackWorkspacePrincipal,
+  SlackGatewayState,
+} from './workspaces';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { SlackManagerAudit } from './managers';
 import type { ServerRequest } from '~/types/http';
@@ -132,8 +136,8 @@ export function createSlackWorkspaceHandlers(deps: {
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
   /** Which of these workspaces have a route; absent, the list says nothing about routes. */
   routed?: (workspaceIds: string[]) => Promise<string[]>;
-  /** Whether a channel gateway checked in recently; absent, the detail omits the check. */
-  gatewaySeen?: () => Promise<boolean>;
+  /** What the gateways that check in can do; absent, the detail omits the check. */
+  gateway?: () => Promise<SlackGatewayState>;
   browserSessions: DiscordBrowserSessionStorage;
   sessionSecret: string;
   publicBaseUrl: string;
@@ -383,11 +387,11 @@ export function createSlackWorkspaceHandlers(deps: {
         res.sendStatus(400);
         return;
       }
-      const [workspace, settings, canManage, gatewaySeen] = await Promise.all([
+      const [workspace, settings, canManage, gateway] = await Promise.all([
         deps.storage.metadata(id.data, principal.id),
         deps.settings(),
         deps.canManage(principal),
-        deps.gatewaySeen?.(),
+        deps.gateway?.(),
       ]);
       /* Anyone else gets the answer for a workspace that does not exist. */
       if (!workspace || !(canManage || workspace.canManageBot === true)) {
@@ -399,7 +403,8 @@ export function createSlackWorkspaceHandlers(deps: {
         canManage,
         /* Only Slack administrators share who manages the bot; the screen hides it from others. */
         canShare: canManage,
-        ...(settings.configured && gatewaySeen !== undefined ? { gatewaySeen } : {}),
+        ...(settings.configured && gateway ? { gatewaySeen: gateway.seen } : {}),
+        ...(settings.configured && gateway?.outdated ? { gatewayOutdated: true } : {}),
         workspace: {
           ...workspace,
           ...missing(workspace, settings.nativeSessions, settings.requireSlackLinkEmailMatch),

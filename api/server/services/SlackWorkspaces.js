@@ -24,7 +24,6 @@ module.exports = createSlackWorkspaceRuntime({
   clientBaseUrl: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER || 'http://localhost:3080',
   fetch: createProxyAwareFetch(),
   routed: createSlackRouteStorage(mongoose).routedWorkspaces,
-  gatewaySeen: () => pulse.seen(),
-  gatewayReadsTenantAddresses: () => pulse.readsTenantAddresses(),
+  gateway: () => pulse.read(),
   logError: (metadata) => logger.error('[SlackWorkspaces] Operation failed', metadata),
 });
