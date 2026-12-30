@@ -70,6 +70,8 @@ test.describe('surfaces that load on demand', () => {
     page,
   }) => {
     const seen = recordOnDemandChunks(page);
+    /* The mock server has search switched off, and the page says so once it knows. */
+    await page.route('**/api/search/enable', (route) => route.fulfill({ json: true }));
     await page.goto('/search', { timeout: 15000 });
 
     await expect(page.getByText('Type to search your messages')).toBeVisible();
