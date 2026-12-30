@@ -57,6 +57,7 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'a2a.test.mts': 12,
   'asked.test.mts': 12,
   'followed.test.mts': 12,
+  'capped.test.mts': 12,
   'expiry.test.mts': 12,
   'hooks.test.mts': 10,
   'teams.test.mts': 10,
