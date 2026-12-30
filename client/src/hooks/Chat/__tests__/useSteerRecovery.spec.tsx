@@ -338,6 +338,29 @@ describe('useSteerRecovery', () => {
       ]);
     });
 
+    it('queues a refused steer without its old refusal, so it is sent by itself', async () => {
+      mockMutateAsync.mockRejectedValue({ response: { data: { code: 'NO_ACTIVE_RUN' } } });
+      const { result } = setup(() => {
+        getDefaultStore().set(pendingSteersByConvoId(CONVO_ID), [
+          {
+            steerId: 'local-2',
+            text: 'once more',
+            status: 'failed',
+            createdAt: 7,
+            refusal: { plugin: 'guard', failed: false, canSend: true },
+          },
+        ]);
+      });
+      act(() => {
+        result.current.recovery.retry('local-2');
+      });
+      await flush();
+      expect(result.current.queue).toEqual([
+        expect.objectContaining({ id: 'local-2', text: 'once more' }),
+      ]);
+      expect(result.current.queue[0]).not.toHaveProperty('needsExplicitSend');
+    });
+
     /* A retry is kept out of the run-end sweep while it is `sending`, so a run
        that finished during the POST has already spent its drain signal on a
        queue this row was not in yet. Queueing it has to wake the drain. */
