@@ -2079,12 +2079,9 @@ describe('AgentPanel - full page', () => {
     expect(mockRevealChat).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    { starter: 'Summer', expected: { conversation_starters: ['Summer'] } },
-    { starter: 'Spring', expected: {} },
-  ])(
-    'only sends edits when saving "$starter" after attaching files to an older agent',
-    async ({ starter, expected }) => {
+  it.each(['Spring', 'Summer'])(
+    'sends only the edit when saving the starter %s',
+    async (starter) => {
       const { mockUpdateAgent } = setupMocks();
       const agent = createMockAgent({
         name: 'Test Agent',
@@ -2097,6 +2094,7 @@ describe('AgentPanel - full page', () => {
         avatar: { filepath: '/images/garden.png', source: 'local' },
         conversation_starters: ['Spring'],
       });
+      const conversation_starters = [starter];
       mockFormDefaults = {
         agent: { ...agent, label: 'Test Agent', value: agent.id },
         tools: ['context'],
@@ -2106,22 +2104,13 @@ describe('AgentPanel - full page', () => {
         web_search: true,
         end_after_tools: false,
         hide_sequential_outputs: false,
-        conversation_starters: [starter],
+        conversation_starters,
       };
-      mockUpdateAgent.mockResolvedValue({
-        ...agent,
-        isPublic: undefined,
-        conversation_starters: [starter],
-      });
-      render(<AgentPanel />, { wrapper: createPageWrapper() });
-      fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-      act(() => {
-        mockFormSubmitHandler?.();
-      });
-      await waitFor(() => {
-        expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(expected);
-        expect(capturedFormMethods?.getValues('agent')?.isPublic).toBe(true);
-      });
+      mockUpdateAgent.mockResolvedValue({ ...agent, isPublic: undefined, conversation_starters });
+      await renderAndSubmitForm();
+      const edits = starter === 'Spring' ? {} : { conversation_starters };
+      await waitFor(() => expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(edits));
+      expect(capturedFormMethods?.getValues('agent')?.isPublic).toBe(true);
     },
   );
 
@@ -2142,7 +2131,7 @@ describe('AgentPanel - full page', () => {
         agent_ids: ['second', 'first'],
       };
       mockFormDefaults = {
-        agent: { ...agent, label: agent.name ?? '', value: agent.id },
+        agent: { ...agent, label: 'Test Agent', value: agent.id },
         skills: agent.skills,
         ...edits,
       };
@@ -2152,30 +2141,22 @@ describe('AgentPanel - full page', () => {
     },
   );
 
-  it('keeps a model selection together with a picture even when only the picture is dirty', async () => {
+  it('keeps the model selection even when only the picture is dirty', async () => {
     const { mockUpdateAgent } = setupMocks();
     const agent = createMockAgent({ name: 'Test Agent', description: 'Test description' });
     mockFormDefaults = { agent: { ...agent, label: 'Test Agent', value: agent.id } };
-    mockUpdateAgent.mockResolvedValue(createMockAgent({ version: 3 }));
+    mockUpdateAgent.mockResolvedValue(agent);
     render(<AgentPanel />, { wrapper: createPageWrapper() });
-    const picture = new File(['garden'], 'garden.png');
+    const avatar_file = new File(['garden'], 'garden.png');
     act(() => {
       capturedFormMethods?.setValue('model', 'gpt-4o');
-      capturedFormMethods?.setValue('avatar_file', picture, { shouldDirty: true });
+      capturedFormMethods?.setValue('avatar_file', avatar_file, { shouldDirty: true });
       capturedFormMethods?.setValue('avatar_action', 'upload', { shouldDirty: true });
     });
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-    act(() => {
-      mockFormSubmitHandler?.();
-    });
-    await waitFor(() =>
-      expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual({
-        model: 'gpt-4o',
-        provider: agent.provider,
-        model_parameters: {},
-        avatar_file: picture,
-      }),
-    );
+    act(() => mockFormSubmitHandler?.());
+    const edits = { model: 'gpt-4o', provider: agent.provider, model_parameters: {}, avatar_file };
+    await waitFor(() => expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(edits));
   });
 
   it('stores the starter still on the free line when the save shortcut is pressed', async () => {

@@ -26,14 +26,6 @@ import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
-  agentAfterSave,
-  useCreateAgentMutation,
-  useUpdateAgentMutation,
-  useGetAgentByIdQuery,
-  useGetExpandedAgentByIdQuery,
-  useUploadAgentAvatarMutation,
-} from '~/data-provider';
-import {
   cn,
   createProviderOption,
   getAvailableAgentSelection,
@@ -42,6 +34,13 @@ import {
   getApiErrorAgentIds,
   getApiErrorMessage,
 } from '~/utils';
+import {
+  useCreateAgentMutation,
+  useUpdateAgentMutation,
+  useGetAgentByIdQuery,
+  useGetExpandedAgentByIdQuery,
+  useUploadAgentAvatarMutation,
+} from '~/data-provider';
 import {
   isRestrictedInstructionsPrompt,
   getInstructionsPromptErrorCode,
@@ -59,6 +58,7 @@ import { resolveCapabilityTools } from './Tools/items/capabilities';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
+import { agentAfterSave } from '~/data-provider/Agents/mutations';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import AgentEditor from '~/components/Automations/AgentEditor';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
@@ -415,12 +415,8 @@ function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdatePa
   }
   // Pin the choice shown for legacy picks on the first save, even when it was left alone.
   const legacyPicks = stored.skills_scope === undefined && stored.skills?.length;
-  if (
-    legacyPicks ||
-    'skills' in changes ||
-    'skills_scope' in changes ||
-    'skills_enabled' in changes
-  ) {
+  const skills = ['skills', 'skills_scope', 'skills_enabled'];
+  if (legacyPicks || skills.some((key) => key in changes)) {
     changes.skills_scope = payload.skills_scope;
     changes.skills_enabled = payload.skills_enabled;
   }
@@ -513,6 +509,22 @@ const evaluateDirtyFields = (
   }
 
   return { sawDirty, onlyAvatarDirty: true };
+};
+
+/**
+ * Determines whether the dirty form state only contains avatar uploads/resets.
+ * This enables short-circuiting the general agent update flow when only the avatar
+ * needs to be uploaded.
+ */
+export const isAvatarUploadOnlyDirty = (
+  dirtyFields?: FieldNamesMarkedBoolean<AgentForm>,
+): boolean => {
+  if (!dirtyFields) {
+    return false;
+  }
+
+  const result = evaluateDirtyFields(dirtyFields);
+  return result.sawDirty && result.onlyAvatarDirty;
 };
 
 /**
@@ -1076,12 +1088,6 @@ function AgentPanelBody({
     },
   });
 
-  const isSaving =
-    restoring ||
-    create.isLoading ||
-    update.isLoading ||
-    isAvatarUploadInFlight ||
-    uploadAvatarMutation.isLoading;
   const save = useCallback(
     async (form: AgentForm): Promise<SubmitOutcome> => {
       if (!selectionReady || restoring) {
@@ -1156,6 +1162,7 @@ function AgentPanelBody({
         if (
           data.avatar_action === 'upload' &&
           !starters &&
+          isAvatarUploadOnlyDirty(dirtyFields) &&
           Object.keys(changes).every((key) => key === 'avatar_file')
         ) {
           try {
@@ -1238,6 +1245,7 @@ function AgentPanelBody({
     [
       agent_id,
       create,
+      dirtyFields,
       endpointsConfig,
       handleAvatarUpload,
       instructionsPromptStatus,
@@ -1354,6 +1362,12 @@ function AgentPanelBody({
       retrying={basicFailed ? basicAgentQuery.isFetching : expandedAgentQuery.isFetching}
     />
   ) : null;
+  const isSaving =
+    restoring ||
+    create.isLoading ||
+    update.isLoading ||
+    isAvatarUploadInFlight ||
+    uploadAvatarMutation.isLoading;
   const saveFailed = create.isError || update.isError;
   const canChat = isPersistedAgent && !loading;
   /** Only a saved agent has a history. */

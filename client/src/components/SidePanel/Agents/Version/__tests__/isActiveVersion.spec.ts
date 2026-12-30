@@ -519,9 +519,7 @@ describe('isActiveVersion', () => {
     const larger = createVersion({ tool_resources: files('one', 'two', 'three') });
     expect(findActiveVersion([larger], current)).toBeNull();
 
-    /** A version that records no file lists leaves the current ones in place. */
-    const unlisted = createVersion();
-    expect(findActiveVersion([saved, unlisted], current)).toBe(unlisted);
+    expect(findActiveVersion([saved, createVersion()], current)).toBeNull();
   });
 
   describe('runtime, model, parameters, and restorable fields', () => {
@@ -639,7 +637,7 @@ describe('isActiveVersion', () => {
     });
 
     test('old versions without newer fields still match a current local agent', () => {
-      const legacy = createVersion();
+      const legacy = createVersion({ provider: 'openAI', model: 'gpt-4o' });
       const current = createAgentState({
         provider: 'openAI',
         model: 'gpt-4o',
@@ -741,6 +739,9 @@ describe('isActiveVersion', () => {
     });
 
     test.each([
+      ['provider', 'openAI'],
+      ['model', 'gpt-4o'],
+      ['avatar', { source: 'local', filepath: '/images/avatar.png' }],
       ['recursion_limit', 40],
       ['skills', ['skill-1']],
       ['skills_enabled', true],
@@ -765,14 +766,10 @@ describe('isActiveVersion', () => {
       },
     );
 
-    test('still marks a minimal v0 without avatar as current when currentAgent has an uploaded avatar', () => {
-      const v0 = createVersion();
+    test('distinguishes omitted instructions from stored text', () => {
       expect(
-        findActiveVersion(
-          [v0],
-          createAgentState({ avatar: { source: 'local', filepath: '/images/avatar.png' } }),
-        ),
-      ).toBe(v0);
+        findActiveVersion([createVersion({ instructions: undefined })], createAgentState()),
+      ).toBeNull();
     });
   });
 });

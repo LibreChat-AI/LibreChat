@@ -573,7 +573,7 @@ describe('updateAgent service', () => {
 
   it('records files changed between saves only when no version holds the current state', async () => {
     const files = (id: string) => ({ context: { file_ids: [id] } });
-    const { id } = await saveAgent({ tool_resources: files('spring') });
+    const { id } = await saveAgent({ tools: ['context'] });
     const save = async () => {
       const result = await updateAgent(
         await authorize(id),
@@ -582,16 +582,17 @@ describe('updateAgent service', () => {
       );
       return result.ok && result.value.version;
     };
-    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('summer') });
+    expect(await save()).toBe(1);
+    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('spring') });
     expect(await save()).toBe(2);
     expect(await save()).toBe(2);
     const agent = await methods.getAgent({ id }, {});
-    expect(agent?.versions?.[1]).toMatchObject({ tool_resources: files('summer') });
+    expect(agent?.versions?.[0].tool_resources).toBeUndefined();
+    expect(agent?.versions?.[1]).toMatchObject({ tool_resources: files('spring') });
+    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('summer') });
+    expect(await save()).toBe(3);
     await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('spring') });
-    expect(await save()).toBe(2);
-    await mongoose.models.Agent.updateOne({ id }, { $unset: { 'versions.0.tool_resources': 1 } });
-    expect(await save()).toBe(2);
-    expect(await save()).toBe(2);
+    expect(await save()).toBe(3);
   });
 
   it('reports a version count without the history when the loader returns the history', async () => {

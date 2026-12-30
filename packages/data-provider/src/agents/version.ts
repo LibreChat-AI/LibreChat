@@ -5,9 +5,6 @@ import { FileSources } from '../types/files';
 type State = Record<string, unknown> & Pick<Agent, 'skills' | 'skills_enabled' | 'skills_scope'>;
 type Equal = (a: unknown, b: unknown) => boolean;
 
-const hasOwn = (record: Record<string, unknown>, key: string): boolean =>
-  Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined;
-
 const sortedStrings = (value: unknown): string[] =>
   Array.isArray(value) ? [...(value as string[])].sort() : [];
 
@@ -42,6 +39,7 @@ function comparableField(key: string, state: State): unknown {
     case 'stateful_code_environment':
     case 'memory_scope':
       return value ?? 'user';
+    case 'provider':
     case 'model':
     case 'description':
     case 'instructions':
@@ -64,20 +62,42 @@ function comparableField(key: string, state: State): unknown {
     case 'edges':
       return value ?? [];
     default:
-      if (UNSET_BOOLEAN_FIELDS.some((field) => field === key)) return value ?? false;
-      if (UNSET_STRING_SET_FIELDS.some((field) => field === key)) return sortedStrings(value);
-      if (UNSET_ARRAY_FIELDS.some((field) => field === key)) return value ?? [];
-      if (UNSET_OBJECT_FIELDS.some((field) => field === key)) return optionalObject(value);
+      if (booleans.some((field) => field === key)) return value ?? false;
+      if (sets.some((field) => field === key)) return sortedStrings(value);
+      if (lists.some((field) => field === key)) return value ?? [];
+      if (objects.some((field) => field === key)) return optionalObject(value);
       return value ?? null;
   }
 }
 
-/**
- * Fields that `revertAgentVersion` (`packages/data-schemas/src/methods/agent.ts`) `$unset`s when
- * absent from a snapshot. An older snapshot without one of these still matches a current agent
- * whose value is absent/empty, and never matches one that currently holds a value.
- */
-const UNSET_NULLABLE_FIELDS = [
+const booleans = [
+  'skills_enabled',
+  'skill_authoring_enabled',
+  'hide_sequential_outputs',
+  'end_after_tools',
+  'text_only',
+  'stateful_code_sessions',
+];
+const sets = [
+  'skills',
+  'actions',
+  'code_environment_ids',
+  'code_additional_workspace_ids',
+] as const;
+const lists = ['conversation_starters', 'tool_kwargs', 'agent_ids'] as const;
+const objects = ['model_parameters', 'support_contact', 'tool_options', 'subagents'];
+export const agentVersionLists = ['tools', 'capabilities', 'edges', ...sets, ...lists] as const;
+
+const fields = [
+  'name',
+  'description',
+  'artifacts',
+  'category',
+  'provider',
+  'model',
+  'avatar',
+  'instructions',
+  'tool_resources',
   'sdk_runtime',
   'recursion_limit',
   'stateful_code_environment',
@@ -90,52 +110,10 @@ const UNSET_NULLABLE_FIELDS = [
   'memory_access',
   'allow_parameter_overrides',
   'allow_caller_instructions',
-] as const;
-
-const UNSET_BOOLEAN_FIELDS = [
-  'skills_enabled',
-  'skill_authoring_enabled',
-  'hide_sequential_outputs',
-  'end_after_tools',
-  'text_only',
-  'stateful_code_sessions',
-] as const;
-
-const UNSET_STRING_SET_FIELDS = [
-  'skills',
-  'actions',
-  'code_environment_ids',
-  'code_additional_workspace_ids',
-] as const;
-
-const UNSET_ARRAY_FIELDS = ['conversation_starters', 'tool_kwargs', 'agent_ids'] as const;
-
-const UNSET_OBJECT_FIELDS = [
-  'model_parameters',
-  'support_contact',
-  'tool_options',
-  'subagents',
-] as const;
-
-/**
- * Required fields that `revertAgentVersion` writes via `$set` when present on the snapshot.
- * Synthetic or legacy snapshots that omit them leave the current agent's value alone.
- */
-const SET_FIELDS = ['provider', 'model', 'avatar', 'instructions'] as const;
-const FIELDS = [
-  'name',
-  'description',
-  'artifacts',
-  'category',
-  'edges',
-  'tools',
-  'capabilities',
-  ...UNSET_OBJECT_FIELDS,
-  ...UNSET_NULLABLE_FIELDS,
-  ...UNSET_BOOLEAN_FIELDS,
-  ...UNSET_STRING_SET_FIELDS,
-  ...UNSET_ARRAY_FIELDS,
-] as const;
+  ...objects,
+  ...booleans,
+  ...agentVersionLists,
+];
 
 /** Older versions can hold `files` objects instead of ids; a restore reads both. */
 const fileKeys = (resources?: AgentToolResources): string[] =>
@@ -147,26 +125,11 @@ const fileKeys = (resources?: AgentToolResources): string[] =>
     })
     .sort();
 
-export const agentVersionLists = [
-  'tools',
-  'capabilities',
-  'edges',
-  ...UNSET_STRING_SET_FIELDS,
-  ...UNSET_ARRAY_FIELDS,
-] as const;
-
 export function sameAgentField(key: string, left: State, right: State, equal: Equal): boolean {
   return equal(comparableField(key, left), comparableField(key, right));
 }
 
-/** The caller compares prompt links separately because editor responses may hide them.
- * Restoring a legacy snapshot without file lists leaves the current files in place. */
+/** Prompt links are compared separately because editor responses may hide them. */
 export function matchesAgentFields(version: State, current: State, equal: Equal): boolean {
-  return (
-    FIELDS.every((key) => sameAgentField(key, version, current, equal)) &&
-    SET_FIELDS.every(
-      (key) => !hasOwn(version, key) || sameAgentField(key, version, current, equal),
-    ) &&
-    (version.tool_resources == null || sameAgentField('tool_resources', version, current, equal))
-  );
+  return fields.every((key) => sameAgentField(key, version, current, equal));
 }

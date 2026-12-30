@@ -19,6 +19,7 @@ import type { AgentForm } from '~/common';
 import {
   composeAgentUpdatePayload,
   persistAvatarChanges,
+  isAvatarUploadOnlyDirty,
   hasPersistedDirtyFields,
   mayHavePersistedChange,
   shouldSyncSavedStarters,
@@ -698,6 +699,34 @@ describe('persistAvatarChanges', () => {
     const uploaded = uploadAvatar.mock.calls[0][0].formData.get('file') as File;
     expect(uploaded.name).toBe(encodeURIComponent('50% logo.png'));
     expect(decodeURIComponent(uploaded.name)).toBe('50% logo.png');
+  });
+});
+
+describe('isAvatarUploadOnlyDirty', () => {
+  it('detects avatar-only dirty state', () => {
+    const dirtyFields = {
+      avatar_action: true,
+      avatar_preview: true,
+    } as FieldNamesMarkedBoolean<AgentForm>;
+
+    expect(isAvatarUploadOnlyDirty(dirtyFields)).toBe(true);
+  });
+
+  it('ignores agent field when checking dirty state', () => {
+    const dirtyFields = {
+      agent: { value: true } as any,
+      avatar_file: true,
+    } as FieldNamesMarkedBoolean<AgentForm>;
+
+    expect(isAvatarUploadOnlyDirty(dirtyFields)).toBe(true);
+  });
+
+  it('returns false when other fields are dirty', () => {
+    const dirtyFields = {
+      name: true,
+    } as FieldNamesMarkedBoolean<AgentForm>;
+
+    expect(isAvatarUploadOnlyDirty(dirtyFields)).toBe(false);
   });
 });
 

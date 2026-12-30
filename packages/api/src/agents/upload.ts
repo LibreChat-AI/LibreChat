@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { logger } from '@librechat/data-schemas';
-import { mergeFileConfig } from 'librechat-data-provider';
+import { CacheKeys, mergeFileConfig } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { StoredAgentAvatar } from '~/storage/replaced';
@@ -11,6 +11,8 @@ import {
 } from '~/protection/files';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { extractFileContent } from '~/protection/adapters/submissions';
+import { getAgentListAvatarRefreshKey } from './listingAvatars';
+import { replaceAgentAvatar } from '~/storage/replaced';
 import { inspectContent } from '~/protection/runtime';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { removeStagedUpload } from '~/files/staging';
@@ -43,7 +45,7 @@ type Handler = (req: Request, res: Response) => Promise<unknown>;
 /** File routes have already applied upload limits, tenant context and agent authorization.
  * Decode the form into the same handler used by ordinary JSON saves. */
 export function avatarForm(
-  handler: Handler,
+  handler: (req: Request, res: Response, avatar: Buffer) => Promise<unknown>,
   filterFile: (input: {
     req: Request;
     file: Express.Multer.File;
@@ -89,12 +91,13 @@ export function avatarForm(
         }
       }
       const input = await readFile(req.file.path);
+      let buffer: Buffer;
       try {
-        req.file.buffer = await resize({ userId: req.user.id, input });
+        buffer = await resize({ userId: req.user.id, input });
       } catch {
         return res.status(400).json({ error: 'Invalid image' });
       }
-      return await handler(req, res);
+      return await handler(req, res, buffer);
     } catch (error) {
       logger.error('[avatarForm] Avatar upload failed', getSafeErrorMetadata(error));
       return res.status(500).json({ message: 'An error occurred while updating the Agent Avatar' });
@@ -102,23 +105,59 @@ export function avatarForm(
   };
 }
 
-type Avatar = { avatar: { filepath: string; source: string } };
+type Replacement = Parameters<typeof replaceAgentAvatar>[0];
+type User = { id: string; tenantId?: string };
 
-/** Process an upload only once the agent write has passed validation. One database
- * write records the fields and picture together, including on initial creation. */
-export function saveWithAgentAvatar<T>(
-  req: Request,
-  id: string,
-  previous: StoredAgentAvatar | undefined | null,
-  fields: Record<string, unknown>,
-  save: (data: Record<string, unknown>) => Promise<T>,
-  upload: (
-    req: Request,
-    id: string,
-    previous: StoredAgentAvatar | undefined | null,
-    persist: (data: Avatar) => Promise<T>,
-  ) => Promise<T>,
-): Promise<T> {
-  if (!req.file) return save(fields);
-  return upload(req, id, previous, (data) => save({ ...fields, ...data }));
+export function createAgentSaver(deps: {
+  getFileStrategy: (req: Request, options: { isAvatar: true }) => string;
+  getStrategyFunctions: (source: string) => {
+    processAvatar: (params: {
+      buffer: Buffer;
+      userId: string;
+      tenantId?: string;
+      agentId: string;
+      manual: 'false';
+    }) => Promise<string>;
+    deleteFile: ReturnType<Replacement['getDeleter']>;
+  };
+  getAgent: (id: string) => Promise<{ avatar?: StoredAgentAvatar } | null>;
+  deleteFileByFilter: Replacement['deleteFileByFilter'];
+  getLogStores: (key: string) => { delete(key: string): Promise<unknown> };
+}) {
+  return async function saveAgent<T>(
+    req: Request & { user: User },
+    buffer: Buffer | undefined,
+    agentId: string,
+    fields: Record<string, unknown>,
+    save: (data: Record<string, unknown>) => Promise<T>,
+    previous?: StoredAgentAvatar | null,
+  ): Promise<T> {
+    if (!buffer) return save(fields);
+    const source = deps.getFileStrategy(req, { isAvatar: true });
+    const { id: userId, tenantId } = req.user;
+    const { processAvatar } = deps.getStrategyFunctions(source);
+    const filepath = await processAvatar({ buffer, userId, manual: 'false', agentId, tenantId });
+    const updated = await replaceAgentAvatar<T>({
+      req,
+      agentId,
+      previous,
+      next: { filepath, source },
+      userId,
+      tenantId,
+      updateAgent: (data) => save({ ...fields, ...data }),
+      getAgent: () => deps.getAgent(agentId),
+      getDeleter: (source) => deps.getStrategyFunctions(source)?.deleteFile,
+      deleteFileByFilter: deps.deleteFileByFilter,
+    });
+    try {
+      const cache = deps.getLogStores(CacheKeys.S3_EXPIRY_INTERVAL);
+      await cache.delete(getAgentListAvatarRefreshKey(req.user));
+    } catch (error) {
+      logger.error(
+        '[/:agent_id/avatar] Error invalidating avatar refresh cache',
+        getSafeErrorMetadata(error),
+      );
+    }
+    return updated;
+  };
 }
