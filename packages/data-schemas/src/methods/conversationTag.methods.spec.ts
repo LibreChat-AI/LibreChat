@@ -79,7 +79,6 @@ describe('ConversationTag model - $pullAll operations', () => {
 
       const result = await deleteConversationTag(userId, 'temp');
 
-      expect(result).toBeDefined();
       expect(result!.tag).toBe('temp');
 
       const remaining = await ConversationTag.find({ user: userId }).lean();
@@ -152,44 +151,40 @@ describe('decrementTagCounts', () => {
   const readCount = async (tag: string, user: string = userId) =>
     (await ConversationTag.findOne({ user, tag }).lean())?.count;
 
-  it('decrements once per tag occurrence', async () => {
-    await ConversationTag.create({ tag: 'work', user: userId, position: 1, count: 5 });
+  it.each([
+    { title: 'decrements once per tag occurrence', tag: 'work', count: 5, times: 2, expected: 3 },
+    {
+      title: 'decrements an exact count down to zero',
+      tag: 'work',
+      count: 2,
+      times: 2,
+      expected: 0,
+    },
+    {
+      title: 'clamps at zero when the decrement exceeds the current count',
+      tag: 'work',
+      count: 1,
+      times: 3,
+      expected: 0,
+    },
+    { title: 'leaves a zero count at zero', tag: 'empty', count: 0, times: 1, expected: 0 },
+    {
+      title: 'clamps pre-existing negative drift to zero',
+      tag: 'drift',
+      count: -3,
+      times: 1,
+      expected: 0,
+    },
+  ])('$title', async ({ tag, count, times, expected }) => {
+    await ConversationTag.create({ tag, user: userId, position: 1, count });
 
-    await decrementTagCounts(mongoose, userId, ['work', 'work']);
+    await decrementTagCounts(
+      mongoose,
+      userId,
+      Array.from({ length: times }, () => tag),
+    );
 
-    expect(await readCount('work')).toBe(3);
-  });
-
-  it('decrements an exact count down to zero', async () => {
-    await ConversationTag.create({ tag: 'work', user: userId, position: 1, count: 2 });
-
-    await decrementTagCounts(mongoose, userId, ['work', 'work']);
-
-    expect(await readCount('work')).toBe(0);
-  });
-
-  it('clamps at zero when the decrement exceeds the current count', async () => {
-    await ConversationTag.create({ tag: 'work', user: userId, position: 1, count: 1 });
-
-    await decrementTagCounts(mongoose, userId, ['work', 'work', 'work']);
-
-    expect(await readCount('work')).toBe(0);
-  });
-
-  it('leaves a zero count at zero', async () => {
-    await ConversationTag.create({ tag: 'empty', user: userId, position: 1, count: 0 });
-
-    await decrementTagCounts(mongoose, userId, ['empty']);
-
-    expect(await readCount('empty')).toBe(0);
-  });
-
-  it('clamps pre-existing negative drift to zero', async () => {
-    await ConversationTag.create({ tag: 'drift', user: userId, position: 1, count: -3 });
-
-    await decrementTagCounts(mongoose, userId, ['drift']);
-
-    expect(await readCount('drift')).toBe(0);
+    expect(await readCount(tag)).toBe(expected);
   });
 
   it('treats a missing count as zero', async () => {

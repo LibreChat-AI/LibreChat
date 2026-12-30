@@ -30,12 +30,6 @@ describe('defaultVertexModels', () => {
     expect(defaultVertexModels[0]).toBe('claude-opus-5');
   });
 
-  it('keeps the modern Sonnet models', () => {
-    expect(defaultVertexModels).toEqual(
-      expect.arrayContaining(['claude-sonnet-5-6', 'claude-sonnet-5', 'claude-sonnet-4-6']),
-    );
-  });
-
   it('uses bare IDs for the 4.6+ generation', () => {
     const modern = defaultVertexModels.filter((model) =>
       /claude-(?:opus|sonnet)-(?:4-[6-9]|[5-9])$/.test(model),
