@@ -38,7 +38,6 @@ class AzureAISearch extends Tool {
     return azureAISearchJsonSchema;
   }
 
-  // Helper function for initializing properties
   _initializeField(field, envVar, defaultValue) {
     return field || process.env[envVar] || defaultValue;
   }
@@ -53,7 +52,6 @@ class AzureAISearch extends Tool {
 
     this.schema = azureAISearchJsonSchema;
 
-    // Initialize properties using helper function
     this.serviceEndpoint = this._initializeField(
       fields.AZURE_AI_SEARCH_SERVICE_ENDPOINT,
       'AZURE_AI_SEARCH_SERVICE_ENDPOINT',
@@ -103,7 +101,6 @@ class AzureAISearch extends Tool {
       return;
     }
 
-    // Create SearchClient
     this.client = new SearchClient(
       this.serviceEndpoint,
       this.indexName,
@@ -112,7 +109,6 @@ class AzureAISearch extends Tool {
     );
   }
 
-  // Improved error handling and logging
   async _call(data) {
     const { query } = data;
     try {

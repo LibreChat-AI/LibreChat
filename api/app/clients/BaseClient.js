@@ -814,7 +814,6 @@ class BaseClient {
         };
         this.currentMessages.push(userMessage, latestMessage);
       } else if (editedContent != null) {
-        // Handle editedContent for content parts
         if (editedContent && latestMessage.content && Array.isArray(latestMessage.content)) {
           const { index, type } = editedContent;
           const text = editedContent[type];
@@ -1621,10 +1620,6 @@ class BaseClient {
       };
     });
 
-    if (editedType !== ContentTypes.TEXT && editedType !== ContentTypes.THINK) {
-      return existingContent.concat(adjustedCompletion);
-    }
-
     if (!mergesFirstPart) {
       return existingContent.concat(adjustedCompletion);
     }
@@ -1655,7 +1650,6 @@ class BaseClient {
       };
     }
 
-    // Add remaining completion items
     return mergedContent.concat(adjustedCompletion.slice(1));
   }
 
