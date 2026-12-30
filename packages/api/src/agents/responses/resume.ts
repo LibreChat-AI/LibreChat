@@ -341,6 +341,10 @@ export function createResponseResumeAdmission(deps: ResponseResumeAdmissionDepen
       !intent ||
       !review ||
       intent.intentId !== intentId ||
+      !Number.isSafeInteger(intent.reservedAt) ||
+      intent.reservedAt <= 0 ||
+      !Number.isSafeInteger(review.expiresAt) ||
+      intent.reservedAt >= review.expiresAt ||
       !review.pendingActionJSON ||
       record.generationCreatedAt == null ||
       record.cancellationRequestedAt != null ||
@@ -378,8 +382,7 @@ export function createResponseResumeAdmission(deps: ResponseResumeAdmissionDepen
         job.metadata.providerExecutionId !== intent.previousProviderExecutionId ||
         job.metadata.pendingAction?.actionId !== intent.actionId ||
         job.metadata.providerDrained !== true ||
-        job.metadata.terminalPersistencePending === true ||
-        review.expiresAt <= (deps.now ?? Date.now)())
+        job.metadata.terminalPersistencePending === true)
     )
       return unavailable;
     const validation = await deps.validate(record, job);
@@ -399,6 +402,7 @@ export function createResponseResumeAdmission(deps: ResponseResumeAdmissionDepen
           },
           record.generationCreatedAt,
           intent.previousProviderExecutionId,
+          intent.reservedAt,
         );
       } catch (error) {
         resolutionError = error;

@@ -951,6 +951,10 @@ function nextDispatchStamp(now: number): number {
   return lastDispatchStamp;
 }
 
+function canDeliverArtifact(task: BackgroundTask): boolean {
+  return (task.status === 'completed' || task.status === 'error') && task.artifactBlocked !== true;
+}
+
 function toStoredContent(content: unknown): string {
   const serialized = typeof content === 'string' ? content : JSON.stringify(content ?? '');
   const asString = serialized ?? String(content ?? '');
@@ -1704,8 +1708,14 @@ export class BackgroundTaskRegistryClass {
     userId: string,
     conversationId: string,
     taskId: string,
-    result: { content: unknown; artifact?: unknown; harvestStarted?: boolean },
+    result: {
+      content: unknown;
+      artifact?: unknown;
+      harvestStarted?: boolean;
+      status?: 'completed' | 'error';
+    },
   ): string {
+    const status = result.status ?? 'completed';
     const storedContent = toStoredContent(result.content);
     const task = this.buckets.get(this.key(userId, conversationId))?.tasks.get(taskId);
     if (task == null || task.status !== 'running' || task.artifactBlocked === true) {
@@ -1720,14 +1730,20 @@ export class BackgroundTaskRegistryClass {
       task,
       Math.max(0, desiredChars - currentChars),
     );
-    const retainedContent = hasRetainedCapacity ? storedContent : undefined;
+    // A large artifact must not displace a failure message that fits on its own.
+    const retainText =
+      hasRetainedCapacity ||
+      (status === 'error' &&
+        storedArtifact.chars > 0 &&
+        this.makeRetainedRoom(userId, task, storedContent.length));
+    const retainedContent = retainText ? storedContent : undefined;
     const artifact = hasRetainedCapacity ? storedArtifact.artifact : undefined;
     const artifactChars = hasRetainedCapacity ? storedArtifact.chars : 0;
     const updated = this.update(userId, conversationId, taskId, {
-      status: 'completed',
-      result: retainedContent,
+      status,
+      result: status === 'completed' ? retainedContent : undefined,
       artifact,
-      error: undefined,
+      error: status === 'error' ? retainedContent : undefined,
       ...(result.harvestStarted === true ? { harvestStarted: true, harvestPending: true } : {}),
       /** Marks that an artifact existed even after `claimArtifact` clears it,
        *  so re-polls keep the "produced an artifact" note. */
@@ -1736,9 +1752,9 @@ export class BackgroundTaskRegistryClass {
     if (updated) {
       this.cancellationRequests.delete(task);
       this.updatePayloadUsage(task, {
-        result: retainedContent?.length ?? 0,
+        result: status === 'completed' ? (retainedContent?.length ?? 0) : 0,
         artifact: artifactChars,
-        error: 0,
+        error: status === 'error' ? (retainedContent?.length ?? 0) : 0,
       });
     }
     return storedContent;
@@ -1760,7 +1776,7 @@ export class BackgroundTaskRegistryClass {
       return;
     }
     const task = this.buckets.get(this.key(userId, conversationId))?.tasks.get(taskId);
-    if (task == null || task.status !== 'completed' || task.artifactBlocked === true) {
+    if (task == null || !canDeliverArtifact(task)) {
       return;
     }
     const measured = toStoredArtifact(taskId, attachments);
@@ -1781,7 +1797,7 @@ export class BackgroundTaskRegistryClass {
     attachments: unknown[] = [],
   ): void {
     const task = this.buckets.get(this.key(userId, conversationId))?.tasks.get(taskId);
-    if (task == null || task.status !== 'completed' || task.artifactBlocked === true) {
+    if (task == null || !canDeliverArtifact(task)) {
       return;
     }
     if (attachments.length === 0) {
@@ -1829,7 +1845,7 @@ export class BackgroundTaskRegistryClass {
     const task = bucket?.tasks.get(taskId);
     if (
       !task ||
-      task.status !== 'completed' ||
+      !canDeliverArtifact(task) ||
       task.harvestPending === true ||
       task.artifact == null ||
       task.artifactDelivered
@@ -1847,7 +1863,7 @@ export class BackgroundTaskRegistryClass {
       messageId: task.messageId,
       harvestStarted: task.harvestStarted,
       artifact,
-      content: task.result,
+      content: task.result ?? task.error,
     };
   }
 
@@ -1859,12 +1875,7 @@ export class BackgroundTaskRegistryClass {
   restoreArtifact(userId: string, conversationId: string, taskId: string, artifact: unknown): void {
     const bucket = this.buckets.get(this.key(userId, conversationId));
     const task = bucket?.tasks.get(taskId);
-    if (
-      !task ||
-      task.status !== 'completed' ||
-      task.artifactBlocked === true ||
-      task.artifact != null
-    ) {
+    if (!task || !canDeliverArtifact(task) || task.artifact != null) {
       return;
     }
     /** Same size bound as `complete()` — a restore path must not resurrect
@@ -2059,7 +2070,7 @@ export class BackgroundTaskRegistryClass {
     if (task == null) {
       return;
     }
-    const result = options?.keepResult ? task.result : undefined;
+    const result = options?.keepResult ? (task.result ?? task.error) : undefined;
     const storedError = truncateMiddle(error, MAX_RESULT_CHARS);
     const hasRetainedCapacity = this.makeRetainedRoom(
       userId,
@@ -3501,7 +3512,7 @@ export function getBackgroundCodeDelivery(params: {
   if (
     !task ||
     task.harvestStarted !== true ||
-    (task.status === 'completed' && task.harvestPending === true)
+    (canDeliverArtifact(task) && task.harvestPending === true)
   ) {
     return undefined;
   }

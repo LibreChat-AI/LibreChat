@@ -902,6 +902,20 @@ describe('durable ask-user answers', () => {
     );
   });
 
+  it('restores a legacy answer after an indexed answer in the same turn', () => {
+    const content = ['ask-1', 'ask-2'].map((id) => ({
+      type: 'tool_call',
+      tool_call: { id, name: 'ask_user_question', args: '' },
+    }));
+
+    expect(
+      attachAskUserQuestionAnswers(content, [
+        { request: 'First?', output: 'one', contentIndex: 0 },
+        { request: 'Second?', output: 'two' },
+      ]),
+    ).toMatchObject([{ tool_call: { output: 'one' } }, { tool_call: { output: 'two' } }]);
+  });
+
   it('keeps a legacy answer on the earlier ask when a later ask is unanswered', () => {
     const content: Array<{
       type: string;

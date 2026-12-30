@@ -69,6 +69,7 @@ import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { MCPQuestionAccess, MCPQuestionReply } from '~/mcp/questions';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
+import type { CallTrack, CausedResult } from '~/insights/tools';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
@@ -86,7 +87,6 @@ import type { SkillCallRecord } from './aggregation';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
 import type { BackgroundTask } from './background';
-import type { CallTrack } from '~/insights/tools';
 import type { CodeToolBatch } from './hitl/code';
 import type { KeptCallFlows } from '~/mcp/kept';
 import type { ServerRequest } from '~/types';
@@ -6053,8 +6053,9 @@ async function deliverToolOutput(
   return data.imageSaveError;
 }
 
-function getToolFailureFeedback(content: ToolExecuteResult['content']): string {
+function getToolFailureFeedback(content: unknown): string {
   if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return 'Tool execution failed.';
   const messages: string[] = [];
   for (const part of content) {
     if (
@@ -7174,7 +7175,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   background: true,
                 };
                 noteToolApprovalDispatch(approvalDispatch);
-                let invokePromise: Promise<{ content?: unknown; artifact?: unknown }>;
+                let invokePromise: Promise<CausedResult>;
                 try {
                   invokePromise = observeToolExecution(
                     { ...toolTelemetryIdentity(tc, 'background'), backgroundTaskId: task.id },
@@ -7207,7 +7208,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       signal: backgroundAbortController.signal,
                       getAbortSource: () => backgroundAbortSource,
                     },
-                  ) as Promise<{ content?: unknown; artifact?: unknown }>;
+                  );
                 } catch (error) {
                   /** Structured tools are permitted to reject synchronously.
                    * Preserve the durable reservation and route that rejection
@@ -7349,33 +7350,20 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       content,
                       artifact: result.artifact,
                     });
+                    const artifact = filteredOutput == null ? result.artifact : undefined;
+                    let message: string | undefined;
                     if (filteredOutput != null) {
-                      const policyError =
-                        filteredOutput.errorMessage ?? 'Submitted content was blocked.';
-                      const errorOutput = toBackgroundToolFailure(tc.name, policyError);
-                      const registryError = isCodeCall ? errorOutput : policyError;
-                      if (
-                        !(await persistDetachedTerminal({
-                          status: 'succeeded',
-                          result: registryError,
-                        }))
-                      ) {
-                        return;
-                      }
-                      backgroundTaskRegistry.fail(
-                        backgroundUserId,
-                        backgroundConversationId,
-                        task.id,
-                        registryError,
-                        { harvestStarted: harvestEnabled },
+                      message = filteredOutput.errorMessage ?? 'Submitted content was blocked.';
+                    } else if (result.status === 'error') {
+                      message = truncateMiddle(
+                        getToolFailureFeedback(content) || 'Tool execution failed.',
+                        MAX_TOOL_ERROR_MESSAGE_CHARS,
                       );
-                      await persistSettledBackgroundResult({
-                        output: errorOutput,
-                        status: 'error',
-                      });
-                      await wakeDetachedActor();
-                      return;
                     }
+                    const errorOutput =
+                      message == null ? undefined : toBackgroundToolFailure(tc.name, message);
+                    const registryError = isCodeCall ? errorOutput : message;
+                    const status = message == null ? 'completed' : 'error';
                     /** Hold any artifact (images, files, UI resources,
                      *  citations) on the task instead of routing it through
                      *  this dispatch turn's callback: a slow background call
@@ -7383,19 +7371,24 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      *  artifactPromises are already awaited and the stream is
                      *  closed, so that push would be silently dropped. The poll
                      *  turn delivers it live in `check_background_task`. */
-                    const pendingImage =
-                      !harvestEnabled && hasPendingImage(tc.name, result.artifact);
+                    const pendingImage = !harvestEnabled && hasPendingImage(tc.name, artifact);
                     if (
-                      !(await persistDetachedTerminal({
-                        status: 'succeeded',
-                        result: pendingImage
-                          ? withImageNotice(ImageDelivery.pending, tc.name, content)
-                          : content,
-                      }))
+                      !(await persistDetachedTerminal(
+                        result.status === 'error' && registryError != null
+                          ? { status: 'failed', error: registryError }
+                          : {
+                              status: 'succeeded',
+                              result:
+                                registryError ??
+                                (pendingImage
+                                  ? withImageNotice(ImageDelivery.pending, tc.name, content)
+                                  : content),
+                            },
+                      ))
                     ) {
                       return;
                     }
-                    if (result.artifact != null && !harvestEnabled && completionAdmission != null) {
+                    if (artifact != null && !harvestEnabled && completionAdmission != null) {
                       /** Eligibility is decided from the actual result, not the
                        * tool's declared response format. A content-only result
                        * from a content-and-artifact tool can wake normally; an
@@ -7431,7 +7424,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       backgroundUserId,
                       backgroundConversationId,
                       task.id,
-                      { content, artifact: result.artifact, harvestStarted: harvestEnabled },
+                      {
+                        status,
+                        content: registryError ?? content,
+                        artifact,
+                        harvestStarted: harvestEnabled,
+                      },
                     );
                     // The registry can drop an image that exceeds its per-task or
                     // aggregate memory budget before the poll gets a chance to save it.
@@ -7452,16 +7450,15 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       await wakeDetachedActor();
                       return;
                     }
-                    await persistSettledBackgroundResult({
-                      /** Use the registry's canonical bounded serialization so
-                       * structured content cannot leave the durable card on its
-                       * synthetic running handle. */
-                      output: pendingImage
-                        ? withImageNotice(ImageDelivery.pending, tc.name, storedContent)
-                        : storedContent,
-                      artifact: result.artifact,
-                      status: 'completed',
-                    });
+                    // Keep the failure prefix on the receipt even when an image awaits a poll.
+                    let output = errorOutput ?? storedContent;
+                    if (pendingImage) {
+                      output =
+                        errorOutput == null
+                          ? withImageNotice(ImageDelivery.pending, tc.name, storedContent)
+                          : `${errorOutput}\n\n${ImageDelivery.pending}`;
+                    }
+                    await persistSettledBackgroundResult({ output, artifact, status });
                     await wakeDetachedActor();
                   } catch (toolError) {
                     const policyError =
@@ -7781,7 +7778,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   // Only attach the text inspected by this poll's output filter.
                   const failedImage = (notice: string) => {
                     const content = taskSnapshot
-                      ? withImageNotice(notice, taskSnapshot.toolName, taskSnapshot.result)
+                      ? withImageNotice(
+                          notice,
+                          taskSnapshot.toolName,
+                          taskSnapshot.result ?? taskSnapshot.error,
+                        )
                       : notice;
                     return reportResult(successResult(tc, content));
                   };
