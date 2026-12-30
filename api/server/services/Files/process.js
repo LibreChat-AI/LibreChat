@@ -308,6 +308,8 @@ async function sweepExpiredFiles(options = {}) {
     processDeleteRequest,
     incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
     deferExpiredFile: db.deferExpiredFile,
+    postponeExpiredFileForGrace: db.postponeExpiredFileForGrace,
+    ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     releaseHeldFiles: db.releaseHeldFiles,
     getUserById: getSweepUserById,
     isShuttingDown: isShutdownInProgress,
@@ -330,6 +332,9 @@ function startExpiredFileSweep(options = {}) {
   return startFileSweeps(options, {
     claimTrashedFile: db.claimTrashedFile,
     retryTrashedFile: db.retryTrashedFile,
+    postponeTrashedFileForGrace: db.postponeTrashedFileForGrace,
+    getCleanupGraceSummary: db.getCleanupGraceSummary,
+    ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     processDeleteRequest,
     hasStoredFile,
     getUserById: getSweepUserById,

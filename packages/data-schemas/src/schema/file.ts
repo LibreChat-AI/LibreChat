@@ -307,6 +307,8 @@ const file: Schema<IMongoFile> = new Schema(
        * for different content can be delayed but not stranded. */
       type: Date,
     },
+    cleanupRefusedAt: { type: Date, select: false },
+    cleanupGraceUntil: { type: Date, select: false },
     retentionHold: {
       /* Set while a permanent holder keeps a file that retention would
        * otherwise have expired: the file has no `expiredAt`, and this is

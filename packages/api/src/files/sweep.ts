@@ -1,5 +1,7 @@
 import { SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { CleanupFile } from './eligibility';
+import { createCleanupGraceLog, getCleanupGraceDeadline } from './eligibility';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 const DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -8,12 +10,14 @@ const MIN_FILE_RETENTION_RETRY_BASE_MS = 60 * 1000;
 const FILE_RETENTION_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
 const FILE_RETENTION_PARK_MS = 30 * 24 * 60 * 60 * 1000;
 
-type ExpiredFile = {
+type ExpiredFile = CleanupFile & {
+  _id?: unknown;
   file_id: string;
-  source?: string;
   user?: string | { toString?: () => string };
   tenantId?: string;
   expiredAt?: Date | null;
+  deletionAttempts?: number;
+  cleanupRefusedAt?: Date | null;
 };
 
 type SweepRequest = {
@@ -54,9 +58,15 @@ type SweepDependencies = {
   processDeleteRequest: (params: {
     req: SweepRequest;
     files: ExpiredFile[];
-  }) => Promise<{ deletedFileIds: string[]; failedFileIds: string[] }>;
+  }) => Promise<{ deletedFileIds: string[]; failedFileIds: string[]; blockedFileIds?: string[] }>;
   incrementFileDeletionAttempts: (file_id: string) => Promise<number>;
-  deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
+  deferExpiredFile: (
+    file_id: string,
+    deletionRetryAt: Date,
+    options?: { refusedAt?: Date | null },
+  ) => Promise<void>;
+  postponeExpiredFileForGrace?: (file: ExpiredFile, graceUntil: Date) => Promise<boolean>;
+  ragEnabled?: boolean;
   /** Releases the files a permanent holder was keeping once none is left; a bounded pass of `limit`. */
   releaseHeldFiles?: (limit: number) => Promise<{ examined: number; released: number }>;
   getUserById?: SweepUserLookup;
@@ -262,6 +272,8 @@ export async function sweepExpiredFiles(
     processDeleteRequest,
     incrementFileDeletionAttempts,
     deferExpiredFile,
+    postponeExpiredFileForGrace,
+    ragEnabled,
     releaseHeldFiles,
     getUserById,
     isShuttingDown = () => false,
@@ -297,12 +309,13 @@ export async function sweepExpiredFiles(
   });
   let deleted = 0;
   let failed = 0;
+  const graceLog = createCleanupGraceLog((msg) => logger.warn(msg));
 
   /* Every failure has to be recorded, not just counted: an unrecorded one
    * leaves the file at the head of the next `expiredAt`-ordered batch, and
    * a file that can never be deleted then crowds out every file that
    * expired after it for the life of the deployment. */
-  const recordFailure = async (file: ExpiredFile): Promise<void> => {
+  const recordFailure = async (file: ExpiredFile, refusedAt?: Date | null): Promise<void> => {
     failed++;
     let attempts: number;
     try {
@@ -328,14 +341,24 @@ export async function sweepExpiredFiles(
     }
 
     try {
+      const retryAt = new Date(sweepStartedAt + getExpiredFileRetryDelay(attempts, maxAttempts));
       await deferExpiredFile(
         file.file_id,
-        new Date(sweepStartedAt + getExpiredFileRetryDelay(attempts, maxAttempts)),
+        retryAt,
+        ...(refusedAt === undefined ? [] : [{ refusedAt }]),
       );
     } catch (error) {
       logger.error(`[sweepExpiredFiles] Error deferring expired file ${file.file_id}:`, error);
     }
   };
+
+  const isRefused = ({ storageOperations: ops, cleanupRefusedAt, deletionAttempts }: ExpiredFile) =>
+    !ops?.deleting &&
+    !ops?.deletionPending &&
+    !ops?.deletionComplete &&
+    !ops?.deletionReceipt &&
+    (cleanupRefusedAt instanceof Date ||
+      (cleanupRefusedAt === undefined && (deletionAttempts ?? 0) >= 1));
 
   for (const file of files) {
     if (isShuttingDown()) {
@@ -372,14 +395,32 @@ export async function sweepExpiredFiles(
       continue;
     }
 
+    let started = false;
     try {
+      const graceUntil =
+        postponeExpiredFileForGrace && isRefused(file)
+          ? getCleanupGraceDeadline(file, ownerConfig, ragEnabled, sweepStartedAt)
+          : null;
+      if (graceUntil) {
+        try {
+          if (await postponeExpiredFileForGrace!(file, graceUntil)) graceLog.record(graceUntil);
+        } catch (error) {
+          logger.error(`[sweepExpiredFiles] Error postponing expired file ${file.file_id}:`, error);
+        }
+        continue;
+      }
+
       const req = createExpiredFileSweepRequest({ appConfig: ownerConfig, file, userId });
-      const { deletedFileIds, failedFileIds } = await runInOwnerTenant(
+      started = true;
+      const { deletedFileIds, failedFileIds, blockedFileIds } = await runInOwnerTenant(
         { user: userId, tenantId },
         () => processDeleteRequest({ req, files: [file] }),
       );
       if (failedFileIds.includes(file.file_id)) {
-        await recordFailure(file);
+        await recordFailure(
+          file,
+          blockedFileIds?.includes(file.file_id) === true ? new Date(sweepStartedAt) : null,
+        );
         continue;
       }
 
@@ -389,13 +430,15 @@ export async function sweepExpiredFiles(
         logger.error(
           `[sweepExpiredFiles] Delete request finished without resolving expired file ${file.file_id}`,
         );
-        await recordFailure(file);
+        await recordFailure(file, null);
       }
     } catch (error) {
       logger.error(`[sweepExpiredFiles] Error deleting expired file ${file.file_id}:`, error);
-      await recordFailure(file);
+      await recordFailure(file, started ? null : undefined);
     }
   }
+
+  graceLog.flush();
 
   if (deleted > 0 || failed > 0) {
     logger.info(

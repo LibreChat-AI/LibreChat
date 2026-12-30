@@ -14,6 +14,7 @@ import type {
   SweepConfigLoader,
   SweepUserLookup,
 } from './sweep';
+import type { CleanupFile } from './eligibility';
 import type { FileLockDeps } from './locks';
 import {
   createExpiredFileSweepRequest,
@@ -21,6 +22,11 @@ import {
   runInOwnerTenant,
   startExpiredFileSweep,
 } from './sweep';
+import {
+  createCleanupGraceLog,
+  formatCleanupGraceWarning,
+  getCleanupGraceDeadline,
+} from './eligibility';
 import { parseStrictLimit, resolveMaxLimit, resolveMaxSearchLength } from './list';
 import { findFileLocks, getSearchSettledBefore } from './locks';
 import { createConcurrencyLimiter } from '~/utils/promise';
@@ -34,16 +40,15 @@ interface TrashRequest extends Request {
   config?: AppConfig;
 }
 
-type TrashRecord = {
+type TrashRecord = CleanupFile & {
   file_id: string;
   user: string;
   tenantId?: string;
-  source?: string;
   filepath?: string;
   storageKey?: string;
   storageRegion?: string;
-  metadata?: Record<string, unknown>;
   purgeStartedAt: Date;
+  cleanupRefused?: true;
 };
 
 type VerifyIntact = (file: TrashRecord, options?: { signal?: AbortSignal }) => Promise<boolean>;
@@ -53,7 +58,13 @@ type RetentionDaysResolver = (file: {
 }) => Promise<number | undefined>;
 
 interface PurgeDependencies {
-  retryTrashedFile: (file: TrashRecord, untouched?: boolean) => Promise<void>;
+  retryTrashedFile: (
+    file: TrashRecord,
+    untouched?: boolean,
+    refusedAt?: Date | null,
+  ) => Promise<void>;
+  postponeTrashedFileForGrace?: (file: TrashRecord, graceUntil: Date) => Promise<boolean>;
+  ragEnabled?: boolean;
   claimTrashedFile: (
     now: Date,
     target?: Target,
@@ -88,12 +99,21 @@ async function removeClaimedFile(
   file: TrashRecord,
   appConfig?: AppConfig,
   resolveConfig?: () => Promise<AppConfig | undefined>,
-): Promise<'removed' | 'blocked' | 'failed'> {
+  grace?: { now: Date; onPostponed: (until: Date) => void },
+): Promise<'removed' | 'postponed' | 'blocked' | 'failed'> {
   let untouched = false;
   let blocked = false;
   let started = false;
   try {
     const config = resolveConfig ? await resolveConfig() : appConfig;
+    const graceUntil =
+      grace && deps.postponeTrashedFileForGrace && file.cleanupRefused
+        ? getCleanupGraceDeadline(file, config, deps.ragEnabled, grace.now.getTime())
+        : null;
+    if (graceUntil) {
+      if (await deps.postponeTrashedFileForGrace!(file, graceUntil)) grace!.onPostponed(graceUntil);
+      return 'postponed';
+    }
     const req = createExpiredFileSweepRequest({ appConfig: config, file, userId: file.user });
     started = true;
     const result = await deps.processDeleteRequest({ req, files: [file] });
@@ -106,10 +126,15 @@ async function removeClaimedFile(
     blocked = result.blockedFileIds?.includes(file.file_id) === true;
   } catch (error) {
     // Before processDeleteRequest runs (or for text rows), no external copy has been removed.
-    await deps.retryTrashedFile(file, !started || file.source === FileSources.text);
+    await deps.retryTrashedFile(
+      file,
+      !started || file.source === FileSources.text,
+      ...(started ? ([null] as const) : []),
+    );
     throw error;
   }
-  await deps.retryTrashedFile(file, untouched);
+  const mark = blocked ? grace?.now : null;
+  await deps.retryTrashedFile(file, untouched, ...(mark === undefined ? [] : [mark]));
   return blocked ? 'blocked' : 'failed';
 }
 
@@ -387,18 +412,36 @@ export function startFileSweeps(
   deps: Parameters<typeof startExpiredFileSweep>[1] &
     PurgeDependencies & {
       getUserById?: SweepUserLookup;
+      getCleanupGraceSummary?: (
+        now: Date,
+      ) => Promise<{ count: number; earliestAt?: Date; latestAt?: Date }>;
     },
 ): FileSweepHandle {
-  const trash = startTrashPurge(options, deps);
-  const expired = startExpiredFileSweep(options, deps);
+  let handles: FileSweepHandle[] = [];
   let stopPromise: Promise<void> | undefined;
+  const boot = () => {
+    if (!stopPromise && !deps.isShuttingDown?.()) {
+      handles = [startTrashPurge(options, deps), startExpiredFileSweep(options, deps)];
+    }
+  };
+  const ready =
+    deps.getCleanupGraceSummary && !deps.isShuttingDown?.()
+      ? deps
+          .runAsSystem(async () => {
+            if (stopPromise || deps.isShuttingDown?.() || !(await deps.isLeader())) return;
+            const { count, earliestAt, latestAt } = await deps.getCleanupGraceSummary!(new Date());
+            if (count > 0 && earliestAt && latestAt) {
+              deps.logger.warn(formatCleanupGraceWarning(count, earliestAt, 'waiting', latestAt));
+            }
+          })
+          .catch((err) =>
+            deps.logger.error('[files/cleanup] Could not check waiting grace files:', err),
+          )
+          .finally(boot)
+      : (boot(), undefined);
+  const drain = () => Promise.all(handles.map((handle) => handle.stop())).then(() => undefined);
   return {
-    stop: () => {
-      if (stopPromise == null) {
-        stopPromise = Promise.all([trash.stop(), expired.stop()]).then(() => undefined);
-      }
-      return stopPromise;
-    },
+    stop: () => (stopPromise ??= ready ? ready.then(drain) : drain()),
   };
 }
 
@@ -420,9 +463,11 @@ export function startTrashPurge(
   function run() {
     if (stopped || isShuttingDown() || active != null) return;
     const pass = (async () => {
+      const graceLog = createCleanupGraceLog((msg) => logger.warn(msg));
       try {
         await deps.runAsSystem(async () => {
           const now = new Date();
+          const grace = { now, onPostponed: graceLog.record };
           const limit = options.appConfig?.fileTrashWriteConcurrency ?? 4;
           const resolveOwnerConfig = createOwnerConfigResolver({
             appConfig: options.appConfig,
@@ -432,9 +477,15 @@ export function startTrashPurge(
           const remove = async (file: TrashRecord) => {
             try {
               const outcome = await runInOwnerTenant(file, () =>
-                removeClaimedFile(deps, file, options.appConfig, () => resolveOwnerConfig(file)),
+                removeClaimedFile(
+                  deps,
+                  file,
+                  options.appConfig,
+                  () => resolveOwnerConfig(file),
+                  grace,
+                ),
               );
-              if (outcome !== 'removed') {
+              if (outcome !== 'removed' && outcome !== 'postponed') {
                 logger.warn('[files/trash] Provider cleanup incomplete; retry on next purge');
               }
             } catch {
@@ -476,6 +527,7 @@ export function startTrashPurge(
       } catch {
         logger.error('[files/trash] Scheduled purge failed');
       } finally {
+        graceLog.flush();
         active = undefined;
       }
     })();
