@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { RecoilRoot } from 'recoil';
 import * as Popover from '@radix-ui/react-popover';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TPreset } from 'librechat-data-provider';
 import PresetItems from '../PresetItems';
 import store from '~/store';
@@ -50,7 +50,7 @@ function Harness({ onClear, initial = [preset] }: { onClear: () => void; initial
             setPresets([]);
             onClear();
           }}
-          onFileSelected={jest.fn()}
+          onFileSelected={() => setPresets([preset])}
         />
       </Popover.Root>
     </RecoilRoot>
@@ -70,12 +70,18 @@ it('opens the file picker directly from Import when there are no presets', async
   expect(button).not.toHaveAttribute('aria-haspopup');
   expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
 
-  const picker = jest.fn();
-  container.querySelector('input[type="file"]')?.addEventListener('click', picker);
+  const picker = container.querySelector('input[type="file"]');
+  if (!(picker instanceof HTMLInputElement)) {
+    throw new Error('Missing preset file picker');
+  }
+  picker.addEventListener('click', () => {
+    const file = new File([JSON.stringify(preset)], 'preset.json', { type: 'application/json' });
+    fireEvent.change(picker, { target: { files: [file] } });
+  });
   await user.tab();
   expect(button).toHaveFocus();
   await user.keyboard('{Enter}');
-  expect(picker).toHaveBeenCalled();
+  expect(await screen.findByRole('button', { name: 'com_ui_more_options' })).toHaveFocus();
 });
 
 describe('PresetItems clear-all dialog', () => {

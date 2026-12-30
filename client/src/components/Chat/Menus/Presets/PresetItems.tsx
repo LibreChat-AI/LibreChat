@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
 import { Close } from '@radix-ui/react-popover';
@@ -13,6 +13,7 @@ import {
   TrashIcon,
   DropdownPopup,
   TooltipAnchor,
+  useTheme,
   useToastContext,
   AlertDialog,
   AlertDialogAction,
@@ -23,9 +24,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@librechat/client';
+import type { ChangeEvent, FC, RefCallback } from 'react';
 import type { MenuItemProps } from '@librechat/client';
 import type { TPreset } from 'librechat-data-provider';
-import type { ChangeEvent, FC } from 'react';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
 import { resolveProviderIcon } from '~/hooks/Endpoint';
 import { useGetEndpointsQuery } from '~/data-provider';
@@ -35,15 +36,27 @@ import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 import store from '~/store';
 
-/** Shared by the trigger and the clear dialog's focus fallback. */
-const PRESET_MENU_ID = 'preset-options-button';
-
 const action = (
-  <Button id={PRESET_MENU_ID} variant="quiet" size="icon-sm" shape="theme" className="shrink-0" />
+  <Button
+    id="preset-options-button"
+    variant="quiet"
+    size="icon-sm"
+    shape="theme"
+    className="shrink-0"
+  />
 );
 
-function PresetOptions({ items }: { items: MenuItemProps[] }) {
+function PresetOptions({
+  items,
+  triggerRef,
+}: {
+  items: MenuItemProps[];
+  triggerRef: RefCallback<HTMLElement>;
+}) {
   const localize = useLocalize();
+  const { resolvedMode, highContrast, themeDefinition } = useTheme();
+  /** Named themes and legacy RGB palettes both supply a definition. */
+  const defaultDark = resolvedMode === 'dark' && !highContrast && !themeDefinition;
   const [isOpen, setIsOpen] = useState(false);
 
   return (
@@ -52,12 +65,16 @@ function PresetOptions({ items }: { items: MenuItemProps[] }) {
       menuId="preset-options-menu"
       focusLoop
       /** Only the default dark palette shares its menu border with the panel underneath. */
-      className="z-[125] [.dark:not([data-theme])_&]:[--border-menu:var(--border-medium)]"
+      className={cn('z-[125]', defaultDark && '[--border-menu:var(--border-medium)]')}
       unmountOnHide
       isOpen={isOpen}
       setIsOpen={setIsOpen}
       trigger={
-        <Ariakit.MenuButton render={action} aria-label={localize('com_ui_more_options')}>
+        <Ariakit.MenuButton
+          ref={triggerRef}
+          render={action}
+          aria-label={localize('com_ui_more_options')}
+        >
           <Ellipsis className="size-4" aria-hidden="true" />
         </Ariakit.MenuButton>
       }
@@ -92,6 +109,18 @@ const PresetItems: FC<{
   const hasPresets = (presets?.length ?? 0) > 0;
   const [isClearDialogOpen, setIsClearDialogOpen] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef(false);
+  /** React detaches the old trigger's ref before removing the focused element. */
+  const bindTrigger = useCallback((node: HTMLElement | null) => {
+    if (node == null) {
+      restoreFocus.current = triggerRef.current === document.activeElement;
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      node.focus();
+    }
+    triggerRef.current = node;
+  }, []);
   /** Radix restores focus to whatever held it when the dialog mounted, which by
    *  then is the menu's own focus trap rather than the item that opened it. */
   const clearInvokerRef = useRef<HTMLElement | null>(null);
@@ -164,9 +193,10 @@ const PresetItems: FC<{
           </Button>
         )}
         {hasPresets ? (
-          <PresetOptions items={menuItems} />
+          <PresetOptions items={menuItems} triggerRef={bindTrigger} />
         ) : (
           <TooltipAnchor
+            ref={bindTrigger}
             description={importLabel}
             aria-label={importLabel}
             render={action}
@@ -194,8 +224,7 @@ const PresetItems: FC<{
             const saved = clearInvokerRef.current;
             clearInvokerRef.current = null;
             /** Confirming replaces the menu and its trigger with the Import button. */
-            const invoker =
-              saved?.isConnected === true ? saved : document.getElementById(PRESET_MENU_ID);
+            const invoker = saved?.isConnected === true ? saved : triggerRef.current;
             if (invoker == null) {
               return;
             }
