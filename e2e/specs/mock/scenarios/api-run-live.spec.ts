@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import type { APIRequestContext } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 
 /** An agent of the signed-in person, and a key that calls it as another program does. */
 async function remote(request: APIRequestContext) {
@@ -51,6 +51,31 @@ async function remote(request: APIRequestContext) {
   };
 }
 
+type Look = { answers: number; top: number | null; live: boolean };
+
+/** Notes at every change of the page and in every frame how often the answer is there, and where. */
+async function watch(page: Page, label: string): Promise<() => Promise<Look[]>> {
+  await page.evaluate((text) => {
+    const looks: Look[] = [];
+    const look = () => {
+      const turns = [...document.querySelectorAll('.agent-turn')].filter((turn) =>
+        turn.textContent?.includes(text),
+      );
+      const top = turns[0]?.getBoundingClientRect().top;
+      const live = document.querySelector('[data-testid="answering"]') != null;
+      looks.push({ answers: turns.length, top: top == null ? null : Math.round(top), live });
+    };
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true });
+    const frame = () => {
+      look();
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    Object.assign(window, { looks });
+  }, label);
+  return () => page.evaluate(() => (window as unknown as { looks: Look[] }).looks);
+}
+
 test('an open chat shows the answer of an API run while it is written @scenario:api-run-live', async ({
   page,
 }) => {
@@ -72,9 +97,18 @@ test('an open chat shows the answer of an API run while it is written @scenario:
     await expect(row).toContainText(label);
     await page.getByTestId('text-input').fill('My own draft');
 
+    /** The thread follows its end while the answer grows, so it is looked at from its start. */
+    await page.setViewportSize({ width: 1280, height: 2400 });
+    const looks = await watch(page, label);
     await expect(row).toHaveCount(0, { timeout: 30_000 });
     await expect(page.locator('.agent-turn').filter({ hasText: label })).toHaveCount(1);
     await expect(page.getByTestId('text-input')).toHaveValue('My own draft');
+
+    /** The stored answer took the place of the live one: neither gone, nor twice, nor elsewhere. */
+    const seen = await looks();
+    expect(seen.some(({ live }) => live) && seen.some(({ live }) => !live)).toBe(true);
+    expect(new Set(seen.map(({ answers }) => answers))).toEqual(new Set([1]));
+    expect(new Set(seen.map(({ top }) => top)).size).toBe(1);
   } finally {
     await program.cleanup();
   }
