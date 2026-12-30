@@ -230,17 +230,6 @@ export const variants: Variant[] = [
   {
     name: 'shipping',
     usePreviousLabels: true,
-    instruction: [
-      S.role,
-      S.outcome,
-      S.register,
-      S.good,
-      S.bad,
-      S.failure,
-      CONTINUITY_TIGHT,
-      S.prohibitions,
-      S.format,
-      S.output,
-    ].join(' '),
+    instruction: SHIPPED_ORDER.join(' '),
   },
 ];

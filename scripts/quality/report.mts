@@ -499,8 +499,6 @@ export function renderMarkdown(input: RenderInput): string {
     for (const [bucket, count] of [...ignored].sort(([a], [b]) => a.localeCompare(b))) {
       lines.push(`| Ignored (${bucket}) | ${count} |`);
     }
-  } else if (counts.get('Ignored')) {
-    lines.push(`| Ignored | ${counts.get('Ignored')} |`);
   }
   const invalidCount = (counts.get('CompileError') ?? 0) + (counts.get('RuntimeError') ?? 0);
   if (invalidCount) lines.push(`| Invalid | ${invalidCount} |`);

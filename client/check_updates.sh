@@ -14,7 +14,6 @@ packages=($dependencies) # Convert JSON array to bash array
 # Array to hold update messages
 declare -a updates
 
-# Loop over each package
 for pkg in "${packages[@]}"
 do
     echo "Checking $pkg..."

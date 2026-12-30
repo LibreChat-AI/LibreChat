@@ -99,28 +99,13 @@ const connect = require('./connect');
     // If a Banner exists in the DB, it will be updated.
     // If it doesn't exist, a new one will be added.
     const existingBanner = await Banner.findOne();
+    const banner = { displayFrom, displayTo, message, bannerId, isPublic, persistable };
     if (existingBanner) {
-      result = await Banner.findByIdAndUpdate(
-        existingBanner._id,
-        {
-          displayFrom,
-          displayTo,
-          message,
-          bannerId,
-          isPublic,
-          persistable,
-        },
-        { returnDocument: 'after' },
-      );
-    } else {
-      result = await Banner.create({
-        displayFrom,
-        displayTo,
-        message,
-        bannerId,
-        isPublic,
-        persistable,
+      result = await Banner.findByIdAndUpdate(existingBanner._id, banner, {
+        returnDocument: 'after',
       });
+    } else {
+      result = await Banner.create(banner);
     }
   } catch (error) {
     console.red('Error: ' + error.message);
