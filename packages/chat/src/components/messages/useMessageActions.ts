@@ -52,7 +52,7 @@ export type MessageActions = {
   handleFeedback: FeedbackHandler | undefined;
   handleContinue: TMessageChatContext['handleContinue'];
   copyToClipboard: MessageCopy['copyToClipboard'];
-  regenerateMessage: () => void;
+  regenerateMessage: () => false | void;
 };
 
 export default function useMessageActions(props: TMessageActions): MessageActions {
@@ -105,12 +105,12 @@ export default function useMessageActions(props: TMessageActions): MessageAction
    * so it always returns the current value at call-time, even for
    * non-latest messages that don't re-render during streaming.
    */
-  const regenerateMessage = useCallback(() => {
+  const regenerateMessage = useCallback((): false | void => {
     if ((chatContext.isSubmitting && isCreatedByUser === true) || !message) {
-      return;
+      return false;
     }
 
-    regenerate(message, { addedConvo: getAddedConvo() });
+    return regenerate(message, { addedConvo: getAddedConvo() });
   }, [chatContext, isCreatedByUser, message, regenerate, getAddedConvo]);
 
   const copy = messagesHost.useMessageCopy({ message, searchResults });

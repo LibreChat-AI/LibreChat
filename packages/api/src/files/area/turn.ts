@@ -1,4 +1,5 @@
-import { logger } from '@librechat/data-schemas';
+import { addAbortSignal } from 'node:stream';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import {
   Constants,
   FileSources,
@@ -7,9 +8,14 @@ import {
 } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { TImageEdit } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { Readable } from 'node:stream';
 import type { ImageAreaConfig } from './capability';
 import { imageAreaTools, isImageAreaOff } from './capability';
+import { configuredRequestBudget } from '~/utils/timeouts';
+import { animatedWebP, areaStorageError } from './stream';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { resolveDownloadPath } from '~/storage/path';
 import { coversPixels } from './draw';
 
 /** Provider limits of the source image, checked before anything decodes it. */
@@ -39,10 +45,20 @@ export interface AreaSourceFile {
   height?: number;
   tenantId?: string | null;
   source?: string | null;
+  filepath?: string;
+  storageKey?: string;
   expiredAt?: Date | string | null;
+  storageOperations?: { deleting?: unknown; deletionPending?: unknown } | null;
 }
 
 export interface ImageAreaDeps {
+  getStrategyFunctions?: (source: string) => {
+    getDownloadStream?: (
+      req: Request,
+      path: string,
+      options: { signal: AbortSignal },
+    ) => Promise<Readable>;
+  };
   getFiles: (filter: { user: string; file_id: string }) => Promise<AreaSourceFile[] | null>;
   getMessages: (
     filter: { user: string; conversationId: string; messageId: string },
@@ -64,7 +80,9 @@ const areaTools = new WeakMap<object, string[]>();
 
 type AreaRequest = object & { [IMAGE_AREA]?: ImageArea };
 
-type ConfiguredRequest = Request & { config?: ImageAreaConfig };
+type ConfiguredRequest = Request & {
+  config?: ImageAreaConfig & Pick<AppConfig, 'timeouts' | 'fileStrategy'>;
+};
 
 /** The agent the turn runs, as the endpoint options load it. */
 type TurnAgent = Promise<{ tools?: string[] | null } | null | undefined>;
@@ -92,6 +110,10 @@ export async function checkImageArea(
   value: unknown,
   user: ImageAreaOwner,
   getFiles: ImageAreaDeps['getFiles'],
+  storage?: {
+    req: ConfiguredRequest;
+    getStrategyFunctions: ImageAreaDeps['getStrategyFunctions'] | null;
+  },
 ): Promise<ImageArea> {
   const parsed = imageEditSchema.safeParse(value);
   if (!parsed.success) {
@@ -102,6 +124,7 @@ export async function checkImageArea(
   if (
     !file ||
     (file.tenantId ?? undefined) !== (user.tenantId ?? undefined) ||
+    isFileDeleting(file) ||
     (file.expiredAt != null && new Date(file.expiredAt).getTime() <= Date.now())
   ) {
     return { ok: false, code: ImageEditErrorCode.sourceNotFound };
@@ -126,6 +149,29 @@ export async function checkImageArea(
   if (!(await coversPixels(edit.shapes, file.width, file.height))) {
     return { ok: false, code: ImageEditErrorCode.invalid };
   }
+  // A paused turn already passed admission. On approval the tool checks the
+  // actual bytes again, so a second storage probe would only risk losing approval.
+  if (file.type === 'image/webp' && storage?.getStrategyFunctions !== null) {
+    const source = file.source || storage?.req.config?.fileStrategy || FileSources.local;
+    const download = storage?.getStrategyFunctions?.(source).getDownloadStream;
+    if (!storage || !download || !file.filepath) {
+      return { ok: false, code: ImageEditErrorCode.checkFailed };
+    }
+    const probe = new AbortController();
+    try {
+      const path = resolveDownloadPath({ filepath: file.filepath, storageKey: file.storageKey });
+      const { signal } = configuredRequestBudget(storage.req.config, 'imageFetchMs', probe.signal);
+      const stream = await download(storage.req, path, { signal });
+      if (await animatedWebP(addAbortSignal(signal, stream))) {
+        return { ok: false, code: ImageEditErrorCode.unsupportedImage };
+      }
+    } catch (error) {
+      return { ok: false, code: areaStorageError(error, source) };
+    } finally {
+      // Closing a checksum stream can leave the underlying S3 response open.
+      probe.abort();
+    }
+  }
   return { ok: true, edit };
 }
 
@@ -138,6 +184,7 @@ export async function decideImageArea(
   req: Request,
   value: unknown,
   getFiles: ImageAreaDeps['getFiles'],
+  getStrategyFunctions?: ImageAreaDeps['getStrategyFunctions'] | null,
 ): Promise<ImageArea> {
   const { config } = req as ConfiguredRequest;
   /* A second model answering beside the first is not known to take an area. */
@@ -152,7 +199,10 @@ export async function decideImageArea(
   if (!tools.length) {
     return { ok: false, code: ImageEditErrorCode.notSupported };
   }
-  const checked = await checkImageArea(value, req.user as ImageAreaOwner, getFiles);
+  const checked = await checkImageArea(value, req.user as ImageAreaOwner, getFiles, {
+    req,
+    getStrategyFunctions,
+  });
   if (checked.ok) {
     areaTools.set(req, tools);
   }
@@ -201,7 +251,11 @@ function refuse(res: Response, code: ImageEditErrorCode): void {
  * One that was never saved brings it again, checked like a new one. Nothing tells the server
  * that such a message had an area when the request leaves it out, so the client sends it.
  */
-export function createImageAreaGate({ getFiles, getMessages }: ImageAreaDeps) {
+export function createImageAreaGate({
+  getFiles,
+  getMessages,
+  getStrategyFunctions,
+}: ImageAreaDeps) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const user = req.user as ImageAreaOwner | undefined;
     const { imageEdit, editedContent, overrideParentMessageId: replayed } = req.body ?? {};
@@ -222,7 +276,7 @@ export function createImageAreaGate({ getFiles, getMessages }: ImageAreaDeps) {
         next();
         return;
       }
-      const area = await decideImageArea(req, value, getFiles);
+      const area = await decideImageArea(req, value, getFiles, getStrategyFunctions);
       if (!area.ok) {
         refuse(res, area.code);
         return;
@@ -268,7 +322,7 @@ export async function restoreImageArea(
     return;
   }
   try {
-    (req as AreaRequest)[IMAGE_AREA] = await decideImageArea(req, stored, getFiles);
+    (req as AreaRequest)[IMAGE_AREA] = await decideImageArea(req, stored, getFiles, null);
   } catch (error) {
     logger.error('[imageArea] Failed to restore the image area', getSafeErrorMetadata(error));
     (req as AreaRequest)[IMAGE_AREA] = { ok: false, code: ImageEditErrorCode.checkFailed };

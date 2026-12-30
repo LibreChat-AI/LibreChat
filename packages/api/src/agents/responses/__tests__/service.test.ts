@@ -232,7 +232,8 @@ describe('streaming lifecycle of a caller-executed tool call', () => {
   const streamClientToolCall = (): Array<Record<string, unknown>> => streamToolCall(CLIENT_TOOL);
 
   it('terminates the arguments and the item before the response completes', () => {
-    const types = streamClientToolCall().map((event) => event.type);
+    const events = streamClientToolCall();
+    const types = events.map((event) => event.type);
 
     expect(types).toEqual([
       'response.output_item.added',
@@ -242,10 +243,7 @@ describe('streaming lifecycle of a caller-executed tool call', () => {
       'response.output_item.done',
       'response.completed',
     ]);
-  });
 
-  it('reports the assembled arguments on the terminating events', () => {
-    const events = streamClientToolCall();
     const argumentsDone = events.find(
       (event) => event.type === 'response.function_call_arguments.done',
     );
@@ -254,10 +252,7 @@ describe('streaming lifecycle of a caller-executed tool call', () => {
       call_id: CALL_ID,
       arguments: '{"sql":"SELECT 1"}',
     });
-  });
 
-  it('leaves no item in progress inside a completed response', () => {
-    const events = streamClientToolCall();
     const completed = events.find((event) => event.type === 'response.completed') as {
       response: { status: string; output: Array<{ type: string; status?: string }> };
     };

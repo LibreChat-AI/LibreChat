@@ -28,6 +28,13 @@ jest.doMock('mongodb-memory-server-core', () => {
     this.instanceOpts.launchTimeout ??= LAUNCH_MS;
     return launch.call(this);
   };
+  /** The library stops a replica set member with a `shutdown` sent to its port. A member that never
+   * got the port would end the server that has it, so that one is only killed. */
+  const { stop } = MongoInstance.prototype;
+  MongoInstance.prototype.stop = function () {
+    this.isReplSet &&= this.hasInstanceBeenReady;
+    return stop.call(this);
+  };
   if (process.platform === 'win32') {
     const { prepareCommandArgs } = MongoInstance.prototype;
     MongoInstance.prototype.prepareCommandArgs = function () {

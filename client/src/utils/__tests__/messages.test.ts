@@ -12,6 +12,7 @@ import {
   isSubmittableMessage,
   createDualMessageContent,
 } from '../messages';
+import { getCardDraftId, getDraft, getPauseDraftId, setDraft } from '../drafts';
 
 const translations: Record<string, string> = {
   com_endpoint_message: 'Message',
@@ -54,6 +55,20 @@ describe('clearMessagesCache', () => {
 });
 
 describe('clearDeletedConversationMessagesCache', () => {
+  it('removes all pause drafts of the deleted chat and leaves other chats alone', () => {
+    const keys = [
+      getPauseDraftId('chat'),
+      getCardDraftId('chat', 'a'),
+      getCardDraftId('chat', 'b'),
+    ];
+    const other = getCardDraftId('chat-2', 'a');
+    for (const id of [...keys, other]) setDraft({ id, value: 'note' });
+    clearDeletedConversationMessagesCache(new QueryClient(), 'chat');
+    for (const id of keys) expect(getDraft(id)).toBeFalsy();
+    expect(getDraft(other)).toBe('note');
+    setDraft({ id: other, value: '' });
+  });
+
   it('clears both caches when the new-conversation cache contains deleted chat messages', () => {
     const queryClient = new QueryClient();
     const conversationId = 'conversation-1';

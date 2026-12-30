@@ -73,7 +73,6 @@ export function renderCustomGroups(
     {} as Record<string, { specs: TModelSpec[]; groupIcon?: string }>,
   );
 
-  // Render each custom group
   return Object.entries(customGroups).map(([groupName, { specs, groupIcon }]) => (
     <CustomGroup key={groupName} groupName={groupName} specs={specs} groupIcon={groupIcon} />
   ));

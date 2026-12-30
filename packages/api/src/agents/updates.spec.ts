@@ -496,6 +496,25 @@ describe('restoring a version of an agent with attached files', () => {
 });
 
 describe('updateAgent service', () => {
+  it('clears a step override only on explicit null and restores the inherited limit from history', async () => {
+    const { id } = await saveAgent({ recursion_limit: 27 });
+    const write = async (data: Record<string, unknown>) => {
+      const result = await updateAgent(await authorize(id), data, makeContext());
+      expect(result.ok).toBe(true);
+      return mongoose.models.Agent.collection.findOne({ id });
+    };
+
+    expect(await write({ name: 'Renamed' })).toHaveProperty('recursion_limit', 27);
+    const cleared = await write({ recursion_limit: null });
+    expect(cleared).not.toHaveProperty('recursion_limit');
+    expect(cleared?.versions.at(-1)).not.toHaveProperty('recursion_limit');
+    await write({ recursion_limit: 1 });
+    await methods.revertAgentVersion({ id }, 2);
+    expect(await mongoose.models.Agent.collection.findOne({ id })).not.toHaveProperty(
+      'recursion_limit',
+    );
+  });
+
   it('saves the update on the authorized agent with one agent read', async () => {
     const saved = await saveAgent();
     const getAgentSpy = jest.spyOn(methods, 'getAgent');
@@ -550,6 +569,30 @@ describe('updateAgent service', () => {
     if (!result.ok) return;
     expect(deps.updateAgent).not.toHaveBeenCalled();
     expect(result.value).toMatchObject({ id: saved.id, name: 'Saved Agent', version: 1 });
+  });
+
+  it('records files changed between saves only when no version holds the current state', async () => {
+    const files = (id: string) => ({ context: { file_ids: [id] } });
+    const { id } = await saveAgent({ tools: ['context'] });
+    const save = async () => {
+      const result = await updateAgent(
+        await authorize(id),
+        {},
+        { ...makeContext(), editorSave: true },
+      );
+      return result.ok && result.value.version;
+    };
+    expect(await save()).toBe(1);
+    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('spring') });
+    expect(await save()).toBe(2);
+    expect(await save()).toBe(2);
+    const agent = await methods.getAgent({ id }, {});
+    expect(agent?.versions?.[0].tool_resources).toBeUndefined();
+    expect(agent?.versions?.[1]).toMatchObject({ tool_resources: files('spring') });
+    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('summer') });
+    expect(await save()).toBe(3);
+    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('spring') });
+    expect(await save()).toBe(3);
   });
 
   it('reports a version count without the history when the loader returns the history', async () => {

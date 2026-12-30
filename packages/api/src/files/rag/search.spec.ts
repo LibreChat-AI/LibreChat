@@ -10,10 +10,15 @@ type Hit = [
   number,
 ];
 
-function search(files: { file_id: string; filename?: string }[], hits: Record<string, Hit[]>) {
-  const post = jest.fn((_url: string, body: { file_id: string }) =>
-    Promise.resolve({ data: hits[body.file_id] ?? [] }),
-  );
+function search(
+  files: { file_id: string; filename?: string }[],
+  hits: Record<string, Hit[] | Error>,
+) {
+  const post = async (_url: string, body: { file_id: string }) => {
+    const data = hits[body.file_id] ?? [];
+    if (data instanceof Error) throw data;
+    return { data };
+  };
   return executeFileSearchQuery({
     query: 'termination clause',
     userId: 'user-1',
@@ -100,6 +105,24 @@ const copy = (owner: string, distance: number, content: string, page?: number): 
 ];
 
 describe('executeFileSearchQuery stored copies', () => {
+  it('names a failed file once and keeps the other file’s citation and page', async () => {
+    const missing = { file_id: 'missing', filename: 'missing.pdf' };
+    const [output, artifact] = await search(
+      [missing, missing, { file_id: 'good', filename: 'good.pdf' }],
+      { missing: new Error('internal detail'), good: [copy('user-1', 0.1, 'Found passage', 2)] },
+    );
+
+    expect(output).toContain('turn0file0 (good.pdf)');
+    expect(output).toContain('Found passage');
+    const [passage, notice] = output.split('\n---\n');
+    expect(passage).not.toContain('missing.pdf');
+    expect(notice).toBe(
+      'Note: These files could not be searched: "missing.pdf". The result covers the other files only.',
+    );
+    expect(output).not.toContain('internal detail');
+    expect(artifact?.file_search.sources).toMatchObject([{ fileId: 'good', pages: [3] }]);
+  });
+
   it("lists a passage once when RAG returns the user's copy beside the agent's", async () => {
     const [output, artifact] = await search([{ file_id: 'file-a', filename: 'Contract.pdf' }], {
       'file-a': [

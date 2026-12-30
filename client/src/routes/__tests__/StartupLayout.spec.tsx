@@ -22,8 +22,19 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('~/components/Auth/AuthLayout', () => {
-  return function MockAuthLayout({ children }: { children: React.ReactNode }) {
-    return <div data-testid="auth-layout">{children}</div>;
+  return function MockAuthLayout({
+    children,
+    description,
+  }: {
+    children: React.ReactNode;
+    description?: string;
+  }) {
+    return (
+      <div data-testid="auth-layout">
+        {description}
+        {children}
+      </div>
+    );
   };
 });
 
@@ -145,6 +156,28 @@ describe('StartupLayout — redirect race condition', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     expect(router.state.location.pathname).toBe('/login');
+  });
+});
+
+describe('StartupLayout: password reset', () => {
+  it.each([
+    { state: 'enabled', data: { emailEnabled: true }, promised: true },
+    { state: 'disabled', data: { emailEnabled: false }, promised: false },
+    { state: 'loading', data: undefined, promised: false },
+    { state: 'failed', data: undefined, promised: false },
+  ])('shows the email promise only when enabled ($state)', ({ state, data, promised }) => {
+    jest.mocked(useGetStartupConfig).mockReturnValue({
+      data,
+      isFetching: state === 'loading',
+      error: state === 'failed' ? new Error('unavailable') : null,
+    } as ReturnType<typeof useGetStartupConfig>);
+    const router = createMemoryRouter(
+      [{ path: '/forgot-password', element: <StartupLayout isAuthenticated={false} /> }],
+      { initialEntries: ['/forgot-password'] },
+    );
+    render(<RouterProvider router={router} />);
+
+    expect(screen.queryByText('com_auth_reset_password_description') != null).toBe(promised);
   });
 });
 

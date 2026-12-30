@@ -123,6 +123,14 @@ const rawCodeDelta = (html) =>
   (html.match(/<(?:code|pre)[\s>]/gi) ?? []).length -
   (html.match(/<\/(?:code|pre)>/gi) ?? []).length;
 
+const VOID_TAG = /^<(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b|\/>$/i;
+
+/** Change in the number of open HTML elements that an HTML fragment causes. */
+const elementDelta = (html) =>
+  (html.match(HTML_PIECE) ?? [])
+    .filter((tag) => !tag.startsWith('<!--') && !VOID_TAG.test(tag))
+    .reduce((delta, tag) => delta + (tag.startsWith('</') ? -1 : 1), 0);
+
 function walk(node, visit) {
   visit(node);
   for (const child of node.children ?? []) walk(child, visit);
@@ -194,13 +202,26 @@ function htmlTokens(raw) {
   return tokens;
 }
 
+/** The Markdown blocks that hold running text; a list item keeps its text in paragraphs. */
+const TEXT_BLOCKS = new Set(['paragraph', 'heading', 'tableCell']);
+const LINKS = new Set(['link', 'linkReference']);
+const MARKS = new Set(['strong', 'emphasis', 'delete']);
+
 /**
  * The structure of a chunk with prose masked: everything a translation must reproduce exactly.
  * Prose is dropped rather than masked, since word order legitimately moves it around links,
  * code and emphasis (a verb-final language puts text after a trailing link).
+ *
+ * `tokens` must match in order. `blocks` lists the inline code of each text block, which word order
+ * may rearrange within that block; code in a link label or an HTML element belongs to it and stays
+ * in `tokens`.
  */
 function skeleton(markdown) {
   const tokens = [];
+  const blocks = [];
+  const marks = [];
+  let inLink = false;
+  let elements = 0;
   const push = (token) => {
     if (token !== 'T') tokens.push(token);
   };
@@ -212,11 +233,18 @@ function skeleton(markdown) {
       const emoji = node.value.match(/\p{Extended_Pictographic}/gu);
       return emoji && push(`emoji:${emoji.join('')}`);
     }
-    if (node.type === 'inlineCode') return push(`code:${node.value}`);
+    if (node.type === 'inlineCode') {
+      if (inLink || elements > 0) return push(`code:${node.value}`);
+      return blocks.at(-1).push([...marks, `\`${node.value}\``].join(' '));
+    }
     if (node.type === 'code') return push(`fence:${node.lang ?? ''}:${node.value}`);
     if (node.type === 'html') {
       rawCode = Math.max(rawCode + rawCodeDelta(node.value), 0);
-      return htmlTokens(node.value).forEach(push);
+      elements = Math.max(elements + elementDelta(node.value), 0);
+      // The prefix keeps a raw `</root>` or `<paragraph>` apart from the tokens of the tree itself.
+      return htmlTokens(node.value).forEach((token) =>
+        push(token === 'T' ? token : `html:${token}`),
+      );
     }
     if (node.type === 'image') {
       return push(`image:${node.url}:${node.title ? 'titled' : ''}:${node.alt ? 'alt' : ''}`);
@@ -236,12 +264,52 @@ function skeleton(markdown) {
     ].filter((value) => value !== undefined && value !== null);
     const tag = [node.type, ...detail].join(':');
     if (!node.children) return push(tag);
+    if (TEXT_BLOCKS.has(node.type)) blocks.push([]);
+    if (LINKS.has(node.type)) inLink = true;
+    if (MARKS.has(node.type)) marks.push(node.type);
     push(`<${tag}>`);
     node.children.forEach(visit);
     push(`</${node.type}>`);
+    if (MARKS.has(node.type)) marks.pop();
+    if (LINKS.has(node.type)) inLink = false;
   };
   visit(parse(markdown));
-  return tokens;
+  return { tokens, blocks };
+}
+
+const MAX_NAMED_LENGTH = 60;
+
+/** What `pieces` holds beyond `others`, counting repeats. */
+function surplus(pieces, others) {
+  const rest = [...others];
+  return pieces.filter((piece) => {
+    const at = rest.indexOf(piece);
+    if (at !== -1) rest.splice(at, 1);
+    return at === -1;
+  });
+}
+
+/**
+ * The first difference between two skeletons, if any. The workflow log is public, so it names only
+ * text of the source, never text that appears in the translation alone.
+ */
+function difference(source, translated) {
+  const at = source.tokens.findIndex((token, index) => token !== translated.tokens[index]);
+  if (at !== -1) return `structure differs near ${source.tokens[at].slice(0, MAX_NAMED_LENGTH)}`;
+  // Only the tree's own closing root token ends a list, so equal tokens up to there mean equal
+  // lengths and equal text blocks, and the blocks pair up by position.
+  const known = new Set(source.blocks.flat());
+  for (const [index, pieces] of source.blocks.entries()) {
+    const [missing] = surplus(pieces, translated.blocks[index]);
+    if (missing) return `inline code missing: ${missing.slice(0, MAX_NAMED_LENGTH)}`;
+    const extra = surplus(translated.blocks[index], pieces);
+    if (extra.length === 0) continue;
+    const named = extra.find((piece) => known.has(piece));
+    return named
+      ? `inline code repeated: ${named.slice(0, MAX_NAMED_LENGTH)}`
+      : 'inline code added that is not in the source';
+  }
+  return undefined;
 }
 
 /** Common lowercase English words; capitalized names such as language names legitimately stay. */
@@ -249,20 +317,16 @@ const commonWords = (words) => words.filter((word) => /^[a-z]{4,}$/.test(word));
 
 /**
  * Returns a list of problems with a translation: any difference in structure, links, code or
- * attributes from its source, and output that is empty, short, or not in the target language.
+ * attributes from its source (inline code may change order within a block), and output that is
+ * empty, short, or not in the target language.
  * `context` holds the document's reference definitions (see `definitions`).
  */
 export function validate(source, translated, code, context = '') {
   const problems = [];
   if (translated.trim() === '') return ['output is empty'];
   const withContext = (markdown) => (context ? `${markdown}\n\n${context}` : markdown);
-  const a = skeleton(withContext(source));
-  const b = skeleton(withContext(translated));
-  const at = a.findIndex((token, index) => token !== b[index]);
-  if (at !== -1 || a.length !== b.length) {
-    const near = (a[Math.max(at, 0)] ?? b[Math.max(at, 0)] ?? '').slice(0, 60);
-    problems.push(`structure differs near ${near}`);
-  }
+  const problem = difference(skeleton(withContext(source)), skeleton(withContext(translated)));
+  if (problem) problems.push(problem);
   const script = LANGUAGES[code]?.script;
   const words = proseWords(source, context);
   const sameWords = (a, b) => a.length === b.length && a.every((word, index) => word === b[index]);
@@ -495,7 +559,7 @@ export function cleanOutput(text) {
   return (wrapped ? wrapped[1] : text).replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 }
 
-export function buildMessages(language, chunk) {
+function buildMessages(language, chunk) {
   const system = [
     `You translate fragments of the LibreChat README from English into ${language}.`,
     'Reply with the translated fragment only: no commentary, and no code fence around it.',
@@ -510,4 +574,41 @@ export function buildMessages(language, chunk) {
     { role: 'system', content: system },
     { role: 'user', content: chunk },
   ];
+}
+
+const ANTHROPIC_VERSION = '2023-06-01';
+/** Thinking counts towards this limit too, so it is far above what the longest section needs. */
+const MAX_TOKENS = 16_000;
+
+/** Claude models are called in the shape of Anthropic's Messages API, all others as chat completions. */
+const usesMessages = (model) => model.startsWith('claude-');
+
+/** The URL, headers and body that ask `model` for the translation of one chunk. */
+export function buildRequest({ baseUrl, apiKey, model }, language, chunk) {
+  const messages = buildMessages(language, chunk);
+  const headers = { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` };
+  if (!usesMessages(model)) {
+    return { url: `${baseUrl}/chat/completions`, headers, body: { model, messages } };
+  }
+  const [system, user] = messages;
+  return {
+    url: `${baseUrl}/messages`,
+    headers: { ...headers, 'anthropic-version': ANTHROPIC_VERSION },
+    body: { model, max_tokens: MAX_TOKENS, system: system.content, messages: [user] },
+  };
+}
+
+/** The text of a successful answer. Throws when it is empty or, for Claude, not finished. */
+export function readCompletion(model, data) {
+  let content = data?.choices?.[0]?.message?.content;
+  if (usesMessages(model)) {
+    const reason = data?.stop_reason;
+    if (reason !== 'end_turn') {
+      throw new Error(`incomplete answer, stop reason ${identifier(reason) ?? 'unknown'}`);
+    }
+    const blocks = Array.isArray(data.content) ? data.content : [];
+    content = blocks.map((block) => (block?.type === 'text' ? block.text : '')).join('');
+  }
+  if (typeof content !== 'string' || content.trim() === '') throw new Error('empty completion');
+  return content;
 }

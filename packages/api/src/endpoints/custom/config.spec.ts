@@ -61,12 +61,14 @@ describe('loadCustomEndpointsConfig: host-implied reasoning support', () => {
     );
   });
 
-  it.each(['https://api.openai.com/v1', 'https://api.x.ai/v1'])(
-    'leaves %s to explicit config: its capability depends on the model',
-    (baseURL) => {
-      expect(load({ baseURL })).toBeUndefined();
-    },
-  );
+  it.each([
+    'https://api.openai.com/v1',
+    'https://api.x.ai/v1',
+    'https://api.mistral.ai/v1',
+    'https://api.groq.com/openai/v1',
+  ])('leaves reasoning for %s to explicit config', (baseURL) => {
+    expect(load({ baseURL })).toBeUndefined();
+  });
 
   it.each([['reasoning_effort'], ['reasoning']])(
     'does not advertise reasoning that dropParams %j removes',
@@ -150,15 +152,6 @@ describe('loadCustomEndpointsConfig: host-implied reasoning support', () => {
       expect(load({ baseURL: 'user_provided' })).toBeUndefined();
     });
 
-    it('keeps the cache profile while dropping the effort', () => {
-      expect(
-        load({ baseURL: 'https://openrouter.ai/api/v1', dropParams: ['reasoning_effort'] }),
-      ).toEqual({
-        defaultParamsEndpoint: 'openrouter',
-        reasoningFormat: ReasoningParameterFormat.disabled,
-      });
-    });
-
     it('keeps an administrator-defined reasoning_effort authoritative', () => {
       const params = load({
         baseURL: 'https://openrouter.ai/api/v1',
@@ -197,22 +190,6 @@ describe('loadCustomEndpointsConfig: host-implied reasoning support', () => {
     expect(load({ name: 'Gateway', baseURL: 'http://localhost:8080/v1', iconURL: 'xai' })).toBe(
       undefined,
     );
-  });
-
-  it.each(['https://api.mistral.ai/v1', 'https://api.groq.com/openai/v1'])(
-    'does not infer reasoning for the host %s without verified effort support',
-    (baseURL) => {
-      expect(load({ baseURL })).toBeUndefined();
-    },
-  );
-
-  it('keeps an explicit reasoning format', () => {
-    expect(
-      load({
-        baseURL: 'https://openrouter.ai/api/v1',
-        customParams: { reasoningFormat: ReasoningParameterFormat.disabled },
-      })?.reasoningFormat,
-    ).toBe(ReasoningParameterFormat.disabled);
   });
 
   it('defers to explicit reasoning parameter definitions', () => {

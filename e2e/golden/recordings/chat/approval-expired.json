@@ -324,6 +324,7 @@
           {
             "tool_call": {
               "args": "{\"value\":\"one\"}",
+              "awaitingApproval": true,
               "id": "call_golden_101_1",
               "mcpServerName": "plain",
               "name": "guarded_mcp_plain",

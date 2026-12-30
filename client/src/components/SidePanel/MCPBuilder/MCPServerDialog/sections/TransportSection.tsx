@@ -27,18 +27,21 @@ export default function TransportSection() {
   );
 
   return (
-    <RowHead
-      id={labelId}
-      label={localize('com_ui_mcp_transport')}
-      info={localize('com_ui_mcp_transport_info')}
-    >
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      <RowHead
+        id={labelId}
+        label={localize('com_ui_mcp_transport')}
+        info={localize('com_ui_mcp_transport_info')}
+      />
       <Radio
+        wrap
+        buttonClassName="min-w-fit!"
         options={transportOptions}
         value={transportType}
         onChange={handleTransportChange}
         size="sm"
         aria-labelledby={labelId}
       />
-    </RowHead>
+    </div>
   );
 }

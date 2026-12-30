@@ -95,7 +95,6 @@ describe('MessageBody', () => {
     const { container } = draw(<MessageBody {...props({ text: 'line one\nline two' })} />);
 
     const text = container.querySelector('.message-content');
-    expect(text).toHaveTextContent('line one line two');
     expect(text?.textContent).toBe('line one\nline two');
     expect(text).toHaveClass('whitespace-pre-wrap', 'text-text-primary');
     expect(markdown).not.toHaveBeenCalled();

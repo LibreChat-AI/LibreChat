@@ -34,7 +34,6 @@ async function resizeImageBuffer(inputBuffer, resolution, endpoint, options) {
   let resizeOptions = { fit: 'inside', withoutEnlargement: true };
 
   if (customPercent != null || customPx != null) {
-    // percentage-based resize
     const metadata = await sharp(inputBuffer).metadata();
     if (customPercent != null) {
       newWidth = Math.round(metadata.width * (customPercent / 100));

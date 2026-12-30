@@ -223,7 +223,7 @@ test.describe('workspace editor and history motion', () => {
       agentId = await createAgent(page, auth, `Auth motion ${token6()}`);
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(agentId)}`, { timeout: 10000 });
 
-      const addTools = page.getByRole('button', { name: 'Add tools', exact: true });
+      const addTools = page.getByRole('button', { name: 'Add tool', exact: true });
       await expect(addTools).toBeVisible({ timeout: 30000 });
       await addTools.click();
 
@@ -344,12 +344,11 @@ test.describe('workspace editor and history motion', () => {
         {
           url: `/workspace/prompts?prompt=${encodeURIComponent(groupId)}`,
           paneSelector: '[data-prompt-history]',
+          columnsSelector: '[data-page-columns]',
           storageKey: 'promptHistoryOpen',
-        },
-        {
-          url: `/workspace/agents?agent=${encodeURIComponent(agentId)}`,
-          paneSelector: '[data-agent-preview]',
-          storageKey: 'agentHistoryOpen',
+          hide: 'Hide version history',
+          show: 'Show version history',
+          width: 1420,
         },
       ];
 
@@ -369,53 +368,59 @@ test.describe('workspace editor and history motion', () => {
           continue;
         }
 
-        /** 1420x900 crosses the 68.5rem @container page-build threshold when toggling the pane. */
-        await page.setViewportSize({ width: 1420, height: 900 });
+        /** At this width toggling the pane crosses the form's own @container threshold. */
+        await page.setViewportSize({ width: surface.width, height: 900 });
         await page.evaluate(
           (key) => localStorage.setItem(key, JSON.stringify(true)),
           surface.storageKey,
         );
         await page.goto(surface.url, { timeout: 10000 });
 
-        const hide = page.getByRole('button', { name: 'Hide version history', exact: true });
-        const show = page.getByRole('button', { name: 'Show version history', exact: true });
+        const hide = page.getByRole('button', { name: surface.hide, exact: true, expanded: true });
+        const show = page.getByRole('button', { name: surface.show, exact: true, expanded: false });
         await expect(hide).toBeVisible({ timeout: 30000 });
 
         const readLayout = () =>
-          page.evaluate((paneSelector) => {
-            const panes = document.querySelector('[data-page-panes]');
-            const cols = document.querySelector('[data-page-columns]');
-            const pane = document.querySelector(paneSelector);
-            const child = pane?.firstElementChild as HTMLElement | null;
-            const colCount = cols
-              ? getComputedStyle(cols).gridTemplateColumns.split(' ').length
-              : 0;
-            const gridAnims = document
-              .getAnimations({ subtree: true })
-              .filter(
-                (a) =>
-                  'transitionProperty' in a &&
-                  (a as CSSTransition).transitionProperty === 'grid-template-columns',
-              );
-            const childAnims = child
-              ? child.getAnimations().map((a) => ({
-                  prop: 'transitionProperty' in a ? (a as CSSTransition).transitionProperty : null,
-                  dur: a.effect?.getTiming().duration,
-                  easing: a.effect?.getTiming().easing,
-                }))
-              : [];
-            return {
-              panesTransition: panes ? getComputedStyle(panes).transitionProperty : '',
-              paneWidth: pane ? Math.round(pane.getBoundingClientRect().width) : 0,
-              paneInert: pane ? pane.hasAttribute('inert') : false,
-              colCount,
-              gridAnimCount: gridAnims.length,
-              childTransitionDuration: child ? getComputedStyle(child).transitionDuration : '',
-              childTransitionTiming: child ? getComputedStyle(child).transitionTimingFunction : '',
-              childTransform: child ? getComputedStyle(child).transform : '',
-              childAnims,
-            };
-          }, surface.paneSelector);
+          page.evaluate(
+            ([paneSelector, columnsSelector]) => {
+              const panes = document.querySelector('[data-page-panes]');
+              const cols = document.querySelector(columnsSelector);
+              const pane = document.querySelector(paneSelector);
+              const child = pane?.firstElementChild as HTMLElement | null;
+              const colCount = cols
+                ? getComputedStyle(cols).gridTemplateColumns.split(' ').length
+                : 0;
+              const gridAnims = document
+                .getAnimations({ subtree: true })
+                .filter(
+                  (a) =>
+                    'transitionProperty' in a &&
+                    (a as CSSTransition).transitionProperty === 'grid-template-columns',
+                );
+              const childAnims = child
+                ? child.getAnimations().map((a) => ({
+                    prop:
+                      'transitionProperty' in a ? (a as CSSTransition).transitionProperty : null,
+                    dur: a.effect?.getTiming().duration,
+                    easing: a.effect?.getTiming().easing,
+                  }))
+                : [];
+              return {
+                panesTransition: panes ? getComputedStyle(panes).transitionProperty : '',
+                paneWidth: pane ? Math.round(pane.getBoundingClientRect().width) : 0,
+                paneInert: pane ? pane.hasAttribute('inert') : false,
+                colCount,
+                gridAnimCount: gridAnims.length,
+                childTransitionDuration: child ? getComputedStyle(child).transitionDuration : '',
+                childTransitionTiming: child
+                  ? getComputedStyle(child).transitionTimingFunction
+                  : '',
+                childTransform: child ? getComputedStyle(child).transform : '',
+                childAnims,
+              };
+            },
+            [surface.paneSelector, surface.columnsSelector],
+          );
 
         const openState = await readLayout();
         expect(openState.panesTransition).not.toContain('grid-template-columns');
@@ -467,6 +472,27 @@ test.describe('workspace editor and history motion', () => {
         const reducedOpen = await readLayout();
         expect(reducedOpen.childAnims).toEqual([]);
         await page.emulateMedia({ reducedMotion: 'no-preference' });
+      }
+
+      await page.goto(`/workspace/agents?agent=${encodeURIComponent(agentId)}`, { timeout: 10000 });
+      const versions = page.getByRole('button', { name: /^Version history/ });
+      for (const dir of ['ltr', 'rtl']) {
+        await page.evaluate((direction) => {
+          document.documentElement.dir = direction;
+        }, dir);
+        await page.emulateMedia({ reducedMotion: dir === 'rtl' ? 'reduce' : 'no-preference' });
+        await versions.scrollIntoViewIfNeeded();
+        const before = await versions.boundingBox();
+        await versions.click();
+        await expect(page.getByRole('menuitemradio', { checked: true })).toBeVisible();
+        await expect(versions).toBeInViewport();
+        expect(await versions.boundingBox()).toEqual(before);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        ).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(versions).toBeFocused();
+        expect(await versions.boundingBox()).toEqual(before);
       }
     } finally {
       await deletePromptGroup(page, groupId);

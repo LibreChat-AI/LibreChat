@@ -77,6 +77,41 @@ describe('MCP status observations', () => {
       connectionStateSource: 'authorization',
     });
   });
+  it.each(['error', 'disconnected'] as const)(
+    'reports a confirmed ended sign-in when the transport is %s',
+    async (state) => {
+      const status = await resolve(
+        new Map([['server', connection(state)]]),
+        {
+          ...dependencies,
+          getOAuthFlowStatus: async () => ({
+            hasActiveFlow: false,
+            hasFailedFlow: state === 'disconnected',
+          }),
+          hasAuthorization: async () => ({ authorized: false, signInEnded: true }),
+        },
+        true,
+      );
+      expect(status).toMatchObject({
+        connectionState: 'disconnected',
+        authorizationState: 'needs_authorization',
+        signInEnded: true,
+      });
+    },
+  );
+  it('keeps a new sign-in in progress after a transport error', async () => {
+    const status = await resolve(
+      new Map([['server', connection('error')]]),
+      {
+        ...dependencies,
+        getOAuthFlowStatus: async () => ({ hasActiveFlow: true, hasFailedFlow: false }),
+        hasAuthorization: async () => ({ authorized: false, signInEnded: true }),
+      },
+      true,
+    );
+    expect(status.authorizationState).toBe('authorizing');
+    expect(status.signInEnded).toBeUndefined();
+  });
   it('reports an ended sign-in only with needs_authorization', async () => {
     const ended = await resolve(
       new Map(),

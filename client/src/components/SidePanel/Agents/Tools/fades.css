@@ -1,0 +1,32 @@
+/* Single-edge alpha masks matching `.scroll-edge-fade` (1.25rem top, 1.75rem bottom) so a
+   four-row scrolling list keeps row 1 clear at rest and the last row clear at the bottom,
+   while delegating to `.scroll-edge-fade` when both edges overflow. */
+[data-edge-fade='bottom'] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    rgb(var(--black) / 1) 0,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    rgb(var(--black) / 1) 0,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+}
+
+[data-edge-fade='top'] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) 100%
+  );
+}

@@ -1,6 +1,6 @@
-import { logger } from '@librechat/data-schemas';
 import { formatMessage } from '@librechat/agents';
 import { ContentTypes } from 'librechat-data-provider';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import type { PluginNote, TFile, TurnFileConsumers } from 'librechat-data-provider';
 import type { FileRecord } from '@librechat/data-schemas';
 import type { SteerQueueItem } from '~/stream/interfaces/IJobStore';
@@ -142,8 +142,8 @@ export async function buildSteerMedia({
   if (filter == null) {
     return undefined;
   }
-  const rawDocs = await getFiles(filter, {}, {});
-  if (!Array.isArray(rawDocs) || rawDocs.length === 0) {
+  const rawDocs = ((await getFiles(filter, {}, {})) ?? []).filter((file) => !isFileDeleting(file));
+  if (rawDocs.length === 0) {
     logger.warn(`[buildSteerMedia] No authorized files for steer=${item.steerId}`);
     return undefined;
   }
@@ -265,8 +265,10 @@ export async function stampSteerPartMedia({
     const allIds = collectFileIds(fileTargets.flatMap(({ part }) => part.files ?? []));
     const filter = buildOwnerFilter(allIds, user);
     if (filter != null) {
-      const fileDocs = await getFiles(filter, {}, {});
-      if (Array.isArray(fileDocs) && fileDocs.length > 0) {
+      const fileDocs = ((await getFiles(filter, {}, {})) ?? []).filter(
+        (file) => !isFileDeleting(file),
+      );
+      if (fileDocs.length > 0) {
         resolvedDocsById = new Map(
           client.resolveTurnAttachments(fileDocs).map((file) => [file.file_id, file]),
         );

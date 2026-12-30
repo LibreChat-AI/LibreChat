@@ -1927,7 +1927,10 @@ function extractStoredMessageContentWithBudget(
       }
     }
   }
-  fragments.push(...extractFeedbackContent(input));
+  // The top-level text belongs to the message. Only the feedback endpoint accepts it as feedback.
+  if (input?.feedback != null) {
+    fragments.push(...extractFeedbackContent({ feedback: input.feedback }));
+  }
   if (!traversalComplete) {
     traversalScopes.push(
       { source: 'message', fields: ['content_part'] },

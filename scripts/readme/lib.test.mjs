@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildRequest,
   cleanOutput,
   definitions,
   describe,
@@ -9,6 +10,7 @@ import {
   localizeAnchors,
   needsTranslation,
   punctuate,
+  readCompletion,
   renderSwitcher,
   reusable,
   splitChunks,
@@ -113,18 +115,89 @@ test('validate flags structural changes', () => {
   assert.ok(validate('**Bold** text', 'Жирный текст', 'ru').length > 0);
 });
 
-test('validate protects inline code, link order and non-text HTML attributes', () => {
+test('validate protects inline code values, link order and non-text HTML attributes', () => {
   const code = 'Run `npm install` now to begin.';
   assert.ok(validate(code, 'Запустите `npm установка` сейчас.', 'ru').length > 0);
-  assert.ok(
-    validate('Use `npm` before `node`.', 'Используйте `node` перед `npm`.', 'ru').length > 0,
-  );
   const links = '[API](api.md) then [Setup](setup.md)';
   assert.ok(validate(links, '[API](setup.md) затем [Setup](api.md)', 'ru').length > 0);
   assert.deepEqual(validate(links, '[API](api.md) затем [Setup](setup.md)', 'ru'), []);
   const img = '<img src="logo.svg" width="400" alt="Logo">';
   assert.ok(validate(img, '<img src="logo.svg" width="200" alt="Логотип">', 'ru').length > 0);
   assert.deepEqual(validate(img, "<img src='logo.svg' width='400' alt='Логотип'>", 'ru'), []);
+});
+
+test('validate lets inline code change order within one block', () => {
+  const item =
+    '- **Your own computer (experimental):** Run `lc-code setup` from `@librechat/code`, and it works.';
+  const out =
+    '- **您自己的电脑（实验性）：** 运行 `@librechat/code` 中的 `lc-code setup`，即可使用。';
+  assert.deepEqual(validate(item, out, 'zh'), []);
+  const pairs = [
+    ['Use `a` before `b`.', '在 `b` 之前使用 `a`。'],
+    ['## Use `a` before `b`', '## 在 `b` 之前使用 `a`'],
+    ['| Use `a` before `b` |\n| --- |', '| 在 `b` 之前使用 `a` |\n| --- |'],
+    ['Use **`a`** before **`b`**.', '在 **`b`** 之前使用 **`a`**。'],
+    ['Read [docs](x.md) about `a`.', '关于 `a`，请阅读[文档](x.md)。'],
+    ['<b>New</b><br>Use `a` before `b`.', '<b>新</b><br>在 `b` 之前使用 `a`。'],
+  ];
+  for (const [source, translated] of pairs) {
+    assert.deepEqual(validate(source, translated, 'zh'), [], source);
+  }
+});
+
+test('validate keeps inline code in its own block', () => {
+  const missing = ['inline code missing: `a`'];
+  const swapped = [
+    ['- Run `a` now\n- Stop `b` now', '- 运行 `b`\n- 停止 `a`'],
+    ['- Run `a` now\n  - Stop `b` now', '- 运行 `b`\n  - 停止 `a`'],
+    ['Run `a` now\n\nStop `b` now', '运行 `b`\n\n停止 `a`'],
+    ['## Run `a` now\n\nStop `b` now', '## 运行 `b`\n\n停止 `a`'],
+    ['| Run `a` | Stop `b` |\n| --- | --- |', '| 运行 `b` | 停止 `a` |\n| --- | --- |'],
+  ];
+  for (const [source, translated] of swapped) {
+    assert.deepEqual(validate(source, translated, 'zh'), missing, source);
+  }
+});
+
+test('validate names missing or repeated inline code of the source, never code of the answer', () => {
+  const source = 'Use `a` before `b`.';
+  const cases = [
+    ['先使用 `b`。', 'inline code missing: `a`'],
+    ['在 `b` 之前使用 `secret`。', 'inline code missing: `a`'],
+    ['在 `b` 之前使用 `a`，`b`。', 'inline code repeated: `b`'],
+    ['在 `b` 之前使用 `a`，`secret`。', 'inline code added that is not in the source'],
+    ['在 `b` 之前使用 **`a`**。', 'structure differs near </paragraph>'],
+    ['在 `b` 之前使用 `a`。\n\nsecret', 'structure differs near </root>'],
+    ['在 `b` 之前使用 `a`。\n\n</root>\n\nsecret', 'structure differs near </root>'],
+  ];
+  for (const [translated, problem] of cases) {
+    assert.deepEqual(validate(source, translated, 'zh'), [problem]);
+  }
+  assert.deepEqual(
+    validate('Use this\n\n`a`', '使用\n\n<paragraph>\n\n</paragraph>\n\n`a`', 'zh'),
+    ['structure differs near <paragraph>'],
+  );
+  assert.deepEqual(validate('Use **`a` or** `b`.', '使用 `a` **或 `b`**。', 'zh'), [
+    'inline code missing: strong `a`',
+  ]);
+  assert.deepEqual(validate('- Run `a` now\n- Stop it now', '- 运行 `a`\n- 停止 `a`', 'zh'), [
+    'inline code repeated: `a`',
+  ]);
+});
+
+test('validate keeps links, images and code blocks in order, with the code inside links and HTML', () => {
+  const pairs = [
+    ['[`a`](a.md) and [`b`](b.md)', '[`b`](a.md) 和 [`a`](b.md)'],
+    ['[`a`](a.md) and [`b`](b.md)', '[`b`](b.md) 和 [`a`](a.md)'],
+    ['[`a`](a.md) and `b`', '[`b`](a.md) 和 `a`'],
+    ['Use <del>`a`</del> then `b`', '使用 <del>`b`</del> 然后 `a`'],
+    ['<a href="a.md">`a`</a> and `b`', '<a href="a.md">`b`</a> 和 `a`'],
+    ['See ![A](a.svg) and ![B](b.svg)', '见 ![乙](b.svg) 和 ![甲](a.svg)'],
+    ['Text\n\n```sh\na\n```\n\n```sh\nb\n```', '文字\n\n```sh\nb\n```\n\n```sh\na\n```'],
+  ];
+  for (const [source, translated] of pairs) {
+    assert.match(validate(source, translated, 'zh').join(), /^structure differs near/, source);
+  }
 });
 
 test('validate keeps reference identifiers and link title presence', () => {
@@ -425,5 +498,83 @@ test('describeFailure prints nothing else from the answer', () => {
   }
   for (const body of [null, undefined, 'text', [], {}, { error: null }, { error: message }]) {
     assert.equal(describeFailure(502, body), 'HTTP 502');
+  }
+});
+
+const endpoint = { baseUrl: 'https://llm.example/v1', apiKey: 'test-key' };
+
+test('buildRequest calls Claude models in the shape of the Messages API', () => {
+  const { url, headers, body } = buildRequest(
+    { ...endpoint, model: 'claude-sonnet-5-5' },
+    'Russian',
+    '## Title',
+  );
+  assert.equal(url, 'https://llm.example/v1/messages');
+  assert.deepEqual(headers, {
+    'content-type': 'application/json',
+    authorization: 'Bearer test-key',
+    'anthropic-version': '2023-06-01',
+  });
+  const { system, max_tokens: limit, ...rest } = body;
+  assert.deepEqual(rest, {
+    model: 'claude-sonnet-5-5',
+    messages: [{ role: 'user', content: '## Title' }],
+  });
+  assert.match(system, /from English into Russian/);
+  assert.ok(limit >= 16_000);
+});
+
+test('buildRequest calls other models as chat completions', () => {
+  for (const model of ['gpt-6.1-terra', 'anthropic/claude-sonnet-5-5']) {
+    const { url, headers, body } = buildRequest({ ...endpoint, model }, 'Russian', '## Title');
+    assert.equal(url, 'https://llm.example/v1/chat/completions');
+    assert.deepEqual(headers, {
+      'content-type': 'application/json',
+      authorization: 'Bearer test-key',
+    });
+    assert.deepEqual(Object.keys(body), ['model', 'messages']);
+    assert.equal(body.model, model);
+    assert.deepEqual(
+      body.messages.map((message) => message.role),
+      ['system', 'user'],
+    );
+    assert.match(body.messages[0].content, /from English into Russian/);
+    assert.equal(body.messages[1].content, '## Title');
+  }
+});
+
+test('readCompletion joins the text blocks of a finished Claude answer', () => {
+  const content = [
+    { type: 'thinking', thinking: 'a plan', signature: 'x' },
+    { type: 'text', text: '## Заго' },
+    { type: 'text', text: 'ловок' },
+  ];
+  assert.equal(
+    readCompletion('claude-sonnet-5-5', { stop_reason: 'end_turn', content }),
+    '## Заголовок',
+  );
+});
+
+test('readCompletion rejects a Claude answer that is cut off, refused or empty', () => {
+  const content = [{ type: 'text', text: '## Заголовок' }];
+  const read = (data) => () => readCompletion('claude-sonnet-5-5', data);
+  assert.throws(read({ stop_reason: 'max_tokens', content }), /stop reason max_tokens$/);
+  assert.throws(read({ stop_reason: 'refusal', content }), /stop reason refusal$/);
+  assert.throws(read({ stop_reason: 'see llm.example', content }), /stop reason unknown$/);
+  assert.throws(read({ content }), /stop reason unknown$/);
+  assert.throws(read(null), /stop reason unknown$/);
+  assert.throws(read({ stop_reason: 'end_turn', content: [] }), /empty completion/);
+  assert.throws(read({ stop_reason: 'end_turn' }), /empty completion/);
+  assert.throws(
+    read({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'a plan' }] }),
+    /empty completion/,
+  );
+});
+
+test('readCompletion reads chat completions of other models', () => {
+  const answer = (content) => ({ choices: [{ message: { content } }] });
+  assert.equal(readCompletion('gpt-6.1-terra', answer('标题')), '标题');
+  for (const data of [answer(' '), answer(null), { choices: [] }, null]) {
+    assert.throws(() => readCompletion('gpt-6.1-terra', data), /empty completion/);
   }
 });

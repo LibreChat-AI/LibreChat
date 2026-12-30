@@ -119,18 +119,22 @@ describe('About', () => {
       expect(screen.getByRole('status').textContent).toBe('');
     });
 
-    it('toggles the button label to "Copied" after click and resets after the timer', async () => {
+    it('toggles the live region and button label to "Copied" after click and resets after the timer', async () => {
       jest.useFakeTimers();
       try {
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
         render(<About />);
+        const status = screen.getByRole('status');
+        expect(status.textContent).toBe('');
 
         await user.click(screen.getByRole('button', { name: /com_nav_about_diagnostics_copy/i }));
         expect(screen.getByRole('button', { name: /com_ui_copied/i })).toBeInTheDocument();
+        expect(status.textContent).toMatch(/com_ui_copied/);
 
         act(() => {
           jest.advanceTimersByTime(2000);
         });
+        expect(status.textContent).toBe('');
         expect(
           screen.getByRole('button', { name: /com_nav_about_diagnostics_copy/i }),
         ).toBeInTheDocument();
@@ -153,19 +157,6 @@ describe('About', () => {
         clearSpy.mockRestore();
         jest.useRealTimers();
       }
-    });
-  });
-
-  describe('status live region', () => {
-    it('announces the copied state via a dedicated sr-only live region', async () => {
-      const user = userEvent.setup();
-      render(<About />);
-
-      const status = screen.getByRole('status');
-      expect(status.textContent).toBe('');
-
-      await user.click(screen.getByRole('button', { name: /com_nav_about_diagnostics_copy/i }));
-      expect(status.textContent).toMatch(/com_ui_copied/);
     });
   });
 });

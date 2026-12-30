@@ -105,12 +105,6 @@ describe('Connect response ownership', () => {
     );
     expect(fixture.release).toHaveBeenCalledTimes(1);
   });
-  it('releases the catalog refresh when the reconnect throws', async () => {
-    const fixture = setup();
-    fixture.reinitialize.mockRejectedValueOnce(new Error('boom'));
-    await request(fixture.app).post('/server/reinitialize').expect(500);
-    expect(fixture.release).toHaveBeenCalledTimes(1);
-  });
   it.each([
     ['ends a cancelled', true, 'FAILED'],
     ['keeps a waiting', false, 'PENDING'],
@@ -195,11 +189,12 @@ describe('Connect response ownership', () => {
     await request(fixture.app).post('/server/reinitialize').expect(200);
     expect(fixture.disconnect).toHaveBeenCalledTimes(1);
   });
-  it('sanitizes unexpected failures at the HTTP boundary', async () => {
+  it('sanitizes unexpected failures at the HTTP boundary and releases the refresh', async () => {
     const fixture = setup();
     fixture.reinitialize.mockRejectedValueOnce(new Error('secret-token'));
     const response = await request(fixture.app).post('/server/reinitialize').expect(500);
     expect(response.body).toEqual({ error: 'Internal server error' });
+    expect(fixture.release).toHaveBeenCalledTimes(1);
   });
 });
 

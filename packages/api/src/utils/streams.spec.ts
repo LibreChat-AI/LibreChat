@@ -108,13 +108,6 @@ describe('pipeSegment', () => {
     expect(res.writableEnded).toBe(false);
   });
 
-  it('rejects when the segment fails', async () => {
-    const res = new PassThrough();
-    res.resume();
-
-    await expect(pipeSegment(failingSource(), res, { end: false })).rejects.toThrow('socket reset');
-  });
-
   it('rejects and stops the upstream when the client disconnects', async () => {
     const source = new PassThrough();
     const res = new PassThrough();

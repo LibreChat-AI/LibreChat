@@ -130,7 +130,6 @@ describe('Integrations', () => {
   afterEach(() => {
     Object.assign(mockState, initial);
     mockAgents.agentsConfig = discordConfig;
-    jest.clearAllMocks();
   });
 
   it('keeps a pull request grant reachable after its app was removed', async () => {
@@ -166,23 +165,25 @@ describe('Integrations', () => {
     ).not.toBeInTheDocument();
   });
 
-  it.each([
-    { provider: 'github', name: 'com_ui_pr_provider_github' },
-    { provider: 'gitlab', name: 'com_ui_pr_provider_gitlab' },
-  ])('lists the $provider account by its login once the server knows it', async ({ provider }) => {
-    const startup = { pullRequestsConnect: provider };
-    const pull = { provider, connected: true, configured: true };
-    Object.assign(mockState, { startup, pull: { ...pull, naming: true } });
-    renderList();
-    await screen.findByTestId(`integration-${provider}`);
-    expect(screen.queryByText('mona-lane')).not.toBeInTheDocument();
-    /** The provider was still being asked: the list reads again by itself, then stops. */
-    mockState.pull = { ...pull, account: { login: 'mona-lane' } };
-    expect(await screen.findByText('mona-lane', undefined, { timeout: 3000 })).toBeInTheDocument();
-    const reads = mockHttp.getPullRequestConnection.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    expect(mockHttp.getPullRequestConnection).toHaveBeenCalledTimes(reads);
-  });
+  it.each(['github', 'gitlab'])(
+    'lists the %s account by its login once the server knows it',
+    async (provider) => {
+      const startup = { pullRequestsConnect: provider };
+      const pull = { provider, connected: true, configured: true };
+      Object.assign(mockState, { startup, pull: { ...pull, naming: true } });
+      renderList();
+      await screen.findByTestId(`integration-${provider}`);
+      expect(screen.queryByText('mona-lane')).not.toBeInTheDocument();
+      /** The provider was still being asked: the list reads again by itself, then stops. */
+      mockState.pull = { ...pull, account: { login: 'mona-lane' } };
+      expect(
+        await screen.findByText('mona-lane', undefined, { timeout: 3000 }),
+      ).toBeInTheDocument();
+      const reads = mockHttp.getPullRequestConnection.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(mockHttp.getPullRequestConnection).toHaveBeenCalledTimes(reads);
+    },
+  );
 
   it('keeps an ended sign-in with the connected ones and says it needs a reconnect', async () => {
     Object.assign(mockState, {

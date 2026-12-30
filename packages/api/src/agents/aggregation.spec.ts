@@ -6,6 +6,7 @@ import type { SubagentBuffer } from './aggregation';
 import {
   stampSkillId,
   locateToolInputs,
+  collectSubagents,
   attachSubagentContent,
   feedSubagentAggregator,
   restoreSubagentContent,
@@ -203,6 +204,52 @@ describe('attachSubagentContent', () => {
     attachSubagentContent(undefined, buffers);
     expect(buffers.size).toBe(1);
     expect(() => attachSubagentContent([call('outer')], undefined)).not.toThrow();
+  });
+});
+
+describe('collectSubagents', () => {
+  const done = (id: string, extra: object, name: string = Constants.SUBAGENT) =>
+    ({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id, name, args: '{}', progress: 1, ...extra },
+    }) as unknown as TMessageContentParts;
+
+  it('returns the finished calls of subagents with their activity, and changes nothing', () => {
+    const content = [
+      undefined,
+      text('First'),
+      done('tool', { output: 'result' }, 'calculator'),
+      done('open', {}),
+      done('outer', { args: { description: 'Look' }, output: 'child answer' }),
+      done('quiet', { output: '' }),
+      done('broken', { output: 'Error processing tool: gone' }),
+    ];
+    const buffers = new Map([
+      ['outer', buffer([call('inner'), text('child answer')], 'agent_child')],
+      ['inner', buffer([text('grandchild answer')], 'agent_grandchild')],
+    ]);
+    const before = structuredClone([content, [...buffers]]);
+
+    const [outer, ...rest] = collectSubagents(content, buffers);
+
+    expect(outer).toEqual({
+      id: 'outer',
+      name: Constants.SUBAGENT,
+      args: '{"description":"Look"}',
+      output: 'child answer',
+      runStepStatus: 'completed',
+      subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_child' },
+      subagent_content: [expect.anything(), text('child answer')],
+    });
+    expect(callOf(outer.subagent_content?.[0]).subagent_content).toEqual([
+      text('grandchild answer'),
+    ]);
+    const plain = { name: Constants.SUBAGENT, args: '{}' };
+    expect(rest).toEqual([
+      { ...plain, id: 'quiet', output: '', runStepStatus: 'completed' },
+      { ...plain, id: 'broken', output: 'Error processing tool: gone', runStepStatus: 'failed' },
+    ]);
+    expect([content, [...buffers]]).toEqual(before);
   });
 });
 

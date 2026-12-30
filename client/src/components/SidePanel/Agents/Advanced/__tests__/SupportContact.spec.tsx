@@ -52,11 +52,11 @@ describe('SupportContact', () => {
     expect(emailInput).toHaveAttribute('aria-invalid', 'true');
   });
 
-  test('renders grouped inputs with heading errors in workspace mode', async () => {
+  test('names the invalid field on the page', async () => {
     const user = userEvent.setup();
     renderSupportContact({ workspace: true });
 
-    expect(screen.getByRole('group', { name: 'com_ui_support_contact' })).toBeInTheDocument();
+    expect(screen.getByLabelText('com_ui_support_contact_name')).toBeVisible();
     await user.type(screen.getByLabelText('com_ui_support_contact_email'), 'bad');
 
     expect(await screen.findByRole('alert')).toHaveTextContent(

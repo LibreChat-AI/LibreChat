@@ -4,8 +4,8 @@ import { Button, Spinner, useLocalize } from '@librechat/client';
 import type { Agents, ToolInputIssue, ToolInputQuestion } from 'librechat-data-provider';
 import type { FormEvent, ReactNode } from 'react';
 import type { ApprovalResumeHost } from '../../../react/approval';
+import { describePage, own, readForm, wasVisited } from '../../../core/parts/inputs';
 import { useQuestionDraft, useToolInputRefusal } from '../../../react/parts/inputs';
-import { describePage, readForm, wasVisited } from '../../../core/parts/inputs';
 import { useAskSubmitStatus, useResumeSubmit } from '../../approval/context';
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { getSubmitFailure } from '../../../react/parts/ask';
@@ -213,7 +213,7 @@ function Question({
           disabled={sending}
           onChange={(name, value) => {
             update({ values: { ...draft.values, [name]: value } });
-            if (issues[name]) setIssues({ ...issues, [name]: undefined });
+            if (own(issues, name)) setIssues({ ...issues, [name]: undefined });
           }}
         />
       )}

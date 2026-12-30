@@ -40,6 +40,7 @@ router.use(
     getListingAuthors: db.getListingAuthors,
     getPromotedListings: db.getPromotedListings,
     getInstalledListingIds: db.getInstalledListingIds,
+    getListedAgentIds: db.getListedAgentIds,
     db,
     checkPermission,
     grantPermission,

@@ -4,7 +4,7 @@ import { Constants, TOOL_DISPATCHER_NAME } from 'librechat-data-provider';
 import { ToolNode, TOOL_DISPATCHER_NAME as sdkDispatcherName } from '@librechat/agents';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { LCTool } from '@librechat/agents';
-import type { PlanToolDefinition, ToolPlanAgent } from './tools';
+import type { LiveToolGroups, PlanToolDefinition, ToolPlanAgent } from './tools';
 import {
   applyToolPlan,
   bindToolPlan,
@@ -24,6 +24,10 @@ const mcpTool = (name: string, server: string, description = name): LCTool => ({
   description,
   parameters: { type: 'object', properties: { q: { type: 'string' } } },
 });
+
+function entries({ groups }: LiveToolGroups): IContextEntry[] {
+  return Array.from(groups, ([key, { value }]) => ({ key, value }));
+}
 
 describe('turnContext tool groups', () => {
   it('collects groups in deterministic order (builtins, MCP sorted by name, actions/agent)', async () => {
@@ -61,10 +65,7 @@ describe('turnContext tool groups', () => {
       agent: firstAgent,
       getInstructions: async () => ({ alpha: 'Alpha rules' }),
     });
-    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(firstGroups);
 
     // Turn 2: alpha switched off, beta switched on
     const turn2Agent: ToolPlanAgent = {
@@ -116,10 +117,7 @@ describe('turnContext tool groups', () => {
       agent: { toolDefinitions: [alphaTool] },
       getInstructions: async () => ({ alpha: 'Secret alpha instructions' }),
     });
-    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(firstGroups);
 
     // Profile-hidden server
     const hiddenGroups = await collectToolGroups({
@@ -200,10 +198,7 @@ describe('turnContext tool groups', () => {
       agent: { toolDefinitions: [alphaTool] },
       getInstructions: async () => ({ alpha: 'Alpha rules' }),
     });
-    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(firstGroups);
 
     const deferredAgent: ToolPlanAgent = {
       toolDefinitions: [{ ...alphaTool, defer_loading: true }],
@@ -241,10 +236,7 @@ describe('turnContext tool groups', () => {
       agent: { toolDefinitions: [spaceServer] },
       getInstructions: async () => ({ 'Sales Force': 'Confidential Sales Force rules' }),
     });
-    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(firstGroups);
 
     const replacementGroups = await collectToolGroups({
       agent: { toolDefinitions: [underscoreServer] },
@@ -300,12 +292,7 @@ describe('turnContext tool groups', () => {
     });
     expect(findToolResets(anchor, bothLoaded)).toEqual(['tools']);
 
-    const reanchored: IContextEntry[] = [...bothLoaded.groups.entries()].map(
-      ([key, { value }]) => ({
-        key,
-        value,
-      }),
-    );
+    const reanchored = entries(bothLoaded);
     expect(findToolResets(reanchored, bothLoaded)).toEqual([]);
     const convergedPlan = planTools({
       agent: {
@@ -328,10 +315,7 @@ describe('turnContext tool groups', () => {
     const firstGroups = await collectToolGroups({
       agent: { toolDefinitions: [alphaTool] },
     });
-    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(firstGroups);
 
     const ptcOnly: LCTool = { ...alphaTool, allowed_callers: ['code_execution'] };
     const ptcAgent: ToolPlanAgent = {
@@ -363,10 +347,7 @@ describe('turnContext tool groups', () => {
   it('keeps late MCP sign-in additions written to the original toolRegistry visible through the planned registry', async () => {
     const alphaTool = mcpTool('search', 'alpha');
     const firstGroups = await collectToolGroups({ agent: { toolDefinitions: [alphaTool] } });
-    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(firstGroups);
 
     const originalRegistry = new Map<string, LCTool>();
     const agent: ToolPlanAgent = {
@@ -472,7 +453,6 @@ describe('turnContext tool groups', () => {
     expect(update).toContain(anchoredA.name);
     expect(update).toContain('New tools.');
     expect(update).toContain('call_tool');
-    expect(update).toContain(brandNewC.name);
     expect(update.indexOf(anchoredA.name)).toBeLessThan(update.indexOf('New tools.'));
     expect(update.indexOf(brandNewC.name)).toBeGreaterThan(update.indexOf('New tools.'));
   });
@@ -496,10 +476,7 @@ describe('turnContext tool groups', () => {
       },
     };
     const groups = await collectToolGroups({ agent });
-    const anchor: IContextEntry[] = [...groups.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(groups);
     const plan = planTools({ agent, anchor, toolGroups: groups, dispatch: true });
     applyToolPlan(agent, plan);
 
@@ -526,10 +503,7 @@ describe('turnContext tool groups', () => {
     const gWithCode = await collectToolGroups({
       agent: { toolDefinitions: [executeCode, readFile, skillTool], codeEnvAvailable: true },
     });
-    const anchor: IContextEntry[] = [...gWithCode.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(gWithCode);
     const globalAnchored = collectAnchoredToolNames(anchor);
     expect(globalAnchored.has('read_file')).toBe(true);
 
@@ -568,7 +542,6 @@ describe('turnContext tool groups', () => {
     expect(firstAppearance).toContain('call them directly');
     expect(firstAppearance).toContain('read_file');
     expect(firstAppearance).toContain('call_tool');
-    expect(firstAppearance).toContain('skill');
     expect(firstAppearance.indexOf('- read_file:')).toBeLessThan(
       firstAppearance.indexOf('New tools.'),
     );
@@ -586,10 +559,7 @@ describe('turnContext tool groups', () => {
     const firstGroups = await collectToolGroups({
       agent: { toolDefinitions: [alphaTool] },
     });
-    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
-      key,
-      value,
-    }));
+    const anchor = entries(firstGroups);
 
     const turn2Agent: ToolPlanAgent = {
       toolDefinitions: [betaTool],

@@ -152,16 +152,26 @@ export const isStopPassed = (
     ));
 
 /**
- * Whether the server holds this row back until another one is settled by its sender. The server
- * starts its rows in order and does not go past one that failed, except with a message sent after
- * the stop that held it. An admission it cannot confirm holds every other row. A refused row
- * without an id never reached the server and holds nothing.
+ * Whether this row waits until an earlier row is settled by its sender. The server starts its
+ * rows in order and does not go past one that failed, except with a message sent after the stop
+ * that held it; an admission it cannot confirm holds every other server row. Likewise, a local
+ * row does not overtake an earlier local row whose delivery is uncertain; server-owned rows
+ * are ordered and admitted by the server.
  */
 export function isQueuedTurnBlocked(queue: QueuedMessage[], item: QueuedMessage): boolean {
+  const at = queue.indexOf(item);
+  if (at < 0) {
+    return false;
+  }
+  if (item.server == null) {
+    return (
+      item.needsExplicitSend !== true &&
+      queue.some((row, index) => index < at && row.deliveryUncertain === true)
+    );
+  }
   if (!isAdmissibleQueuedTurn(item)) {
     return false;
   }
-  const at = queue.indexOf(item);
   return queue.some(({ server }, index) => {
     if (server?.id == null || index === at) {
       return false;

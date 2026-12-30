@@ -47,6 +47,23 @@ test('administrator-required approval disables automatic modes', async () => {
   expect(allow).toHaveAttribute('aria-disabled', 'true');
 });
 
+test('a denied tool can only go back to inheritance', async () => {
+  render(
+    <ApprovalOption
+      constraint="deny"
+      mode="chat"
+      agentId="agent-a"
+      toolName="query"
+      onChange={jest.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button'));
+  const ask = await screen.findByRole('menuitemcheckbox', { name: 'com_ui_tool_approval_ask' });
+  expect(ask).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.queryByText('com_ui_tool_approval_reset')).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_tool_approval_inherit')).toBeVisible();
+});
+
 test('reset failures stay actionable and retry only the current user’s tool', async () => {
   mockReset.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ reset: true });
   const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});

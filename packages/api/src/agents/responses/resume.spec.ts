@@ -17,6 +17,8 @@ import { createAgentRunEnvelope } from '../envelope';
 import { GenerationJobManagerClass } from '~/stream';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
+import { withRunTicket } from '../host/context';
+import { mintRunTicket } from '../host/ticket';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
@@ -364,14 +366,32 @@ it('accepts a canonical terminal receipt after the transient resumed job has exp
     expect(lookup).not.toHaveBeenCalled();
   }));
 
+it('uses the saved decision time when the worker picks it up after expiry', () =>
+  scoped(async () => {
+    const record = await pausedDecision();
+    const deadline = record.review!.expiresAt;
+    jest.spyOn(Date, 'now').mockReturnValue(deadline + 1);
+    const admit = admission();
+    jest.spyOn(storage, 'read').mockResolvedValueOnce({
+      ...record,
+      resume: { ...record.resume!, reservedAt: deadline },
+    });
+    expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: false });
+    expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: true, status: 'ready' });
+  }));
+
 it('reconciles concurrent admission into one selected same-epoch segment without starting providers', () =>
   scoped(async () => {
     const original = await pausedDecision();
     const create = jest.spyOn(manager, 'createJob');
     const start = jest.spyOn(manager, 'beginProviderExecution');
     const admit = admission();
-    const results = await Promise.all(
-      Array.from({ length: 12 }, () => admit(owner, responseId, 'intent')),
+    const { ticket, ticketId } = mintRunTicket(
+      { ...owner, runId: responseId, queued: true },
+      'web',
+    );
+    const results = await withRunTicket(ticket, () =>
+      Promise.all(Array.from({ length: 12 }, () => admit(owner, responseId, 'intent'))),
     );
     expect(results.every((result) => result.ok && result.status === 'ready')).toBe(true);
     expect(create).not.toHaveBeenCalled();
@@ -381,6 +401,7 @@ it('reconciles concurrent admission into one selected same-epoch segment without
       createdAt: original.generationCreatedAt,
       metadata: {
         providerExecutionId: 'next-provider',
+        runTicketId: ticketId,
         providerDrained: true,
         userSubmittedPaths: ['0.text'],
       },

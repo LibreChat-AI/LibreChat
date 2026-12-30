@@ -98,24 +98,36 @@ describe('area edit tool calls', () => {
     expect(inputs.note).toBeUndefined();
   });
 
-  it('normalizes palette and grayscale PNGs to the mask colour form', async () => {
-    const palette = await sharp({
+  it('matches the mask colour form while preserving source transparency', async () => {
+    const rgb = sharp({
       create: { width: 16, height: 16, channels: 3, background: '#2266aa' },
-    })
-      .png({ palette: true })
-      .toBuffer();
-    const gray = await sharp({
-      create: { width: 16, height: 16, channels: 3, background: '#808080' },
-    })
-      .toColourspace('b-w')
-      .png()
-      .toBuffer();
-
-    for (const source of [palette, gray]) {
-      const call = planAreaEdit(await turn(), 'image_edit_oai', ['source']);
+    });
+    const rgba = rgb.clone().ensureAlpha(0.5);
+    const sources = await Promise.all([
+      rgb.clone().png().toBuffer(),
+      // A transparent colour (tRNS) in an RGB PNG decodes to four channels.
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAABnRSTlMAIgBmAKqv/oaRAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEElEQVQImWNQSlsFQQxwFgBEnAct1iHpagAAAABJRU5ErkJggg==',
+        'base64',
+      ),
+      rgb.clone().png({ palette: true }).toBuffer(),
+      rgb.clone().toColourspace('b-w').png().toBuffer(),
+      rgb.clone().toColourspace('rgb16').png().toBuffer(),
+      rgb.clone().jpeg().toBuffer(),
+      rgb.clone().webp().toBuffer(),
+      rgba.clone().png().toBuffer(),
+      rgba.clone().png({ palette: true }).toBuffer(),
+      rgba.clone().webp().toBuffer(),
+    ]);
+    const call = planAreaEdit(await turn(), 'image_edit_oai', ['source']);
+    for (const source of sources) {
       const inputs = await prepareAreaInputs(source, call!);
       const out = await sharp(inputs.images[0].buffer).metadata();
       const mask = await sharp(inputs.mask!.buffer).metadata();
+      // IHDR must describe 8-bit RGBA on the wire, not just after decoding.
+      expect([...inputs.images[0].buffer.subarray(24, 26)]).toEqual([8, 6]);
+      const expected = await sharp(source).ensureAlpha().raw().toBuffer();
+      expect(await sharp(inputs.images[0].buffer).raw().toBuffer()).toEqual(expected);
       expect([out.format, out.space, out.channels, out.hasAlpha, Boolean(out.isPalette)]).toEqual([
         mask.format,
         mask.space,
@@ -195,7 +207,7 @@ describe('area edit tool calls', () => {
 
     const call = planAreaEdit(await turn(), 'image_edit_oai', ['source']);
     const form = { append: jest.fn() };
-    await expect(appendAreaParts(form, missing(), call!)).rejects.toThrow(
+    await expect(appendAreaParts(form, async () => missing(), call!, 'local')).rejects.toThrow(
       ImageEditErrorCode.sourceNotFound,
     );
     expect(form.append).not.toHaveBeenCalled();

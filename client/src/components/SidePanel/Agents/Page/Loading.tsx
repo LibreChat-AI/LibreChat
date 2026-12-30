@@ -1,37 +1,52 @@
 import { Skeleton } from '@librechat/client';
+import { cn } from '~/utils';
+
+function Card({ className, children }: { className?: string; children: React.ReactNode }) {
+  return (
+    <div className={cn('border-border-light flex flex-col gap-4 rounded-xl border p-4', className)}>
+      {children}
+    </div>
+  );
+}
 
 /** The page's own outline while the agent loads, so nothing jumps when it arrives. */
 export default function Loading() {
   return (
-    <div data-page-columns="" aria-hidden="true">
-      <div data-page-main="">
-        <div className="flex flex-col gap-4">
-          <Skeleton className="h-6 w-24 rounded-lg" />
-          <div className="flex items-end gap-4">
+    <div data-agent-columns="" aria-hidden="true">
+      <div data-agent-column="lead">
+        <Card>
+          <div className="flex items-center gap-4">
             <Skeleton className="size-14 shrink-0 rounded-full" />
             <Skeleton className="h-10 flex-1 rounded-lg" />
-            <Skeleton className="h-10 w-48 rounded-lg max-sm:hidden" />
           </div>
           <Skeleton className="h-10 w-full rounded-lg" />
-        </div>
-        <div className="flex flex-col gap-4">
-          <Skeleton className="h-6 w-24 rounded-lg" />
+          <Skeleton className="h-16 w-full rounded-lg" />
+        </Card>
+        <Card>
           <Skeleton className="h-10 w-full rounded-lg" />
-          <Skeleton className="h-72 w-full rounded-lg" />
-        </div>
+          <Skeleton className="h-10 w-full rounded-lg" />
+        </Card>
       </div>
-      <div data-page-side="">
-        <div className="flex flex-col gap-4">
+      <div data-agent-column="rest">
+        <Card className="flex-1">
           <Skeleton className="h-6 w-28 rounded-lg" />
           <Skeleton className="h-10 w-full rounded-lg" />
+        </Card>
+      </div>
+      <div data-agent-column="main">
+        <Card className="flex-1">
+          <Skeleton className="h-6 w-28 rounded-lg" />
+          <Skeleton className="min-h-(--agent-instructions-min) w-full flex-1 rounded-lg" />
+        </Card>
+        <Card>
+          <Skeleton className="h-6 w-40 rounded-lg" />
           <Skeleton className="h-10 w-full rounded-lg" />
-          <Skeleton className="h-10 w-full rounded-lg" />
-        </div>
-        <div className="flex flex-col gap-4">
+        </Card>
+        <Card>
           <Skeleton className="h-6 w-20 rounded-lg" />
           <Skeleton className="h-10 w-full rounded-lg" />
           <Skeleton className="h-10 w-full rounded-lg" />
-        </div>
+        </Card>
       </div>
     </div>
   );

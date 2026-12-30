@@ -57,8 +57,6 @@ async function uploadImageToFirebase({ req, file, file_id, endpoint, resolution 
 }
 
 /**
- * Local: Updates the file and returns the URL in expected order/format
- * for image payload handling: tuple order of [filepath, URL].
  * @param {Object} req - The request object.
  * @param {MongoFile} file - The file object.
  * @returns {Promise<[MongoFile, string]>} - A promise that resolves to an array of results from updateFile and encodeImage.

@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { EImageOutputType } from 'librechat-data-provider';
+import { EImageOutputType, ImageEditErrorCode } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Dispatcher } from 'undici';
 import type FormData from 'form-data';
@@ -7,9 +7,12 @@ import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
 import type { Redactor } from '~/agents/credentials/redact';
 import type { RemoteFileDownloader } from '~/storage/url';
+import type { AreaCall } from '~/files/area/tool';
 import { verifyBase64Image, verifyImageBuffer } from '~/files/resize';
+import { ToolInputError, formatToolError } from '../format';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
-import { ToolInputError } from '../format';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { guardAreaEdit } from '~/files/area/tool';
 import { logToolFailure } from '../log';
 
 /** Default descriptions for image generation tool  */
@@ -236,8 +239,13 @@ export async function resolveImageEditFiles<T extends { file_id: string }>(
   ids: string[],
   images: T[],
   fetchFiles: (ids: string[]) => Promise<T[] | null>,
+  source?: string,
 ): Promise<T[]> {
   const files = new Map(images.map((file) => [file.file_id, file]));
+  // The selected record may have been deleted since the agent loaded the conversation.
+  if (source) {
+    files.delete(source);
+  }
   const pending = ids.filter((id) => !files.has(id));
   if (pending.length) {
     const fetched = await fetchFiles(pending);
@@ -256,6 +264,11 @@ export async function resolveImageEditFiles<T extends { file_id: string }>(
       missing.push(id);
     }
   }
+  if (source && missing.includes(source)) {
+    throw new ToolInputError(
+      `The image cannot be edited by area (${ImageEditErrorCode.sourceNotFound}).`,
+    );
+  }
   if (missing.length || !ids.length) {
     const available = images.map((file) => file.file_id);
     const reason = missing.length
@@ -266,6 +279,44 @@ export async function resolveImageEditFiles<T extends { file_id: string }>(
     );
   }
   return ordered;
+}
+
+/** Preserve ordinary ID guidance while returning area refusals as tool output. */
+export async function resolveImageEdit<T extends { file_id: string }>(
+  req: Parameters<typeof guardAreaEdit>[0],
+  ids: string[],
+  images: T[],
+  fetchFiles: (ids: string[]) => Promise<T[] | null>,
+): Promise<{ ok: true; files: T[]; plan?: AreaCall } | { ok: false; message: string }> {
+  const service = 'OpenAI image editing';
+  const gate = guardAreaEdit(req, 'image_edit_oai', service, ids);
+  if (!gate.ok) {
+    return gate;
+  }
+  const { plan } = gate;
+  try {
+    const files = await resolveImageEditFiles(
+      plan?.ids ?? ids,
+      images,
+      fetchFiles,
+      plan?.edit.file_id,
+    );
+    return { ok: true, plan, files };
+  } catch (error) {
+    if (!plan) {
+      throw error;
+    }
+    if (!(error instanceof ToolInputError)) {
+      logger.warn('[imageArea] Failed to resolve edit files', getSafeErrorMetadata(error));
+    }
+    const refusal =
+      error instanceof ToolInputError
+        ? error
+        : new ToolInputError(
+            `The image cannot be edited by area (${ImageEditErrorCode.checkFailed}).`,
+          );
+    return { ok: false, message: formatToolError(refusal, service) };
+  }
 }
 
 /** Text the model receives when an image API answers without image data. */

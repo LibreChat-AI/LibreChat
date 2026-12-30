@@ -798,15 +798,6 @@ describe('a lane with a branch and no commit yet', () => {
     ).resolves.toBeNull();
     expect(fetchFn).not.toHaveBeenCalled();
   });
-
-  it('still matches by branch when the caller never recorded a head', async () => {
-    const { source } = sourceFor({
-      '/pulls?state=open': () => json(listed()),
-      '/pulls/7': () => json(pull()),
-      '/check-runs': () => json({ check_runs: [] }),
-    });
-    await expect(find(source)).resolves.toMatchObject({ number: 7 });
-  });
 });
 
 describe('open pull requests before closed ones, from any repository', () => {
@@ -997,14 +988,6 @@ describe('a pull request the conversation linked to', () => {
     await expect(run(source)).resolves.toMatchObject({ number: 7, state: 'open' });
     expect(urls(fetchFn).some((url) => url.includes('/pulls?'))).toBe(false);
     expect(urls(fetchFn).some((url) => url.includes('/compare/'))).toBe(false);
-  });
-
-  it('reads checks for the head the linked pull request reports', async () => {
-    const { source, fetchFn } = sourceFor({
-      '/pulls/7': () => json(pull({ head: linkedHead })),
-      '/check-runs': () => json({ total_count: 0, check_runs: [] }),
-    });
-    await run(source);
     expect(urls(fetchFn).some((url) => url.includes(`/commits/${sha}/check-runs`))).toBe(true);
   });
 

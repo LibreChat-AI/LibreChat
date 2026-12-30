@@ -5,7 +5,6 @@ import {
   EModelEndpoint,
   hasModelReadableText,
   isBedrockDocumentType,
-  resolveTurnLLMDeliveryPath,
 } from 'librechat-data-provider';
 import type {
   TFile,
@@ -28,6 +27,7 @@ import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { isGeneratedFileContext } from '~/files/upload/routing';
 import { countTokens } from '~/utils/tokenizer';
+import { resolveTurnFile } from './delivery';
 
 type ContentBlock = Exclude<BaseMessage['content'], string>[number];
 
@@ -101,17 +101,8 @@ export function createRunFileMessageEncoder(
       imageDetail: agent.imageDetail,
     };
 
-    const resolveDelivery = (file: TFile): TFile => {
-      const llmDeliveryPath = resolveTurnLLMDeliveryPath(
-        deliveryRouting,
-        file,
-        agent.fileConsumers,
-      );
-      if (llmDeliveryPath == null || llmDeliveryPath === file.llmDeliveryPath) {
-        return file;
-      }
-      return { ...file, llmDeliveryPath };
-    };
+    const resolveDelivery = (file: TFile) =>
+      resolveTurnFile(file, deliveryRouting, agent.fileConsumers);
     const sharedFiles = files.map(resolveDelivery);
     const compatibleFiles = filterFilesByEndpointRuntimeConfig(deps.req.config, {
       files: sharedFiles,

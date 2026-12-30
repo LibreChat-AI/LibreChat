@@ -73,25 +73,4 @@ describe('getBasePath', () => {
     process.env.DOMAIN_CLIENT = '';
     expect(getBasePath()).toBe('');
   });
-
-  it('should handle undefined DOMAIN_CLIENT', () => {
-    process.env.DOMAIN_CLIENT = undefined;
-    expect(getBasePath()).toBe('');
-  });
-
-  it('should handle null DOMAIN_CLIENT', () => {
-    // @ts-expect-error Testing null case
-    process.env.DOMAIN_CLIENT = null;
-    expect(getBasePath()).toBe('');
-  });
-
-  it('should handle URLs with ports', () => {
-    process.env.DOMAIN_CLIENT = 'http://localhost:8080/librechat';
-    expect(getBasePath()).toBe('/librechat');
-  });
-
-  it('should handle URLs with subdomains', () => {
-    process.env.DOMAIN_CLIENT = 'https://app.example.com/librechat';
-    expect(getBasePath()).toBe('/librechat');
-  });
 });

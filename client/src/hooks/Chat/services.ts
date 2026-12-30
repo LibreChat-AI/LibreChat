@@ -2,11 +2,13 @@ import { useRef, useEffect } from 'react';
 import { useStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { codeWorkspaceBlockKey } from '@librechat/chat';
 import { useLocalize, useToastContext } from '@librechat/client';
 import { launchedConversationFamily } from '@librechat/chat/react';
-import { QueryKeys, isForcedTemporaryRetention } from 'librechat-data-provider';
+import { Constants, QueryKeys, isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { ChatTurnsParams, TurnServices } from '@librechat/chat/react';
 import type { TEndpointsConfig } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import {
   logger,
   requestChatFocus,
@@ -121,6 +123,19 @@ export default function useTurnServices({
     cancelUploads,
     notifyPasteTooLarge: () =>
       showToast({ message: localize('com_ui_pasted_text_exceeds_send_limit'), status: 'warning' }),
+    notifyCodeWorkspaceUnavailable: (reason) => {
+      const current = getConversation() ?? conversation;
+      const inSession =
+        index === 0 &&
+        current?.conversationId != null &&
+        current.conversationId !== Constants.NEW_CONVO &&
+        codeReaders.current.workspace().startupConfig?.interface?.sessionRail !== false;
+      showToast({
+        id: 'code-workspace-unavailable',
+        message: localize(codeWorkspaceBlockKey(reason, { inSession }) as TranslationKeys),
+        status: 'warning',
+      });
+    },
     discardFiles,
     releaseFiles: (fileIds) => markPasteSubmitted(...fileIds),
     clearFilesToDelete: () => setFilesToDelete({}),

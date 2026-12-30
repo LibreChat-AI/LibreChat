@@ -1,5 +1,6 @@
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import { getBackgroundResponseWorkerRecord } from './worker';
+import { channelMessageText } from '~/channels/threadText';
 import { isDelegatedKeyRun } from '~/apiKeys/grants';
 
 export type RunKeyReader = Pick<AllMethods, 'getAgentApiKeyById'>;
@@ -26,6 +27,35 @@ function readKey(req: object, db: RunKeyReader): Promise<RunKey> {
     keys.set(req, key);
   }
   return key;
+}
+
+export type ChannelMessageReader = RunKeyReader & Pick<AllMethods, 'getChannelMessage'>;
+
+/** Only an ordinary API request uses the text of the Responses input for submission hooks. */
+export async function readChannelMessage(
+  req: object,
+  db: ChannelMessageReader,
+): Promise<string | undefined> {
+  const record = getBackgroundResponseWorkerRecord(req);
+  if (!record) throw new Error('Channel response unavailable');
+  const key = await readKey(req, db);
+  if (!key) throw new Error('Response key unavailable');
+  if (key.binding?.kind !== 'channel_run') return;
+  const [channelId, runId, extra] = key.binding.id.split('/');
+  if (!channelId || !runId || extra != null || record.requestKey !== `channel:${runId}`) {
+    throw new Error('Invalid channel response binding');
+  }
+  const { tenantId, userId, agentId } = record;
+  const message = await db.getChannelMessage({
+    tenantId,
+    userId,
+    agentId,
+    channelId,
+    runId,
+    keyId: key.id,
+  });
+  if (!message) throw new Error('Channel message unavailable');
+  return channelMessageText(message);
 }
 
 /**

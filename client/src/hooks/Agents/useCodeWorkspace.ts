@@ -318,6 +318,7 @@ export default function useCodeWorkspace(
       configurationLoaded: endpointsConfig !== undefined || agentsConfig != null,
       catalogPending,
       recoveryPending: recovery != null,
+      recoveryFailed: recovery?.status === 'error',
       replacingDecision,
       statuses: Object.fromEntries(
         attachedEnvironments.map(({ id }, index) => [id, statuses[index]]),

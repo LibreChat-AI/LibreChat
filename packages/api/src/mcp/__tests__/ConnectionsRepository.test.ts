@@ -85,7 +85,6 @@ describe('ConnectionsRepository', () => {
     mockConnection = {
       getServerCapabilities: jest.fn().mockReturnValue({ tools: {} }),
       isConnected: jest.fn().mockResolvedValue(true),
-      disconnect: jest.fn().mockResolvedValue(undefined),
       dispose: jest.fn().mockResolvedValue(undefined),
       fetchToolsSnapshot: jest.fn().mockResolvedValue({ tools: [], complete: true }),
       reserveToolsPublicationRevision: jest.fn().mockResolvedValue({}),
@@ -123,7 +122,6 @@ describe('ConnectionsRepository', () => {
 
   describe('get', () => {
     it('should return existing connected connection', async () => {
-      mockConnection.isConnected.mockResolvedValue(true);
       repository['connections'].set('server1', mockConnection);
 
       const result = await repository.get('server1');
@@ -400,7 +398,6 @@ describe('ConnectionsRepository', () => {
     it('should create new connection if existing connection is not connected', async () => {
       const oldConnection = {
         isConnected: jest.fn().mockResolvedValue(false),
-        disconnect: jest.fn().mockResolvedValue(undefined),
         dispose: jest.fn().mockResolvedValue(undefined),
       } as unknown as jest.Mocked<MCPConnection>;
       repository['connections'].set('server1', oldConnection);
@@ -429,7 +426,6 @@ describe('ConnectionsRepository', () => {
 
       const staleConnection = {
         isConnected: jest.fn().mockResolvedValue(true),
-        disconnect: jest.fn().mockResolvedValue(undefined),
         dispose: jest.fn().mockResolvedValue(undefined),
         createdAt: connectionCreatedAt,
         isStale: jest.fn().mockReturnValue(true),
@@ -471,7 +467,6 @@ describe('ConnectionsRepository', () => {
 
       // Verify the new connection replaced the stale one in the repository
       expect(repository['connections'].get('server1')).toBe(mockConnection);
-      expect(repository['connections'].get('server1')).not.toBe(staleConnection);
     });
 
     it('should return existing connection when it is not stale', async () => {
@@ -480,7 +475,6 @@ describe('ConnectionsRepository', () => {
 
       const freshConnection = {
         isConnected: jest.fn().mockResolvedValue(true),
-        disconnect: jest.fn().mockResolvedValue(undefined),
         dispose: jest.fn().mockResolvedValue(undefined),
         createdAt: connectionCreatedAt,
         isStale: jest.fn().mockReturnValue(false),
@@ -622,15 +616,12 @@ describe('ConnectionsRepository', () => {
   describe('disconnectAll', () => {
     it('should disconnect all active connections', async () => {
       const mockConnection1 = {
-        disconnect: jest.fn().mockResolvedValue(undefined),
         dispose: jest.fn().mockResolvedValue(undefined),
       } as unknown as jest.Mocked<MCPConnection>;
       const mockConnection2 = {
-        disconnect: jest.fn().mockResolvedValue(undefined),
         dispose: jest.fn().mockResolvedValue(undefined),
       } as unknown as jest.Mocked<MCPConnection>;
       const mockConnection3 = {
-        disconnect: jest.fn().mockResolvedValue(undefined),
         dispose: jest.fn().mockResolvedValue(undefined),
       } as unknown as jest.Mocked<MCPConnection>;
 

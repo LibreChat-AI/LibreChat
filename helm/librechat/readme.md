@@ -278,8 +278,8 @@ extraction:
   a `tag` of your own you get the version that belongs to the chart.
 - One document may use up to 2 GiB, and Kubernetes ends the container at its limit. Add 2Gi to the
   limit for every further document that `concurrency` allows at the same time.
-- The container has no readiness probe. LibreChat stays available without it, and uploads say that a
-  document could not be read.
+- The extraction container has no readiness probe. While it is stopped or restarting, the whole pod
+  is unready and the Service stops sending it traffic.
 - `port` (8000) is on the loopback address. Change it if a container you added listens there.
 - A cluster that cannot pull the image needs a copy of it in `image`, or `enabled: false`. LibreChat
   then reads documents itself, as before.

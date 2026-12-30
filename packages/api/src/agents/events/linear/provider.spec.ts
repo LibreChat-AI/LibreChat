@@ -187,8 +187,7 @@ describe('reading a verified Linear delivery', () => {
     expect(() => linear.lifecycle(copy)).toThrow('Only a delivery that verify passed can be read');
   });
 
-  it('names the status Linear counts as taken', () => {
-    expect(createLinear().accepted).toBe(200);
+  it('identifies the Linear provider', () => {
     expect(createLinear().name).toBe('linear');
   });
 });

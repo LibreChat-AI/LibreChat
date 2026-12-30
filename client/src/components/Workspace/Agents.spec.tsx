@@ -32,6 +32,8 @@ const mockResult = {
   refetch: mockRefetch,
 };
 jest.mock('~/hooks', () => ({
+  useClockFormat: () => true,
+  useWeekStart: () => 0,
   useLocalize: () => (key: string) => key,
   useDebounce: (value: string) => value,
   useHasAccess: () => mockCanCreate,

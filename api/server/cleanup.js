@@ -1,5 +1,22 @@
 const { logger } = require('@librechat/data-schemas');
 
+const clientPropsToClean = [
+  'user',
+  'apiKey',
+  'azure',
+  'conversationId',
+  'responseMessageId',
+  'parentMessageId',
+  'message_file_map',
+  'clientName',
+  'sender',
+  'model',
+  'maxContextTokens',
+  'currentDateString',
+  'inputTokensKey',
+  'outputTokensKey',
+];
+
 const graphPropsToClean = [
   'handlerRegistry',
   'runId',
@@ -61,47 +78,10 @@ function disposeClient(client) {
   }
 
   try {
-    if (client.user) {
-      client.user = null;
-    }
-    if (client.apiKey) {
-      client.apiKey = null;
-    }
-    if (client.azure) {
-      client.azure = null;
-    }
-    if (client.conversationId) {
-      client.conversationId = null;
-    }
-    if (client.responseMessageId) {
-      client.responseMessageId = null;
-    }
-    if (client.parentMessageId) {
-      client.parentMessageId = null;
-    }
-    if (client.message_file_map) {
-      client.message_file_map = null;
-    }
-    if (client.clientName) {
-      client.clientName = null;
-    }
-    if (client.sender) {
-      client.sender = null;
-    }
-    if (client.model) {
-      client.model = null;
-    }
-    if (client.maxContextTokens) {
-      client.maxContextTokens = null;
-    }
-    if (client.currentDateString) {
-      client.currentDateString = null;
-    }
-    if (client.inputTokensKey) {
-      client.inputTokensKey = null;
-    }
-    if (client.outputTokensKey) {
-      client.outputTokensKey = null;
+    for (const key of clientPropsToClean) {
+      if (client[key]) {
+        client[key] = null;
+      }
     }
     if (client.skipSaveUserMessage !== undefined) {
       client.skipSaveUserMessage = null;

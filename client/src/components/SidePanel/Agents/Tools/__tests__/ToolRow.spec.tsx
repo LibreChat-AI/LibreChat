@@ -1,7 +1,9 @@
 import React from 'react';
 import '@testing-library/jest-dom/extend-expect';
+import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { AgentItem, McpItem } from '../items/types';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import ToolRow from '../ToolRow';
 
 jest.mock('~/hooks', () => ({
@@ -54,6 +56,60 @@ describe('ToolRow', () => {
     expect(screen.getByText('com_agents_memory_access_read')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_tools_configure' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_tools_remove' })).toBeNull();
+  });
+
+  test('describes missing setup and keeps both actions reachable on the page', async () => {
+    const webSearch: AgentItem = {
+      kind: 'builtin',
+      id: 'web_search',
+      name: 'com_ui_web_search',
+      description: '',
+      iconKey: 'web_search',
+      status: 'needs_setup',
+    };
+    const onInfo = jest.fn();
+    const onRemove = jest.fn();
+    render(
+      <WorkspaceContext.Provider value={true}>
+        <ToolRow
+          item={webSearch}
+          onInfo={onInfo}
+          onRemove={onRemove}
+          secrets={{ text: 'Missing access setting', alert: true }}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_tools_needs_setup');
+    await userEvent.tab();
+    expect(document.activeElement).toHaveAccessibleDescription('Missing access setting');
+    expect(screen.getByRole('button', { name: /com_ui_tools_configure/ })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: /com_ui_tools_configure/ }));
+    expect(onInfo).toHaveBeenCalledWith(webSearch);
+    fireEvent.click(screen.getByRole('button', { name: 'com_agents_remove_tool' }));
+    expect(onRemove).toHaveBeenCalledWith(webSearch);
+  });
+
+  test('in page view omits the remove button for memory while keeping settings reachable', () => {
+    const onInfo = jest.fn();
+    const memory: AgentItem = {
+      kind: 'builtin',
+      id: 'memory',
+      name: 'com_ui_memory',
+      description: 'com_agents_memory_info',
+      detail: 'com_agents_memory_access_read',
+      iconKey: 'memory',
+    };
+    render(
+      <WorkspaceContext.Provider value={true}>
+        <ToolRow item={memory} onInfo={onInfo} />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(screen.getByText('com_agents_memory_access_read')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_agents_remove_tool' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /com_ui_tools_configure/ }));
+    expect(onInfo).toHaveBeenCalledWith(memory);
   });
 
   describe('MCP server description', () => {

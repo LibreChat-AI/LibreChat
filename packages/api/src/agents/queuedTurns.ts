@@ -1012,6 +1012,10 @@ function createAgentQueuedTurnResolver({
         ...(lineagePredecessorId != null && { lineagePredecessorId }),
       },
       releaseOnDefiniteFailure: async (error) => {
+        if (error?.deferWithoutAttempt) {
+          await releaseClaim(methods, envelope, claim);
+          return;
+        }
         if (
           error?.retryable === false ||
           (context.attempt != null &&

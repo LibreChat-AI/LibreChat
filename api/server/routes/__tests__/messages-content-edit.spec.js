@@ -2,10 +2,6 @@ const express = require('express');
 const request = require('supertest');
 const { ContentTypes } = require('librechat-data-provider');
 
-jest.mock('@librechat/agents', () => ({
-  sleep: jest.fn(),
-}));
-
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('../__test-utils__/playground'),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
@@ -21,12 +17,15 @@ jest.mock('@librechat/api', () => ({
   sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
   traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
   mergeQuotedTextForCount: jest.fn((text) => text),
-  assertStoredMessageMutationAllowed: jest.fn(),
+  assertStoredMessageMutationAllowed: jest.requireActual(
+    '../../../../packages/api/src/protection/messageMutations',
+  ).assertStoredMessageMutationAllowed,
   assertChatMutationAllowed: jest.fn(),
   assertStoredMessageBranchAllowed: jest.fn(),
   mergeUserSubmittedPaths: (...lists) => [...new Set(lists.flat().filter(Boolean))],
   mergeUserSubmittedMessageFieldPaths: (...lists) => lists.flat().filter(Boolean),
-  isContentFilterError: jest.fn(() => false),
+  isContentFilterError: jest.requireActual('../../../../packages/api/src/middleware/contentFilter')
+    .isContentFilterError,
   createConversationWriteGuard: jest.requireActual('../../../../packages/api/src/agents/guard')
     .createConversationWriteGuard,
   requireFeedbackEnabled: (req, res, next) => next(),
@@ -65,7 +64,7 @@ jest.mock('~/server/services/Artifacts/update', () => ({
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, res, next) => next(),
   validateMessageReq: (req, res, next) => next(),
-  configMiddleware: (req, res, next) => next(),
+  configMiddleware: jest.fn((_req, _res, next) => next()),
   sendValidationResponse: jest.fn(),
   prepareMessageRequestValidation: jest.fn(),
 }));
@@ -73,7 +72,6 @@ jest.mock('~/server/middleware', () => ({
 describe('PUT /:conversationId/:messageId content edit', () => {
   let app;
   const { getConvo, getMessages, saveConvo, saveMessage, updateMessage } = require('~/models');
-  const { assertStoredMessageMutationAllowed } = require('@librechat/api');
 
   beforeAll(() => {
     const messagesRouter = require('../messages');
@@ -156,30 +154,41 @@ describe('PUT /:conversationId/:messageId content edit', () => {
     });
   });
 
-  it('inspects the finalized edited part without reclassifying untouched model siblings', async () => {
-    getMessages.mockResolvedValue([
-      {
-        conversationId: 'conversation-1',
-        tokenCount: 10,
-        content: [
-          { type: ContentTypes.TEXT, text: 'Original response', phase: 'commentary' },
-          { type: ContentTypes.TEXT, text: 'PRIVATE-MODEL-SIBLING', phase: 'final' },
-        ],
-      },
-    ]);
+  it.each(['Edited response', 'Our keys start with sk-'])(
+    'checks the edited text %s with the older rule',
+    async (text) => {
+      const { configMiddleware } = require('~/server/middleware');
+      configMiddleware.mockImplementationOnce((req, _res, next) => {
+        req.config = { messageFilter: { pii: { starterPatterns: ['sk_prefix'] } } };
+        next();
+      });
+      getMessages.mockResolvedValue([
+        {
+          conversationId: 'conversation-1',
+          tokenCount: 10,
+          content: [
+            { type: ContentTypes.TEXT, text: 'Original response', phase: 'commentary' },
+            { type: ContentTypes.TEXT, text: 'sk-proj-FAKE1234567890ABCDEF', phase: 'final' },
+          ],
+        },
+      ]);
 
-    const response = await request(app)
-      .put('/api/messages/conversation-1/message-1')
-      .send({ index: 0, text: 'Edited response', model: 'gpt-5' });
+      const response = await request(app)
+        .put('/api/messages/conversation-1/message-1')
+        .send({ index: 0, text, model: 'gpt-5' });
 
-    expect(response.status).toBe(200);
-    expect(assertStoredMessageMutationAllowed).toHaveBeenNthCalledWith(1, undefined, {
-      content: [{ text: 'Edited response' }],
-    });
-    expect(assertStoredMessageMutationAllowed).toHaveBeenNthCalledWith(2, undefined, {
-      content: [{ type: ContentTypes.TEXT, text: 'Edited response', phase: 'commentary' }],
-    });
-  });
+      expect(response.status).toBe(200);
+      expect(updateMessage).toHaveBeenCalledWith(
+        'user-1',
+        expect.objectContaining({
+          content: [
+            { type: ContentTypes.TEXT, text, phase: 'commentary' },
+            { type: ContentTypes.TEXT, text: 'sk-proj-FAKE1234567890ABCDEF', phase: 'final' },
+          ],
+        }),
+      );
+    },
+  );
 
   it('clears the generated reasoning title when its reasoning text is edited', async () => {
     getMessages.mockResolvedValue([

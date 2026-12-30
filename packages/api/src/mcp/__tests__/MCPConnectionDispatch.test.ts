@@ -149,3 +149,28 @@ describe.each(['HTTP GET', 'HTTP POST', 'redirect hop', 'legacy SSE GET'] as con
     );
   },
 );
+
+it('preserves the SDK event stream and resume headers on legacy SSE GET', async () => {
+  const server = http.createServer((req, res) => res.end(JSON.stringify(req.headers)));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing listener');
+  const url = `http://127.0.0.1:${address.port}/sse`;
+  const serverConfig = { type: 'sse' as const, url, headers: { 'X-Team': 'a' } };
+  const connection = new MCPConnection({ serverName: 'resume', serverConfig });
+  try {
+    const transport = await connection['constructTransport'](serverConfig);
+    const fetch: typeof globalThis.fetch = Reflect.get(transport, '_eventSourceInit').fetch;
+    const headers = new Headers({ Accept: 'text/event-stream', 'Last-Event-ID': '7' });
+    const response = await fetch(url, { headers });
+    expect(await response.json()).toMatchObject({
+      accept: 'text/event-stream',
+      'last-event-id': '7',
+      'x-team': 'a',
+    });
+  } finally {
+    await connection.dispose();
+    server.closeAllConnections();
+    server.close();
+  }
+});

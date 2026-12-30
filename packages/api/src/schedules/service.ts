@@ -3,6 +3,7 @@ import {
   logger,
   runAsSystem,
   tenantStorage,
+  isFileDeleting,
   isRuntimeDisabled,
   fixedOccurrenceToken,
 } from '@librechat/data-schemas';
@@ -777,15 +778,17 @@ export function createSchedulesService(
         null,
         '-text',
       );
-      return (files ?? []).map((file) => ({
-        file_id: file.file_id,
-        filepath: file.filepath,
-        filename: file.filename,
-        type: file.type,
-        height: file.height,
-        width: file.width,
-        source: file.source,
-      }));
+      return (files ?? [])
+        .filter((file) => !isFileDeleting(file))
+        .map((file) => ({
+          file_id: file.file_id,
+          filepath: file.filepath,
+          filename: file.filename,
+          type: file.type,
+          height: file.height,
+          width: file.width,
+          source: file.source,
+        }));
     },
     enqueueTrigger: deps.enqueueAgentTrigger,
     getTriggerDelivery: deps.getTriggerDelivery,

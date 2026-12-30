@@ -1,17 +1,9 @@
 import { composerChipClasses } from '@librechat/chat/components';
 
-const {
+export const {
   chipClasses,
   infoChipClasses,
   chipMenuClasses,
   chipMenuHeadingClasses,
   chipMenuItemClasses,
 } = composerChipClasses();
-
-export {
-  chipClasses,
-  infoChipClasses,
-  chipMenuClasses,
-  chipMenuHeadingClasses,
-  chipMenuItemClasses,
-};

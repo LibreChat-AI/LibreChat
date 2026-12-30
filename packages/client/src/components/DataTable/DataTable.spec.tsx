@@ -222,16 +222,6 @@ jest.mock('../Table', () => ({
     </th>
   ),
 }));
-
-// Mock Label component
-jest.mock('../Label', () => ({
-  Label: ({ children, className }: { children: React.ReactNode; className?: string }) => (
-    <label data-testid="label" className={className}>
-      {children}
-    </label>
-  ),
-}));
-
 // Mock DataTableSearch component
 jest.mock('./DataTableSearch', () => ({
   DataTableSearch: ({
@@ -373,10 +363,6 @@ describe('DataTable', () => {
         </TestWrapper>,
       );
 
-      // Trigger the search term state update
-      const searchInput = screen.getByTestId('search-input');
-      fireEvent.change(searchInput, { target: { value: 'nonexistent' } });
-
       expect(screen.getByText('com_ui_no_search_results')).toBeInTheDocument();
     });
 
@@ -396,24 +382,6 @@ describe('DataTable', () => {
   });
 
   describe('Search', () => {
-    it('should render search input when enableSearch is true', () => {
-      const columns = createTestColumns();
-      const data = createTestData(5);
-
-      render(
-        <TestWrapper>
-          <DataTable
-            columns={columns}
-            data={data}
-            config={{ search: { enableSearch: true } }}
-            onFilterChange={jest.fn()}
-          />
-        </TestWrapper>,
-      );
-
-      expect(screen.getByTestId('search-input')).toBeInTheDocument();
-    });
-
     it('should not render search input when enableSearch is false', () => {
       const columns = createTestColumns();
       const data = createTestData(5);
@@ -450,9 +418,8 @@ describe('DataTable', () => {
           <DataTable
             columns={columns}
             data={data}
-            config={{ search: { enableSearch: true, debounce: 300 } }}
+            config={{ search: { enableSearch: true } }}
             onFilterChange={mockOnFilterChange}
-            filterValue=""
           />
         </TestWrapper>,
       );
@@ -535,6 +502,8 @@ describe('DataTable', () => {
       );
 
       const sortButton = screen.getByRole('button', { name: 'Name' });
+      expect(sortButton.tagName).toBe('BUTTON');
+      expect(sortButton).toHaveAttribute('type', 'button');
       fireEvent.click(sortButton);
 
       expect(mockOnSortingChange).toHaveBeenCalled();
@@ -571,65 +540,25 @@ describe('DataTable', () => {
       expect(next).toEqual([{ id: 'name', desc: false }]);
     });
 
-    it('should expose sorting through a native button', () => {
+    it.each([
+      { desc: false, icon: 'arrow-up' },
+      { desc: true, icon: 'arrow-down' },
+    ])('shows $icon for controlled sorting with desc=$desc', ({ desc, icon }) => {
       const columns: TableColumn<TestData, string>[] = [
-        {
-          accessorKey: 'name',
-          header: 'Name',
-          enableSorting: true,
-        },
+        { accessorKey: 'name', header: 'Name', enableSorting: true },
       ];
-      const data = createTestData(5);
-
+      const sorting: SortingState = [{ id: 'name', desc }];
       render(
         <TestWrapper>
-          <DataTable columns={columns} data={data} sorting={[]} onSortingChange={jest.fn()} />
+          <DataTable
+            columns={columns}
+            data={createTestData(5)}
+            sorting={sorting}
+            onSortingChange={jest.fn()}
+          />
         </TestWrapper>,
       );
-
-      const sortButton = screen.getByRole('button', { name: 'Name' });
-      expect(sortButton.tagName).toBe('BUTTON');
-      expect(sortButton).toHaveAttribute('type', 'button');
-    });
-
-    it('should show ascending icon when sorted ascending', () => {
-      const columns: TableColumn<TestData, string>[] = [
-        {
-          accessorKey: 'name',
-          header: 'Name',
-          enableSorting: true,
-        },
-      ];
-      const data = createTestData(5);
-      const sorting: SortingState = [{ id: 'name', desc: false }];
-
-      render(
-        <TestWrapper>
-          <DataTable columns={columns} data={data} sorting={sorting} onSortingChange={jest.fn()} />
-        </TestWrapper>,
-      );
-
-      expect(screen.getByTestId('arrow-up')).toBeInTheDocument();
-    });
-
-    it('should show descending icon when sorted descending', () => {
-      const columns: TableColumn<TestData, string>[] = [
-        {
-          accessorKey: 'name',
-          header: 'Name',
-          enableSorting: true,
-        },
-      ];
-      const data = createTestData(5);
-      const sorting: SortingState = [{ id: 'name', desc: true }];
-
-      render(
-        <TestWrapper>
-          <DataTable columns={columns} data={data} sorting={sorting} onSortingChange={jest.fn()} />
-        </TestWrapper>,
-      );
-
-      expect(screen.getByTestId('arrow-down')).toBeInTheDocument();
+      expect(screen.getByTestId(icon)).toBeInTheDocument();
     });
 
     it('should use internal sorting state when onSortingChange not provided', () => {
@@ -926,7 +855,6 @@ describe('DataTable', () => {
       });
 
       it('sends the viewport back to the top when the sort changes', () => {
-        stubLayout({ clientHeight: 600, scrollHeight: 1200 });
         const props = {
           columns: createTestColumns(),
           data: createTestData(30),

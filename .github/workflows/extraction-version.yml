@@ -18,6 +18,8 @@ concurrency:
 jobs:
   newest:
     name: A release names the newest version
+    # A copy of the repository takes the version over and does not choose it.
+    if: github.repository == 'LibreChat-AI/LibreChat'
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:

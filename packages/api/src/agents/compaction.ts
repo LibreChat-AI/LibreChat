@@ -316,15 +316,7 @@ export function resolveReconciledSnapshotEnvelope(status: unknown): {
  */
 export async function resolveDisconnectSnapshotMode(
   isCompaction: boolean,
-  jobRecord:
-    | {
-        createdAt?: number;
-        status?: string;
-        terminalPersistencePending?: boolean;
-        finalEvent?: string;
-      }
-    | null
-    | undefined,
+  jobRecord: Parameters<typeof isSettledJobRecord>[0],
   jobCreatedAt: number | undefined,
   {
     anchorExists = async () => true,

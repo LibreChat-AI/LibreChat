@@ -1,6 +1,48 @@
 import { endedWithoutSummary } from 'librechat-data-provider';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import type { DetachedRun, QueuedMessage, RunEnd, StoppedRun } from './types';
+import { hasStreamStartFailed } from '../regenerate';
+
+/** Whether `messages` hold a server-confirmed user message for any id in `messageIds`
+ *  (excluding a local unconfirmed turn carrying a `streamStartFailed` error or `${id}_` child). */
+export function hasConfirmedQueuedMessage(
+  messages: readonly TMessage[] | undefined,
+  messageIds: readonly string[] | undefined,
+): boolean {
+  if (!messages?.length || !messageIds?.length) return false;
+  return messageIds.some(
+    (id) =>
+      messages.some((m) => m.isCreatedByUser === true && m.messageId === id) &&
+      !messages.some(
+        (m) => m.parentMessageId === id && (hasStreamStartFailed(m) || m.messageId === `${id}_`),
+      ),
+  );
+}
+
+/** Drops delivery-uncertain queued rows whose sent turn is now confirmed in history or
+ *  by a live/terminal generation. Returns `queue` unchanged when nothing matched. */
+export function pruneConfirmedQueuedMessages(
+  queue: QueuedMessage[],
+  evidence: {
+    messages?: readonly TMessage[];
+    userMessageIds?: readonly (string | undefined)[];
+    clientRequestIds?: readonly (string | undefined)[];
+  },
+): QueuedMessage[] {
+  if (!queue.some((item) => item.deliveryUncertain === true)) return queue;
+  const userIds = new Set(evidence.userMessageIds?.filter((id): id is string => Boolean(id)));
+  const requestIds = new Set(evidence.clientRequestIds?.filter((id): id is string => Boolean(id)));
+  const next = queue.filter(
+    (item) =>
+      item.deliveryUncertain !== true ||
+      !(
+        hasConfirmedQueuedMessage(evidence.messages, item.sentMessageIds) ||
+        item.sentMessageIds?.some((id) => userIds.has(id)) ||
+        (item.clientRequestId != null && requestIds.has(item.clientRequestId))
+      ),
+  );
+  return next.length === queue.length ? queue : next;
+}
 
 export const compareQueuedMessages = (a: QueuedMessage, b: QueuedMessage): number =>
   Number(b.priority ?? false) - Number(a.priority ?? false) || a.createdAt - b.createdAt;

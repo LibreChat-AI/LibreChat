@@ -33,6 +33,7 @@ import { KINDS, STATES, errorCode, formatCount } from './meta';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import Denied, { lacking, useMayCreate } from './Rights';
+import StartChat from '~/components/Agents/StartChat';
 import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import { usePublishAccess } from './Publish';
@@ -45,6 +46,7 @@ import Capabilities from './Capabilities';
 import useRetryDelays from './delays';
 import PageError from './PageError';
 import Connect from './Connect';
+import { cn } from '~/utils';
 import Retry from './Retry';
 
 /** Where a saved install record stands when it is not a working copy. */
@@ -128,10 +130,31 @@ function UnsharedNotice({ id }: { id: string }) {
   return <Alert variant="warning">{localize('com_marketplace_unshared')}</Alert>;
 }
 
+function Loading() {
+  const localize = useLocalize();
+  return (
+    <div
+      className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6"
+      aria-busy="true"
+    >
+      <span className="sr-only" role="status">
+        {localize('com_ui_loading')}
+      </span>
+      <Back />
+      <div className="flex items-center gap-3">
+        <Skeleton className="size-12 rounded-xl" />
+        <Skeleton className="h-7 w-1/2" />
+      </div>
+      <Skeleton className="h-4 w-3/4" />
+      <Skeleton className="h-40" />
+    </div>
+  );
+}
+
 function Body({ detail }: { detail: TListingDetail }) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
-  const { listing, version, versions } = detail;
+  const { listing, version, versions, agentId } = detail;
   /** The intent outlives the dialog's close, so its last view stays on screen while it leaves. */
   const [intent, setIntent] = useState<Intent>('install');
   const [installing, setInstalling] = useState(false);
@@ -166,6 +189,9 @@ function Body({ detail }: { detail: TListingDetail }) {
     setIntent(next);
     setInstalling(true);
   };
+  if (listing.kind === 'agent' && status.isLoading) {
+    return <Loading />;
+  }
   const facts = [
     author != null ? localize('com_marketplace_by', { 0: author }) : null,
     localize('com_marketplace_installs', {
@@ -202,14 +228,25 @@ function Body({ detail }: { detail: TListingDetail }) {
               </div>
             </div>
           </div>
-          <div className="ms-auto flex flex-wrap items-center gap-2">
+          <div
+            className={cn(
+              'ms-auto flex flex-wrap items-center gap-2',
+              agentId && updatable && 'max-sm:gap-x-1',
+            )}
+          >
+            {agentId && <StartChat agentId={agentId} />}
             {updatable && (
-              <Button variant="submit" disabled={denied.length > 0} onClick={() => open('update')}>
+              <Button
+                variant={agentId ? 'outline' : 'submit'}
+                disabled={denied.length > 0}
+                onClick={() => open('update')}
+              >
                 {localize('com_marketplace_update')}
               </Button>
             )}
             {installable && (
               <Button
+                variant={agentId ? 'outline' : 'default'}
                 disabled={version == null || status.isLoading || denied.length > 0}
                 onClick={() => open('install')}
               >
@@ -392,23 +429,7 @@ export default function Detail() {
   const delays = useRetryDelays();
   let content: React.ReactNode;
   if (query.isLoading && !loadError) {
-    content = (
-      <div
-        className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6"
-        aria-busy="true"
-      >
-        <span className="sr-only" role="status">
-          {localize('com_ui_loading')}
-        </span>
-        <Back />
-        <div className="flex items-center gap-3">
-          <Skeleton className="size-12 rounded-xl" />
-          <Skeleton className="h-7 w-1/2" />
-        </div>
-        <Skeleton className="h-4 w-3/4" />
-        <Skeleton className="h-40" />
-      </div>
-    );
+    content = <Loading />;
   } else if (loadError && !missing) {
     content = (
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6">

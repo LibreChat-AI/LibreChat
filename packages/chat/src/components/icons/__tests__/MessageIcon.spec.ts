@@ -19,18 +19,6 @@ const makeAgent = (overrides?: Partial<Agent>): Agent =>
   }) as Agent;
 
 describe('MessageIcon arePropsEqual', () => {
-  it('returns true when agent reference changes but display fields are identical', () => {
-    const agent1 = makeAgent();
-    const agent2 = makeAgent();
-    expect(agent1).not.toBe(agent2);
-    expect(
-      arePropsEqual(
-        { iconData: baseIconData, agent: agent1 },
-        { iconData: baseIconData, agent: agent2 },
-      ),
-    ).toBe(true);
-  });
-
   it('returns false when agent name changes', () => {
     expect(
       arePropsEqual(

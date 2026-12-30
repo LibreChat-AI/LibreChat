@@ -1,3 +1,4 @@
+import { Keyv } from 'keyv';
 import express from 'express';
 import { Socket } from 'node:net';
 import { createServer } from 'node:http';
@@ -34,6 +35,7 @@ import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
 import { setPluginHookSource } from '../hooks/source';
 import { createTurnSignInReader } from './person';
+import { createTicketLedger } from './ledger';
 import { createRunIngress } from './ingress';
 import { announceTurn } from './generation';
 import { deriveRunKeys } from './keys';
@@ -121,8 +123,10 @@ async function host(
   run: RequestHandler,
   tokens = [token],
   admitWorker = async (_req: Request, res: Response) => void res.json({ worker: true }),
+  tickets?: ReturnType<typeof createTicketLedger>,
 ) {
   const intake = createRunIntake({
+    tickets,
     findUser: async (id) =>
       id === 'user-1' ? ({ _id: id, role: 'USER', name: 'Loaded' } as unknown as IUser) : null,
     admitWorker,
@@ -352,12 +356,18 @@ describe('a chat turn on a host', () => {
       answer: RequestHandler,
       readTurn = readTurnSignIn,
     ) {
-      const noted: unknown[] = [];
+      const store = new Keyv();
+      const tickets = createTicketLedger({ open: () => store });
       let ticket: RunTicket | null = null;
-      const url = await host((req, res, next) => {
-        ticket = readRunTicket(getRunTicket() ?? '', secret);
-        answer(req, res, next);
-      });
+      const url = await host(
+        (req, res, next) => {
+          ticket = readRunTicket(getRunTicket() ?? '', secret);
+          answer(req, res, next);
+        },
+        undefined,
+        undefined,
+        tickets,
+      );
       const from = await chatWeb(
         { url, token },
         (req, _res, next) => {
@@ -368,16 +378,15 @@ describe('a chat turn on a host', () => {
         },
         {
           readTurnSignIn: readTurn,
-          tickets: {
-            end: async (id) => void noted.push(['ended', id]),
-            follow: async (id, turn) => void noted.push([turn, id]),
-          },
+          tickets,
         },
       );
       const response = await post(from, { text: 'Hi' }, {}, turnPath);
       await response.text();
       await new Promise((resolve) => setTimeout(resolve, 20));
-      return { noted, response, ticket: ticket as RunTicket | null };
+      const run = ticket as RunTicket | null;
+      const noted = run && (await tickets.read(run.ticketId));
+      return { noted, response, ticket: run };
     }
 
     const session = { openidTokens: { accessToken: 'live' }, cookie: {} };
@@ -391,25 +400,29 @@ describe('a chat turn on a host', () => {
       ['a local account', { user: { provider: 'local' } }],
     ])('ends for %s with the generation it began, which stays here', async (_name, sent) => {
       const begun = { streamId: 'chat 1:ü', createdAt: 1234 };
-      const { noted, response, ticket } = await send(sent, (req, res) => {
+      const { noted, response } = await send(sent, (req, res) => {
         announceTurn(req, res, begun);
         res.json({});
       });
-      expect(noted).toEqual([[begun, ticket?.ticketId]]);
+      expect(noted).toEqual(begun);
       expect([...response.headers.keys()].filter((name) => name.includes('generation'))).toEqual(
         [],
       );
     });
 
-    it('goes on when the answer is lost, since the turn may have begun', async () => {
-      const { noted, response } = await send(typed, (_req, res) => void res.destroy());
+    it('keeps the generation when the first reply is lost', async () => {
+      const begun = { streamId: 'chat', createdAt: 1234 };
+      const { noted, response } = await send(typed, (req, res) => {
+        announceTurn(req, res, begun);
+        res.destroy();
+      });
       expect(response.status).toBe(502);
-      expect(noted).toEqual([]);
+      expect(noted).toEqual(begun);
     });
 
     it('ends with the answer of a turn that began none', async () => {
-      const { noted, ticket } = await send(typed, (_req, res) => void res.status(409).json({}));
-      expect(noted).toEqual([['ended', ticket?.ticketId]]);
+      const { noted } = await send(typed, (_req, res) => void res.status(409).json({}));
+      expect(noted).toEqual(expect.any(Number));
     });
 
     it.each<[string, Sent, RunSignIn | undefined]>([
@@ -641,6 +654,22 @@ describe('a chat turn on a host', () => {
       const response = await post(origin, { text: 'Hi', clientRequestId: 'request-1' }, {}, path);
       expect(response.status).toBe(503);
       expect(response.headers.get('x-lc-run-not-taken')).toBe('1');
+    });
+
+    it.each([1024, 1025])('checks a chunked refusal of %i bytes', async (size) => {
+      const body = JSON.stringify({ error: { code: 'unsupported_run_handover' } }).padEnd(size);
+      const url = await listen(
+        express().use((_req, res) => {
+          res.writeHead(503);
+          res.write(body.slice(0, 20));
+          res.end(body.slice(20));
+        }),
+      );
+      const origin = await chatWeb({ url, token }, typed);
+      const response = await post(origin, { text: 'Hi' }, {}, turnPath);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('x-lc-run-not-taken')).toBe(size === 1024 ? '1' : null);
+      if (size > 1024) expect(await response.text()).toBe(body);
     });
 
     it('passes on that a run process was not ready, and does not believe it of another answer', async () => {

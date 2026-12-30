@@ -11,6 +11,7 @@ import {
 import type { VersionRecord } from './types';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { useLocalize, useClockFormat } from '~/hooks';
+import { versionCounts } from './counts';
 import { cn } from '~/utils';
 
 type VersionItemProps = {
@@ -31,10 +32,6 @@ function getTimestampDate(version: VersionRecord): Date | null {
     return null;
   }
   return date;
-}
-
-function countItems(value: unknown): number {
-  return Array.isArray(value) ? value.length : 0;
 }
 
 export default function VersionItem({
@@ -64,26 +61,7 @@ export default function VersionItem({
   const relativeLabel = date ? formatDistanceToNow(date, { addSuffix: true }) : fallbackDateLabel;
   const absoluteLabel = date ? date.toLocaleString(undefined, { hour12 }) : relativeLabel;
 
-  const toolsCount = countItems(version.tools);
-  const capabilitiesCount = countItems(version.capabilities);
-  const summaryChips: Array<{ key: string; label: string }> = [];
-  if (toolsCount > 0) {
-    summaryChips.push({
-      key: 'tools',
-      label: localize(toolsCount === 1 ? 'com_ui_tools_count_one' : 'com_ui_tools_count', {
-        count: toolsCount,
-      }),
-    });
-  }
-  if (capabilitiesCount > 0) {
-    summaryChips.push({
-      key: 'capabilities',
-      label: localize(
-        capabilitiesCount === 1 ? 'com_ui_capabilities_count_one' : 'com_ui_capabilities_count',
-        { count: capabilitiesCount },
-      ),
-    });
-  }
+  const summaryChips = versionCounts(version, localize);
 
   const versionName = typeof version.name === 'string' ? version.name : null;
   const versionTitle = localize('com_ui_agent_version_title', { versionNumber });

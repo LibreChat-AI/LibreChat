@@ -1,4 +1,4 @@
-import { createContext, Suspense, useContext } from 'react';
+import { createContext, Suspense, useContext, useLayoutEffect, useState } from 'react';
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -37,23 +37,46 @@ interface OwnerTextProviderProps {
   children: ReactNode;
 }
 
-export function OwnerTextProvider(props: OwnerTextProviderProps) {
-  const protectedMessage = props.messages?.findLast(
+interface OwnerQueriesProps {
+  messages: readonly TMessage[] | null;
+  conversationId?: string;
+  isSubmitting: boolean;
+  onState: (state: OwnerTextState) => void;
+}
+
+export function OwnerTextProvider({
+  messages,
+  conversationId,
+  isSubmitting,
+  children,
+}: OwnerTextProviderProps) {
+  const protectedMessage = messages?.findLast(
     (message) => message.isCreatedByUser && message.privacyRevision && message.conversationId,
   );
-  if (protectedMessage == null) {
-    return <>{props.children}</>;
-  }
-  const conversationId =
-    props.conversationId === 'new' &&
+  const [state, setState] = useState<OwnerTextState>(empty);
+  const activeConversationId =
+    protectedMessage != null &&
+    conversationId === 'new' &&
     typeof protectedMessage.conversationId === 'string' &&
     protectedMessage.conversationId !== 'new'
       ? protectedMessage.conversationId
-      : props.conversationId;
-  return <OwnerQueries {...props} conversationId={conversationId} />;
+      : conversationId;
+  return (
+    <OwnerTextContext.Provider value={protectedMessage == null ? empty : state}>
+      {protectedMessage != null && (
+        <OwnerQueries
+          messages={messages}
+          conversationId={activeConversationId}
+          isSubmitting={isSubmitting}
+          onState={setState}
+        />
+      )}
+      {children}
+    </OwnerTextContext.Provider>
+  );
 }
 
-function OwnerQueries(props: OwnerTextProviderProps) {
+function OwnerQueries(props: OwnerQueriesProps) {
   const applicationClient = useQueryClient();
   return (
     <QueryClientProvider
@@ -69,8 +92,8 @@ function ActiveOwnerTextProvider({
   messages,
   conversationId,
   isSubmitting,
-  children,
-}: OwnerTextProviderProps) {
+  onState,
+}: OwnerQueriesProps) {
   const { user } = useAuthContext();
   const state = useOwnerMessageTexts({
     messages,
@@ -79,7 +102,11 @@ function ActiveOwnerTextProvider({
     userId: user?.id,
     tenantId: user?.tenantId,
   });
-  return <OwnerTextContext.Provider value={state}>{children}</OwnerTextContext.Provider>;
+  useLayoutEffect(() => {
+    onState(state);
+  }, [onState, state]);
+  useLayoutEffect(() => () => onState(empty), [onState]);
+  return null;
 }
 
 /** No owner-view data is passed to edit, copy/export, retry, or prompt-building callbacks. */

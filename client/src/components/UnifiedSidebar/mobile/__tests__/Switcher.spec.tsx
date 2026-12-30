@@ -81,3 +81,18 @@ describe('Switcher beside an unsaved editor', () => {
     expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
   });
 });
+
+it('marks the page in the menu without renaming the drawer contents', async () => {
+  getDefaultStore().set(activePanelAtom, DEFAULT_PANEL);
+  render(
+    <ActivePanelProvider>
+      <Switcher links={links} currentPage="prompts" />
+    </ActivePanelProvider>,
+  );
+  const button = screen.getByTestId('panel-switcher-button');
+  expect(button).toHaveTextContent('com_ui_chats');
+  fireEvent.click(button);
+  expect(
+    await screen.findByRole('menuitemcheckbox', { name: 'com_ui_prompts', checked: true }),
+  ).toBeVisible();
+});

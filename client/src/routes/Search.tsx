@@ -17,7 +17,10 @@ import type { Index, ListRowProps } from 'react-virtualized';
 import type { TMessage } from 'librechat-data-provider';
 import { useElementSize, useLocalize, useAuthContext, usePageTitle } from '~/hooks';
 import SearchMessage from '~/components/Chat/Messages/SearchMessage';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { useMessagesInfiniteQuery } from '~/data-provider';
+import SearchBar from '~/components/Nav/SearchBar';
 import { useFileMapContext } from '~/Providers';
 import { fontSizeAtom } from '~/store/fontSize';
 import { cn } from '~/utils';
@@ -89,7 +92,7 @@ const MeasuredRow: FC<{
 
 MeasuredRow.displayName = 'SearchMeasuredRow';
 
-export default function Search() {
+function SearchResults() {
   const localize = useLocalize();
   usePageTitle(localize('com_nav_search_placeholder'));
   const fileMap = useFileMapContext();
@@ -98,7 +101,7 @@ export default function Search() {
   const search = useRecoilValue(store.search);
   const fontSize = useAtomValue(fontSizeAtom);
   const remScale = useRemScale();
-  const searchQuery = search.debouncedQuery;
+  const searchQuery = search.enabled === false ? '' : search.debouncedQuery;
 
   const {
     data: searchMessages,
@@ -326,7 +329,7 @@ export default function Search() {
   if (!searchQuery) {
     /** A fresh query is typed but its debounce hasn't fired yet: show loading
      *  rather than a blank route during that first delay. */
-    if (search.query && search.isTyping) {
+    if (search.enabled !== false && search.query && search.isTyping) {
       return loadingSpinner;
     }
     /** Standing on the results route with nothing to show results for: cleared the
@@ -337,7 +340,9 @@ export default function Search() {
         <EmptyState
           icon={SearchIcon}
           title={localize('com_nav_search_placeholder')}
-          description={localize('com_ui_search_a_message')}
+          description={localize(
+            search.enabled === false ? 'com_ui_search_off' : 'com_ui_search_a_message',
+          )}
         />
       </div>
     );
@@ -421,6 +426,33 @@ export default function Search() {
         </div>
       )}
       <div className="from-surface-canvas pointer-events-none absolute right-0 bottom-0 left-0 h-[5%] bg-gradient-to-t to-transparent" />
+    </div>
+  );
+}
+
+/** The results take their query from the sidebar's search field. On a phone that field is inside
+ *  the closed drawer, so the page carries its own beside the button that opens the drawer. */
+export default function Search() {
+  const isSmallScreen = useDrawerViewport();
+  const { enabled } = useRecoilValue(store.search);
+  if (!isSmallScreen) {
+    return <SearchResults />;
+  }
+  return (
+    <div className="bg-surface-canvas pt-safe-top flex h-full w-full flex-col">
+      <div className="flex shrink-0 items-center gap-2 p-2">
+        <OpenSidebar testId="search-open-sidebar-button" />
+        {enabled === true && (
+          <SearchBar
+            isSmallScreen
+            testId="search-page-input"
+            className="border-border-control h-theme-button border"
+          />
+        )}
+      </div>
+      <div className="relative min-h-0 flex-1">
+        <SearchResults />
+      </div>
     </div>
   );
 }

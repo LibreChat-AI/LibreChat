@@ -11,6 +11,8 @@ const bookkeeping = new Set([
   'expiresAt',
   'deletionAttempts',
   'deletionRetryAt',
+  'cleanupRefusedAt',
+  'cleanupGraceUntil',
   'embeddingOwnersComplete',
   'embeddingOwnersTrackedAt',
   'metadata.workspaceImports',
@@ -37,6 +39,8 @@ export function fileContentUpdate(data: object): {
   const update: Record<string, unknown> = { ...data };
   delete update.embeddingOwnersComplete;
   delete update.embeddingOwnersTrackedAt;
+  delete update.cleanupRefusedAt;
+  delete update.cleanupGraceUntil;
   const metadata = update.metadata;
   let owners: string[] | undefined;
   if (metadata !== undefined) {

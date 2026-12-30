@@ -1018,7 +1018,7 @@ describe('Agent queued-turn continuation', () => {
     );
   });
 
-  it('releases a claim when admission defers with PARENT_NOT_READY', async () => {
+  it.each([1, 3])('releases a claim when admission defers on attempt %i', async (attempt) => {
     const { methods, spies } = resolverMethods();
     const resolve = createAgentQueuedTurnResolver({
       methods,
@@ -1026,7 +1026,11 @@ describe('Agent queued-turn continuation', () => {
       now: () => NOW,
       claimBy: 'worker-1',
     });
-    const prepared = await resolve(envelope(), { idempotencyKey: 'trigger-1' });
+    const prepared = await resolve(envelope(), {
+      idempotencyKey: 'trigger-1',
+      attempt,
+      maxAttempts: 3,
+    });
     if (prepared?.status !== 'ready') {
       throw new Error('Expected a ready queued turn');
     }

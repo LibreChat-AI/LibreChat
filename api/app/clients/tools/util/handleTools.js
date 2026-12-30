@@ -307,7 +307,6 @@ const loadTools = async ({
     tavily_search_results_json: timeoutOptions,
     flux: imageGenOptions,
     'stable-diffusion': imageGenOptions,
-    gemini_image_gen: imageGenOptions,
   };
 
   /** @type {Record<string, string>} */

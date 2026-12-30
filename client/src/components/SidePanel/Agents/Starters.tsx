@@ -1,16 +1,69 @@
+import { useId, useContext, useEffect, useLayoutEffect, useRef } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Constants } from 'librechat-data-provider';
 import { Controller, useFormContext, useWatch } from 'react-hook-form';
 import { Input, Label, Button, TooltipAnchor } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { AgentForm } from '~/common';
+import { headingClass, HeadingContext } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
+
+/** Runs `action` at once, or after a press that is under way has ended. What it changes can move
+ *  the page, and the press would then miss the button it began on. A press that turns into a drag
+ *  ends without a `mouseup`. What runs late is the action as it is by then. */
+function useAfterPress(action: () => void) {
+  const latest = useRef(action);
+  latest.current = action;
+  const pressed = useRef(false);
+  const waiting = useRef(false);
+  useEffect(() => {
+    const down = (event: MouseEvent) => {
+      pressed.current = event.button === 0;
+    };
+    const end = () => {
+      pressed.current = false;
+      if (waiting.current) {
+        waiting.current = false;
+        latest.current();
+      }
+    };
+    window.addEventListener('mousedown', down, true);
+    window.addEventListener('mouseup', end, true);
+    window.addEventListener('dragend', end, true);
+    return () => {
+      window.removeEventListener('mousedown', down, true);
+      window.removeEventListener('mouseup', end, true);
+      window.removeEventListener('dragend', end, true);
+    };
+  }, []);
+  return () => {
+    if (pressed.current) {
+      waiting.current = true;
+      return;
+    }
+    action();
+  };
+}
 
 /** One starter, or the line a new one is typed on. A panel keeps the action beside the
  *  field; a page seats it inside, so the line reads as one control and an empty line
  *  and a filled one have the same anatomy. */
-function Row({ page, input, action }: { page: boolean; input: ReactNode; action: ReactNode }) {
+function Row({
+  page,
+  input,
+  action,
+  leading = false,
+  onLeave,
+}: {
+  page: boolean;
+  input: ReactNode;
+  action: ReactNode;
+  leading?: boolean;
+  /** Focus went somewhere else than the row's own field and button. */
+  onLeave?: () => void;
+}) {
   if (!page) {
     return (
       <div className="flex items-center gap-1">
@@ -20,9 +73,25 @@ function Row({ page, input, action }: { page: boolean; input: ReactNode; action:
     );
   }
   return (
-    <div className="relative">
+    <div
+      className="relative"
+      onBlur={(event) => {
+        /* Another window taking over leaves the focus here. */
+        const stays =
+          event.currentTarget.contains(event.relatedTarget) ||
+          document.activeElement === event.target;
+        if (!stays) {
+          onLeave?.();
+        }
+      }}
+    >
       {input}
-      <div className="pointer-events-none absolute inset-y-0 inset-e-1 flex items-center [&_button]:pointer-events-auto">
+      <div
+        className={cn(
+          'pointer-events-none absolute inset-y-0 flex items-center [&_button]:pointer-events-auto',
+          leading ? 'inset-s-1' : 'inset-e-1',
+        )}
+      >
         {action}
       </div>
     </div>
@@ -43,121 +112,171 @@ function StartersField({
   page: boolean;
 }) {
   const localize = useLocalize();
+  const last = useRef<HTMLInputElement>(null);
+  const entry = useRef<HTMLInputElement>(null);
+  /** Somebody is on the line, which still holds once the line has gone from under them. */
+  const typing = useRef(false);
   const hasReachedMax = value.length >= Constants.MAX_CONVO_STARTERS;
   const canAdd = !hasReachedMax && draft.trim() !== '';
   const addLabel = hasReachedMax ? localize('com_ui_max_starters_reached') : localize('com_ui_add');
 
-  const addStarter = () => {
+  /** `stay` keeps whoever is typing on the line, for the next one. */
+  const addStarter = (stay = true) => {
     if (!canAdd) {
       return;
     }
     onChange([...value, draft.trim()]);
     setDraft('');
+    if (page && stay) {
+      entry.current?.focus();
+    }
   };
 
-  /** Room at the end of the field for the action seated in it, which a phone draws larger. */
+  /* On a page the line looks like the starters before it, so what is left on it is one too. */
+  const leaveLine = useAfterPress(() => addStarter(false));
+
+  /* A page drops the line once every starter is in use. Whoever typed on it goes on in the
+     starter it became. */
+  useLayoutEffect(() => {
+    if (page && typing.current && hasReachedMax) {
+      typing.current = false;
+      last.current?.focus();
+    }
+  }, [hasReachedMax, page]);
+
+  let placeholder = localize('com_ui_conversation_starters_placeholder');
+  if (hasReachedMax) {
+    placeholder = localize('com_ui_max_starters_reached');
+  } else if (page) {
+    placeholder = localize('com_agents_starters_add');
+  }
+
+  /** Room in the field for the action seated in it, which a phone draws larger. */
   const inputClass = page ? 'h-9 w-full' : 'h-9 flex-1';
   const inputVariant = page ? 'seated' : 'default';
   const actionSize = page ? 'icon-xs' : 'icon-sm';
 
-  return (
-    <div className="space-y-2">
+  const line = (
+    <Row
+      key="new"
+      leading
+      page={page}
+      onLeave={leaveLine}
+      input={
+        <Input
+          ref={entry}
+          id="conversation-starters"
+          aria-label={page ? localize('com_ui_conversation_starters') : undefined}
+          value={draft}
+          disabled={hasReachedMax}
+          variant={page ? 'seated-new' : 'default'}
+          className={inputClass}
+          type="text"
+          placeholder={placeholder}
+          onFocus={() => {
+            typing.current = true;
+          }}
+          onBlur={() => {
+            typing.current = false;
+          }}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') {
+              return;
+            }
+            /** Enter also commits an IME candidate; Safari reports it only through keyCode 229 */
+            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+              return;
+            }
+            /** Enter would otherwise submit the whole agent form */
+            e.preventDefault();
+            addStarter();
+          }}
+        />
+      }
+      action={
+        <TooltipAnchor
+          side="top"
+          description={addLabel}
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size={actionSize}
+              aria-label={addLabel}
+              onClick={() => addStarter()}
+              disabled={!canAdd}
+            >
+              <Plus className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      }
+    />
+  );
+  const rows = value.map((starter, index) => {
+    const deleteLabel = `${localize('com_ui_delete')}: ${starter}`;
+    return (
       <Row
+        key={index}
         page={page}
         input={
           <Input
-            id="conversation-starters"
-            value={draft}
-            disabled={hasReachedMax}
+            ref={index === value.length - 1 ? last : undefined}
+            value={starter}
             variant={inputVariant}
             className={inputClass}
             type="text"
-            placeholder={
-              hasReachedMax
-                ? localize('com_ui_max_starters_reached')
-                : localize('com_ui_conversation_starters_placeholder')
-            }
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== 'Enter') {
-                return;
-              }
-              /** Enter also commits an IME candidate; Safari reports it only through keyCode 229 */
-              if (e.nativeEvent.isComposing || e.keyCode === 229) {
-                return;
-              }
-              /** Enter would otherwise submit the whole agent form */
-              e.preventDefault();
-              addStarter();
+            aria-label={`${localize('com_ui_conversation_starters')} ${index + 1}`}
+            onChange={(e) => {
+              const next = [...value];
+              next[index] = e.target.value;
+              onChange(next);
             }}
           />
         }
         action={
           <TooltipAnchor
             side="top"
-            description={addLabel}
+            description={localize('com_ui_delete')}
             render={
               <Button
                 type="button"
                 variant="ghost"
                 size={actionSize}
-                aria-label={addLabel}
-                onClick={addStarter}
-                disabled={!canAdd}
+                aria-label={deleteLabel}
+                onClick={() => onChange(value.filter((_, i) => i !== index))}
               >
-                <Plus className="size-4" aria-hidden="true" />
+                <X className="size-4" aria-hidden="true" />
               </Button>
             }
           />
         }
       />
-      {value.map((starter, index) => {
-        const deleteLabel = `${localize('com_ui_delete')}: ${starter}`;
-        return (
-          <Row
-            key={index}
-            page={page}
-            input={
-              <Input
-                value={starter}
-                variant={inputVariant}
-                className={inputClass}
-                type="text"
-                aria-label={`${localize('com_ui_conversation_starters')} ${index + 1}`}
-                onChange={(e) => {
-                  const next = [...value];
-                  next[index] = e.target.value;
-                  onChange(next);
-                }}
-              />
-            }
-            action={
-              <TooltipAnchor
-                side="top"
-                description={localize('com_ui_delete')}
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size={actionSize}
-                    aria-label={deleteLabel}
-                    onClick={() => onChange(value.filter((_, i) => i !== index))}
-                  >
-                    <X className="size-4" aria-hidden="true" />
-                  </Button>
-                }
-              />
-            }
-          />
-        );
-      })}
+    );
+  });
+
+  if (page) {
+    return (
+      <div className="grid gap-2 @lg:grid-cols-2">
+        {rows}
+        {!hasReachedMax && line}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {line}
+      {rows}
     </div>
   );
 }
 
 export default function Starters() {
   const localize = useLocalize();
+  const id = useId();
   const workspace = useWorkspace();
+  const Heading = useContext(HeadingContext);
   const { control } = useFormContext<AgentForm>();
   const saved = useWatch({ control, name: 'conversation_starters' });
   const fields = (
@@ -183,18 +302,19 @@ export default function Starters() {
   );
 
   if (workspace) {
-    /** A field of the section it sits in, labeled like the fields around it, with how
-     *  many of the allowed starters are in use at the end of its label line. The count
-     *  keeps its width and its one line; the label gives way first. */
+    /** The count of the starters in use keeps its width and its one line; the title gives
+     *  way first. */
     return (
-      <div className="mb-4 flex flex-col gap-1" data-agent-starters="">
-        <div className="flex min-h-6 items-center gap-2">
-          <Label
-            htmlFor="conversation-starters"
-            className="min-w-0 flex-1 truncate text-sm font-medium"
-          >
+      <div
+        role="group"
+        aria-labelledby={id}
+        className="@container flex flex-col gap-2"
+        data-agent-starters=""
+      >
+        <div className="flex min-h-8 items-center gap-2">
+          <Heading id={id} className={cn(headingClass, 'min-w-0 flex-1 wrap-anywhere')}>
             {localize('com_ui_conversation_starters')}
-          </Label>
+          </Heading>
           <span
             className="text-text-secondary shrink-0 text-xs whitespace-nowrap tabular-nums"
             data-testid="starters-count"

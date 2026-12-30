@@ -839,6 +839,8 @@ const TAB_SESSION_STORAGE_KEY = 'librechat-tab-session';
 const TAB_HANDOFF_KEY = 'librechat-tab-handoff';
 
 let documentTabId: string | null = null;
+/** A failed write can leave a missing key or the id copied from another tab. */
+let failedSessionValue: string | null | undefined;
 
 /** Identifies this browser tab for the session. `sessionStorage` is per-tab and survives that
  * tab's reloads, which is exactly the ownership an unsaved-chat draft needs: the draft key is
@@ -875,6 +877,12 @@ const resolveBrowserTabId = (): string => {
   try {
     const stored = sessionStorage.getItem(TAB_SESSION_STORAGE_KEY);
     if (documentTabId != null && stored === documentTabId) {
+      failedSessionValue = undefined;
+      return documentTabId;
+    }
+    if (documentTabId != null && stored === failedSessionValue) {
+      sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, documentTabId);
+      failedSessionValue = undefined;
       return documentTabId;
     }
     const handoff = sessionStorage.getItem(TAB_HANDOFF_KEY);
@@ -896,7 +904,9 @@ const resolveBrowserTabId = (): string => {
       return stored;
     }
     documentTabId = mintTabId();
+    failedSessionValue = stored;
     sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, documentTabId);
+    failedSessionValue = undefined;
     return documentTabId;
   } catch {
     /** Session storage can be blocked or full while `localStorage` still works. Returning '' here
@@ -1269,6 +1279,7 @@ const startTabHeartbeat = (tabId: string): void => {
         sessionStorage.removeItem(TAB_HANDOFF_KEY);
         if (handoff != null && presence != null && presence.handoff !== handoff) {
           sessionStorage.removeItem(TAB_SESSION_STORAGE_KEY);
+          failedSessionValue = undefined;
           getBrowserTabId();
           return;
         }
@@ -1841,6 +1852,30 @@ export const isAskAnswerDraftId = (id?: string | null): boolean =>
 /** Where a chat remembers which pause it last showed, so typed text is found again after it. */
 export const getPauseDraftId = (conversationId: string): string => `ask-pause:${conversationId}`;
 
+const cardPrefix = (conversationId: string) =>
+  `ask-card:[${JSON.stringify(getLocalStorageItem(STORAGE_OWNER_KEY))},${JSON.stringify(conversationId)},`;
+
+/** Text only, scoped to the account that owns storage and the exact pause in this chat. */
+export function getCardDraftId(conversationId: string, actionId: string): string {
+  return `${cardPrefix(conversationId)}${JSON.stringify(actionId)}]`;
+}
+
+/** A deleted chat may have older card drafts than the last pause it displayed. */
+export function clearPauseDrafts(conversationId: string): void {
+  clearDraft(getPauseDraftId(conversationId));
+  const prefix = LocalStorageKeys.TEXT_DRAFT + cardPrefix(conversationId);
+  for (const key of unstoredDrafts.keys()) {
+    if (key.startsWith(prefix)) unstoredDrafts.delete(key);
+  }
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(prefix)) removeLocalStorageItem(key);
+    }
+  } catch {
+    // Storage can be blocked even while listing keys.
+  }
+}
+
 export type ComposerContextDraft = {
   quotes?: string[];
   manualSkills?: string[];
@@ -1906,6 +1941,9 @@ export const clearAllComposerContextDrafts = (keep?: ReadonlySet<string>): void 
 
 const PARKED_DRAFT_ID_PREFIX = 'returned-';
 
+export const isParkedDraftRow = (row: Pick<QueuedMessage, 'id' | 'deliveryUncertain'>): boolean =>
+  row.id.startsWith(PARKED_DRAFT_ID_PREFIX) || row.deliveryUncertain === true;
+
 export const getParkedDrafts = (id: string): QueuedMessage[] => {
   try {
     const key = `${PARKED_DRAFTS_PREFIX}${id}`;
@@ -1927,7 +1965,7 @@ export const getParkedDrafts = (id: string): QueuedMessage[] => {
 export const setParkedDrafts = (id: string, rows: QueuedMessage[]): void => {
   try {
     const key = `${PARKED_DRAFTS_PREFIX}${id}`;
-    const parked = rows.filter((row) => row.id.startsWith(PARKED_DRAFT_ID_PREFIX));
+    const parked = rows.filter(isParkedDraftRow);
     if (parked.length === 0) {
       sessionStorage.removeItem(key);
     } else if (canWriteAccountStorage()) {
@@ -1943,6 +1981,12 @@ export const setParkedDrafts = (id: string, rows: QueuedMessage[]): void => {
 
 export const persistParkedDraft = (id: string, row: QueuedMessage): void => {
   const existing = getParkedDrafts(id);
-  if (existing.some((item) => item.id === row.id)) return;
+  const index = existing.findIndex((item) => item.id === row.id);
+  if (index >= 0) {
+    const next = existing.slice();
+    next[index] = row;
+    setParkedDrafts(id, next);
+    return;
+  }
   setParkedDrafts(id, [...existing, row]);
 };

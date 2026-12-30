@@ -53,6 +53,7 @@ export default function Field({
     .join(' ');
   const props = {
     id,
+    className: 'h-10',
     value,
     disabled,
     'aria-invalid': missing || undefined,
@@ -102,11 +103,14 @@ export default function Field({
             <span className="text-text-secondary font-normal"> {localize('com_ui_optional')}</span>
           )}
         </Label>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-[9rem] flex-1">{renderControl()}</div>
         {saved && !loading && field.optional === true && (
           <Button
             type="button"
-            variant="text-action"
-            size="bare-xs"
+            variant="outline"
+            className="h-10 shrink-0"
             disabled={disabled}
             aria-label={localize(
               removing ? 'com_ui_mcp_undo_remove_var' : 'com_ui_mcp_remove_var',
@@ -114,11 +118,10 @@ export default function Field({
             )}
             onClick={() => onRemove(!removing)}
           >
-            {localize(removing ? 'com_ui_undo' : 'com_ui_remove')}
+            {localize(removing ? 'com_ui_undo' : 'com_ui_mcp_delete_saved_value')}
           </Button>
         )}
       </div>
-      {renderControl()}
       {missing && (
         <p id={`${id}-error`} className="text-text-destructive text-xs">
           {localize('com_ui_field_required')}

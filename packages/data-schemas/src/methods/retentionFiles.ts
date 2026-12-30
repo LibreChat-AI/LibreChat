@@ -1,6 +1,7 @@
 import type { ClientSession, Model } from 'mongoose';
 import type {
   IAgent,
+  IAgentQueuedTurn,
   IMessage,
   IMongoFile,
   IConversation,
@@ -20,20 +21,27 @@ export type Reach = {
   after: Date;
   exclude?: { user: string; conversationId: string };
 };
-type Due = Pick<IMongoFile, '_id' | 'file_id' | 'tenantId' | 'expiredAt' | 'retentionHold'>;
+type Due = Pick<
+  IMongoFile,
+  '_id' | 'file_id' | 'tenantId' | 'expiredAt' | 'retentionHold' | 'queuedUploadHold'
+>;
 
 /** Most file IDs one holder lookup carries, which bounds the size of Mongo's `$in` predicate. */
 export const BATCH = 256;
 export type ReleaseResult = { examined: number; released: number };
 
+const ACTIVE_QUEUED_TURN_STATUSES = ['reserving', 'queued', 'claimed'] as const;
+
 /**
- * Calls `visit` for everything that still references one of `ids`: the conversations, messages and
- * shared links that outlast `after` or never end, and the chat projects, schedules and agents,
- * which never end.
+ * Calls `visit` for everything that still references one of `ids`: the conversations, messages,
+ * waiting queued turns and shared links that outlast `after` or never end, and the chat projects,
+ * schedules and agents, which never end.
  *
  * Not every record that carries a file ID is a holder:
- * - A queued turn's `files` are not read. The turn lives and dies with its conversation, and
- *   `deleteConvos` removes the queue with it.
+ * - A settled queued turn (`admitted`, `cancelled`, `dead`) is not read: an admitted turn hands
+ *   ownership to its saved message, and a cancelled or failed turn stops holding its files.
+ * - A waiting queued turn (`reserving`, `queued`, `claimed`) holds its files for as long as its
+ *   conversation lives, using that conversation's `expiredAt`.
  * - Skill files are not read. A skill's `file_id` names its own stored blob, written under context
  *   `skill_file`, which `UNHELD_CONTEXTS` keeps out of every hold and conversion, so retention
  *   never marks one.
@@ -58,6 +66,7 @@ export async function scan(
 ): Promise<void> {
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
+  const AgentQueuedTurn = mongoose.models.AgentQueuedTurn as Model<IAgentQueuedTurn> | undefined;
   const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument> | undefined;
   const Schedule = mongoose.models.Schedule as Model<IScheduleDocument> | undefined;
   const Agent = mongoose.models.Agent as Model<IAgent> | undefined;
@@ -137,6 +146,58 @@ export async function scan(
         for (const key of TOOL_RESOURCE_KEYS) visit(row.tool_resources?.[key]?.file_ids ?? []);
       }
     },
+    async () => {
+      if (!AgentQueuedTurn) return;
+      const rows = await AgentQueuedTurn.find({
+        tenantId,
+        'files.0': { $exists: true },
+        'files.file_id': found,
+        status: { $in: ACTIVE_QUEUED_TURN_STATUSES },
+        ...(exclude &&
+          mongoose.isObjectIdOrHexString(exclude.user) && {
+            $nor: [
+              {
+                user: new mongoose.Types.ObjectId(exclude.user),
+                conversationId: exclude.conversationId,
+              },
+            ],
+          }),
+      })
+        .select('user conversationId files.file_id')
+        .session(session ?? null)
+        .lean<Pick<IAgentQueuedTurn, 'user' | 'conversationId' | 'files'>[]>();
+      if (!rows.length) return;
+      const scopes = [
+        ...new Map(
+          rows.map((r) => [
+            `${String(r.user)}\0${r.conversationId}`,
+            { user: String(r.user), conversationId: r.conversationId },
+          ]),
+        ).values(),
+      ];
+      const live = new Map<string, Date | null | undefined>();
+      for (let start = 0; start < scopes.length; start += BATCH) {
+        const convos = await Conversation.find({
+          tenantId,
+          $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: after } }] }],
+          $or: scopes.slice(start, start + BATCH),
+        })
+          .select('user conversationId expiredAt')
+          .session(session ?? null)
+          .lean<Pick<IConversation, 'user' | 'conversationId' | 'expiredAt'>[]>();
+        for (const convo of convos) {
+          live.set(`${String(convo.user)}\0${convo.conversationId}`, convo.expiredAt);
+        }
+      }
+      for (const row of rows) {
+        const key = `${String(row.user)}\0${row.conversationId}`;
+        if (live.has(key))
+          visit(
+            (row.files ?? []).map((f) => f.file_id),
+            live.get(key),
+          );
+      }
+    },
   ];
   if (session) {
     for (const read of reads) await read();
@@ -201,6 +262,13 @@ export async function retainConversationFiles(
       deadline,
     );
     const options = { timestamps: false as const, session };
+    // Conversion takes ownership of a provisional upload hold. If enqueue already
+    // cleared it, the ordinary date or hold write below still applies.
+    await File.updateMany(
+      { ...eligible, file_id: { $in: ids }, queuedUploadHold: { $ne: null } },
+      { $unset: { queuedUploadHold: 1 } },
+      options,
+    );
     for (const [time, group] of dated) {
       const date = new Date(time);
       /** A marked file is not dated here: a holder can have taken it since the scan above, and the
@@ -261,6 +329,21 @@ export async function retainConversationFiles(
     .lean<Pick<IMongoFile, 'file_id'>[]>()
     .cursor();
   for await (const file of owned) await add([file.file_id]);
+  const AgentQueuedTurn = mongoose.models.AgentQueuedTurn as Model<IAgentQueuedTurn> | undefined;
+  if (AgentQueuedTurn && mongoose.isObjectIdOrHexString(scope.user)) {
+    const turns = AgentQueuedTurn.find({
+      user: new mongoose.Types.ObjectId(scope.user),
+      tenantId: scope.tenantId,
+      conversationId: scope.conversationId,
+      'files.0': { $exists: true },
+      status: { $in: ACTIVE_QUEUED_TURN_STATUSES },
+    })
+      .select('files.file_id')
+      .session(session ?? null)
+      .lean<Pick<IAgentQueuedTurn, 'files'>[]>()
+      .cursor();
+    for await (const turn of turns) await add((turn.files ?? []).map((file) => file.file_id));
+  }
   await flush();
 }
 
@@ -318,18 +401,33 @@ export async function releaseHeldFiles(
       file.expiredAt?.getTime() ?? file.retentionHold?.getTime() ?? 0,
       dated.get(file.file_id) ?? 0,
     );
+  const keep = async (files: Due[]) => {
+    if (!files.length) return;
+    // A real reference may have landed after an interrupted enqueue. Finish
+    // promotion instead of putting this upload on a recurring removal timer.
+    if (files.some((file) => file.queuedUploadHold != null)) {
+      await File.updateMany(
+        {
+          ...marked(files),
+          queuedUploadHold: { $ne: null },
+          $expr: { $eq: ['$retentionHold', '$queuedUploadHold'] },
+        },
+        { $unset: { expiredAt: 1, retentionHold: 1, queuedUploadHold: 1 } },
+        options,
+      );
+    }
+    await File.updateMany(
+      marked(files),
+      { $unset: { expiredAt: 1 }, $set: { retentionHold: waiting } },
+      options,
+    );
+  };
   const settle = async (batch: Due[], tenantId: string | null): Promise<number> => {
     const reach = { tenantId, after: now };
     const first = await survey(mongoose, ids(batch), reach);
     const free = batch.filter((file) => !first.kept.has(file.file_id));
     const kept = batch.filter((file) => first.kept.has(file.file_id));
-    if (kept.length) {
-      await File.updateMany(
-        marked(kept),
-        { $unset: { expiredAt: 1 }, $set: { retentionHold: waiting } },
-        options,
-      );
-    }
+    await keep(kept);
     for (const [time, group] of bucket(free, (file) => until(file, first.until))) {
       await File.updateMany(
         {
@@ -346,13 +444,7 @@ export async function releaseHeldFiles(
     // extends its deadline.
     const second = await survey(mongoose, ids(free), reach);
     const back = free.filter((file) => second.kept.has(file.file_id));
-    if (back.length) {
-      await File.updateMany(
-        marked(back),
-        { $unset: { expiredAt: 1 }, $set: { retentionHold: waiting } },
-        options,
-      );
-    }
+    await keep(back);
     const done = free.filter((file) => !second.kept.has(file.file_id));
     const extended = done.filter((file) => until(file, second.until) > until(file, first.until));
     for (const [time, group] of bucket(extended, (file) => until(file, second.until))) {
@@ -365,7 +457,7 @@ export async function releaseHeldFiles(
     const result = done.length
       ? await File.updateMany(
           { ...marked(done), expiredAt: { $ne: null } },
-          { $unset: { retentionHold: 1 } },
+          { $unset: { retentionHold: 1, queuedUploadHold: 1 } },
           options,
         )
       : { modifiedCount: 0 };
@@ -373,7 +465,7 @@ export async function releaseHeldFiles(
   };
 
   const due = await File.find({ retentionHold: { $lte: now }, trashedAt: null })
-    .select('+retentionHold file_id tenantId expiredAt')
+    .select('+retentionHold +queuedUploadHold file_id tenantId expiredAt')
     .sort({ retentionHold: 1 })
     .limit(Math.max(1, limit))
     .lean<Due[]>();

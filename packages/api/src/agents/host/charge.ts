@@ -12,8 +12,8 @@ import type { Router } from 'express';
 import type { RunHostSettings } from './settings';
 import type { RunTicket } from './ticket';
 import { getBalanceTerms } from '~/middleware/checkBalance';
+import { getRecoveryTicket, getRunTicket } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { getRunTicket } from './context';
 import { readRunTicket } from './ticket';
 
 /** Where the web process writes what a run costs. */
@@ -132,6 +132,7 @@ export function createRunCharges(
     try {
       response = await fetch(new URL(RUN_CHARGE_PATH, web.url), {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
         body,
         signal: exiting.aborted
@@ -146,7 +147,7 @@ export function createRunCharges(
   }
 
   async function ask(user: string, charge: Charge, again = true): Promise<unknown> {
-    const ticket = getRunTicket();
+    const ticket = charge.kind === 'release' ? getRecoveryTicket() : getRunTicket();
     if (!ticket) throw new Error('Only a run can be charged from this process');
     const body = JSON.stringify({ ticket, user, charge });
     const started = Date.now();
@@ -285,7 +286,11 @@ export function addRunChargeCalls(
       return void res.status(400).json({ error: { code: 'invalid_run_charge' } });
     }
     const { ticket, user, charge } = parsed.data;
-    const run = readRunTicket(ticket, signingSecret());
+    const run = readRunTicket(
+      ticket,
+      signingSecret(),
+      charge.kind === 'release' ? 'release' : undefined,
+    );
     if (run?.userId !== user) {
       return void res.status(403).json({ error: { code: 'invalid_run_ticket' } });
     }

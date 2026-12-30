@@ -412,6 +412,9 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
               state.vectorDBFiles,
               primed.provisionState?.vectorDBFiles ?? [],
             );
+            state.refusedVectorFiles = state.refusedVectorFiles?.filter(
+              ({ file }) => !removed.has(file.file_id),
+            );
             const mergedTooLarge = merge(retainedTooLarge, incomingTooLarge);
             state.tooLargeCodeFiles = mergedTooLarge.length > 0 ? mergedTooLarge : undefined;
             if (newTooLarge.length > 0 || context.pendingOversizedCodeFiles) {
@@ -564,6 +567,18 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
             : undefined);
         if (provisionState) {
           provisionState.agentScopedFileIds = admittedSetupIds;
+          /* Publication refreshes the same turn. Keep refusals only for files still shared
+           * with this actor, and do not upload them again with the new files. */
+          const refused = existingContext?.provisionState?.refusedVectorFiles;
+          if (refused?.length) {
+            provisionState.refusedVectorFiles = refused.filter(({ file }) =>
+              admittedIds.has(file.file_id),
+            );
+            const ids = new Set(refused.map(({ file }) => file.file_id));
+            provisionState.vectorDBFiles = provisionState.vectorDBFiles.filter(
+              (file) => !ids.has(file.file_id),
+            );
+          }
           const destinations = new Map<string, string>();
           for (const planned of [
             source.provisionState?.codeEnvDestinations,

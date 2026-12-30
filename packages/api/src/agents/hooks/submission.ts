@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { ErrorTypes } from 'librechat-data-provider';
+import { ErrorTypes, DEFAULT_PLUGIN_GUARD_FAILURE } from 'librechat-data-provider';
 import type { PluginNote } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
@@ -136,9 +136,17 @@ export function setSubmissionHost(next: SubmissionHost | undefined): void {
 export async function checkSubmissionHere(
   { hooks, ...check }: HostedSubmission,
   signal: AbortSignal,
+  onGuardFailure?: string,
 ): Promise<SubmissionVerdict | undefined> {
   const source = getPluginHookSource();
-  const known = nameHooks(source?.submissionPlugins?.());
+  const plugins = source?.submissionPlugins?.();
+  if (
+    onGuardFailure !== undefined &&
+    onGuardFailure !== (plugins?.onGuardFailure ?? DEFAULT_PLUGIN_GUARD_FAILURE)
+  ) {
+    return undefined;
+  }
+  const known = nameHooks(plugins);
   const expected = [...hooks].sort();
   if (known.length !== expected.length || known.some((name, i) => name !== expected[i])) {
     return undefined;
@@ -159,8 +167,11 @@ async function checkSubmission(check: SubmissionCheck): Promise<SubmissionVerdic
   }
   const signal = AbortSignal.timeout(plugins.limitMs);
   try {
-    return await (remote?.({ ...check, hooks: nameHooks(plugins) }, signal) ??
-      here?.(check, signal));
+    return await (remote?.(
+      { ...check, hooks: nameHooks(plugins) },
+      signal,
+      plugins.onGuardFailure,
+    ) ?? here?.(check, signal));
   } catch (error) {
     logger.error('[pluginHooks] A message could not be checked', getSafeErrorMetadata(error));
     return judgeSubmission(plugins.unanswered, { ...check, ...plugins });

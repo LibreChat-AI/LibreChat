@@ -9,6 +9,7 @@ import type { MCPOptions } from '~/mcp/types';
 import { isMCPServerRefusal, isMCPTransportAuthenticationError } from '~/mcp/errors';
 import { createToolExecuteHandler } from '~/agents/handlers';
 import { allowSkillUse } from '~/skills/learning.helper';
+import { buildAppProxyErrorResponse } from '~/mcp/apps';
 import { MCPConnection } from '~/mcp/connection';
 import { mcpConfig } from '~/mcp/mcpConfig';
 
@@ -205,6 +206,27 @@ describe('servers of the revisions before 2026-07-28', () => {
       errorMessage: `MCP server rate limit reached (HTTP 429).${wait}`,
     });
     await expect(call(connection)).resolves.toMatchObject({ content: [{ text: 'Ready' }] });
+  });
+
+  it('preserves rate limits when an app reads a resource', async () => {
+    const { options } = await openServer({
+      initialize: initialize({ resources: {} }),
+      'resources/read': status(429, 'Busy', { 'Retry-After': '45' }),
+    });
+    const connection = new MCPConnection({
+      serverName: 'reader',
+      serverConfig: options,
+      capabilityProfile: 'apps',
+    });
+    closing.unshift(() => connection.dispose());
+    await connection.connect();
+    const response = await connection
+      .request({ method: 'resources/read', params: { uri: 'ui://app' } })
+      .catch((error) => buildAppProxyErrorResponse(error, 'Failed to read resource'));
+    expect(response).toMatchObject({
+      status: 429,
+      body: { message: expect.stringContaining('45 seconds') },
+    });
   });
 
   it('opens a new session when the server lost the old one', async () => {

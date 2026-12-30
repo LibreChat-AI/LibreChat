@@ -1,56 +1,98 @@
 import React from 'react';
-import '@testing-library/jest-dom';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { InputNumber } from './InputNumber';
 
 describe('InputNumber', () => {
-  it('dims the wrapper through the nested disabled input, which is where rc-input-number puts the state', () => {
-    const { container } = render(<InputNumber disabled defaultValue={1} aria-label="Amount" />);
-    const wrapper = container.firstElementChild as HTMLElement;
+  it('steps decimals exactly and respects the same bounds with keys and buttons', () => {
+    render(<InputNumber aria-label="Rate" min={0.1} max={2} step={0.1} defaultValue={0.2} />);
+    const field = screen.getByRole('spinbutton', { name: 'Rate' });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_increase' }));
+    expect(field).toHaveValue('0.3');
+    fireEvent.keyDown(field, { key: 'PageUp' });
+    expect(field).toHaveValue('1.3');
+    fireEvent.keyDown(field, { key: 'End' });
+    expect(field).toHaveValue('2');
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    expect(field).toHaveValue('1.9');
+    fireEvent.keyDown(field, { key: 'Home' });
+    expect(field).toHaveValue('0.1');
+    expect(screen.getByRole('button', { name: 'com_ui_decrease' })).toBeDisabled();
+  });
 
+  it('keeps string steps and bounds exact beyond the safe integer range', () => {
+    render(
+      <InputNumber
+        stringMode
+        aria-label="Amount"
+        min="9007199254740993"
+        max="9007199254740993.02"
+        step="0.01"
+        defaultValue="9007199254740993"
+      />,
+    );
+    const field = screen.getByRole('spinbutton');
+    const increase = screen.getByRole('button', { name: 'com_ui_increase' });
+    fireEvent.click(increase);
+    expect(field).toHaveValue('9007199254740993.01');
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    fireEvent.blur(field);
+    expect(field).toHaveValue('9007199254740993.02');
+    expect(increase).toBeDisabled();
+    fireEvent.keyDown(field, { key: 'PageDown' });
+    expect(field).toHaveValue('9007199254740993');
+  });
+
+  it('stores the displayed precision and rounds inward at a fractional limit', () => {
+    let saved: number | string | null = null;
+    render(
+      <InputNumber
+        aria-label="Rate"
+        precision={2}
+        step={0.005}
+        max={1.018}
+        defaultValue={1}
+        onChange={(value) => {
+          saved = value;
+        }}
+      />,
+    );
+    const field = screen.getByRole('spinbutton');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_increase' }));
+    fireEvent.keyDown(field, { key: 'End' });
+    expect(field).toHaveValue('1.01');
+    expect(saved).toBe(1.01);
+  });
+
+  it('keeps an empty draft and an unfinished negative value editable', () => {
+    render(<InputNumber aria-label="Level" defaultValue={-45} min={-100} max={-30} />);
+    const field = screen.getByRole('spinbutton');
+    for (const value of ['', '-', '-60']) {
+      fireEvent.change(field, { target: { value } });
+      expect(field).toHaveValue(value);
+    }
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    expect(field).toHaveValue('-59');
+  });
+
+  it('steps from the displayed default without focusing the text field', () => {
+    render(<InputNumber aria-label="Limit" placeholder="50" />);
+    const field = screen.getByRole('spinbutton');
+    expect(field).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_decrease' }));
+    expect(field).toHaveValue('49');
+    expect(field).not.toHaveFocus();
+    expect(screen.getByText('49')).toBeInTheDocument();
+    act(() => field.focus());
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    expect(field).toHaveValue('48');
+    expect(screen.queryByText('49')).not.toBeInTheDocument();
+  });
+
+  it('disables the input and both controls together', () => {
+    render(<InputNumber disabled defaultValue={1} aria-label="Amount" />);
     expect(screen.getByLabelText('Amount')).toBeDisabled();
-    expect(wrapper).toHaveClass('has-[:disabled]:opacity-50', 'has-[:disabled]:cursor-not-allowed');
-    expect(wrapper).not.toHaveClass('disabled:opacity-50');
-  });
-
-  it('keeps the fill recipe for a theme that paints disabled controls', () => {
-    const { container } = render(<InputNumber defaultValue={1} aria-label="Amount" />);
-
-    expect(container.firstElementChild).toHaveClass('theme-disabled-within:opacity-100');
-  });
-
-  /** The parts' disabled ink is a class the component adds while it is disabled, not a
-   *  `:has(:disabled) *` rule: a `:has()` whose subject is every descendant makes a `disabled`
-   *  flip anywhere re-style the whole subtree of every `:has()` anchor above it. */
-  it('restyles its parts for a fill theme only while it is disabled, without a :has() over every descendant', () => {
-    const parts = [
-      'theme-disabled-fill:[&_*]:border-border-disabled',
-      'theme-disabled-fill:[&_*]:text-text-disabled',
-    ];
-    const disabled = render(<InputNumber disabled defaultValue={1} aria-label="Off" />);
-    expect(disabled.container.firstElementChild).toHaveClass(...parts);
-    disabled.unmount();
-
-    const enabled = render(<InputNumber defaultValue={1} aria-label="On" />);
-    const wrapper = enabled.container.firstElementChild as HTMLElement;
-    expect(wrapper).not.toHaveClass(...parts);
-    expect(wrapper.className).not.toContain('theme-disabled-within:[&_*]');
-  });
-
-  it('draws the option variant as a borderless value that a caller can size', () => {
-    render(<InputNumber aria-label="count" variant="option" className="w-12" />);
-    const wrapper = screen.getByRole('spinbutton').closest('.rc-input-number');
-
-    expect(wrapper).toHaveClass('border-0', 'reset-rc-number-input', 'text-end', 'w-12');
-    expect(wrapper).not.toHaveClass('w-full');
-  });
-
-  it('paints the option variant focus state on the wrapper of the input that takes focus, over its hover fill', () => {
-    render(<InputNumber aria-label="count" variant="option" />);
-    const wrapper = screen.getByRole('spinbutton').closest('.rc-input-number');
-
-    expect(wrapper).toHaveClass('focus-within:bg-surface-secondary');
-    expect(wrapper).toHaveClass('hover:not-focus-within:bg-surface-hover');
-    expect(wrapper).not.toHaveClass('focus:bg-surface-secondary', 'hover:bg-surface-hover');
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toBeDisabled();
+    }
   });
 });

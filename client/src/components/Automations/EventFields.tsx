@@ -51,10 +51,12 @@ export function EventConnectionField({
   id,
   f,
   portal = true,
+  agentField = false,
 }: {
   id: string;
   f: EventFormModel;
   portal?: boolean;
+  agentField?: boolean;
 }) {
   const localize = useLocalize();
   const items = useMemo(
@@ -97,7 +99,7 @@ export function EventConnectionField({
           {localize(items.length === 0 ? 'com_ui_events_connect_first' : hint)}
         </Alert>
       )}
-      <div className="flex flex-col gap-1.5">
+      <div data-agent-field={agentField ? '' : undefined} className="flex flex-col gap-1.5">
         <Label htmlFor={`${id}-connection`} variant="secondary">
           {localize('com_ui_events_connection')}
         </Label>
@@ -123,7 +125,15 @@ export function EventConnectionField({
 }
 
 /** Lossless multi-event selector backed by `@librechat/client` `MultiSelect`. */
-export function EventTypeField({ f, disabled }: { f: EventFormModel; disabled?: boolean }) {
+export function EventTypeField({
+  f,
+  disabled,
+  agentField = false,
+}: {
+  f: EventFormModel;
+  disabled?: boolean;
+  agentField?: boolean;
+}) {
   const localize = useLocalize();
   const items = useMemo(
     () =>
@@ -139,8 +149,10 @@ export function EventTypeField({ f, disabled }: { f: EventFormModel; disabled?: 
   );
 
   return (
-    <div className="flex flex-col gap-1.5">
+    <div data-agent-field={agentField ? 'events' : undefined} className="flex flex-col gap-1.5">
       <MultiSelect
+        className={agentField ? 'contents' : undefined}
+        labelClassName={agentField ? 'mb-0' : undefined}
         items={items}
         label={localize('com_ui_events_listen')}
         placeholder={localize('com_ui_automations_event_pick')}

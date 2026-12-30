@@ -35,7 +35,6 @@ async function loadAsyncEndpoints() {
   const isGoogleKeyProvided = googleKey && googleKey.trim() !== '';
 
   if (isGoogleKeyProvided) {
-    /** If GOOGLE_KEY is provided, check if it's user_provided */
     googleUserProvides = isUserProvided(googleKey);
   } else {
     const serviceKeyPath = await getServiceKeyPath();

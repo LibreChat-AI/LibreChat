@@ -28,9 +28,6 @@ export function formatBackgroundCodeOutput(output: string): string {
       }
       try {
         const value: unknown = JSON.parse(trimmed);
-        if (value == null || typeof value !== 'object') {
-          return line;
-        }
         const indent = line.slice(0, line.length - line.trimStart().length);
         return `${indent}${JSON.stringify(value, null, 2).replace(/\n/g, `\n${indent}`)}`;
       } catch {

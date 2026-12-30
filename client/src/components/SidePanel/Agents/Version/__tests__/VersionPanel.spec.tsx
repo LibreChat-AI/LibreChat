@@ -236,6 +236,15 @@ describe('VersionPanel', () => {
     expect(mutate).toHaveBeenCalledWith({ agent_id: 'agent-123', version_index: 1 });
   });
 
+  test('does not send a restore while a save or picture upload is pending', () => {
+    const mutate = jest.fn();
+    jest.requireMock('~/data-provider').useRevertAgentVersionMutation.mockReturnValue({ mutate });
+    render(<VersionPanel isSaving />);
+    const [{ onRestore }] = (VersionContent as jest.Mock).mock.calls.at(-1);
+    onRestore(1);
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
   test('memoizes agent data correctly', () => {
     mockUseGetExpandedAgentByIdQuery.mockReturnValueOnce({
       data: mockAgentData,

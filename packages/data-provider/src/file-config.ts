@@ -327,6 +327,10 @@ const textualApplicationTypes = new Set([
 export const isAnthropicTextDocumentType = (mimeType?: string): boolean =>
   mimeType != null && (mimeType.startsWith('text/') || textualApplicationTypes.has(mimeType));
 
+/** Types that a Bedrock model is sent, apart from images: its document formats, and text as text. */
+export const isBedrockDocumentOrTextType = (mimeType?: string): boolean =>
+  isBedrockDocumentType(mimeType) || isAnthropicTextDocumentType(mimeType);
+
 /**
  * MIME types the Anthropic Messages API document path can send to the model
  * (mirrors `isBedrockDocumentType`): PDF via base64, textual types via a
@@ -606,6 +610,19 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
 };
 
 export const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+
+/** What the file picker offers for Bedrock besides images. */
+export const bedrockAccept: string = [
+  ...new Set([
+    'text/*',
+    ...bedrockDocumentExtensions.split(','),
+    ...Object.entries(codeTypeMapping)
+      .filter(
+        ([name, type]) => !extensionlessCodeNames.has(name) && isBedrockDocumentOrTextType(type),
+      )
+      .flatMap(([name, type]) => [`.${name}`, type]),
+  ]),
+].join(',');
 
 function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
@@ -1221,6 +1238,11 @@ export const knownMimeUniverse: readonly string[] = Array.from(
     ...documentMimeExtensions.map(([mimeType]) => mimeType),
     ...mimeAcceptCategories.flatMap((category) => category.samples),
   ]),
+);
+
+/** The known types that `isBedrockDocumentOrTextType` takes. */
+export const bedrockMimeTypes: readonly string[] = knownMimeUniverse.filter((type) =>
+  isBedrockDocumentOrTextType(type),
 );
 
 const categoryOf = (mimeType: string): MimeUploadCategory => {

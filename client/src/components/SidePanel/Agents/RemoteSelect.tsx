@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useContext, useEffect, useId, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { Alert, Button, Dropdown, Spinner, labelVariants } from '@librechat/client';
@@ -6,6 +6,8 @@ import type { A2AAgentOption } from 'librechat-data-provider';
 import type { RemoteChoice } from './remote';
 import type { AgentForm } from '~/common';
 import { isRemoteChoice, isRuntimeChanged, listCleared, listRefused } from './remote';
+import { AgentEditorContext } from '~/components/Automations/useAgentEditor';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { getRetryAfterSeconds } from '~/utils/errors';
 import { useA2AAgentQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -17,6 +19,7 @@ const LOCAL = '-';
 /** What the picked agent says of itself, or that it does not answer. */
 function RemoteSummary({ agent }: { agent: A2AAgentOption }) {
   const localize = useLocalize();
+  const page = useWorkspace();
   const { data, isError, isFetching, refetch, error, errorUpdatedAt } = useA2AAgentQuery(agent.id);
   const retryAfter = isError ? getRetryAfterSeconds(error) : undefined;
   const [remaining, setRemaining] = useState(0);
@@ -54,7 +57,11 @@ function RemoteSummary({ agent }: { agent: A2AAgentOption }) {
     const waiting = remaining > 0;
     return (
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p role="alert" className="text-status-error min-w-0 flex-1 text-xs">
+        {/* A narrow card has no room for both, and puts the button below. */}
+        <p
+          role="alert"
+          className={cn('text-status-error min-w-0 text-xs', page ? 'flex-[1_1_14rem]' : 'flex-1')}
+        >
           {localize('com_agents_remote_failed', { 0: agent.label })}
         </p>
         <Button
@@ -128,7 +135,9 @@ export default function RemoteSelect({
   const captionId = useId();
   const noteId = useId();
   const { setValue } = useFormContext<AgentForm>();
+  const editor = useContext(AgentEditorContext);
   const remote = isRemoteChoice(choice);
+  const current = picked?.id ?? unlisted ?? LOCAL;
 
   const items = [
     { value: LOCAL, label: localize('com_agents_runs_on_model') },
@@ -155,16 +164,20 @@ export default function RemoteSelect({
         <Dropdown
           variant="field"
           sameWidth
-          value={picked?.id ?? unlisted ?? LOCAL}
+          value={current}
           options={items}
           testId="agent-runs-on"
           aria-labelledby={captionId}
           aria-describedby={remote ? noteId : undefined}
-          onChange={(id) =>
-            setValue('sdk_runtime', id === LOCAL ? null : { id, protocolVersion: 1 }, {
-              shouldDirty: true,
-            })
-          }
+          onChange={(id) => {
+            if (id === current) return;
+            const change = () =>
+              setValue('sdk_runtime', id === LOCAL ? null : { id, protocolVersion: 1 }, {
+                shouldDirty: true,
+              });
+            if (editor) editor.beforeChange(change);
+            else change();
+          }}
         />
         {picked && <RemoteSummary agent={picked} />}
         {remote && <RemoteNote id={noteId} unlisted={unlisted} />}

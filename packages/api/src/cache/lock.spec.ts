@@ -193,7 +193,7 @@ describe('createDistributedLock (in-process)', () => {
     const lock = createDistributedLock({ now: () => currentTime });
 
     const token = await lock.acquire('key-1', 1000);
-    await lock.release('key-1', token as string);
+    expect(await lock.release('key-1', token as string)).toBe(true);
     const reacquired = await lock.acquire('key-1', 1000);
 
     expect(reacquired).toMatch(UUID_PATTERN);
@@ -210,14 +210,6 @@ describe('createDistributedLock (in-process)', () => {
     expect(released).toBe(false);
     expect(stillHeld).toBeNull();
     expect(await lock.extend('key-1', token as string, 1000)).toBe(true);
-  });
-
-  test('release returns true for the owner', async () => {
-    const lock = createDistributedLock({ now: () => 0 });
-
-    const token = await lock.acquire('key-1', 1000);
-
-    expect(await lock.release('key-1', token as string)).toBe(true);
   });
 
   test('release returns false for an unknown key', async () => {

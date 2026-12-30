@@ -34,7 +34,7 @@ export default function ItemDialogBody({ item, agentId, onClose }: Props) {
     return <SkillSection item={item} />;
   }
   if (item.kind === 'mcp') {
-    return <McpSection item={item} agentId={agentId} />;
+    return <McpSection key={item.id} onClose={onClose} item={item} agentId={agentId} />;
   }
   return <ActionSection item={item} agentId={agentId} onClose={onClose} />;
 }

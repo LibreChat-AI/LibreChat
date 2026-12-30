@@ -3,6 +3,7 @@ import {
   attachToolInputs,
   stampToolInputs,
   getToolInputTexts,
+  readAnsweredInputs,
   resolveToolInputResume,
   appendResolvedToolInputs,
   parseResolvedToolInputs,
@@ -112,6 +113,11 @@ describe('the records of answered questions', () => {
   it('are not made from a pause of another kind', () => {
     const other = { actionId: 'one', payload: { type: 'tool_approval' } } as Agents.PendingAction;
     expect(appendResolvedToolInputs(undefined, other, { a: answer })).toBeUndefined();
+  });
+
+  it('ignore inherited prototype keys when reading answers', () => {
+    expect(readAnsweredInputs(action('one', 'toString'), {})).toEqual([]);
+    expect(appendResolvedToolInputs(undefined, action('one', 'toString'), {})).toBeUndefined();
   });
 });
 

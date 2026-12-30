@@ -47,6 +47,7 @@ export default function GenericGrantAccessDialog({
   disabled = false,
   buttonClassName,
   compact = false,
+  showPeople = false,
   isLinked = false,
   canSharePublic: sharePublic,
   children,
@@ -69,6 +70,7 @@ export default function GenericGrantAccessDialog({
   buttonClassName?: string;
   /** Draws the trigger as one of a bar's quiet actions. */
   compact?: boolean;
+  showPeople?: boolean;
   /** Anyone can open it with a public link. The trigger says so, whoever else has access. */
   isLinked?: boolean;
   /**
@@ -392,6 +394,16 @@ export default function GenericGrantAccessDialog({
               title={shareTitle}
               audience={audience}
               compact={compact}
+              showPeople={showPeople}
+              people={
+                showPeople &&
+                permissionsData &&
+                !currentIsPublic &&
+                currentShares.length > 0 &&
+                currentShares.every((share) => share.type === PrincipalType.USER && !!share.id)
+                  ? new Set(currentShares.map((share) => share.id)).size
+                  : undefined
+              }
               disabled={disabled}
               className={buttonClassName}
             />

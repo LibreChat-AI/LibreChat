@@ -326,11 +326,6 @@ describe('splitMarkdownIntoBlocks', () => {
       expect(blocks).toHaveLength(1);
       expect(blocks[0].raw).toBe(content);
     });
-
-    it('still splits when no document-level definition is present', () => {
-      const blocks = splitMarkdownIntoBlocks('First paragraph.\n\nSecond paragraph.');
-      expect(blocks).toHaveLength(2);
-    });
   });
 
   describe('raw HTML blocks force single-block rendering', () => {

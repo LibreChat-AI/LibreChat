@@ -561,7 +561,6 @@ describe('subagent thread parent-scoped view', () => {
     const projected = view.controlReceipts.find(
       (receipt: { invocationId: string }) => receipt.invocationId === 'invocation-1',
     );
-    expect(projected).toBeDefined();
     expect(projected?.message).toBe('x'.repeat(1_000));
     expect(projected?.messageTruncated).not.toBe(true);
     expect(view.controlReceipts).toHaveLength(32);

@@ -113,6 +113,7 @@ beforeAll(async () => {
         claimRenewal: jest.fn(),
       },
       signIn: {
+        isBanned: async () => false,
         issue: jest.fn(),
         exchange: jest.fn(),
         limited: jest.fn(),
@@ -314,6 +315,35 @@ describe("the person's own key for stored texts", () => {
     expect(deps.findTextKey).not.toHaveBeenCalled();
   });
 });
+
+it.each(['tool', 'server', 'command'])(
+  'applies the disabled agent secrets setting to a %s',
+  async (kind) => {
+    deps.getConfig.mockResolvedValue({
+      config: {},
+      endpoints: { agents: { capabilities: [] } },
+    });
+    const agentId = 'agent-1';
+    const server = {
+      type: 'streamable-http',
+      url: 'https://files.example.test',
+      requiresOAuth: false,
+    } as const;
+    deps.resolveServers.mockResolvedValue({ files: server });
+    deps.readServerKey.mockResolvedValue({ KEY: 'demo' });
+    deps.readAgentSecret.mockResolvedValue({ KEY: 'demo' });
+    deps.db.listAgentSecrets.mockResolvedValue([
+      { agentId, name: 'SHOP', hosts: [], uses: { coding: true }, setBy: 'editor' },
+    ]);
+    const result = run(async (ask) => {
+      if (kind === 'tool') return ask.agentValues({ agentId, tool: 'flux' });
+      if (kind === 'server')
+        return ask.serverValues({ agentId, server: 'files', target: digestServerTarget(server) });
+      return ask.commands.list(agentId);
+    });
+    await expect(result).rejects.toMatchObject({ code: 'secrets_disabled' });
+  },
+);
 
 describe('the key of an agent for a tool', () => {
   const question = { agentId: 'agent-1', tool: 'flux' };

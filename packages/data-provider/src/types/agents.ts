@@ -40,6 +40,7 @@ export namespace Agents {
   export interface TerminalOutcome {
     createdAt: number;
     status: 'complete' | 'aborted' | 'error';
+    approvalExpired?: true;
     userMessageId: string;
     responseMessageId: string;
     clientRequestId?: string;
@@ -116,6 +117,8 @@ export namespace Agents {
     type?: ToolCallTypes.TOOL_CALL | 'tool_call';
     /** The name of the tool to be called */
     name: string;
+    /** The saved pause stopped this call before execution, at its permission gate. */
+    awaitingApproval?: true;
     /** Host-derived MCP server identity retained to disambiguate historical tool keys. */
     mcpServerName?: string;
 
@@ -1493,6 +1496,7 @@ export interface SaveOwnAgentSecretRequest extends AgentSecretRequest {
 export type TAgentsMap = Record<string, Agent | undefined>;
 
 export type AgentCreateParams = {
+  avatar_file?: File;
   sdk_runtime?: SdkRuntimeBinding | null;
   git_identity?: AgentGitIdentity;
   name?: string | null;
@@ -1538,6 +1542,9 @@ export type AgentCreateParams = {
 >;
 
 export type AgentUpdateParams = {
+  avatar_file?: File;
+  /** Null removes the override and restores the system step limit. */
+  recursion_limit?: number | null;
   sdk_runtime?: SdkRuntimeBinding | null;
   name?: string | null;
   description?: string | null;
@@ -1566,7 +1573,6 @@ export type AgentUpdateParams = {
   | 'code_additional_workspace_ids'
   | 'repositoryInstructions'
   | 'artifacts'
-  | 'recursion_limit'
   | 'category'
   | 'support_contact'
   | 'conversation_starters'
