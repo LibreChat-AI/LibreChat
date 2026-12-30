@@ -62,6 +62,7 @@ import ResetApprovals from '~/components/Agents/ResetApprovals';
 import AgentEditor from '~/components/Automations/AgentEditor';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { ErrorCard, PanelTransition } from '~/components/ui';
+import { comparableField } from './Version/isActiveVersion';
 import BackButton from '~/components/SidePanel/BackButton';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
@@ -396,6 +397,22 @@ export function computeInstructionsPromptChanged(
     lastLoadedPrompt ?? null,
   );
   return !isEqual(current, stored);
+}
+
+/** PATCH only edits. A form reset fills defaults that older records never stored.
+ * Sending a whole form also undoes unrelated edits made in another tab. */
+function agentChanges(payload: AgentUpdateParams, stored?: Agent): AgentUpdateParams {
+  if (!stored) return payload;
+  const changes = { ...payload };
+  for (const key of Object.keys(payload) as Array<keyof AgentUpdateParams & keyof Agent>) {
+    if (
+      payload[key] === undefined ||
+      isEqual(comparableField(key, payload[key]), comparableField(key, stored[key]))
+    ) {
+      delete changes[key];
+    }
+  }
+  return changes;
 }
 
 type UploadAvatarFn = (variables: { agent_id: string; formData: FormData }) => Promise<Agent>;
@@ -826,6 +843,13 @@ function AgentPanelBody({
     },
   });
 
+  const syncAvatar = (file: File | undefined, saved: Agent) => {
+    if (!file || file !== getValues('avatar_file')) return;
+    setValue('avatar_preview', saved.avatar?.filepath ?? '', { shouldDirty: false });
+    setValue('avatar_file', null, { shouldDirty: false });
+    setValue('avatar_action', null, { shouldDirty: false });
+  };
+
   const handleAvatarUpload = useCallback(
     async (agentId?: string | null) => {
       const avatarActionState = getValues('avatar_action');
@@ -967,7 +991,7 @@ function AgentPanelBody({
       submittedDirtyRef.current = hasPersistedDirtyFields(dirtyFields, getValues('avatar_action'));
       submittedRef.current = { payload: variables.data, previous: expandedAgentQuery.data };
     },
-    onSuccess: async (data, variables) => {
+    onSuccess: (data, variables) => {
       if (!afterSave.current(variables)) return;
       afterSave.land();
       const avatarActionState = getValues('avatar_action');
@@ -1001,21 +1025,8 @@ function AgentPanelBody({
         setValue('agent', savedOption(agentOption, data), { shouldDirty: false });
       }
 
-      /* A failed upload leaves its file pending, so a queued leave or chat waits for a retry. */
-      let avatarFailed = false;
-      try {
-        await handleAvatarUpload(data.id ?? agent_id);
-      } catch (error) {
-        avatarFailed = true;
-        console.error('[AgentPanel] Avatar upload failed after update', error);
-        showToast({
-          message: localize('com_agents_avatar_upload_error'),
-          status: 'error',
-        });
-      }
-
-      if (!afterSave.current(variables)) return;
-      if (avatarActionState === 'reset') {
+      syncAvatar(variables.data.avatar_file, data);
+      if (variables.data.avatar === null && avatarActionState === 'reset') {
         afterSave.quietly();
         setValue('avatar_action', null, { shouldDirty: false });
         setValue('avatar_file', null, { shouldDirty: false });
@@ -1026,10 +1037,6 @@ function AgentPanelBody({
       previousVersionRef.current = undefined;
       submittedDirtyRef.current = false;
       submittedRef.current = {};
-      if (avatarFailed) {
-        afterSave.drop();
-        return;
-      }
       runAfterSave(data.id ?? agent_id);
     },
     onError: (err, variables) => {
@@ -1044,10 +1051,9 @@ function AgentPanelBody({
 
   const create = useCreateAgentMutation({
     onMutate: (variables) => afterSave.begin(variables),
-    onSuccess: async (data, variables) => {
+    onSuccess: (data, variables) => {
       if (!afterSave.current(variables)) return;
-      // Replacing "new" with the created ID would cancel a blocked Back while
-      // the avatar uploads. Adopt it only if the queued navigation falls through.
+      // Replacing "new" with the created ID would cancel a blocked Back.
       afterSave.land(data.id);
       const leaving = workspace && afterSave.pending();
       const adopt = () => setCurrentAgentId(data.id);
@@ -1060,23 +1066,7 @@ function AgentPanelBody({
         }`,
       });
 
-      let avatarFailed = false;
-      try {
-        await handleAvatarUpload(data.id);
-      } catch (error) {
-        avatarFailed = true;
-        console.error('[AgentPanel] Avatar upload failed after create', error);
-        showToast({
-          message: localize('com_agents_avatar_upload_error'),
-          status: 'error',
-        });
-      }
-      if (!afterSave.current(variables)) return;
-      if (avatarFailed) {
-        afterSave.drop();
-        if (leaving) adopt();
-        return;
-      }
+      syncAvatar(variables.avatar_file, data);
       runAfterSave(data.id, leaving ? adopt : undefined);
     },
     onError: (err, variables) => {
@@ -1145,6 +1135,8 @@ function AgentPanelBody({
       );
       const basePayload = {
         ...composed.payload,
+        ...(data.avatar_action === 'upload' &&
+          data.avatar_file && { avatar_file: data.avatar_file }),
         ...composeRuntimePayload(data, remote, {
           model: composed.model,
           provider: composed.provider,
@@ -1154,7 +1146,16 @@ function AgentPanelBody({
       const { provider, model } = basePayload;
 
       if (agent_id) {
-        if (data.avatar_action === 'upload' && !starters && isAvatarUploadOnlyDirty(dirtyFields)) {
+        const changes = agentChanges(
+          basePayload,
+          isSavedAgentOption(data.agent, agent_id) ? data.agent : undefined,
+        );
+        if (
+          data.avatar_action === 'upload' &&
+          !starters &&
+          (isAvatarUploadOnlyDirty(dirtyFields) ||
+            Object.keys(changes).every((key) => key === 'avatar_file'))
+        ) {
           try {
             const uploaded = await handleAvatarUpload(agent_id);
             if (uploaded) {
@@ -1179,7 +1180,10 @@ function AgentPanelBody({
             : null;
         submittedStartersRef.current = { agentId: agent_id, starters: data.conversation_starters };
         promoteStarter();
-        update.mutate({ agent_id, data: basePayload });
+        update.mutate({
+          agent_id,
+          data: changes,
+        });
         return 'pending';
       }
 

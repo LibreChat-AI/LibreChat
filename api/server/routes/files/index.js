@@ -75,7 +75,7 @@ const initialize = async () => {
     restoreTenantContextFromReq,
   );
   router.post(
-    '/images/agents/:agent_id/avatar',
+    ['/images/agents/:agent_id/avatar', '/images/agents/save', '/images/agents/:id/save'],
     upload.single('file'),
     rejectNonStringUploadFields,
     restoreTenantContextFromReq,

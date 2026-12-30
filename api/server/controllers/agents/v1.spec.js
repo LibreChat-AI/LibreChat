@@ -113,6 +113,7 @@ const {
   duplicateAgent: duplicateAgentHandler,
   revertAgentVersion: revertAgentVersionHandler,
   updateAgent: routeUpdateAgent,
+  updateWithAvatar,
   updateAgentForRequest,
   getListAgents: getListAgentsHandler,
   uploadAgentAvatar: uploadAgentAvatarHandler,
@@ -8259,6 +8260,30 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           deleteFile: jest.fn(),
         });
         resizeAvatar.mockResolvedValue(Buffer.from('resized'));
+      });
+
+      test('saves a replacement picture and a starter together without changing prior versions', async () => {
+        const agent = await db.createAgent({
+          id: `agent_${nanoid()}`,
+          author: new mongoose.Types.ObjectId(),
+          name: 'Garden',
+          provider: 'openAI',
+          model: 'gpt-4',
+          avatar: { source: 'local', filepath: '/images/old.png' },
+        });
+        mockReq.params = { id: agent.id };
+        mockReq.file = { path: createTempAvatarFile(), originalname: 'garden.png' };
+        mockReq.body = { agent: JSON.stringify({ conversation_starters: ['Summer'] }) };
+        await authorizeUpdate(mockReq, mockRes, () => updateWithAvatar(mockReq, mockRes));
+        const stored = await Agent.findOne({ id: agent.id }).lean();
+        expect(stored.versions).toHaveLength(2);
+        expect(stored.versions[0].avatar.filepath).toBe('/images/old.png');
+        expect(stored.versions[1]).toMatchObject({
+          avatar: { filepath: 'https://cdn.example/avatar.png' },
+          conversation_starters: ['Summer'],
+        });
+        expect(String(stored.versions[1].updatedBy)).toBe(String(mockReq.user.id));
+        expect(stored.avatar).toEqual(stored.versions[1].avatar);
       });
 
       test('redacts an inaccessible link inside versions[] in the avatar-upload response', async () => {

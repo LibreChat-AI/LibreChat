@@ -7,6 +7,8 @@ const {
   refreshAgentS3AvatarUrl,
   persistAgentWithCopiedS3Avatar,
   replaceAgentAvatar,
+  avatarForm,
+  saveWithAgentAvatar,
   toCreatedAgent,
   sendAgentRefusal,
   checkAgentContent,
@@ -31,13 +33,7 @@ const {
   normalizeToolResourceFiles,
   resolveDuplicateToolResources,
   pruneToolResourceFileIds,
-  inspectContent,
   checkActionContent,
-  extractFileContent,
-  hasActiveFileFieldPolicy,
-  contentFilterBlockResponse,
-  contentFilterUninspectableResponse,
-  getBlockedUninspectableFileField,
   isActiveAgentWorkspaceConfiguration,
   resolveAgentWorkspaceRestoreConfiguration,
   validateStatefulCodeEnvironment,
@@ -58,7 +54,6 @@ const {
   prepareDuplicateMCP,
   sanitizeAzureAgent,
   sanitizeAzureAgents,
-  removeStagedUpload,
   supportsImageArea,
   settleAll,
   withCopiedAgentSecrets,
@@ -291,7 +286,15 @@ const createAgentForRequest = (req, input, fixed) =>
     request: req,
     fixed,
     deps: {
-      createAgent: (agentData) => db.createAgent(agentData).then(toCreatedAgent),
+      createAgent: (agentData) =>
+        saveWithAgentAvatar(
+          req,
+          agentData.id,
+          undefined,
+          agentData,
+          (data) => db.createAgent(data).then(toCreatedAgent),
+          storeAvatar,
+        ),
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
@@ -475,7 +478,14 @@ const updateAgentForRequest = (req, authorized, input) => {
     request: req,
     deps: {
       updateAgent: (search, updateData, options) =>
-        db.updateAgent(search, updateData, options).then(toUpdatableAgent),
+        saveWithAgentAvatar(
+          req,
+          search.id,
+          authorized.agent.avatar,
+          updateData,
+          (data) => db.updateAgent(search, data, options).then(toUpdatableAgent),
+          storeAvatar,
+        ),
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
@@ -954,6 +964,48 @@ const getListAgentsHandler = async (req, res) => {
   }
 };
 
+async function storeAvatar(req, agent_id, previous, updateAgent) {
+  const buffer = await fs.readFile(req.file.path);
+  const fileStrategy = getFileStrategy(req.config, { isAvatar: true });
+  const resizedBuffer = await resizeAvatar({
+    userId: req.user.id,
+    input: buffer,
+  });
+
+  const { processAvatar } = getStrategyFunctions(fileStrategy);
+  const avatarUrl = await processAvatar({
+    buffer: resizedBuffer,
+    userId: req.user.id,
+    manual: 'false',
+    agentId: agent_id,
+    tenantId: req.user.tenantId,
+  });
+
+  const updatedAgent = await replaceAgentAvatar({
+    req,
+    agentId: agent_id,
+    previous,
+    next: {
+      filepath: avatarUrl,
+      source: fileStrategy,
+    },
+    userId: req.user.id,
+    tenantId: req.user.tenantId,
+    updateAgent,
+    getAgent: () => db.getAgent({ id: agent_id }, { avatar: 1 }, { primary: true }),
+    getDeleter: (source) => getStrategyFunctions(source)?.deleteFile,
+    deleteFileByFilter: db.deleteFileByFilter,
+  });
+  try {
+    const avatarCache = getLogStores(CacheKeys.S3_EXPIRY_INTERVAL);
+    await avatarCache.delete(getAgentListAvatarRefreshKey(req.user));
+  } catch (cacheErr) {
+    logger.error('[/:agent_id/avatar] Error invalidating avatar refresh cache', cacheErr);
+  }
+
+  return updatedAgent;
+}
+
 /**
  * Uploads and updates an avatar for a specific agent.
  * @route POST /:agent_id/avatar
@@ -966,101 +1018,29 @@ const getListAgentsHandler = async (req, res) => {
  * @returns {Promise<void>} 200 - success response - application/json
  */
 const uploadAgentAvatarHandler = async (req, res) => {
-  try {
-    const appConfig = req.config;
-    if (!req.file) {
-      return res.status(400).json({ message: 'No file uploaded' });
-    }
-    filterFile({ req, file: req.file, image: true, isAvatar: true });
-    if (hasActiveFileFieldPolicy(req.config?.filters, ['name', 'content'])) {
-      const finding = inspectContent(extractFileContent({ name: req.file.originalname }), {
-        filters: req.config.filters,
-      });
-      if (finding != null) {
-        return res.status(400).json(contentFilterBlockResponse(finding));
-      }
-      const uninspectableField = getBlockedUninspectableFileField(req.config.filters, ['content']);
-      if (uninspectableField != null) {
-        return res.status(400).json(contentFilterUninspectableResponse(uninspectableField));
-      }
-    }
-
-    const { agent_id } = req.params;
-    if (!agent_id) {
-      return res.status(400).json({ message: 'Agent ID is required' });
-    }
-
-    const existingAgent = await db.getAgent({ id: agent_id });
-
-    if (!existingAgent) {
-      return res.status(404).json({ error: 'Agent not found' });
-    }
-
-    const buffer = await fs.readFile(req.file.path);
-    const fileStrategy = getFileStrategy(appConfig, { isAvatar: true });
-    const resizedBuffer = await resizeAvatar({
-      userId: req.user.id,
-      input: buffer,
-    });
-
-    const { processAvatar } = getStrategyFunctions(fileStrategy);
-    const avatarUrl = await processAvatar({
-      buffer: resizedBuffer,
-      userId: req.user.id,
-      manual: 'false',
-      agentId: agent_id,
-      tenantId: req.user.tenantId,
-    });
-
-    const updatedAgent = await replaceAgentAvatar({
-      req,
-      agentId: agent_id,
-      previous: existingAgent.avatar,
-      next: {
-        filepath: avatarUrl,
-        source: fileStrategy,
-      },
-      userId: req.user.id,
-      tenantId: req.user.tenantId,
-      updateAgent: (data) =>
-        db.updateAgent({ id: agent_id }, data, {
-          updatingUserId: req.user.id,
-        }),
-      getAgent: () => db.getAgent({ id: agent_id }, { avatar: 1 }, { primary: true }),
-      getDeleter: (source) => getStrategyFunctions(source)?.deleteFile,
-      deleteFileByFilter: db.deleteFileByFilter,
-    });
-    await attachOwnerContacts([updatedAgent]);
-
-    try {
-      const avatarCache = getLogStores(CacheKeys.S3_EXPIRY_INTERVAL);
-      await avatarCache.delete(getAgentListAvatarRefreshKey(req.user));
-    } catch (cacheErr) {
-      logger.error('[/:agent_id/avatar] Error invalidating avatar refresh cache', cacheErr);
-    }
-
-    // Same EDIT-scoped restricted-stub treatment as the other write handlers.
-    const presentedAgent = await instructionsPromptAccess.presentForEditor({
-      user: req.user,
-      agent: updatedAgent,
-    });
-
-    res.status(201).json(sanitizeAzureAgent(presentedAgent));
-  } catch (error) {
-    const message = 'An error occurred while updating the Agent Avatar';
-    logger.error(
-      `[/:agent_id/avatar] ${message} (${req.params?.agent_id ?? 'unknown agent'})`,
-      error,
-    );
-    res.status(500).json({ message });
-  } finally {
-    try {
-      await removeStagedUpload(req.file.path);
-      logger.debug('[/:agent_id/avatar] Temp. image upload file deleted');
-    } catch {
-      logger.debug('[/:agent_id/avatar] Temp. image upload file already deleted');
-    }
+  const { agent_id } = req.params;
+  if (!agent_id) {
+    return res.status(400).json({ message: 'Agent ID is required' });
   }
+
+  const existingAgent = await db.getAgent({ id: agent_id });
+
+  if (!existingAgent) {
+    return res.status(404).json({ error: 'Agent not found' });
+  }
+
+  const updatedAgent = await storeAvatar(req, agent_id, existingAgent.avatar, (data) =>
+    db.updateAgent({ id: agent_id }, data, { updatingUserId: req.user.id }),
+  );
+  await attachOwnerContacts([updatedAgent]);
+
+  // Same EDIT-scoped restricted-stub treatment as the other write handlers.
+  const presentedAgent = await instructionsPromptAccess.presentForEditor({
+    user: req.user,
+    agent: updatedAgent,
+  });
+
+  res.status(201).json(sanitizeAzureAgent(presentedAgent));
 };
 
 /**
@@ -1312,7 +1292,9 @@ module.exports = {
   duplicateAgent: duplicateAgentHandler,
   deleteAgent: deleteAgentHandler,
   getListAgents: getListAgentsHandler,
-  uploadAgentAvatar: uploadAgentAvatarHandler,
+  uploadAgentAvatar: avatarForm(uploadAgentAvatarHandler, filterFile, 'avatar'),
+  createWithAvatar: avatarForm(createAgentHandler, filterFile, 'agent'),
+  updateWithAvatar: avatarForm(updateAgentHandler, filterFile, 'agent'),
   revertAgentVersion: revertAgentVersionHandler,
   getAgentCategories,
   filterAuthorizedTools,

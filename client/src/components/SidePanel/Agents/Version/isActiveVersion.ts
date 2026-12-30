@@ -37,6 +37,41 @@ const normalizeAvatar = (value: unknown): { source: string; filepath: string } |
   };
 };
 
+/** The editor fills defaults that older records omit. Snapshots can also keep empty
+ * objects that Mongo drops on a later read. Use the same values for edits and labels. */
+export function comparableField(key: string, value: unknown): unknown {
+  switch (key) {
+    case 'avatar':
+      return normalizeAvatar(value);
+    case 'category':
+      return value ?? 'general';
+    case 'stateful_code_environment':
+      return value ?? 'user';
+    case 'support_contact':
+      return Object.fromEntries(
+        Object.entries(optionalObject(value)).filter(([, entry]) => entry != null),
+      );
+    case 'model_parameters':
+    case 'tool_options':
+      return value ?? {};
+    case 'tools':
+    case 'skills':
+    case 'actions':
+      return sortedStrings(value);
+    case 'conversation_starters':
+    case 'agent_ids':
+    case 'edges':
+      return value ?? [];
+    case 'end_after_tools':
+    case 'hide_sequential_outputs':
+    case 'stateful_code_sessions':
+    case 'text_only':
+      return value ?? false;
+    default:
+      return value ?? null;
+  }
+}
+
 /**
  * Fields that `revertAgentVersion` (`packages/data-schemas/src/methods/agent.ts`) `$unset`s when
  * absent from a snapshot. An older snapshot without one of these still matches a current agent

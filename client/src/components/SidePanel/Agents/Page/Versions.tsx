@@ -7,17 +7,30 @@ import type { VersionContext, VersionRecord, VersionWithId } from '../Version/ty
 import type { MenuItemProps } from '~/common/menus';
 import type { TranslationKeys } from '~/hooks';
 import { ClockContext } from '~/components/Workspace/presentation';
+import { comparableField } from '../Version/isActiveVersion';
 import { useLocalize } from '~/hooks';
 
 const fields: [TranslationKeys, string[]][] = [
   ['com_ui_name', ['name']],
+  ['com_ui_avatar', ['avatar']],
   ['com_ui_description', ['description']],
   ['com_ui_category', ['category']],
   ['com_ui_model', ['provider', 'model', 'sdk_runtime']],
   ['com_ui_model_parameters', ['model_parameters', 'text_only']],
   ['com_ui_instructions', ['instructions', 'instructionsPrompt']],
   ['com_ui_conversation_starters', ['conversation_starters']],
-  ['com_ui_tools_section_title', ['tools', 'capabilities', 'tool_options', 'actions']],
+  [
+    'com_ui_tools_section_title',
+    [
+      'tools',
+      'capabilities',
+      'tool_options',
+      'actions',
+      'end_after_tools',
+      'hide_sequential_outputs',
+      'stateful_code_sessions',
+    ],
+  ],
   ['com_ui_skills', ['skills', 'skills_enabled', 'skills_scope', 'skill_authoring_enabled']],
   ['com_agents_file_context_label', ['tool_resources']],
   ['com_ui_support_contact', ['support_contact']],
@@ -35,10 +48,8 @@ function changes(
   }
   const labels = fields
     .filter(([, keys]) =>
-      keys.some((key) =>
-        key === 'category'
-          ? (version.category ?? 'general') !== (previous.category ?? 'general')
-          : !isEqual(version[key], previous[key]),
+      keys.some(
+        (key) => !isEqual(comparableField(key, version[key]), comparableField(key, previous[key])),
       ),
     )
     .map(([label]) =>

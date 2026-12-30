@@ -2064,6 +2064,41 @@ describe('AgentPanel - full page', () => {
     expect(mockRevealChat).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { starter: 'Summer', expected: { conversation_starters: ['Summer'] } },
+    { starter: 'Spring', expected: {} },
+  ])(
+    'only sends edits when saving "$starter" after attaching files to an older agent',
+    async ({ starter, expected }) => {
+      const { mockUpdateAgent } = setupMocks();
+      const agent = createMockAgent({
+        name: 'Test Agent',
+        description: 'Test description',
+        tools: ['web_search', 'context'],
+        tool_resources: { context: { file_ids: ['spring'] } },
+        avatar: { filepath: '/images/garden.png', source: 'local' },
+        conversation_starters: ['Spring'],
+      });
+      mockFormDefaults = {
+        agent: { ...agent, label: 'Test Agent', value: agent.id },
+        tools: ['context'],
+        web_search: true,
+        end_after_tools: false,
+        hide_sequential_outputs: false,
+        conversation_starters: [starter],
+      };
+      mockUpdateAgent.mockResolvedValue({ ...agent, conversation_starters: [starter] });
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => {
+        expect(mockUpdateAgent.mock.calls[0]?.[0].data).toEqual(expected);
+      });
+    },
+  );
+
   it('stores the starter still on the free line when the save shortcut is pressed', async () => {
     const { mockUpdateAgent } = setupMocks();
     mockUpdateAgent.mockResolvedValue(createMockAgent({ version: 3 }));
@@ -2190,10 +2225,9 @@ describe('AgentPanel - full page', () => {
       expect(capturedFormMethods?.getValues('tools')).toEqual(tools);
     });
 
-    it('stays in the editor when the avatar upload after the save fails', async () => {
-      const finish = pendingUpdate();
-      const upload = dataService.uploadAgentAvatar as jest.Mock;
-      upload.mockRejectedValueOnce(new Error('upload failed'));
+    it('keeps the picture and other edits for retry if their save fails', async () => {
+      const { mockUpdateAgent } = setupMocks();
+      mockUpdateAgent.mockRejectedValueOnce(new Error('upload failed'));
       render(<AgentPanel />, { wrapper: createPageWrapper() });
       act(() => {
         capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
@@ -2207,16 +2241,14 @@ describe('AgentPanel - full page', () => {
       act(() => {
         mockFormSubmitHandler?.();
       });
-      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
-      await act(async () => {
-        finish();
-      });
-      await waitFor(() => expect(upload).toHaveBeenCalled());
       await waitFor(() =>
-        expect(mockShowToast).toHaveBeenCalledWith(
-          expect.objectContaining({ message: 'com_agents_avatar_upload_error' }),
-        ),
+        expect(mockShowToast).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' })),
       );
+      expect(mockUpdateAgent.mock.calls[0][0].data).toMatchObject({
+        name: 'Renamed',
+        avatar_file: capturedFormMethods?.getValues('avatar_file'),
+      });
+      expect(capturedFormMethods?.getValues('avatar_action')).toBe('upload');
       expect(mockRevealChat).not.toHaveBeenCalled();
     });
 
