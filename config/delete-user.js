@@ -214,6 +214,7 @@ async function gracefulExit(code = 0) {
       role: user.role,
       userId: uid,
       tenantId: user.tenantId,
+      failClosed: true,
     });
     initializeFileStorage(userAppConfig);
     const fileRequest = {

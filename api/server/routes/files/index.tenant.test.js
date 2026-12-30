@@ -29,6 +29,7 @@ jest.mock('~/server/middleware', () => ({
     };
     next();
   },
+  strictConfigMiddleware: (req, res, next) => next(),
   requireJwtAuth: (req, res, next) => {
     req.user = mockCurrentUser;
     const tenantId = req.user?.tenantId;

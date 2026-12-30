@@ -19,6 +19,7 @@ import {
 } from '~/Providers/MessagesViewContext';
 import { hasCopyableText } from '~/hooks/Messages/useCopyToClipboard';
 import '~/Providers/MessagesHostContext';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import store from '~/store';
 
 const chatContract = (isSubmitting: boolean) => ({ index: 0, isSubmitting }) as ChatContract;
@@ -67,6 +68,7 @@ function renderHoverButtons({
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  queryClient.setQueryData(startupConfigKey(false), {});
 
   const initializeState = ({ set }: MutableSnapshot) => {
     set(store.textToSpeech, textToSpeech);

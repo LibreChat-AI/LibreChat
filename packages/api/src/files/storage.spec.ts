@@ -562,28 +562,22 @@ describe('createDeleteFileWithSecondaryStorage', () => {
     expect(file.embedded).toBe(true);
   });
 
-  it.each([undefined, false])(
-    'stages embedded cleanup before reader rollout (%s)',
-    async (enabled) => {
-      const { primary, vectors, code, remove } = setup();
-      const staged = { ...req, config: { fileConfig: { retainedFileCleanup: enabled } } };
-      await expect(remove(staged, file)).rejects.toThrow('fileConfig.retainedFileCleanup');
-      expect(primary).not.toHaveBeenCalled();
-      expect(vectors).not.toHaveBeenCalled();
-      expect(code).not.toHaveBeenCalled();
-      expect(file.embedded).toBe(true);
+  it.each([true, false])(
+    'keeps code copies when cleanup is disabled (embedded %s)',
+    async (embedded) => {
+      const { remove } = setup();
+      const disabled = { ...req, config: { fileConfig: { retainedFileCleanup: false } } };
+      await expect(remove(disabled, { ...file, embedded })).rejects.toThrow(
+        'fileConfig.retainedFileCleanup',
+      );
     },
   );
 
-  it('stages code-reference invalidation before marker-aware readers are deployed', async () => {
-    const { primary, code, vectors, remove } = setup();
-    const codeOnly = { ...file, embedded: false };
-    await expect(remove({ ...req, config: { fileConfig: {} } }, codeOnly)).rejects.toThrow(
-      'fileConfig.retainedFileCleanup',
-    );
-    expect(primary).not.toHaveBeenCalled();
-    expect(code).not.toHaveBeenCalled();
-    expect(vectors).not.toHaveBeenCalled();
+  it('allows code cleanup by default without trusting recorded vectors', async () => {
+    const { remove } = setup();
+    const defaults = { ...req, config: { fileConfig: {} } };
+    await expect(remove(defaults, file)).rejects.toThrow('fileConfig.vectorOwnershipTrackingStart');
+    await expect(remove(defaults, { ...file, embedded: false })).resolves.toBeUndefined();
   });
 
   it('retains primary when code cleanup was skipped', async () => {

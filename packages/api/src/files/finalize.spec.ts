@@ -136,7 +136,13 @@ it('logs which records an administrator has to act on, and why', async () => {
   const record = { _id: 'record-1', file_id: 'kept', embedded: true };
 
   await finalizeFileDeletion(
-    { ...params, deletedFileIds: [], failedFileIds: ['kept'], files: [record], fileConfig: {} },
+    {
+      ...params,
+      deletedFileIds: [],
+      failedFileIds: ['kept'],
+      files: [record],
+      fileConfig: { retainedFileCleanup: false },
+    },
     deps,
   );
 

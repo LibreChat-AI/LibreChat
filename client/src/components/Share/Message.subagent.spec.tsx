@@ -11,6 +11,7 @@ import type {
   TMessage,
   TMessageContentParts,
 } from 'librechat-data-provider';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { ShareMessagesProvider } from './ShareMessagesProvider';
 import { ShareContext } from '~/Providers/ShareContext';
 import { ChatSurfaceHarness } from 'test/harness';
@@ -102,6 +103,7 @@ function renderShared(content: TMessageContentParts[]) {
   };
   const messages = [prompt, reply];
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(startupConfigKey(false), {});
   render(
     <QueryClientProvider client={queryClient}>
       <ChatSurfaceHarness>
