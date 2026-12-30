@@ -39,10 +39,15 @@ const toImagePath = (value: string, avatar: boolean, endpoint?: string): string 
   return avatar ? `${path}${new URL(stripAzureAvatarURL(value)).search}` : path;
 };
 
-const strip = (value: string, avatar = false, endpoint?: string): string => {
+const strip = (
+  value: string,
+  avatar = false,
+  endpoint?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string => {
   try {
     return (
-      toImagePath(value, avatar, getPrivateEndpoint(process.env, endpoint)) ??
+      toImagePath(value, avatar, getPrivateEndpoint(env, endpoint)) ??
       (avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value))
     );
   } catch {
@@ -112,7 +117,11 @@ export function getReplacer(res: {
 }
 
 /** Only Azure-sourced records are eligible; preserve stored records and other providers' URLs. */
-export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T {
+export function sanitizeAzureFile<T extends File>(
+  file: T,
+  endpoint?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): T {
   if (typeof file.filepath !== 'string') {
     return file;
   }
@@ -122,16 +131,13 @@ export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T
   ) {
     return file;
   }
-  const filepath = strip(file.filepath, false, endpoint);
+  const filepath = strip(file.filepath, false, endpoint, env);
   return filepath === file.filepath ? file : { ...file, filepath };
 }
 
 /** Rewrites private Azure and S3 image filepaths for non-`res.json` serializers. */
-export function sanitizeClientFile<T extends File>(
-  file: T,
-  env: NodeJS.ProcessEnv = process.env,
-): T {
-  const sanitized = sanitizeAzureFile(file);
+export function sanitizeClientFile<T extends File>(file: T, env: NodeJS.ProcessEnv): T {
+  const sanitized = sanitizeAzureFile(file, undefined, env);
   if (sanitized.source !== FileSources.s3 || typeof sanitized.filepath !== 'string') {
     return sanitized;
   }

@@ -146,9 +146,10 @@ export function sendUploadSuccess<T extends object>(
   sseStream: UploadSseStream | null | undefined,
   message: string,
   result: T,
+  env: NodeJS.ProcessEnv,
   warning?: string,
 ): void {
-  const file = sanitizeClientFile(result);
+  const file = sanitizeClientFile(result, env);
   const payload = warning ? { message, ...file, warning } : { message, ...file };
   if (sseStream) {
     sseStream.sendData(payload);
