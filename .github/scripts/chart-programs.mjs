@@ -135,7 +135,10 @@ function startOutside() {
   const [network] = JSON.parse(docker('inspect', 'outside'));
   const { IPAddress, GlobalIPv6Address } = network.NetworkSettings.Networks.kind;
   const node = read('get', 'nodes', '-o', 'jsonpath={.items[0].metadata.name}');
-  docker('exec', node, 'ip', 'route', 'add', '168.63.129.16/32', 'via', IPAddress);
+  /** Only this port: on the machine of the check the address can also be its name server. */
+  const port = ['to', '168.63.129.16', 'ipproto', 'tcp', 'dport', '443'];
+  docker('exec', node, 'ip', 'rule', 'add', ...port, 'table', '443');
+  docker('exec', node, 'ip', 'route', 'add', 'default', 'via', IPAddress, 'table', '443');
   docker('exec', node, 'ip', '-6', 'route', 'add', '64:ff9b::/32', 'via', GlobalIPv6Address);
 }
 
