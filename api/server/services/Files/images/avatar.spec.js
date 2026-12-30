@@ -8,13 +8,6 @@
  * handling cannot silently break the protection.
  */
 jest.mock('node-fetch', () => jest.fn());
-jest.mock('./resize', () => ({
-  resizeAndConvert: jest.fn(async ({ inputBuffer }) => ({ buffer: inputBuffer })),
-}));
-jest.mock('sharp', () => {
-  const sharpFn = jest.fn();
-  return sharpFn;
-});
 
 const fetch = require('node-fetch');
 const sharp = require('sharp');
@@ -36,23 +29,20 @@ function makeResponse({ ok = true, status = 200, body = Buffer.from(''), content
   };
 }
 
-function makeSharpStub(format = 'png', width = 100, height = 100) {
-  const chain = {
-    metadata: jest.fn(async () => ({ format, width, height })),
-    extract: jest.fn(() => chain),
-    resize: jest.fn(() => chain),
-    gif: jest.fn(() => chain),
-    toBuffer: jest.fn(async () => Buffer.from('squared')),
-  };
-  return chain;
-}
+/** A picture of 60 × 40 pixels, as an address or a sign-in provider would give it. */
+const picture = () =>
+  sharp({ create: { width: 60, height: 40, channels: 3, background: '#48a' } })
+    .jpeg()
+    .toBuffer();
+
+const expectAvatar = async (buffer) =>
+  expect(await sharp(buffer).metadata()).toMatchObject({ format: 'png', width: 150, height: 150 });
 
 const callResize = (input) => resizeAvatar({ userId: 'u1', input });
 
 describe('resizeAvatar — fetchAvatarBuffer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    sharp.mockImplementation(() => makeSharpStub());
   });
 
   describe('rejects unsafe inputs before any network call', () => {
@@ -83,7 +73,7 @@ describe('resizeAvatar — fetchAvatarBuffer', () => {
 
   describe('happy path', () => {
     it('returns a processed buffer for a valid https URL', async () => {
-      fetch.mockResolvedValueOnce(makeResponse({ body: Buffer.from('rawimg') }));
+      fetch.mockResolvedValueOnce(makeResponse({ body: await picture() }));
       const result = await callResize('https://cdn.example.com/avatar.png');
       expect(fetch).toHaveBeenCalledTimes(1);
       // `parsed.href` canonicalizes the input — assert we did not pass the raw string.
@@ -92,11 +82,11 @@ describe('resizeAvatar — fetchAvatarBuffer', () => {
       expect(opts.redirect).toBe('error');
       expect(opts.signal).toBeInstanceOf(AbortSignal);
       expect(opts.size).toBe(10 * 1024 * 1024);
-      expect(result).toEqual(Buffer.from('squared'));
+      await expectAvatar(result);
     });
 
     it('passes configured fetch headers while preserving shared fetch controls', async () => {
-      fetch.mockResolvedValueOnce(makeResponse({ body: Buffer.from('rawimg') }));
+      fetch.mockResolvedValueOnce(makeResponse({ body: await picture() }));
       await resizeAvatar({
         userId: 'u1',
         input: 'https://cdn.example.com/avatar.png',
@@ -176,10 +166,10 @@ describe('resizeAvatar — fetchAvatarBuffer', () => {
 
   describe('non-string inputs bypass the fetcher', () => {
     it('accepts a Buffer input directly without calling fetch', async () => {
-      const buf = Buffer.from('inline');
+      const buf = await picture();
       const result = await callResize(buf);
       expect(fetch).not.toHaveBeenCalled();
-      expect(result).toEqual(Buffer.from('squared'));
+      await expectAvatar(result);
     });
   });
 });
