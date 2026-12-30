@@ -230,6 +230,34 @@ describe('useSpeechToTextExternal', () => {
     await changeLanguageSafely('en');
   });
 
+  it('keeps discarded audio out of the next recording when final events arrive late', async () => {
+    const { result, setText } = setup();
+    await start(() => result.current.externalStartRecording(1));
+    const first = FakeMediaRecorder.instances[0];
+    first.holdStop = true;
+    act(() => result.current.externalAbortRecording());
+
+    await start(() => result.current.externalStartRecording(2));
+    const second = FakeMediaRecorder.instances[1];
+    const kept = new Blob(['second']);
+    act(() => {
+      second.emitData(kept);
+      first.emitData(new Blob(['discarded']));
+      first.deliverStop();
+    });
+    const uploads = () =>
+      mockProcessAudio.mock.calls.map(([form]: [FormData]) => (form.get('audio') as File).size);
+    expect(uploads()).toEqual([]);
+    expect(result.current.isListening).toBe(true);
+
+    act(() => result.current.externalStopRecording());
+    expect(second.state).toBe('inactive');
+    expect(uploads()).toEqual([kept.size]);
+    const [, callbacks] = mockProcessAudio.mock.calls[0];
+    act(() => callbacks.onSuccess({ text: 'second' }));
+    expect(setText).toHaveBeenCalledWith('second', 2);
+  });
+
   it('records with a mime type the browser reports as supported', async () => {
     FakeMediaRecorder.supportedType = 'audio/mp4';
     const { result } = setup();
