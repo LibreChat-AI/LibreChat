@@ -9508,7 +9508,7 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
       });
       await expect(
         getListAgentsByAccess({ accessibleIds: [], sort: 'popular', after }),
-      ).rejects.toMatchObject({ name: 'CastError', path: 'favoriteRaisedAt' });
+      ).rejects.toMatchObject({ failure: 'unreadable' });
     });
 
     test.each([

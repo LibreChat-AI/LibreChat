@@ -127,6 +127,27 @@ afterEach(async () => {
 });
 
 describe('browseListings', () => {
+  it('pages only my listings by installs and rejects the cursor after switching sort', async () => {
+    await inTenant('t1', async () => {
+      await seed({ slug: 'popular', day: 1, installs: 9 });
+      await seed({ slug: 'recent', day: 2, installs: 1 });
+      const options = {
+        mine: true,
+        viewerId: AUTHOR.toString(),
+        limit: 1,
+        sort: 'popular' as const,
+      };
+      expect(await walk(options)).toEqual(['popular', 'recent']);
+      expect(await walk({ ...options, viewerId: VIEWER.toString() })).toEqual([]);
+      const page = await browse.browseListings(params(options));
+      if (!page.ok || !page.value.nextCursor) throw new Error('missing cursor');
+      const changed = await browse.browseListings(
+        params({ ...options, sort: 'newest', cursor: page.value.nextCursor }),
+      );
+      expect(changed.ok).toBe(false);
+    });
+  });
+
   it('merges tenant-visible and shared listings in order and continues across pages', async () => {
     await inTenant('t1', async () => {
       await seed({ slug: 'a', day: 9 });

@@ -11,6 +11,7 @@ import type {
   TListingListParams,
 } from 'librechat-data-provider';
 import type { UseQueryOptions } from '@tanstack/react-query';
+import { getResponseStatus } from '~/utils/errors';
 import { invalidate } from './mutations';
 
 /** A pending install is followed at this cadence wherever its status is read, until it settles. */
@@ -20,24 +21,51 @@ const INCOMPLETE_MS = 30_000;
 
 const quiet = { refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 
+const statusOf = (error: unknown): number | undefined =>
+  getResponseStatus(error) ??
+  (error as { response?: { status?: number } } | null)?.response?.status;
+
+const retryListing =
+  (fallback: UseQueryOptions['retry']) =>
+  (failureCount: number, error: unknown): boolean => {
+    if (statusOf(error) === 409) {
+      return false;
+    }
+    if (typeof fallback === 'function') {
+      return fallback(failureCount, error);
+    }
+    if (typeof fallback === 'boolean') {
+      return fallback;
+    }
+    return failureCount < (fallback ?? 3);
+  };
+
 /** Browse pages, walked by cursor. `params` is every filter, so a change starts a new walk. */
 export const useListingsInfiniteQuery = (
   params: Omit<TListingListParams, 'cursor'>,
   config?: { enabled?: boolean },
-) =>
-  useInfiniteQuery<TListingPage>(
+) => {
+  const queryClient = useQueryClient();
+  const fallback = queryClient.getDefaultOptions().queries?.retry;
+  return useInfiniteQuery<TListingPage>(
     [QueryKeys.listings, params],
     ({ pageParam }) =>
       dataService.listListings(
         typeof pageParam === 'string' && pageParam ? { ...params, cursor: pageParam } : params,
       ),
     {
-      getNextPageParam: (last) => last.nextCursor ?? undefined,
+      getNextPageParam: (last, pages) =>
+        last?.nextCursor &&
+        !pages.some((page, i) => i < pages.length - 1 && page.nextCursor === last.nextCursor)
+          ? last.nextCursor
+          : undefined,
       keepPreviousData: true,
+      retry: retryListing(fallback),
       ...quiet,
       ...config,
     },
   );
+};
 
 export const useListingQuery = (slug: string | undefined, config?: { enabled?: boolean }) =>
   useQuery<TListingDetail>(

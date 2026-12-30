@@ -39,6 +39,8 @@ const {
   validateStatefulCodeEnvironment,
   validateAgentAdditionalWorkspaceDefaults,
   validateAgentCodeEnvironmentAllowlist,
+  agentListOptions,
+  representedAgents,
   marketplaceMineFilter,
   resolveMarketplaceListQuery,
   mapMarketplaceListError,
@@ -103,7 +105,6 @@ const db = require('~/models');
 
 const MAX_SEARCH_LEN = 100;
 const escapeRegex = (str = '') => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const hasEditBit = (permission) => (permission & PermissionBits.EDIT) === PermissionBits.EDIT;
 
 const blockFilteredActionContent = (req, res, actions) => {
   const check = checkActionContent(actions, req.config?.filters);
@@ -849,7 +850,7 @@ const getListAgentsHandler = async (req, res) => {
     } else if (typeof requiredPermission !== 'number') {
       requiredPermission = PermissionBits.VIEW;
     }
-    const canReturnSkillConfig = hasEditBit(requiredPermission);
+    const { skipSkills, fields } = agentListOptions(listQuery, userId, requiredPermission);
     // Base filter
     const filter = {};
 
@@ -895,12 +896,14 @@ const getListAgentsHandler = async (req, res) => {
      * omission would cost this handler another `User.findById`, once per lookup.
      */
     const { idOnTheSource } = req.user;
+    const config = getAppConfig({ baseOnly: true });
     const [
       { accessibleIds, editableIds },
       publiclyAccessibleIds,
       cachedRefreshEntry,
       accessibleSkillIds,
       baseConfig,
+      excluded,
     ] = await Promise.all([
       getAgentListAccess(req.user, requiredPermission, { hasCapability, findAccessibleResources }),
       findPubliclyAccessibleResources({
@@ -908,7 +911,7 @@ const getListAgentsHandler = async (req, res) => {
         requiredPermissions: PermissionBits.VIEW,
       }),
       cache.get(refreshKey),
-      canReturnSkillConfig
+      skipSkills
         ? null
         : findAccessibleResources({
             userId,
@@ -919,7 +922,8 @@ const getListAgentsHandler = async (req, res) => {
           }),
       /** Runtimes and `avatarRefresh` are set in the base config only, and reading it takes no
        *  database query. */
-      getAppConfig({ baseOnly: true }),
+      config,
+      representedAgents(req, listQuery, config, db),
     ]);
 
     // Use the ACL-aware function before refreshing so the requested ordering and page
@@ -932,6 +936,8 @@ const getListAgentsHandler = async (req, res) => {
       after: cursor,
       includeSkillConfig: true,
       includeExecutionConfig: true,
+      ...fields,
+      excluded,
       includeRuntime: true,
       sort: sortMode,
     });
@@ -957,7 +963,7 @@ const getListAgentsHandler = async (req, res) => {
       return res.json({ ...data, data: sanitizeAzureAgents(agents) });
     }
 
-    const accessibleSkillSet = canReturnSkillConfig
+    const accessibleSkillSet = skipSkills
       ? null
       : new Set(mergeDeploymentSkillIds(accessibleSkillIds).map((oid) => oid.toString()));
 
@@ -988,8 +994,8 @@ const getListAgentsHandler = async (req, res) => {
     if (mappedError) {
       return res.status(mappedError.status).json(mappedError.body);
     }
-    logger.error('[/Agents] Error listing Agents: %o', error);
-    return res.status(500).json({ error: error.message });
+    logger.error('[/Agents] Error listing Agents', getSafeErrorMetadata(error));
+    return res.status(500).json({ error: 'Server error' });
   }
 };
 

@@ -249,7 +249,9 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         page.items.map((item) => item.listing.ownerId),
       );
       const me = caller(req)?.id;
+      const { allowSelfApproval } = moderation(req);
       const items: TReviewQueueItem[] = page.items.map((item) => {
+        const selfReview = authored(item.listing.ownerId, item.submittedBy, me);
         const approved = new Set<ListingCapability>(item.approvedCapabilities);
         const author = authors.get(item.listing.ownerId);
         return {
@@ -272,7 +274,8 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
             promoted: item.listing.promoted,
           },
           author: author ? { id: item.listing.ownerId, name: author.name } : null,
-          selfReview: authored(item.listing.ownerId, item.submittedBy, me),
+          selfReview,
+          ...(selfReview && !allowSelfApproval && { selfApprovalDisabled: true }),
         };
       });
       const body: TReviewQueuePage = { items, nextCursor: encodeCursor(page.next) };

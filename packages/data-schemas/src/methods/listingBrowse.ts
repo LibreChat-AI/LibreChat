@@ -321,6 +321,13 @@ function decodeCursor(raw: string | undefined, ordering: string): Decoded {
 }
 
 export interface ListingBrowseMethods {
+  getRepresentedAgents: (
+    principals: Principal[],
+    viewerId: string,
+    mine: boolean,
+    cap: number,
+    copies: (userId: string, ids: string[]) => Promise<InstalledRef[]>,
+  ) => Promise<string[]>;
   browseListings: (params: BrowseListingsParams) => Promise<BrowseListingsResult>;
   getPromotedListings: (options?: { max?: number }) => Promise<ListingRow[]>;
   getListingDetail: (
@@ -430,7 +437,9 @@ export function createListingBrowseMethods(
     const filters: Record<string, unknown> = { ...base, ...tokenFilter };
     const suffix = params.shared ? ':shared' : '';
     /** A search cursor names the sort that breaks its score ties, so it never replays under another. */
-    const ordering = params.mine ? 'mine' : `${search ? `relevance:${sort}` : sort}${suffix}`;
+    const ordering = params.mine
+      ? `mine:${sort}`
+      : `${search ? `relevance:${sort}` : sort}${suffix}`;
     const decoded = decodeCursor(params.cursor, ordering);
     if (!decoded.ok) {
       return decoded;
@@ -439,13 +448,15 @@ export function createListingBrowseMethods(
     const owner = new Types.ObjectId(viewerId);
 
     if (params.mine) {
+      // Unpublished listings have no publication date. Keep the owner's newest edits first.
+      const order = sort === 'popular' ? 'popular' : 'mine';
       const rows = await run(
         {
           ownerId: owner,
           /** `$and` keeps a search's `$or` and the cursor's `$or` both in force. */
-          $and: [filters, cursor?.a ? afterPosition('mine', cursor.a) : {}],
+          $and: [filters, cursor?.a ? afterPosition(order, cursor.a) : {}],
         },
-        'mine',
+        order,
         limit + 1,
       );
       const items = rows.slice(0, limit);
@@ -455,7 +466,7 @@ export function createListingBrowseMethods(
           ? encodeCursor({
               v: CURSOR_VERSION,
               o: ordering,
-              a: { k: keyOf('mine', last), id: last._id.toString() },
+              a: { k: keyOf(order, last), id: last._id.toString() },
             })
           : null;
       return { ok: true, value: { items, nextCursor, truncated: false } };
@@ -864,6 +875,50 @@ export function createListingBrowseMethods(
     return new Set(found.map((id) => id.toString()));
   }
 
+  /** The same source and viewer-owned copies count on both sides of the list. */
+  function represented(rows: Pick<IListing, '_id' | 'source'>[], refs: InstalledRef[]) {
+    const agents = new Map(
+      rows.map(({ _id, source }) => [
+        String(_id),
+        source?.type === ResourceType.AGENT ? [source.id] : [],
+      ]),
+    );
+    for (const ref of refs) {
+      if (ref.targetType === ResourceType.AGENT) {
+        agents.get(ref.listingId)?.push(new Types.ObjectId(ref.targetId));
+      }
+    }
+    return agents;
+  }
+
+  const getRepresentedAgents: ListingBrowseMethods['getRepresentedAgents'] = async (
+    principals,
+    viewerId,
+    mine,
+    cap,
+    copies,
+  ) => {
+    const scope: Record<string, unknown> = mine
+      ? { ownerId: viewerId }
+      : {
+          state: 'published',
+          $or: [
+            { visibility: 'tenant' },
+            { _id: { $in: (await viewableIds(principals, cap)).ids } },
+          ],
+        };
+    const rows = await Listing()
+      .find({ kind: 'agent', ...scope }, { source: 1 })
+      .read('primary')
+      .lean<Pick<IListing, '_id' | 'source'>[]>();
+    const refs = await copies(
+      viewerId,
+      rows.map((row) => String(row._id)),
+    );
+    // getListAgentsByAccess intersects these exclusions with the current agent grants.
+    return [...represented(rows, refs).values()].flat().map(String);
+  };
+
   const getListedAgentIds: ListingBrowseMethods['getListedAgentIds'] = async (
     listingIds,
     copies,
@@ -885,17 +940,7 @@ export function createListingBrowseMethods(
         .lean<Array<Pick<IListing, '_id' | 'source'>>>(),
       copies,
     ]);
-    const agents = new Map(
-      rows.map(({ _id, source }) => [
-        String(_id),
-        source?.type === ResourceType.AGENT ? [source.id] : [],
-      ]),
-    );
-    for (const ref of refs) {
-      if (ref.targetType === ResourceType.AGENT) {
-        agents.get(ref.listingId)?.push(new Types.ObjectId(ref.targetId));
-      }
-    }
+    const agents = represented(rows, refs);
     const ids = [...agents.values()].flat();
     if (ids.length === 0) {
       return new Map();
@@ -943,5 +988,6 @@ export function createListingBrowseMethods(
     findMCPServerIdsByListingIds,
     filterAccessibleMCPServerIds,
     getListedAgentIds,
+    getRepresentedAgents,
   };
 }

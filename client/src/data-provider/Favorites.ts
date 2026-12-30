@@ -70,7 +70,7 @@ const invalidatePopular = (queryClient: QueryClient) =>
     predicate: (query) => {
       const [key, params] = query.queryKey;
       return (
-        key === QueryKeys.marketplaceAgents &&
+        (key === QueryKeys.marketplaceAgents || key === QueryKeys.agents) &&
         (params as { sort?: string } | undefined)?.sort === 'popular'
       );
     },

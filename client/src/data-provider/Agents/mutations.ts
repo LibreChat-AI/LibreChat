@@ -396,6 +396,7 @@ export const useUpdateAgentAction = (
     onMutate: (variables) => options?.onMutate?.(variables),
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
     onSuccess: (updateAgentActionResponse, variables, context) => {
+      invalidateAgentMarketplaceQueries(queryClient);
       queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       const updatedAgent = savedAgent(queryClient, updateAgentActionResponse[0]);
       ((keys: t.AgentListParams[]) => {
@@ -469,6 +470,7 @@ export const useDeleteAgentAction = (
       return options?.onError?.(error, variables, context);
     },
     onSuccess: (_data, variables, context) => {
+      invalidateAgentMarketplaceQueries(queryClient);
       queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       let domain: string | undefined = '';
       queryClient.setQueryData<t.Action[]>([QueryKeys.actions], (prev) => {
@@ -545,6 +547,7 @@ export const useRevertAgentVersionMutation = (
       },
       onError: (error, variables, context) => options?.onError?.(error, variables, context),
       onSuccess: (saved, variables, context) => {
+        invalidateAgentMarketplaceQueries(queryClient);
         const revertedAgent = savedAgent(queryClient, saved);
         queryClient.setQueryData<t.Agent>([QueryKeys.agent, variables.agent_id], revertedAgent);
         queryClient.setQueryData<t.Agent>(
@@ -580,6 +583,7 @@ export const useRevertAgentVersionMutation = (
 
 export const invalidateAgentMarketplaceQueries = (queryClient: QueryClient) => {
   queryClient.invalidateQueries([QueryKeys.marketplaceAgents]);
+  queryClient.invalidateQueries([QueryKeys.agentCategories]);
   /* Paged lists, such as the workspace's, are keyed by their own page size and search, so
      the exact keys the mutations patch never reach them; within their stale time they
      would keep showing an edited or deleted agent. */
@@ -590,7 +594,7 @@ export const invalidateAgentMarketplaceQueries = (queryClient: QueryClient) => {
         key === QueryKeys.agents &&
         params != null &&
         typeof params === 'object' &&
-        (params as t.AgentListParams).limit != null
+        ('limit' in params || 'summary' in params)
       );
     },
   });

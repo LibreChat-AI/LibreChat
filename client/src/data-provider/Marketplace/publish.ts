@@ -34,6 +34,7 @@ export const usePublishListingMutation = (
       ...options,
       onSuccess: (data, vars, context) => {
         queryClient.invalidateQueries([QueryKeys.listings]);
+        queryClient.invalidateQueries([QueryKeys.agents, { unlisted: 1 }]);
         queryClient.invalidateQueries([QueryKeys.reviewQueue]);
         return options?.onSuccess?.(data, vars, context);
       },
@@ -54,6 +55,7 @@ export const usePublishVersionMutation = (
     ...options,
     onSuccess: (data, vars, context) => {
       queryClient.invalidateQueries([QueryKeys.listings]);
+      queryClient.invalidateQueries([QueryKeys.agents, { unlisted: 1 }]);
       queryClient.invalidateQueries([QueryKeys.listing]);
       queryClient.invalidateQueries([QueryKeys.reviewQueue]);
       queryClient.invalidateQueries([QueryKeys.listingReviews, vars.listingId]);

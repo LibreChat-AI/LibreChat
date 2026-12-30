@@ -27,6 +27,7 @@ const COPIES: Record<ListingKind, QueryKeys[]> = {
 
 /** A grant changes the visibility the server computes for a listing, which the views and Promote read. */
 export function invalidateListings(queryClient: QueryClient) {
+  void queryClient.invalidateQueries([QueryKeys.agents, { unlisted: 1 }]);
   return Promise.all(
     [
       QueryKeys.listings,

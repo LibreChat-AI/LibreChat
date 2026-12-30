@@ -189,7 +189,7 @@ describe('moderation', () => {
     const queue = await request(app()).get('/api/marketplace/review').expect(200);
     expect(
       queue.body.items.find((i: { versionId: string }) => i.versionId === shared.versionId),
-    ).toMatchObject({ selfReview: true });
+    ).toMatchObject({ selfReview: true, selfApprovalDisabled: true });
     const refused = await request(app())
       .post(`/api/marketplace/versions/${shared.versionId}/approve`)
       .expect(403);

@@ -13,7 +13,7 @@ import type {
   TApproveVersionResponse,
 } from 'librechat-data-provider';
 import type { InfiniteData, UseMutationOptions } from '@tanstack/react-query';
-import { invalidate, invalidateSharing } from './mutations';
+import { invalidate, invalidateListings, invalidateSharing } from './mutations';
 
 type Options<TData, TVars> = Omit<UseMutationOptions<TData, unknown, TVars>, 'mutationFn'>;
 
@@ -144,10 +144,7 @@ export const useReviewDecisionMutation = (
       ...options,
       onSettled: (data, error, vars, context) => {
         queryClient.invalidateQueries([QueryKeys.reviewQueue]);
-        queryClient.invalidateQueries([QueryKeys.listings]);
-        queryClient.invalidateQueries([QueryKeys.promotedListings]);
-        queryClient.invalidateQueries([QueryKeys.listing]);
-        queryClient.invalidateQueries([QueryKeys.listingReviews]);
+        void invalidateListings(queryClient);
         queryClient.invalidateQueries([QueryKeys.mcpServers]);
         queryClient.invalidateQueries([QueryKeys.mcpTools]);
         /* An approved version makes an update available; a decided one no longer reads as pending. */
