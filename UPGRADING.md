@@ -143,19 +143,35 @@ collection can abort the entire save with error 303, even for an update that
 matches no documents. With `readPreference=secondaryPreferred`, which the
 connection string in the AWS console contains, Mongoose skips automatic
 collection and index creation. LibreChat then creates the registered collections
-before startup completes, and builds their indexes in the background, as it does
-without that setting.
+before startup completes, and builds the indexes of collections that are still
+empty.
 
-Up to v0.9.0 the indexes were not built with `secondaryPreferred`. The first
-start of a later version builds the missing ones, which takes time and database
-load on large collections. Check the startup logs for failed index builds and
-resolve duplicate data before restarting: until its unique index exists, a
-collection can hold two accounts with one address.
+Up to v0.9.0 most indexes were not built with `secondaryPreferred`. A server that
+ran like this has to build them once. LibreChat does not do that at the start,
+because a build can block a large collection. If indexes are missing, the log
+says so about a minute after the start, with their number and the collections. At
+a quiet time, run:
+
+```bash
+npm run migrate:indexes
+# With Docker:
+docker compose run --rm --no-deps -w /app api npm run migrate:indexes
+```
+
+- The servers can keep running. The command builds one collection after the other
+  with `background: true`, so DocumentDB goes on answering meanwhile.
+- Until the unique indexes exist, two accounts can have the same address. The
+  command names an index that duplicates hold up, with its collection and fields.
+  Remove or change the duplicates and run it again.
+- Once their indexes exist, the database removes expired sessions, tokens and
+  temporary chats that are still stored.
+- It can be run again at any time and builds only what is missing.
 
 To manage them yourself, set `MONGO_AUTO_CREATE=false` or
 `MONGO_AUTO_INDEX=false`, and create what is missing before starting the API.
-Setting either option to `true` with `secondaryPreferred` prevents Mongoose from
-connecting.
+With `MONGO_AUTO_INDEX=false` the log does not mention missing indexes; the
+command works all the same. Setting either option to `true` with
+`secondaryPreferred` prevents Mongoose from connecting.
 
 ## Native-only web search after v0.8.8-rc2
 

@@ -1,5 +1,8 @@
-import { logger, cleanMongoUri, mongoQueryStart } from '@librechat/data-schemas';
+import { logger, cleanMongoUri, mongoQueryStart, prepareIndexes } from '@librechat/data-schemas';
+import type { IndexOwner } from '@librechat/data-schemas';
+import type { Db } from 'mongodb';
 import { optionalEnabled } from '~/utils/common';
+import { logIndexes } from '~/cache/keyvMongo';
 
 /** Applied when `MONGO_MAX_IDLE_TIME_MS` is unset or invalid and the URI does not set `maxIdleTimeMS`. */
 export const DEFAULT_MAX_IDLE_TIME_MS = 60000;
@@ -23,19 +26,16 @@ export interface MongoConnectionOptions {
 export interface MongoConnectionLike {
   readonly readyState: number;
   readonly config?: { autoCreate?: boolean; autoIndex?: boolean };
+  readonly db?: Pick<Db, 'collection'>;
   readonly models?: Readonly<
     Record<
       string,
-      {
+      IndexOwner & {
         schema: { options: { autoCreate?: boolean | null } };
         createCollection(): Promise<unknown>;
-        init(): Promise<unknown>;
-        /** Mongoose's memo of `init()`, which every explicit index build waits for. */
-        $init?: Promise<unknown>;
       }
     >
   >;
-  set?(key: 'autoIndex', value: boolean): unknown;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
@@ -152,12 +152,11 @@ export function buildMongoConnectionOptions(
 /**
  * Secondary reads make Mongoose switch off both of its defaults, and passing true to connect
  * instead is rejected. Collections and indexes are created on the primary whatever the read
- * preference is, so both are done here unless the operator turned them off.
+ * preference is, so both are looked after here unless the operator turned them off.
  *
  * DocumentDB needs even empty collections to exist before a transaction touches them, including
- * retention-only updates, so those are awaited. Indexes are built in the background by Mongoose's
- * own start step, run again: explicit builds wait for it, and DocumentDB takes one build per
- * collection at a time. Each model logs an index that cannot be built.
+ * retention-only updates, so those are awaited. Indexes are only built where a collection is still
+ * empty: on a filled one a build can take long and block it, so the operator chooses the time.
  */
 async function prepareModels(connection: MongoConnectionLike, opts: MongoConnectionOptions) {
   const models = Object.values(connection.models ?? {});
@@ -169,13 +168,8 @@ async function prepareModels(connection: MongoConnectionLike, opts: MongoConnect
         .map((model) => model.createCollection()),
     );
   }
-  if (connection.config?.autoIndex !== false || opts.autoIndex !== undefined) {
-    return;
-  }
-  connection.set?.('autoIndex', true);
-  for (const model of models) {
-    model.$init = undefined;
-    model.init().catch(() => logger.debug('[connectDb] An index was not built'));
+  if (connection.config?.autoIndex === false && opts.autoIndex === undefined) {
+    await prepareIndexes(connection.db ? [...models, logIndexes(connection.db)] : models);
   }
 }
 

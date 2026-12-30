@@ -143,6 +143,11 @@ describe('buildMongoConnectionOptions', () => {
   });
 });
 
+async function waitFor(done: () => Promise<boolean>): Promise<void> {
+  while (!(await done().catch(() => false)))
+    await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
 describe('createMongoConnector', () => {
   beforeEach(() => {
     jest.spyOn(logger, 'info').mockImplementation(() => logger);
@@ -171,12 +176,18 @@ describe('createMongoConnector', () => {
       expect(await managed.listCollections()).toContainEqual(
         expect.objectContaining({ name: 'channelreplies' }),
       );
+      /** Explicit builds of a feature wait for this, as they do for Mongoose's own. */
       await Reply.init();
       expect(await names()).toEqual(['_id_', 'address_1']);
-      const Later = mongoose.model('Later', new mongoose.Schema({ address }));
-      await Later.init();
-      expect(Object.keys(await Later.collection.indexInformation())).toContain('address_1');
-      mongoose.deleteModel('Later');
+      const logs = mongoose.connection.collection('logs');
+      await waitFor(async () => (await logs.indexes()).length === 3);
+
+      await Reply.collection.insertOne({ address: 'a' });
+      await Reply.collection.dropIndex('address_1');
+      await mongoose.disconnect();
+      await connect('managed', {});
+      await Reply.init();
+      expect(await names()).toEqual(['_id_']);
       await mongoose.disconnect();
 
       await connect('unindexed', { MONGO_AUTO_INDEX: 'false' });
