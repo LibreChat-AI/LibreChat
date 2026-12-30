@@ -92,6 +92,7 @@ cache: true
 #   cloudfrontMs: 15000  # CloudFront signed-cookie refresh
 #   logoutRetryMs: 3000  # time a sign-in waits for a retried logout to answer
 #   codeStatusMs: 15000  # one request for a code workspace's status; a first message waits for up to three
+#   agentMs: 30000       # one request for the agent list or an agent's settings; tried up to three times
 #   uploadConcurrency: 3 # project files uploaded at once (1 to 10)
 
 # Chat Projects: the ceilings a single project may reach. Every field is optional and
