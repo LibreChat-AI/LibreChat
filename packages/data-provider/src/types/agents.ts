@@ -774,6 +774,8 @@ export namespace Agents {
     grants: ToolApprovalGrantBinding[];
     /** Whether the pause offered to store them. */
     always: boolean;
+    /** Whether a yes covers later calls too, and not only this one. */
+    lasts: boolean;
   }
 
   export interface CodeExecutionApprovalTargetBinding {

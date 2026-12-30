@@ -100,6 +100,8 @@ const approve = (id: string, kept = false): Agents.ToolApprovalResolution => ({
   decision: 'approve',
   ...(kept && { scope: 'always' }),
 });
+/** A session that lets every call through. */
+const bare: ToolApprovalExecution = { validateExecution: async () => undefined };
 /** What a run that was paused at this call hands to the one that goes on. */
 const pauseAt = async (
   { callTool, capture }: ReturnType<typeof start>,
@@ -250,8 +252,7 @@ describe('the tools that skills of plugins bring', () => {
       const reviewed = await pauseAt(start(options), 'one', yes, 'main', undefined, name);
       const resumed = start({ ...options, reviewed });
       await at(resumed, 'one');
-      const session: Required<Pick<ToolApprovalExecution, 'validateTransport'>> &
-        ToolApprovalExecution = {
+      const session: ToolApprovalExecution = {
         validateExecution: jest.fn(async () => undefined),
         validateTransport: jest.fn(async () => undefined),
       };
@@ -262,8 +263,8 @@ describe('the tools that skills of plugins bring', () => {
       ) => {
         await guard.validateExecution({ name: tool }, invocation);
         /** As the connection asks: before it connects, and again right before it sends. */
-        await guard.validateTransport(server, account, invocation, false);
-        await guard.validateTransport(server, account, invocation, true);
+        await guard.validateTransport?.(server, account, invocation, false);
+        await guard.validateTransport?.(server, account, invocation, true);
       };
       const call = { agentId: 'main', toolCallId: 'one' };
       await expect(send({ ...call })).resolves.toBeUndefined();
@@ -273,15 +274,72 @@ describe('the tools that skills of plugins bring', () => {
       await expect(send({ ...call }, { server: 'other' })).rejects.toThrow('has changed');
       /** A program reaches the tool without the id of its call. */
       await expect(send({}, { account: 'second' })).rejects.toThrow('has changed');
-      /** Other tools and calls are left to the session. */
+      /** Other tools are left to the session. */
       await expect(send({}, { account: 'second', tool: 'else' })).resolves.toBeUndefined();
-      const own = { agentId: 'main', toolCallId: 'own' };
-      await expect(send(own, { account: 'second' })).resolves.toBeUndefined();
       storage.login.account = 'second';
       await expect(send({ ...call })).rejects.toThrow('has changed');
       storage.getToolApprovalGrants.mockRejectedValue(new Error('down'));
       storage.login.account = 'first';
       await expect(send({ ...call })).rejects.toThrow('has changed');
+    });
+
+    it('are refused if a call reaches them that was not checked', async () => {
+      const storage = createStore({ account: 'first' });
+      const [main] = agents;
+      const own = { ...main, id: 'own', pluginTools: undefined };
+      const review = start({ storage, agents: [main, own] });
+      const guard = review.guard(bare);
+      const reach = (invocation: ToolApprovalInvocation) =>
+        guard.validateExecution(main.toolDefinitions[0], invocation);
+      const ids = [
+        { agentId: 'main', toolCallId: 'unseen' },
+        { agentId: 'main____1', toolCallId: 'one' },
+        { agentId: 'main', toolCallId: 'one', executionScope: 'child' },
+        { toolCallId: 'one' },
+        {},
+      ];
+      expect(await at(review, 'one')).toEqual({ decision: 'ask' });
+      for (const invocation of ids) {
+        await expect(reach(invocation)).rejects.toThrow('has changed');
+      }
+      /** An agent that has the tool itself is not held to anything, nor is a program of it. */
+      await expect(reach({ agentId: 'own', toolCallId: 'two' })).resolves.toBeUndefined();
+      expect(await review.callTool('three', 'own', undefined, name)).toEqual({});
+      await expect(reach({ agentId: 'own', toolCallId: 'three' })).resolves.toBeUndefined();
+      await expect(reach({})).resolves.toBeUndefined();
+      /** One that the operator allows by name is not either. */
+      const listed = start({ storage, agents, ...rulesOf({ isAllowed: () => true }) });
+      expect(await at(listed, 'four')).toEqual({});
+      const free = listed.guard(bare);
+      await expect(
+        free.validateExecution({ name }, { agentId: 'main', toolCallId: 'four' }),
+      ).resolves.toBeUndefined();
+    });
+
+    it('are held to the account also where each call is asked about', async () => {
+      const storage = createStore({ account: 'first' });
+      const options = { storage, agents, ...rulesOf({ canLast: () => false }) };
+      const reviewed = await pauseAt(
+        start(options),
+        'one',
+        approve('one'),
+        'main',
+        undefined,
+        name,
+      );
+      const resumed = start({ ...options, reviewed });
+      expect(await at(resumed, 'one')).toEqual({ decision: 'ask' });
+      const guard = resumed.guard(bare);
+      const call = { agentId: 'main', toolCallId: 'one' };
+      await guard.validateExecution({ name }, call);
+      await expect(guard.validateTransport?.('docs', 'second', call, false)).rejects.toThrow(
+        'has changed',
+      );
+      await expect(guard.validateTransport?.('docs', 'first', call, true)).resolves.toBeUndefined();
+      /** The yes was for that call only. */
+      expect(await at(resumed, 'two')).toEqual({ decision: 'ask' });
+      storage.login.account = 'second';
+      expect(await at(start({ ...options, reviewed }), 'one')).toMatchObject({ decision: 'deny' });
     });
 
     it('cannot be kept while the sign-in is unknown', async () => {
@@ -395,7 +453,9 @@ describe('the tools that skills of plugins bring', () => {
     expect(await listed.callTool('one')).toEqual({});
     const each = start(rulesOf({ canLast: () => false }));
     await each.callTool('one');
-    expect(each.capture(cardFor('one'))).toEqual({});
+    expect(each.capture(cardFor('one'))).toEqual({
+      pluginToolBindings: { one: expect.objectContaining({ always: false, lasts: false }) },
+    });
     expect(each.describe(cardFor('one')).review_configs[0]).not.toHaveProperty('plugin_tool');
     const storage = createStore();
     const reviewed = await pauseAt(start({ storage }), 'one', approve('one', true));

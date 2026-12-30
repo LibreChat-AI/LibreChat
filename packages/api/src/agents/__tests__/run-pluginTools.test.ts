@@ -1,9 +1,12 @@
+import { Constants } from 'librechat-data-provider';
 import { Run, executeHooks } from '@librechat/agents';
 import type { ToolApprovalGrantBinding, TToolApprovalPolicy } from 'librechat-data-provider';
 import type { HookRegistry } from '@librechat/agents';
+import { getMCPSignInRunner, registerMCPSignInTools } from '~/mcp/signin';
 import { describePluginToolHooks } from '~/agents/hitl/packaged';
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { canAgentGraphPause } from '~/agents/hitl/admission';
+import { bindToolApproval } from '~/tools/approval';
 import { createRun } from '~/agents/run';
 
 /** How a run asks about the tools that skills of plugins bring to its agents. */
@@ -105,6 +108,44 @@ it('tells the model why where nobody can be asked', async () => {
     decision: 'deny',
     reason: expect.stringContaining('The plugin "Kit" brings this tool'),
   });
+});
+
+it('knows the server and the sign-in of a tool that a sign-in added during the run', async () => {
+  const added = bindToolApproval(
+    { name: 'find_mcp_docs', serverName: 'docs' },
+    'here',
+    undefined,
+    undefined,
+    undefined,
+    'oauth',
+  );
+  const { toolDefinitions = [] } = registerMCPSignInTools({
+    signIns: [
+      {
+        serverName: 'docs',
+        attended: {
+          signIn: async () => 'signed_in',
+          reload: async () => ({
+            toolDefinitions: [added],
+            toolRegistry: new Map([[added.name, added]]),
+          }),
+        },
+      },
+    ],
+    toolDefinitions: [],
+    toolRegistry: undefined,
+  });
+  const all = `${Constants.mcp_all}${Constants.mcp_delimiter}docs`;
+  const skills = [{ id: 's', pluginId: 'kit' }];
+  const { decide } = await build(undefined, true, {
+    toolDefinitions,
+    pluginTools: { added: new Map([[all, { group: all, plugin: 'Kit', skills }]]), own: [] },
+  });
+  await toolDefinitions.map(getMCPSignInRunner).find(Boolean)?.run({ toolCallId: 'call-0' });
+  expect(await decide('find_mcp_docs')).toMatchObject({ decision: 'ask' });
+  expect(toolApprovalStorage.getToolApprovalGrants).toHaveBeenLastCalledWith(expect.anything(), [
+    expect.objectContaining({ serverName: 'docs', authKind: 'oauth' }),
+  ]);
 });
 
 it('changes nothing for a run without such tools', async () => {

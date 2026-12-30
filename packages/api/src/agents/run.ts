@@ -5481,6 +5481,7 @@ export async function createRun({
   });
   const signInTools = createMCPSignInToolTracker<RunAgent>((agent, added) => {
     agentApprovalSession.addAgent(agent);
+    pluginToolReview?.addAgent(agent);
     grantPolicy?.registerAgent(agent);
     addMCPToolAliases(added.mcpToolAliases);
   });
