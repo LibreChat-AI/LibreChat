@@ -121,8 +121,6 @@ function queuedTurnDeps(
       cancel: jest.fn(),
     },
     getFiles: methods.getFiles as Parameters<typeof handleAgentQueuedTurnEnqueue>[2]['getFiles'],
-    holdFiles: methods.holdFiles,
-    updateFilesUsage: methods.updateFilesUsage,
     checkAgentAccess: jest.fn(async () => true),
     ...overrides,
   };
@@ -141,6 +139,78 @@ function admissionDeps(
     ...extra,
   };
 }
+
+it('leaves a refused upload temporary and keeps it once accepted even if scheduling fails', async () => {
+  const conversationId = await createConversation();
+  const expiresAt = new Date(Date.now() + HOUR);
+  const file_id = await createUpload({ expiresAt, temp_file_id: 'draft' });
+  const second = await createUpload({ expiresAt });
+  const body = {
+    conversationId,
+    parentMessageId: 'parent-1',
+    clientRequestId: 'overflow',
+    text: 'follow up',
+    files: [{ file_id }, { file_id: second }],
+  };
+  await models.AgentQueuedTurn.collection.insertMany(
+    Array.from({ length: 100 }, (_, activeSlot) => ({
+      user: userId,
+      conversationId,
+      activeSlot,
+      clientRequestId: randomUUID(),
+      status: 'queued',
+      sequence: activeSlot + 1,
+    })),
+  );
+  const enqueue = () =>
+    handleAgentQueuedTurnEnqueue(
+      { id: user },
+      body,
+      queuedTurnDeps({
+        lifecycle: {
+          schedule: async () => {
+            throw new Error('offline');
+          },
+          cancel: jest.fn(),
+        },
+      }),
+    );
+  expect(await enqueue()).toMatchObject({ status: 429 });
+  expect(await models.File.findOne({ file_id }).lean()).toMatchObject({
+    expiresAt,
+    temp_file_id: 'draft',
+    usage: 0,
+  });
+  await models.AgentQueuedTurn.deleteMany({ conversationId });
+  const update = models.File.collection.updateMany.bind(models.File.collection);
+  jest
+    .spyOn(models.File.collection, 'updateMany')
+    .mockImplementationOnce(update)
+    .mockImplementationOnce(async (filter, change, options) => {
+      await update({ ...filter, file_id }, change, options);
+      throw new Error('interrupted after the first upload');
+    });
+  expect(await enqueue()).toMatchObject({ status: 503, body: { code: 'FILE_RETENTION_FAILED' } });
+  expect(await methods.listActiveAgentQueuedTurns({ user: userId, conversationId })).toEqual([]);
+  expect(
+    (await models.File.findOne({ file_id }).select('+retentionHold').lean())?.retentionHold,
+  ).toBeInstanceOf(Date);
+  // The retry arrives late enough that the ordinary file hold must renew the mark.
+  const due = new Date(Date.now() + HOUR);
+  await models.File.updateOne({ file_id }, { $set: { retentionHold: due, queuedUploadHold: due } });
+  for (let i = 0; i < 2; i++) {
+    expect(await enqueue()).toMatchObject({
+      status: 503,
+      body: { code: 'QUEUED_TURN_SCHEDULING_PENDING' },
+    });
+    for (const id of [file_id, second]) {
+      const kept = await models.File.findOne({ file_id: id }).select('+retentionHold').lean();
+      expect(kept?.retentionHold).toBeUndefined();
+      expect(kept?.expiresAt).toBeUndefined();
+      expect(kept?.usage).toBe(1);
+    }
+  }
+});
 
 it('keeps a dated file for a waiting queued turn past its end date and releases it after cancellation', async () => {
   const now = Date.now();
@@ -402,7 +472,8 @@ it('refuses files being deleted on queueing, handles sweep race, and keeps clien
   );
 
   // A transient retention failure on a live file keeps 503 FILE_RETENTION_FAILED.
-  const transientId = await createUpload();
+  const transientId = await createUpload({ expiresAt: new Date(Date.now() + HOUR) });
+  jest.spyOn(models.File.collection, 'updateMany').mockRejectedValueOnce(new Error('offline'));
   const unretainedRes = await handleAgentQueuedTurnEnqueue(
     { id: user },
     {
@@ -412,10 +483,13 @@ it('refuses files being deleted on queueing, handles sweep race, and keeps clien
       text: 'transient miss',
       files: [{ file_id: transientId }],
     },
-    queuedTurnDeps({ updateFilesUsage: jest.fn(async () => []) }),
+    queuedTurnDeps(),
   );
   expect(unretainedRes).toEqual({ status: 503, body: { code: 'FILE_RETENTION_FAILED' } });
 
+  jest.spyOn(models.File.collection, 'find').mockImplementationOnce(() => {
+    throw new Error('temporary database hiccup');
+  });
   const holdErrorRes = await handleAgentQueuedTurnEnqueue(
     { id: user },
     {
@@ -426,9 +500,7 @@ it('refuses files being deleted on queueing, handles sweep race, and keeps clien
       files: [{ file_id: transientId }],
     },
     queuedTurnDeps({
-      holdFiles: jest.fn(async () => {
-        throw new Error('temporary database hiccup');
-      }),
+      getFiles: async () => [await models.File.findOne({ file_id: transientId }).lean().orFail()],
     }),
   );
   expect(holdErrorRes).toEqual({ status: 503, body: { code: 'FILE_RETENTION_FAILED' } });

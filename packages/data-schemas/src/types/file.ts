@@ -335,6 +335,9 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    * default; read it with `+retentionHold`.
    */
   retentionHold?: Date;
+  /** Receipt keys for file usage written before the queue has a durable receipt. */
+  queuedUses?: string[];
+  queuedUploadHold?: Date;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;
