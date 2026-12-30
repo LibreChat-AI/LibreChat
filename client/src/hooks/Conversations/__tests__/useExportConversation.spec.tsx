@@ -129,6 +129,28 @@ it.each(['json', 'markdown', 'text'])('records the UTC timestamp in %s exports',
   }
 });
 
+it('exports the configured Google options for a custom endpoint', async () => {
+  const options = { topK: 17, maxOutputTokens: 8192 };
+  const saved = {
+    ...conversation,
+    endpoint: 'Gateway' as EModelEndpoint,
+    endpointType: EModelEndpoint.custom,
+    model: 'gemini-2.5-pro',
+    ...options,
+  };
+  mockGetMessages.mockResolvedValueOnce([canonical]);
+  const { result, queryClient } = setup('json', [submitted], { saved, includeOptions: true });
+  queryClient.setQueryData([QueryKeys.endpoints], {
+    Gateway: { customParams: { defaultParamsEndpoint: EModelEndpoint.google } },
+  });
+
+  await act(async () => {
+    await result.current.exportConversation();
+  });
+  const file = await readBlob(jest.mocked(download).mock.calls[0][0] as Blob);
+  expect(JSON.parse(file).options).toMatchObject(options);
+});
+
 it('exports acknowledged canonical text rather than a pending private cache value', async () => {
   mockGetMessages.mockResolvedValueOnce([canonical]);
   const { result } = setup('json');
