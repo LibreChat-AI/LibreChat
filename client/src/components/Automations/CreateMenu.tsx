@@ -4,7 +4,7 @@ import { Clock, Plus, Workflow } from 'lucide-react';
 import { Button, DropdownPopup } from '@librechat/client';
 import type { ConnectionChoice, ConnectionProvider } from 'librechat-data-provider';
 import type { MenuItemProps } from '@librechat/client';
-import type { RefObject } from 'react';
+import type { Ref } from 'react';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
 import { AddLabel } from '~/components/SidePanel/Agents/Page/ActionHead';
 import { CardContext } from '~/components/Workspace/Page/Section';
@@ -50,7 +50,7 @@ interface CreateMenuProps {
   hideUnconnected?: boolean;
   /** Why no event can start a run, said where an event trigger would otherwise be offered. */
   eventsNotice?: string;
-  triggerRef?: RefObject<HTMLButtonElement>;
+  triggerRef?: Ref<HTMLButtonElement>;
   onPick: (trigger: CreateTrigger) => void;
   onConnect: (provider: ConnectionProvider) => void;
 }
