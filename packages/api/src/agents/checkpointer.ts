@@ -332,6 +332,8 @@ export class LazyMongoSaver extends OwnedMongoSaver {
    * Scope → why a nested graph's state was not stored. An agent runs in a graph within the run's
    * graph. When it pauses, LangGraph reports the pause to the outer graph and drops a write that
    * failed beside it, so the outer graph would store its half and the pause would be offered.
+   * On purpose, a later write that succeeds does not clear it: whether that write replaced the lost
+   * one is not known here, and a refused pause can be retried while a lost one cannot continue.
    */
   private readonly unstored = new Map<string, { at: number; error: unknown }>();
 
