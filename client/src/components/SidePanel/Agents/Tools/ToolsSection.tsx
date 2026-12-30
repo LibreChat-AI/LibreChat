@@ -325,6 +325,9 @@ export default function ToolsSection({ agentId }: Props) {
     const enabled = new Set(tools);
     const sortsServers = unlistedMcpItems.length > 0;
     const combined = [...listed, ...unlistedMcpItems].sort((a, b) => {
+      if (workspace && (isMemoryItem(a) || isMemoryItem(b))) {
+        return Number(isMemoryItem(a)) - Number(isMemoryItem(b));
+      }
       const kindDiff = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
       if (kindDiff !== 0) {
         return kindDiff;
@@ -346,7 +349,7 @@ export default function ToolsSection({ agentId }: Props) {
             }
           : item,
       );
-  }, [listed, unlistedMcpItems, tools]);
+  }, [listed, unlistedMcpItems, tools, workspace]);
   const skillItems = useMemo(() => selected.filter((item) => item.kind === 'skill'), [selected]);
 
   const toolsSection = (
@@ -505,7 +508,7 @@ function SelectedSection({
     return (
       <section aria-labelledby={headingId} className="flex min-w-0 flex-col">
         <RowHead id={headingId} label={title} info={emptyHint}>
-          <AddButton label={addLabel} onClick={onAdd} />
+          <AddButton showLabel label={localize('com_ui_add_tool')} onClick={onAdd} />
         </RowHead>
         {notice}
         <List

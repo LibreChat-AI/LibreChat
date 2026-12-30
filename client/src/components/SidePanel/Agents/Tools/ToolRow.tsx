@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
 import { resolveAppUrl } from 'librechat-data-provider';
 import { Button, TooltipAnchor } from '@librechat/client';
 import { Info, KeyRound, Settings, X } from 'lucide-react';
@@ -67,11 +67,18 @@ function RowIcon({ item }: { item: AgentItem }) {
 function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const descriptionRef = useRef<HTMLParagraphElement>(null);
+  const hintId = useId();
+  const descriptionRef = useRef<HTMLSpanElement>(null);
   const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
   const suffix = getSuffix(item);
   const displayName = item.kind === 'builtin' ? localize(item.name as TranslationKeys) : item.name;
-  const description = getDescription(item, localize);
+  const detail = getDescription(item, localize);
+  const description = workspace
+    ? detail ||
+      (item.kind === 'builtin' && item.description
+        ? localize(item.description as TranslationKeys)
+        : item.description)
+    : detail;
   /** A tool that takes secrets has settings to choose them in. */
   const configurable = hasConfigurableSettings(item) || secrets != null;
   const DetailIcon = configurable ? Settings : Info;
@@ -109,113 +116,80 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
   }, [description]);
 
   if (workspace) {
+    const hint = secrets?.text || description;
+    const action = configurable
+      ? localize('com_ui_tools_configure')
+      : localize('com_ui_tools_info');
+    const remove = localize('com_agents_remove_tool', { name: displayName });
     return (
-      <div className="group hover:bg-surface-secondary relative flex min-h-12 w-full items-center gap-2 rounded-lg px-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5">
-          <span className="relative shrink-0">
-            <RowIcon item={item} />
-            {item.status === 'needs_setup' && (
-              <>
-                <TooltipAnchor
-                  description={localize('com_ui_tools_needs_setup')}
-                  side="top"
-                  focusable={false}
-                  render={
-                    <span
-                      className="pointer-events-auto absolute -inset-e-0.5 -bottom-0.5 flex"
-                      aria-hidden="true"
-                    >
-                      <CompactStatusDot
-                        isInitializing={false}
-                        serverStatus={{ connectionState: 'error', requiresOAuth: false }}
-                      />
-                    </span>
-                  }
-                />
-                <span role="status" className="sr-only">
-                  {localize('com_ui_tools_needs_setup')}
-                </span>
-              </>
-            )}
-          </span>
-          <div className="flex min-w-0 flex-1 flex-col">
-            <span className="text-text-primary flex min-w-0 items-center gap-1 truncate text-sm">
-              <span className="truncate font-medium">{displayName}</span>
-              {suffix && <span className="text-text-secondary shrink-0">{suffix}</span>}
-            </span>
-            {description && (
-              <TooltipAnchor
-                description={description}
-                side="bottom"
-                role={isDescriptionTruncated ? 'note' : undefined}
-                focusable={isDescriptionTruncated}
-                tabIndex={isDescriptionTruncated ? 0 : undefined}
-                showOnHover={isDescriptionTruncated}
-                enabled={isDescriptionTruncated}
-                className="cursor-default"
-                render={
-                  <p ref={descriptionRef} className="text-text-secondary truncate text-xs">
-                    {description}
-                  </p>
-                }
-              />
-            )}
-            {secrets?.text && (
-              <span
-                className={cn(
-                  'flex items-center gap-1 text-xs',
-                  secrets.alert ? 'text-status-error' : 'text-text-secondary',
+      <div className="hover:bg-surface-secondary flex h-12 items-center rounded-lg has-[[data-row-remove]:hover]:bg-transparent">
+        <TooltipAnchor
+          description={hint || action}
+          enabled={isDescriptionTruncated}
+          render={
+            <button
+              type="button"
+              onClick={() => onInfo(item)}
+              aria-describedby={hint ? hintId : undefined}
+              aria-label={`${displayName}, ${action}`}
+              className="focus-visible:ring-focus-control flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-start focus-visible:ring-2 focus-visible:ring-inset"
+            >
+              <span className="relative shrink-0">
+                <RowIcon item={item} />
+                {item.status === 'needs_setup' && (
+                  <span className="absolute -inset-e-0.5 -bottom-0.5 flex">
+                    <CompactStatusDot
+                      isInitializing={false}
+                      serverStatus={{ connectionState: 'error', requiresOAuth: false }}
+                    />
+                  </span>
                 )}
-              >
-                <KeyRound className="size-3 shrink-0" aria-hidden="true" />
-                <span className="min-w-0 truncate">{secrets.text}</span>
               </span>
-            )}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <span className="no-touch:opacity-0 flex shrink-0 items-center group-focus-within:opacity-100 group-hover:opacity-100">
-            <TooltipAnchor
-              description={
-                configurable ? localize('com_ui_tools_configure') : localize('com_ui_tools_info')
-              }
-              render={
-                <Button
-                  variant="quiet"
-                  size="icon-xs"
-                  shape="nested"
-                  onClick={() => onInfo(item)}
-                  aria-label={
-                    configurable
-                      ? localize('com_ui_tools_configure')
-                      : localize('com_ui_tools_info')
-                  }
-                >
-                  <DetailIcon className="size-3.5" aria-hidden="true" />
-                </Button>
-              }
-            />
+              <span className="min-w-0 flex-1">
+                <span className="text-text-primary block truncate text-sm font-medium">
+                  {displayName}
+                </span>
+                {hint && (
+                  <span
+                    className={cn(
+                      'flex items-center gap-1 text-xs',
+                      secrets?.alert ? 'text-status-error' : 'text-text-secondary',
+                    )}
+                  >
+                    {secrets?.text && <KeyRound className="size-3 shrink-0" aria-hidden="true" />}
+                    <span id={hintId} ref={descriptionRef} className="truncate">
+                      {hint}
+                    </span>
+                  </span>
+                )}
+              </span>
+            </button>
+          }
+        />
+        {item.status === 'needs_setup' && (
+          <span role="status" className="sr-only">
+            {localize('com_ui_tools_needs_setup')}
           </span>
-          {onRemove ? (
-            <TooltipAnchor
-              description={localize('com_ui_tools_remove')}
-              render={
-                <Button
-                  variant="quiet"
-                  size="icon-xs"
-                  shape="nested"
-                  data-row-remove=""
-                  onClick={() => onRemove(item)}
-                  aria-label={localize('com_ui_tools_remove')}
-                >
-                  <X className="size-3.5" aria-hidden="true" />
-                </Button>
-              }
-            />
-          ) : (
-            <span className="size-theme-button-xs shrink-0" aria-hidden="true" />
-          )}
-        </div>
+        )}
+        {onRemove && (
+          <TooltipAnchor
+            description={remove}
+            render={
+              <Button
+                type="button"
+                variant="quiet"
+                size="icon-xs"
+                shape="nested"
+                className="me-2 shrink-0"
+                data-row-remove=""
+                onClick={() => onRemove(item)}
+                aria-label={remove}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </Button>
+            }
+          />
+        )}
       </div>
     );
   }
@@ -245,12 +219,12 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
               enabled={isDescriptionTruncated}
               className="cursor-default"
               render={
-                <p
+                <span
                   ref={descriptionRef}
                   className="text-text-secondary text-xs max-sm:line-clamp-2 sm:truncate"
                 >
                   {description}
-                </p>
+                </span>
               }
             />
           )}

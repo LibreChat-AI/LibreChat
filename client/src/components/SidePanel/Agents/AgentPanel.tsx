@@ -1,5 +1,4 @@
 import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
-import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
 import { useNavigate } from 'react-router-dom';
 import { LockKeyhole, Plus } from 'lucide-react';
@@ -60,16 +59,13 @@ import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
-import { Section } from '~/components/Workspace/Page/Section';
 import BackButton from '~/components/SidePanel/BackButton';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
-import { agentHistoryOpenAtom } from './Page/state';
 import SecretsPage from '~/components/Secrets/Page';
 import { PanelTransition } from '~/components/ui';
-import VersionPanel from './Version/VersionPanel';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
 import Leaving from './Page/Leaving';
@@ -1351,10 +1347,8 @@ function AgentPanelBody({
     uploadAvatarMutation.isLoading;
   const saveFailed = create.isError || update.isError;
   const canChat = isPersistedAgent && !loading;
-  /** Only a saved agent has a history to show beside the form. */
+  /** Only a saved agent has a history. */
   const hasHistory = canEditAgent && isPersistedAgent && !loading;
-  const [historyOpen, setHistoryOpen] = useAtom(agentHistoryOpenAtom);
-  const historyId = useId();
   const panes = useScrollbar();
   /** Whether edits are pending is left to the parts that show it, which follow the form
    *  as it is typed; this panel would otherwise re-render on every keystroke. */
@@ -1490,13 +1484,7 @@ function AgentPanelBody({
           onSaveAndLeave={saveThen}
           onBack={secretsOpen ? closeSecrets : undefined}
         />
-        <div
-          data-workspace-wide=""
-          data-page=""
-          data-agent-page=""
-          data-preview={hasHistory ? 'open' : 'closed'}
-          data-history={historyOpen ? 'open' : 'closed'}
-        >
+        <div data-workspace-wide="" data-page="" data-agent-page="">
           {editable && saveFailed && (
             <Failed
               formId={formId}
@@ -1554,15 +1542,7 @@ function AgentPanelBody({
                   automations={eventsSection}
                   providers={providers}
                   remote={remote}
-                  history={
-                    hasHistory
-                      ? {
-                          paneId: historyId,
-                          open: historyOpen,
-                          onToggle: () => setHistoryOpen(!historyOpen),
-                        }
-                      : undefined
-                  }
+                  history={hasHistory}
                 />
               )}
               {showNotAvailable && (
@@ -1582,26 +1562,6 @@ function AgentPanelBody({
               )}
               {footer}
             </form>
-            {/* A saved agent's history sits beside the form on a wide screen; on a narrow one it
-              stays a row inside the form instead. */}
-            {hasHistory && (
-              <aside
-                id={historyId}
-                data-agent-preview=""
-                aria-label={localize('com_ui_agent_version_history')}
-                /* Put away, it slides out of reach of the keyboard and screen readers too. */
-                inert={!historyOpen ? '' : undefined}
-              >
-                <div>
-                  <Section
-                    title={localize('com_ui_agent_version_history')}
-                    className="border-border-light min-h-0 flex-1 overflow-y-auto rounded-xl border p-4"
-                  >
-                    <VersionPanel />
-                  </Section>
-                </div>
-              </aside>
-            )}
           </div>
         </div>
       </FormProvider>

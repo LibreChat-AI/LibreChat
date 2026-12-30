@@ -54,8 +54,6 @@ async function assertAgentFormLabels(
   }
 
   if (expectSupportInline) {
-    /** The page keeps the contact folded under its own heading. */
-    await form.getByRole('button', { name: 'Support contact', exact: true }).click();
     await assertSupportContactGroup(
       page,
       form,

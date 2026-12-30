@@ -136,6 +136,7 @@ export const useUpdateAgentMutation = (
         return options?.onError?.(error, variables, context);
       },
       onSuccess: (updatedAgent, variables, context) => {
+        queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
         ((keys: t.AgentListParams[]) => {
           keys.forEach((key) => {
             const listRes = getAgentListQueryData(queryClient, [QueryKeys.agents, key]);
@@ -321,6 +322,7 @@ export const useUploadAgentAvatarMutation = (
     onMutate: (variables) => options?.onMutate?.(variables),
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
     onSuccess: (updatedAgent, variables, context) => {
+      queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       ((keys: t.AgentListParams[]) => {
         keys.forEach((key) => {
           const listRes = getAgentListQueryData(queryClient, [QueryKeys.agents, key]);
@@ -371,6 +373,7 @@ export const useUpdateAgentAction = (
     onMutate: (variables) => options?.onMutate?.(variables),
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
     onSuccess: (updateAgentActionResponse, variables, context) => {
+      queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       const updatedAgent = updateAgentActionResponse[0];
       ((keys: t.AgentListParams[]) => {
         keys.forEach((key) => {
@@ -436,6 +439,7 @@ export const useDeleteAgentAction = (
     onMutate: (variables) => options?.onMutate?.(variables),
     onError: (error, variables, context) => options?.onError?.(error, variables, context),
     onSuccess: (_data, variables, context) => {
+      queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       let domain: string | undefined = '';
       queryClient.setQueryData<t.Action[]>([QueryKeys.actions], (prev) => {
         return prev?.filter((action) => {

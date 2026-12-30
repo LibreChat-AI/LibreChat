@@ -58,7 +58,7 @@ describe('ToolRow', () => {
     expect(screen.queryByRole('button', { name: 'com_ui_tools_remove' })).toBeNull();
   });
 
-  test('in page view places needs_setup dot on the icon with sr-only status, no tab stop, and keeps remove always visible', async () => {
+  test('describes missing setup and keeps both actions reachable on the page', async () => {
     const webSearch: AgentItem = {
       kind: 'builtin',
       id: 'web_search',
@@ -71,16 +71,22 @@ describe('ToolRow', () => {
     const onRemove = jest.fn();
     render(
       <WorkspaceContext.Provider value={true}>
-        <ToolRow item={webSearch} onInfo={onInfo} onRemove={onRemove} secrets={{}} />
+        <ToolRow
+          item={webSearch}
+          onInfo={onInfo}
+          onRemove={onRemove}
+          secrets={{ text: 'Missing access setting', alert: true }}
+        />
       </WorkspaceContext.Provider>,
     );
 
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_tools_needs_setup');
     await userEvent.tab();
-    expect(screen.getByRole('button', { name: 'com_ui_tools_configure' })).toHaveFocus();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_configure' }));
+    expect(document.activeElement).toHaveAccessibleDescription('Missing access setting');
+    expect(screen.getByRole('button', { name: /com_ui_tools_configure/ })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: /com_ui_tools_configure/ }));
     expect(onInfo).toHaveBeenCalledWith(webSearch);
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_remove' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_agents_remove_tool' }));
     expect(onRemove).toHaveBeenCalledWith(webSearch);
   });
 
@@ -101,8 +107,8 @@ describe('ToolRow', () => {
     );
 
     expect(screen.getByText('com_agents_memory_access_read')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'com_ui_tools_remove' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_configure' }));
+    expect(screen.queryByRole('button', { name: 'com_agents_remove_tool' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /com_ui_tools_configure/ }));
     expect(onInfo).toHaveBeenCalledWith(memory);
   });
 

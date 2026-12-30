@@ -265,14 +265,14 @@ jest.mock('./Page/Form', () => ({
     instructionsPromptStatus?: InstructionsPromptStatus;
     channels?: React.ReactNode;
     automations?: React.ReactNode;
-    history?: { open: boolean; onToggle: () => void };
+    history?: boolean;
     modelPanel: React.ReactNode;
   }) => (
     <div>
       {`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}
       {props.channels}
       {props.automations}
-      {props.history && <button type="button" onClick={props.history.onToggle}>{`History`}</button>}
+      {props.history && <button type="button">{`History`}</button>}
       {mockAgentPanelContext.activePanel === 'model' && props.modelPanel}
     </div>
   ),
@@ -308,7 +308,7 @@ jest.mock('./AgentFooter', () => ({
   },
 }));
 
-/** The page branch only: the version history beside the form reads its own queries. */
+/** The page branch only. */
 jest.mock('~/components/Workspace/Page/Section', () => ({
   Section: ({ title, children }: { title: string; children: React.ReactNode }) => (
     <section aria-label={title}>
@@ -316,10 +316,6 @@ jest.mock('~/components/Workspace/Page/Section', () => ({
       {children}
     </section>
   ),
-}));
-jest.mock('./Version/VersionPanel', () => ({
-  __esModule: true,
-  default: () => <div data-testid="agent-versions" />,
 }));
 jest.mock('./Page/Back', () => ({
   __esModule: true,
@@ -2045,13 +2041,11 @@ describe('AgentPanel - full page', () => {
     mockAgentQuery(mockUseGetAgentByIdQuery, { name: 'Test Agent', version: 2 });
   });
 
-  it('lays the form out beside its version history and reports a clean agent as saved', () => {
+  it('offers history to the page form and reports a clean agent as saved', () => {
     render(<AgentPanel />, { wrapper: createPageWrapper() });
 
     expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
-    expect(
-      screen.getByRole('complementary', { name: 'com_ui_agent_version_history' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'History' })).toBeInTheDocument();
     expect(mockFooterProps?.save).toBe('saved');
     expect(screen.getByTestId('agent-back')).toBeInTheDocument();
   });

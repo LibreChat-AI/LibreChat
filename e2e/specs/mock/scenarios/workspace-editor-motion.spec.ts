@@ -223,7 +223,7 @@ test.describe('workspace editor and history motion', () => {
       agentId = await createAgent(page, auth, `Auth motion ${token6()}`);
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(agentId)}`, { timeout: 10000 });
 
-      const addTools = page.getByRole('button', { name: 'Add tools', exact: true });
+      const addTools = page.getByRole('button', { name: 'Add tool', exact: true });
       await expect(addTools).toBeVisible({ timeout: 30000 });
       await addTools.click();
 
@@ -350,15 +350,6 @@ test.describe('workspace editor and history motion', () => {
           show: 'Show version history',
           width: 1420,
         },
-        {
-          url: `/workspace/agents?agent=${encodeURIComponent(agentId)}`,
-          paneSelector: '[data-agent-preview]',
-          columnsSelector: '[data-agent-columns]',
-          storageKey: 'agentHistoryOpen',
-          hide: 'Version history Version 2',
-          show: 'Version history Version 2',
-          width: 1300,
-        },
       ];
 
       for (const surface of surfaces) {
@@ -385,7 +376,6 @@ test.describe('workspace editor and history motion', () => {
         );
         await page.goto(surface.url, { timeout: 10000 });
 
-        /** The agent's version row keeps its name and says by its state which of the two it does. */
         const hide = page.getByRole('button', { name: surface.hide, exact: true, expanded: true });
         const show = page.getByRole('button', { name: surface.show, exact: true, expanded: false });
         await expect(hide).toBeVisible({ timeout: 30000 });
@@ -482,6 +472,27 @@ test.describe('workspace editor and history motion', () => {
         const reducedOpen = await readLayout();
         expect(reducedOpen.childAnims).toEqual([]);
         await page.emulateMedia({ reducedMotion: 'no-preference' });
+      }
+
+      await page.goto(`/workspace/agents?agent=${encodeURIComponent(agentId)}`, { timeout: 10000 });
+      const versions = page.getByRole('button', { name: /^Version history/ });
+      for (const dir of ['ltr', 'rtl']) {
+        await page.evaluate((direction) => {
+          document.documentElement.dir = direction;
+        }, dir);
+        await page.emulateMedia({ reducedMotion: dir === 'rtl' ? 'reduce' : 'no-preference' });
+        await versions.scrollIntoViewIfNeeded();
+        const before = await versions.boundingBox();
+        await versions.click();
+        await expect(page.getByRole('menuitemradio', { checked: true })).toBeVisible();
+        await expect(versions).toBeInViewport();
+        expect(await versions.boundingBox()).toEqual(before);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        ).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(versions).toBeFocused();
+        expect(await versions.boundingBox()).toEqual(before);
       }
     } finally {
       await deletePromptGroup(page, groupId);
