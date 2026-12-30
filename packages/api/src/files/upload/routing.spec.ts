@@ -7,10 +7,12 @@ import {
   resolveEffectiveToolResource,
   resolveUploadCodeInterpreterEnabled,
 } from './routing';
+import { applyTurnDelivery, resolveTurnDeliveryRouting } from '~/agents/files/delivery';
 import { encodeAndFormatDocuments } from '~/files/encode/document';
 import { encodeAndFormatAudios } from '~/files/encode/audio';
 import { createValidPdf } from '~/files/encode/pdf.fixture';
 import { UnsupportedProviderAudioError } from './errors';
+import { extractFileContext } from '~/files/context';
 
 describe('resolveUploadEndpoint', () => {
   const req = { user: { id: 'user-1' } } as unknown as ServerRequest;
@@ -57,6 +59,66 @@ describe('resolveUploadEndpoint', () => {
 
     expect(endpoint).toBe(EModelEndpoint.openAI);
     expect(getAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('custom endpoint PDF delivery', () => {
+  const type = 'application/pdf';
+  const endpoint = 'Research';
+  const file = { type, filename: 'report.pdf', llmDeliveryPath: 'provider' };
+  const agent = { provider: 'openAI', endpoint };
+
+  it.each(['api.deepseek.com', 'api.mistral.ai'])(
+    'extracts PDFs for %s on upload and reuses text on later turns',
+    async (host) => {
+      const req = {
+        file: { mimetype: type },
+        config: { endpoints: { custom: [{ name: endpoint, baseURL: `https://${host}/v1` }] } },
+      } as ServerRequest;
+      const getAgent = async () => ({ provider: endpoint });
+      for (const metadata of [{ endpoint }, { endpoint: 'agents', agent_id: 'agent_saved01' }]) {
+        await expect(resolveEffectiveToolResource({ req, metadata, getAgent })).resolves.toBe(
+          EToolResources.context,
+        );
+      }
+
+      const routing = resolveTurnDeliveryRouting({ agent, config: req.config });
+      const context = (attachment: typeof file & { text?: string }) =>
+        extractFileContext({
+          attachments: applyTurnDelivery([attachment], { routing }),
+          tokenCountFn: (text) => text.length,
+        });
+      await expect(context({ ...file, llmDeliveryPath: 'text', text: 'Plum' })).resolves.toContain(
+        'Plum',
+      );
+      await expect(context(file)).resolves.toContain('upload a searchable copy');
+      expect(file.llmDeliveryPath).toBe('provider');
+    },
+  );
+
+  it('respects explicit PDF delivery and leaves indirect endpoints alone regardless of name', () => {
+    const route = (baseURL: string, fileConfig = {}) => {
+      const name = 'DeepSeek';
+      const routing = resolveTurnDeliveryRouting({
+        agent: { provider: name },
+        config: { endpoints: { custom: [{ name, baseURL }] }, fileConfig },
+      });
+      return applyTurnDelivery([file], { routing })[0].llmDeliveryPath;
+    };
+    expect(
+      route('https://api.deepseek.com', {
+        defaultLLMDeliveryPath: { overrides: { [type]: 'provider' } },
+      }),
+    ).toBe('provider');
+    expect(
+      route('https://api.mistral.ai', {
+        endpoints: { DeepSeek: { defaultLLMDeliveryPath: { fallback: 'none' } } },
+      }),
+    ).toBe('none');
+    expect(route('https://proxy.api.mistral.ai/v1')).toBe('provider');
+    expect(route('https://api.deepseek.com.proxy.example/v1')).toBe('provider');
+    expect(route('https://openrouter.ai/api/v1')).toBe('provider');
+    expect(route('http://localhost:8000/v1')).toBe('provider');
   });
 });
 
