@@ -138,9 +138,11 @@ export const describeSchedule = (
   if (endsAt != null) {
     text = localize('com_ui_schedule_until', { cadence: text, date: day(endsAt) });
   }
-  /** Kept on one line: a list wraps this text. */
+  /** Kept on one line: a list wraps this text. It also cuts it off, so how far a stored schedule
+   *  has come stands first there. */
   const count = describeRuns(runs, localize)?.replaceAll(' ', '\u00a0');
-  return count == null ? text : `${text} · ${count}`;
+  if (count == null) return text;
+  return runs.runsUsed == null ? `${text} · ${count}` : `${count} · ${text}`;
 };
 
 /** Whether a schedule waits for its first day. */

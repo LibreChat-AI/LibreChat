@@ -414,7 +414,8 @@ describe('a schedule with a first day or a number of runs', () => {
     const over = { enabled: false, finishedAt: nextRunAt, maxRuns: 5, runsUsed: 5 };
     const finished = item(over);
     expect(finished).toMatchObject({ finished: true, next: 'com_ui_schedule_finished' });
-    expect(finished.when.endsWith(` · ${count}`)).toBe(true);
+    // First, as a narrow list cuts the rest off.
+    expect(finished.when.startsWith(`${count} · `)).toBe(true);
     expect(item({}).when).not.toContain('com_ui_schedule_runs_used');
   });
 });
