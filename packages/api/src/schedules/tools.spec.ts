@@ -412,6 +412,30 @@ describe('create_schedule', () => {
     expect((await stored())[0].endsAt?.toISOString()).toBe(`${summer}T07:00:00.000Z`);
   });
 
+  it('starts a repeating one at a local time and stops it after a number of runs', async () => {
+    const { create, stored } = await open();
+    const { created } = await create({ cron: '0 9 * * *', from: `${summer}T09:00`, max_runs: 3 });
+    expect(created).toMatchObject({
+      from: `${summer} 09:00 Europe/Berlin`,
+      runs: '0 of 3',
+      next_run: expect.stringContaining(`${summer} 09:0`),
+    });
+    const [schedule] = await stored();
+    expect(schedule).toMatchObject({ maxRuns: 3 });
+    expect(schedule.startsAt?.toISOString()).toBe(`${summer}T07:00:00.000Z`);
+  });
+
+  it.each([
+    ['repeat_only', { in_minutes: 5, max_runs: 3 }],
+    ['repeat_only', { in_minutes: 5, from: `${summer}T09:00` }],
+    ['invalid_time', { cron: '0 9 * * *', from: 'next week' }],
+    ['start_after_end', { cron: '0 9 * * *', from: `${summer}T09:00`, until: `${summer}T08:00` }],
+  ])('refuses bounds that do not fit: %s', async (code, args) => {
+    const { create, stored } = await open();
+    expect((await create(args)).error?.code).toBe(code);
+    expect(await stored()).toHaveLength(0);
+  });
+
   describe('in a channel, where results cannot go', () => {
     const recordOf = jest.mocked(getBackgroundResponseWorkerRecord);
     const slack = () =>
@@ -554,10 +578,23 @@ describe('limits', () => {
     const month = new Date(Date.now() + 40 * 1440 * MINUTE).getUTCMonth() + 1;
     const yearly = await create({ cron: `0 9 28 ${month} *` });
     expect(yearly.error?.code).toBe('too_far_ahead');
-    const { created } = await create({ cron: '0 9 * * *' });
-    expect(created?.until).toBeDefined();
-    const [{ endsAt }] = await stored();
-    expect(Math.abs(Number(endsAt) - Date.now() - 7 * 1440 * MINUTE)).toBeLessThan(MINUTE);
+    const start = (days: number) => ({
+      cron: '0 9 * * *',
+      from: new Date(Date.now() + days * 1440 * MINUTE).toISOString(),
+    });
+    const after = await create(start(9));
+    expect(after.error).toMatchObject({ code: 'start_after_end' });
+    expect(after.error?.message).toContain('7 days');
+    /** A later start leaves the end where it is: counted from now. */
+    for (const args of [{ cron: '0 9 * * *' }, start(3)]) {
+      const { created } = await create(args);
+      expect(created?.until).toBeDefined();
+    }
+    const ends = (await stored()).map(({ endsAt }) => Number(endsAt));
+    expect(ends).toHaveLength(2);
+    for (const end of ends) {
+      expect(Math.abs(end - Date.now() - 7 * 1440 * MINUTE)).toBeLessThan(MINUTE);
+    }
   });
 
   it("applies the person's own limits as the form does", async () => {

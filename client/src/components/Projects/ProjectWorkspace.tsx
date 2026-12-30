@@ -16,7 +16,8 @@ import {
   TooltipAnchor,
   labelVariants,
 } from '@librechat/client';
-import type { ConversationListResponse } from 'librechat-data-provider';
+import type { ConversationListResponse, TPrincipal } from 'librechat-data-provider';
+import type { RefObject } from 'react';
 import {
   projectRights,
   useConversationsInfiniteQuery,
@@ -43,6 +44,7 @@ import LoadError from '~/components/ui/LoadError';
 import ProjectResources from './ProjectResources';
 import { clearMessagesCache, cn } from '~/utils';
 import ProjectChatList from './ProjectChatList';
+import HandOverDialog from './HandOverDialog';
 import { useRefresh } from '~/components/ui';
 import { FilesSkeleton } from './Skeletons';
 import SharedChats from './SharedChats';
@@ -145,6 +147,11 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   const isInstructionsOpen = instructionsFor === projectId;
   const sortMenuId = useId();
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
+  /** Who the owner is about to make the owner. */
+  const [nextOwner, setNextOwner] = useState<{
+    member: TPrincipal;
+    triggerRef: RefObject<HTMLElement>;
+  } | null>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const descriptionButtonRef = useRef<HTMLButtonElement>(null);
   const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -439,6 +446,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
           resourceType={ResourceType.PROJECT}
           sharedWith={project.sharedWith}
           onGrantAccess={() => queryClient.invalidateQueries([QueryKeys.project, project._id])}
+          onMakeOwner={(member, triggerRef) => setNextOwner({ member, triggerRef })}
           notice={
             <p className="text-text-secondary text-sm">{localize('com_ui_project_share_notice')}</p>
           }
@@ -501,6 +509,21 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
           onOpenChange={(next) => setInstructionsFor(next ? projectId : undefined)}
           project={project}
           triggerRef={instructionsButtonRef}
+        />
+      )}
+
+      {canShare && (
+        <HandOverDialog
+          project={project}
+          member={nextOwner?.member ?? null}
+          triggerRef={nextOwner?.triggerRef}
+          onClose={() => setNextOwner(null)}
+          onDone={(left) => {
+            setNextOwner(null);
+            if (left) {
+              (panel?.onBack ?? (() => navigate(PROJECTS_PATH)))();
+            }
+          }}
         />
       )}
 

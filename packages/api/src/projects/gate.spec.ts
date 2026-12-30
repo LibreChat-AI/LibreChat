@@ -43,6 +43,8 @@ describe('every project lookup goes through the access rule', () => {
       'packages/data-schemas/src/methods/chatProject.ts',
       // The access rule
       'packages/data-schemas/src/methods/chatProjectAccess.ts',
+      // Another owner, and what managing projects shows of somebody's
+      'packages/data-schemas/src/methods/chatProjectOwner.ts',
       // Owner conversation-stat reconciliation
       'packages/data-schemas/src/methods/chatProjectStats.ts',
       // Takes deleted files out of every project that refers to them

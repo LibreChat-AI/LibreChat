@@ -163,6 +163,23 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     endsAt: {
       type: Date,
     },
+    startsAt: {
+      type: Date,
+    },
+    maxRuns: {
+      type: Number,
+      min: 1,
+    },
+    /** Moved only by the write that lets a run start, and given back when that run never began. */
+    runsUsed: {
+      type: Number,
+      min: 0,
+    },
+    /** The occurrences counted lately, so that each is counted, and given back, only once. */
+    runsUsedFor: {
+      type: [Date],
+      default: undefined,
+    },
     finishedAt: {
       type: Date,
     },
@@ -310,6 +327,11 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
       default: undefined,
     },
     /** The due occurrence waits for a server that could not be reached; not claimed before. */
+    recheckAt: {
+      type: Date,
+    },
+    /** The same for a server of v0.9.0, which reads only this. It also keeps such a server from a
+     *  schedule before its start, and from one with `maxRuns` for good. */
     retryAt: {
       type: Date,
     },

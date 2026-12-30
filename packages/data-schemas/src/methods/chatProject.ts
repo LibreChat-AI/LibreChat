@@ -26,8 +26,8 @@ import {
 import { detachProjectChats, unshareProjectChat, unshareProjects } from './projectChatRows';
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
-import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { withProjectSlot } from './chatProjectOwner';
 import { runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
 import { createIndexGate } from '~/utils/gate';
@@ -174,11 +174,6 @@ const projectFileRefusal = {
   storage: () =>
     new ChatProjectError('CHAT_PROJECT_STORAGE_LIMIT', 'Project storage limit reached'),
 };
-
-/** A duplicate-key error on the per-user slot index, which a concurrent capped create caused. */
-function isSlotConflict(error: unknown): boolean {
-  return duplicateKeyFields(error)?.includes('slot') === true;
-}
 
 type ProjectLean = IChatProject & { _id: Types.ObjectId };
 
@@ -358,40 +353,13 @@ export function createChatProjectMethods(
       return omitInternalProjectStats(project.toObject<IChatProject>());
     }
     await ensureSlotIndex();
-    /* Every project counts against the cap, including ones created before it was set (which
-     * hold no slot); the slot index is what makes two concurrent creates unable to share the
-     * last place. Each collision moves to a distinct slot, so cap + 1 attempts suffice. */
-    for (let attempt = 0; attempt <= cap; attempt++) {
-      /* Reading `cap` rows is enough: below the cap that is every project, and at the cap it is
-       * already enough to refuse, however many projects predate it. */
-      const owned = await ChatProject.find({ user })
-        .select('slot')
-        .limit(cap)
-        .lean<{ slot?: number }[]>();
-      if (owned.length >= cap) {
-        throw projectLimitReached();
-      }
-      const taken = new Set(owned.map((project) => project.slot));
-      let slot = 0;
-      while (taken.has(slot)) {
-        slot++;
-      }
-      if (slot >= cap) {
-        throw projectLimitReached();
-      }
-      try {
-        const project = await ChatProject.create({
-          ...fields,
-          slot,
-        });
-        return omitInternalProjectStats(project.toObject<IChatProject>());
-      } catch (error) {
-        if (!isSlotConflict(error)) {
-          throw error;
-        }
-      }
+    const created = await withProjectSlot(ChatProject, user, cap, (slot) =>
+      ChatProject.create({ ...fields, slot }),
+    );
+    if (!created) {
+      throw projectLimitReached();
     }
-    throw projectLimitReached();
+    return omitInternalProjectStats(created.value.toObject<IChatProject>());
   }
 
   async function getOwnedChatProject(
@@ -871,38 +839,42 @@ export function createChatProjectMethods(
       return { deletedCount: 0, modifiedCount: 0 };
     }
 
-    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-    const project = await ChatProject.findOne({
-      _id: new mongoose.Types.ObjectId(projectId),
-      user,
-    })
-      .select('_id')
-      .lean<Pick<IChatProject, '_id'>>();
-    return project
-      ? dropProjects(user, [String(project._id)])
-      : { deletedCount: 0, modifiedCount: 0 };
+    return dropProjects(user, { _id: new mongoose.Types.ObjectId(projectId), user });
   }
 
   async function deleteUserChatProjects(user: string): Promise<number> {
-    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-    const projects = await ChatProject.find({ user })
-      .select('_id')
-      .lean<Pick<IChatProject, '_id'>[]>();
-    const ids = projects.map((project) => String(project._id));
-    return ids.length > 0 ? (await dropProjects(user, ids)).deletedCount : 0;
+    return (await dropProjects(user, { user })).deletedCount;
   }
 
   /**
-   * The grants go first, which ends everybody else's access, and the projects last, so a run that
-   * stops halfway finds them again when it is repeated. Clearing once more afterwards catches a
-   * share or a chat that landed in between; what that misses opens nothing.
+   * Marking the projects comes first: in one write each, and only where `user` still owns them. A
+   * hand-over that came before leaves nothing to mark, and one that comes after is refused, so
+   * nothing is cleared that belongs to somebody else by now. Then the grants go, which ends
+   * everybody else's access, and the projects last, so a run that stops halfway finds them again
+   * when it is repeated. Clearing once more afterwards catches a share or a chat that landed in
+   * between; what that misses opens nothing.
    */
   async function dropProjects(
     user: string,
-    projectIds: string[],
+    owned: { _id?: Types.ObjectId; user: string },
   ): Promise<DeleteChatProjectResult> {
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const { matchedCount } = await ChatProject.updateMany(
+      owned,
+      { $set: { deletionStartedAt: new Date() } },
+      { timestamps: false },
+    );
+    if (matchedCount === 0) {
+      return { deletedCount: 0, modifiedCount: 0 };
+    }
+    const marked = await ChatProject.find({ ...owned, deletionStartedAt: { $exists: true } })
+      .select('_id')
+      .lean<Pick<IChatProject, '_id'>[]>();
+    const projectIds = marked.map((project) => String(project._id));
+    if (projectIds.length === 0) {
+      return { deletedCount: 0, modifiedCount: 0 };
+    }
     const _id = { $in: projectIds.map((id) => new mongoose.Types.ObjectId(id)) };
     const chatProjectId = { $in: projectIds };
     const clear = async (): Promise<number> => {

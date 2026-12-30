@@ -22,9 +22,13 @@ export async function login(request: APIRequestContext, user: User): Promise<Hea
   return { Authorization: `Bearer ${token}` };
 }
 
-export async function signInMember(browser: Browser, baseURL: string): Promise<Member> {
+export async function signInMember(
+  browser: Browser,
+  baseURL: string,
+  name = 'Projects Permission Member',
+): Promise<Member> {
   const user: User = {
-    name: 'Projects Permission Member',
+    name,
     email: `projects-perm-${randomUUID().slice(0, 8)}@example.com`,
     password: `Pw-${randomUUID()}`,
   };
