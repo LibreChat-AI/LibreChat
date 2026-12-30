@@ -29,8 +29,14 @@ export interface AgentSecretMethods {
   listAgentSecrets: (agentIds: string[]) => Promise<AgentSecretRecord[]>;
   /** Deletes the secret with what people saved for it. With `value`, only as that value was saved. */
   deleteAgentSecret: (key: AgentSecretKey & { value?: string }) => Promise<boolean>;
-  /** Gives a copy of an agent the same secrets without their values. */
-  copyAgentSecrets: (fromAgentId: string, toAgentId: string) => Promise<number>;
+  /** Stages settings without values for a new agent and returns the slots to save with it. */
+  copyAgentSecrets: (
+    fromAgentId: string,
+    toAgentId: string,
+    attached: ReadonlySet<string>,
+  ) => Promise<string[]>;
+  /** Removes staged settings when duplication fails. */
+  deleteCopiedAgentSecrets: (agentId: string) => Promise<void>;
   /** Everything that a command of this person may use, with the encrypted values. */
   findCodingSecrets: (query: { agentId: string; userId: string }) => Promise<CodingSecrets>;
   /** The secrets that fill the fields of one tool, by field, with the encrypted values. */
@@ -92,12 +98,16 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     );
   };
 
+  function toClaims(rows: Pick<IAgentSecret, 'name' | 'uses'>[]): Claim[] {
+    return rows.flatMap(({ name, uses }) => uses.fields?.map((use) => ({ ...use, name })) ?? []);
+  }
+
   async function findClaims(agentId: string): Promise<Claim[]> {
     const rows = await secrets()
       .find({ agentId, 'uses.fields.0': { $exists: true } })
       .select('-_id name uses.fields')
       .lean<Pick<IAgentSecret, 'name' | 'uses'>[]>();
-    return rows.flatMap(({ name, uses }) => uses.fields?.map((use) => ({ ...use, name })) ?? []);
+    return toClaims(rows);
   }
 
   const findUsedTools = async (agentId: string): Promise<Set<string>> =>
@@ -279,20 +289,28 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     return deletedCount > 0;
   }
 
-  async function copyAgentSecrets(fromAgentId: string, toAgentId: string): Promise<number> {
+  async function copyAgentSecrets(
+    fromAgentId: string,
+    toAgentId: string,
+    attached: ReadonlySet<string>,
+  ): Promise<string[]> {
     const rows = await listAgentSecrets([fromAgentId]);
-    if (rows.length === 0) return 0;
-    const copies = await secrets().insertMany(
-      rows.map(({ name, hosts, uses, note }) => ({
-        agentId: toAgentId,
-        name,
-        hosts,
-        uses,
-        ...(note && { note }),
-      })),
-    );
-    await settleTools(toAgentId);
-    return copies.length;
+    /** A concurrent save can still be releasing an older claim on the same field. */
+    const claims = toClaims(rows);
+    const copies = rows.flatMap(({ name, hosts, uses, note }) => {
+      const fields = uses.fields?.filter(
+        (use) => attached.has(use.tool) && !isBeaten({ ...use, name }, claims),
+      );
+      if (uses.fields?.length && !fields?.length && !uses.coding) return [];
+      return [{ agentId: toAgentId, name, hosts, uses: { coding: uses.coding, fields }, note }];
+    });
+    if (!copies.length) return [];
+    const saved = await secrets().insertMany(copies);
+    return [...new Set(saved.flatMap(({ uses }) => uses.fields?.map(({ tool }) => tool) ?? []))];
+  }
+
+  async function deleteCopiedAgentSecrets(agentId: string): Promise<void> {
+    await secrets().deleteMany({ agentId, value: { $exists: false } });
   }
 
   async function findToolSecrets({
@@ -403,6 +421,7 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     listAgentSecrets,
     deleteAgentSecret,
     copyAgentSecrets,
+    deleteCopiedAgentSecrets,
     findSecretValues: (query) => findValues(query),
     findCodingSecrets: (query) => findValues(query, { 'uses.coding': true }),
     findToolSecrets,
