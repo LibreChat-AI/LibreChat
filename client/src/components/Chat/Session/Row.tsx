@@ -1,7 +1,7 @@
-import { memo, useId, useState } from 'react';
+import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { ArrowUpRight, ChevronDown, Square } from 'lucide-react';
-import { Spinner, IconButton, TooltipAnchor } from '@librechat/client';
+import { Button, Spinner, TooltipAnchor } from '@librechat/client';
 import type { Agent, TMessage } from 'librechat-data-provider';
 import type { TaskRow } from '../BackgroundTasks/rows';
 import {
@@ -53,15 +53,32 @@ function SessionRow({
 }) {
   const localize = useLocalize();
   const detailId = useId();
+  const rowRef = useRef<HTMLLIElement>(null);
+  const stopRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [visited, setVisited] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const isSubagent = row.kind === 'subagent';
-  const active = row.status === 'running' || row.status === 'stopping';
+  const stopping = row.status === 'stopping';
+  const active = row.status === 'running' || stopping;
   const expandable = !isSubagent && row.detail != null;
   const stopLabel = localize('com_ui_background_tasks_stop');
+  const stoppingLabel = localize(STATUS_KEYS.stopping);
   const jumpLabel = localize('com_ui_background_tasks_go_to_tool');
+  const showStop = (row.status === 'running' && canStop) || stopping;
+  const blocked = !stopping && isStopping;
+  const stopDisabled = stopping || isStopping;
   const visit = () => setUnavailable(!onOpen(row));
+  const handOffToRow =
+    !showStop && stopRef.current != null && document.activeElement === stopRef.current;
+
+  useLayoutEffect(() => {
+    if (handOffToRow) {
+      rowRef.current
+        ?.querySelector<HTMLElement>('button:not([disabled])')
+        ?.focus({ preventScroll: true });
+    }
+  }, [handOffToRow]);
 
   let lead = <p className="text-text-primary line-clamp-2 text-sm break-words">{title}</p>;
   if (isSubagent) {
@@ -102,6 +119,7 @@ function SessionRow({
 
   return (
     <li
+      ref={rowRef}
       data-testid="session-row"
       data-kind={row.kind}
       className={cn(
@@ -169,37 +187,58 @@ function SessionRow({
         <TooltipAnchor
           description={jumpLabel}
           render={
-            <IconButton
-              variant="ghost"
-              size="xs"
-              shape="inset"
-              label={`${jumpLabel}: ${title}`}
+            <Button
+              type="button"
+              variant="row-action"
+              size="icon-xs"
+              aria-label={`${jumpLabel}: ${title}`}
               onClick={visit}
+              className="group/action shrink-0"
             >
-              <ArrowUpRight className="text-text-secondary size-3.5" aria-hidden="true" />
-            </IconButton>
+              <ArrowUpRight
+                className="text-text-secondary group-hover/action:text-text-primary size-3.5"
+                aria-hidden="true"
+              />
+            </Button>
           }
         />
       )}
-      {row.status === 'running' && canStop && (
-        <TooltipAnchor
-          description={stopLabel}
-          render={
-            <IconButton
-              variant="ghost"
-              size="xs"
-              shape="inset"
-              label={`${stopLabel}: ${title}`}
-              disabled={isStopping}
-              onClick={() => onStop(row)}
-              className="relative"
-            >
-              <Square className="text-text-secondary size-3 fill-current" aria-hidden="true" />
-            </IconButton>
-          }
-        />
+      {showStop && (
+        <span className="relative flex shrink-0">
+          <TooltipAnchor
+            description={stopping ? stoppingLabel : stopLabel}
+            render={
+              <Button
+                ref={stopRef}
+                type="button"
+                variant="row-action"
+                size="icon-xs"
+                aria-label={`${stopping ? stoppingLabel : stopLabel}: ${title}`}
+                aria-disabled={stopDisabled || undefined}
+                aria-busy={stopping || undefined}
+                onClick={() => {
+                  if (!stopDisabled) {
+                    onStop(row);
+                  }
+                }}
+                className={cn('group/action', stopDisabled && 'pointer-events-none')}
+              >
+                {stopping ? (
+                  <Spinner className="size-4" />
+                ) : (
+                  <Square
+                    className={cn(
+                      'text-text-secondary group-hover/action:text-text-primary size-3 fill-current',
+                      blocked && 'opacity-50',
+                    )}
+                    aria-hidden="true"
+                  />
+                )}
+              </Button>
+            }
+          />
+        </span>
       )}
-      {row.status === 'stopping' && <Spinner className="mt-1 size-4 shrink-0" />}
       {expandable && (
         <div className="ms-[2.125rem] min-w-0 basis-full">
           <Collapse open={open}>
