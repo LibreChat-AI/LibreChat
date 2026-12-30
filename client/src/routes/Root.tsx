@@ -68,6 +68,7 @@ import { useHealthCheck } from '~/data-provider';
 import SkipLink from '~/components/Nav/SkipLink';
 import Settings from '~/components/Nav/Settings';
 import { Banner } from '~/components/Banners';
+import ArtifactRoom from './ArtifactRoom';
 import ChatRecord from './Record';
 import store from '~/store';
 
@@ -277,7 +278,9 @@ function RootLayout() {
                       /^\/(skills|prompts)\/?$/.test(location.pathname) ? (
                         <Navigate to={`/workspace/${location.pathname.split('/')[1]}`} replace />
                       ) : (
-                        <Outlet />
+                        <ArtifactRoom>
+                          <Outlet />
+                        </ArtifactRoom>
                       )}
                     </MCPAppsPolicyProvider>
                   </div>
