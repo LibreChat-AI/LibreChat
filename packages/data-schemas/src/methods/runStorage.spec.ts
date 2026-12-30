@@ -247,6 +247,43 @@ describe('the view of the users', () => {
     expect(await rebuild({})).toEqual({ _id: expect.anything(), email: 'a@b.c' });
   });
 
+  /** Amazon DocumentDB has views and cannot change one. */
+  const refuseChanges = () => {
+    const db = mongoose.connection.db!;
+    const run = db.command.bind(db);
+    return jest.spyOn(db, 'command').mockImplementation((asked, options) => {
+      if (!('collMod' in asked)) return run(asked, options);
+      const message = 'Feature not supported: Views';
+      return Promise.reject(new mongoose.mongo.MongoServerError({ code: 303, message }));
+    });
+  };
+
+  it('is made again where the database cannot change a view', async () => {
+    const command = refuseChanges();
+    try {
+      await create(hide('password', 'recoveryKey'));
+      const user = await rebuild({ recoveryKey: 'key' });
+      expect(user).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+      expect(command.mock.calls.filter(([asked]) => 'collMod' in asked)).toHaveLength(1);
+    } finally {
+      command.mockRestore();
+    }
+  });
+
+  it('never takes the place of a collection, where the database cannot change a view', async () => {
+    const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
+    await mongoose.connection.collection(USER_VIEW).insertOne({ kept: true });
+    const command = refuseChanges();
+    try {
+      await methods.buildRunStorage();
+      expect(error).toHaveBeenCalled();
+      expect(await mongoose.connection.collection(USER_VIEW).countDocuments()).toBe(1);
+    } finally {
+      command.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it('says so as an error when it cannot be written', async () => {
     const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
     await mongoose.connection.db!.createCollection(USER_VIEW);

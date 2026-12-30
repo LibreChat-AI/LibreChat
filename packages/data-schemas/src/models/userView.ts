@@ -67,24 +67,43 @@ export function mergeHidden(
 }
 
 const NAMESPACE_EXISTS = 48;
+const UNSUPPORTED = 303;
+
+const codeOf = (error: unknown) => (error as { code?: number }).code;
 
 /** Creates the view, or adds what this version leaves out to the one that is there. */
 export async function buildUserView(mongoose: typeof import('mongoose')): Promise<void> {
   const { db } = mongoose.connection;
   if (!db) throw new Error('The database is not connected');
   const own = listHiddenUserFields();
-  try {
-    await db.createCollection(USER_VIEW, { viewOn: VIEW_ON, pipeline: leaveOut(own) });
-    return;
-  } catch (error) {
-    if ((error as { code?: number }).code !== NAMESPACE_EXISTS) throw error;
-  }
-  const inherited = readHidden((await findUserView(db)) ?? {});
+  /** Whether the view was created, and not there already. */
+  const create = async (names: string[]): Promise<boolean> => {
+    try {
+      await db.createCollection(USER_VIEW, { viewOn: VIEW_ON, pipeline: leaveOut(names) });
+      return true;
+    } catch (error) {
+      if (codeOf(error) !== NAMESPACE_EXISTS) throw error;
+      return false;
+    }
+  };
+  if (await create(own)) return;
+  const stored = (await findUserView(db)) ?? {};
+  const inherited = readHidden(stored);
   const hidden = mergeHidden(own, inherited ?? [], KEPT);
   const isCurrent =
     inherited?.length === hidden.length && hidden.every((name) => inherited.includes(name));
   if (isCurrent) return;
-  await db.command({ collMod: USER_VIEW, viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
+  try {
+    await db.command({ collMod: USER_VIEW, viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
+  } catch (error) {
+    /**
+     * Amazon DocumentDB has views and cannot change one. Only a view is dropped, never a collection
+     * of that name. Until it is back, a run finds no user.
+     */
+    if (codeOf(error) !== UNSUPPORTED || stored.viewOn == null) throw error;
+    await db.dropCollection(USER_VIEW);
+    await create(hidden);
+  }
 }
 
 const UNAUTHORIZED = 13;
@@ -100,7 +119,7 @@ export async function useUserView(mongoose: typeof import('mongoose')): Promise<
     await db.command({ count: 'users', limit: 1 });
     return;
   } catch (error) {
-    if ((error as { code?: number }).code !== UNAUTHORIZED) throw error;
+    if (codeOf(error) !== UNAUTHORIZED) throw error;
   }
   mongoose.deleteModel('User');
   mongoose.model<IUser>('User', userSchema, USER_VIEW);
@@ -120,7 +139,7 @@ export async function findUserViewGap(
   try {
     view = await findUserView(db);
   } catch (error) {
-    if ((error as { code?: number }).code !== UNAUTHORIZED) throw error;
+    if (codeOf(error) !== UNAUTHORIZED) throw error;
     return `the right listCollections to check the view ${USER_VIEW}`;
   }
   if (!view) return `the view ${USER_VIEW}`;
