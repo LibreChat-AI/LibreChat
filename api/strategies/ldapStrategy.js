@@ -11,7 +11,7 @@ const {
   getBalanceConfig,
   enableLdapUpgrade,
   provisionLdapUser,
-  isEmailDomainAllowed,
+  isLdapDomainAllowed,
   shouldVerifyLdapCertificate,
   resolvePreAuthAppConfig,
   resolveAppConfigForUser,
@@ -106,7 +106,7 @@ const login = async (profile, ldapId, done) => {
     // This means cross-provider users from blocked domains get 'Email domain not allowed'
     // instead of AUTH_FAILED — both deny access.
     const baseConfig = await resolvePreAuthAppConfig(getAppConfig);
-    if (!isEmailDomainAllowed(profile.email, baseConfig?.registration?.allowedDomains)) {
+    if (!isLdapDomainAllowed(profile, baseConfig?.registration?.allowedDomains)) {
       logger.error(`[LDAP Strategy] Authentication blocked - email domain not allowed`);
       return done(null, false, { message: 'Email domain not allowed' });
     }
@@ -124,7 +124,7 @@ const login = async (profile, ldapId, done) => {
       ? await resolveAppConfigForUser(getAppConfig, found.user)
       : baseConfig;
 
-    if (!isEmailDomainAllowed(profile.email, appConfig?.registration?.allowedDomains)) {
+    if (!isLdapDomainAllowed(profile, appConfig?.registration?.allowedDomains)) {
       logger.error(`[LDAP Strategy] Authentication blocked - email domain not allowed`);
       return done(null, false, { message: 'Email domain not allowed' });
     }
@@ -133,6 +133,7 @@ const login = async (profile, ldapId, done) => {
       user: found.user,
       ldapId,
       ...profile,
+      baseConfig,
       appConfig,
       getBalanceConfig,
       getAppConfig,
@@ -147,7 +148,7 @@ const login = async (profile, ldapId, done) => {
       return done(null, false, { message: provisioned.error });
     }
 
-    await finishLdapLogin(provisioned.user, profile.generated, updateUser, done);
+    await finishLdapLogin(provisioned.user, profile, updateUser, done);
   } catch (err) {
     logger.error('[ldapStrategy]', err);
     done(err);

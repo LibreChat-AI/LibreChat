@@ -519,7 +519,7 @@ export default function RetrievalCall({
                 return (
                   <div
                     key={`${item.fileId ?? item.fileName}-${i}`}
-                    className="border-border-light bg-surface-secondary overflow-hidden rounded-lg border"
+                    className="border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border"
                   >
                     <FileHeader
                       fileName={item.fileName}

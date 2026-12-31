@@ -32,6 +32,7 @@ jest.mock('../../parts/Thinking', () => ({
 beforeAll(initEnglish);
 
 const TOOL_CALL_LIMIT = String(Constants.TOOL_CALL_LIMIT_FINISH_REASON);
+const CANCELLED = String(Constants.CANCELLED_FINISH_REASON);
 
 const message = (overrides: Partial<TMessage> = {}): TMessage =>
   ({ messageId: 'message-1', isCreatedByUser: true, ...overrides }) as TMessage;
@@ -95,7 +96,6 @@ describe('MessageBody', () => {
     const { container } = draw(<MessageBody {...props({ text: 'line one\nline two' })} />);
 
     const text = container.querySelector('.message-content');
-    expect(text).toHaveTextContent('line one line two');
     expect(text?.textContent).toBe('line one\nline two');
     expect(text).toHaveClass('whitespace-pre-wrap', 'text-text-primary');
     expect(markdown).not.toHaveBeenCalled();
@@ -287,6 +287,13 @@ describe('UnfinishedMessage', () => {
     draw(<UnfinishedMessage message={message({ finish_reason: TOOL_CALL_LIMIT })} />);
 
     expect(screen.getByTestId('tool-call-limit-notice')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('says in one quiet word that a person stopped the reply before anything was written', () => {
+    draw(<UnfinishedMessage message={message({ finish_reason: CANCELLED })} />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Stopped');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 

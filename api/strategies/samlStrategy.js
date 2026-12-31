@@ -10,11 +10,12 @@ const {
   samlProfile,
   getBalanceConfig,
   provisionSamlUser,
-  isEmailDomainAllowed,
+  isSamlDomainAllowed,
   getAvatarFileStrategy,
   getAvatarSaveParams,
   resolveAppConfigForUser,
   resolvePreAuthAppConfig,
+  resolveOAuthCallbackUrl,
   resolveSamlSubject,
   createSamlRequestStore,
   createSamlRelayBinding,
@@ -149,17 +150,16 @@ function createSamlCallback(existingUsersOnly = false) {
         username: process.env.SAML_USERNAME_CLAIM,
         email: process.env.SAML_EMAIL_CLAIM,
       });
-      const { email: userEmail } = fields;
 
       const baseConfig = await resolvePreAuthAppConfig(getAppConfig);
-      if (!isEmailDomainAllowed(userEmail, baseConfig?.registration?.allowedDomains)) {
+      if (!isSamlDomainAllowed(fields, null, baseConfig)) {
         logger.error(
           '[samlStrategy] Authentication blocked because the email domain is not allowed',
         );
         return done(null, false, { message: 'Email domain not allowed' });
       }
 
-      const found = await findSamlUser({ findUser, nameID, email: userEmail });
+      const found = await findSamlUser({ findUser, nameID, email: fields.email });
       if (found.error) {
         return done(null, false, { message: ErrorTypes.AUTH_FAILED });
       }
@@ -167,7 +167,7 @@ function createSamlCallback(existingUsersOnly = false) {
 
       let appConfig = user ? await resolveAppConfigForUser(getAppConfig, user) : baseConfig;
 
-      if (!isEmailDomainAllowed(userEmail, appConfig?.registration?.allowedDomains)) {
+      if (!isSamlDomainAllowed(fields, user, baseConfig, appConfig)) {
         logger.error("[samlStrategy] Authentication blocked by the account's email-domain policy");
         return done(null, false, { message: 'Email domain not allowed' });
       }
@@ -275,7 +275,11 @@ async function setupSaml(maxLocalRequests) {
     const samlConfig = {
       cacheProvider: store.cacheProvider,
       ...baseConfig,
-      callbackUrl: process.env.SAML_CALLBACK_URL,
+      callbackUrl: resolveOAuthCallbackUrl(
+        process.env.DOMAIN_SERVER,
+        process.env.SAML_CALLBACK_URL,
+        '/oauth/saml/callback',
+      ),
     };
 
     passport.use(
@@ -303,7 +307,11 @@ function setupSamlAdmin(baseConfig, maxLocalRequests) {
     const samlAdminConfig = {
       cacheProvider: store.cacheProvider,
       ...(baseConfig ?? getBaseSamlConfig()),
-      callbackUrl: `${process.env.DOMAIN_SERVER}/api/admin/oauth/saml/callback`,
+      callbackUrl: resolveOAuthCallbackUrl(
+        process.env.DOMAIN_SERVER,
+        undefined,
+        '/api/admin/oauth/saml/callback',
+      ),
     };
 
     passport.use(

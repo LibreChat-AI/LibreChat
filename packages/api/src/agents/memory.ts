@@ -56,6 +56,7 @@ import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { getTemporalAgentInstructions } from './contextUpdates';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { skipBlockedEndpoint } from '~/endpoints/address';
+import { usesOpenAIHost } from '~/endpoints/openai/llm';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { inspectContent } from '~/protection/runtime';
 import { checkAccess } from '~/middleware/access';
@@ -1192,17 +1193,11 @@ Remaining capacity: ${remainingTokens} tokens
 ${memory ?? 'No existing memories'}`;
     }
 
-    const defaultLLMConfig: LLMConfig = {
-      provider: Providers.OPENAI,
-      model: 'gpt-4.1-mini',
-      temperature: 0.4,
-      streaming: false,
-      disableStreaming: true,
-    };
-
     const finalLLMConfig = {
-      ...defaultLLMConfig,
+      temperature: 0.4,
       ...normalizeMemoryLLMConfig(llmConfig),
+      provider: llmConfig?.provider ?? Providers.OPENAI,
+      model: llmConfig?.model || 'gpt-6-luna',
       maxRetries: 0,
       /**
        * Ensure streaming is always disabled for memory processing
@@ -1211,6 +1206,20 @@ ${memory ?? 'No existing memories'}`;
       disableStreaming: true,
     } as LLMConfig;
 
+    if (
+      !llmConfig?.model &&
+      (finalLLMConfig.provider === Providers.OPENAI || finalLLMConfig.provider === Providers.AZURE)
+    ) {
+      // Luna requires Responses or explicit non-reasoning Chat Completions for memory tools.
+      const options = finalLLMConfig as OpenAIClientOptions;
+      options.useResponsesApi ??=
+        finalLLMConfig.provider === Providers.OPENAI &&
+        usesOpenAIHost(options.configuration?.baseURL);
+      if (!options.useResponsesApi && options.reasoning?.effort == null) {
+        options.modelKwargs = { reasoning_effort: 'none', ...options.modelKwargs };
+      }
+    }
+
     // Handle GPT-5+ models
     if ('model' in finalLLMConfig && /\bgpt-[5-9](?:\.\d+)?\b/i.test(finalLLMConfig.model ?? '')) {
       // Remove temperature for GPT-5+ models
@@ -1218,7 +1227,7 @@ ${memory ?? 'No existing memories'}`;
 
       // Move maxTokens to modelKwargs for GPT-5+ models
       if ('maxTokens' in finalLLMConfig && finalLLMConfig.maxTokens != null) {
-        const modelKwargs = (finalLLMConfig as OpenAIClientOptions).modelKwargs ?? {};
+        const modelKwargs = { ...(finalLLMConfig as OpenAIClientOptions).modelKwargs };
         const paramName =
           (finalLLMConfig as OpenAIClientOptions).useResponsesApi === true
             ? 'max_output_tokens'
@@ -1570,11 +1579,7 @@ async function handleMemoryArtifact({
     return attachment;
   }
   if (streamId) {
-    GenerationJobManager.emitChunk(
-      streamId,
-      { event: 'attachment', data: attachment },
-      { expectedCreatedAt: jobCreatedAt },
-    );
+    GenerationJobManager.emitAttachment(streamId, attachment, jobCreatedAt);
   } else {
     writeGuarded(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
   }

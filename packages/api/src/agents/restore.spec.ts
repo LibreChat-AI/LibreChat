@@ -5,6 +5,15 @@ import type {
   RestoredActionRecord,
   PruneRestoredFiles,
 } from './restore';
+import type { AgentPictureStorage } from '~/storage/replaced';
+import {
+  createVersionRestore,
+  authorizeAgentRestore,
+  createActionOriginChecker,
+  isActionsCapabilityEnabled,
+  getAgentRestoreErrorStatus,
+  resolveRestoredMCPServerNames,
+} from './restore';
 import {
   deleteActionForRequest,
   filterAttachedActions,
@@ -13,13 +22,7 @@ import {
   loadAttachedAgentActions,
   planAgentActionUpdate,
 } from '~/actions/update';
-import {
-  authorizeAgentRestore,
-  createActionOriginChecker,
-  isActionsCapabilityEnabled,
-  getAgentRestoreErrorStatus,
-  resolveRestoredMCPServerNames,
-} from './restore';
+import { createAgentPictures } from '~/storage/replaced';
 
 const mcpTool = (serverName: string): string => `search${Constants.mcp_delimiter}${serverName}`;
 
@@ -1052,4 +1055,48 @@ describe('getAgentRestoreErrorStatus', () => {
     ).toBe(500);
     expect(getAgentRestoreErrorStatus(null)).toBe(500);
   });
+});
+
+describe('createVersionRestore', () => {
+  const picture = (name: string) => ({
+    source: 'local',
+    filepath: `/images/editor/agent-agent_1-avatar-${name}.png`,
+  });
+
+  it.each([
+    ['its file is gone', async () => false, true],
+    ['its file is there', async () => true, false],
+    [
+      'storage is unavailable',
+      async (): Promise<boolean> => {
+        throw new Error('storage down');
+      },
+      false,
+    ],
+  ])(
+    'keeps the current picture only if the old file is gone, when %s',
+    async (_, hasStoredFile, keepAvatar) => {
+      const revertAgentVersion = jest.fn();
+      const restore = createVersionRestore({
+        db: { revertAgentVersion },
+        pictures: createAgentPictures({ hasStoredFile } as unknown as AgentPictureStorage),
+      });
+
+      await restore(
+        { user: { id: 'editor' } },
+        {
+          agentId: 'agent_1',
+          current: picture('2'),
+          version: { avatar: picture('1') },
+          versionIndex: 0,
+          options: {},
+        },
+      );
+
+      expect(revertAgentVersion).toHaveBeenCalledWith({ id: 'agent_1' }, 0, {
+        keepAvatar,
+        updatingUserId: 'editor',
+      });
+    },
+  );
 });

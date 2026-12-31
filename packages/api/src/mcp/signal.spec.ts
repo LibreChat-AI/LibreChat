@@ -1,7 +1,9 @@
 import {
   withMCPRequestSignal,
+  getMCPRequestHeaders,
   holdMCPRequestFailure,
   getMCPDispatchSignal,
+  withMCPRequestHeaders,
   captureMCPRequestScope,
   outsideMCPRequestScope,
 } from './signal';
@@ -31,7 +33,6 @@ describe('withMCPRequestSignal', () => {
     const request = jest.fn(async (signal?: AbortSignal) => signal);
     const child = await withMCPRequestSignal(parent.signal, request);
 
-    expect(child).toBeDefined();
     parent.abort();
     expect(child?.aborted).toBe(false);
   });
@@ -175,4 +176,48 @@ it('restores the originating scope for a cancellation emitted outside its async 
     await pending;
   }
   expect(settled).toHaveBeenCalledTimes(1);
+});
+
+describe('withMCPRequestHeaders', () => {
+  it('isolates per-call headers by connection and clears them outside request scope', async () => {
+    const firstConnection = {};
+    const secondConnection = {};
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const first = withMCPRequestHeaders(
+      firstConnection,
+      { Authorization: 'Bearer token-a' },
+      async () => {
+        await gate;
+        expect(getMCPRequestHeaders(firstConnection)).toEqual({ authorization: 'Bearer token-a' });
+        expect(getMCPRequestHeaders(secondConnection)).toBeUndefined();
+        expect(outsideMCPRequestScope(() => getMCPRequestHeaders(firstConnection))).toBeUndefined();
+      },
+    );
+    const second = withMCPRequestHeaders(
+      firstConnection,
+      { Authorization: 'Bearer token-b' },
+      async () => {
+        await gate;
+        expect(getMCPRequestHeaders(firstConnection)).toEqual({ authorization: 'Bearer token-b' });
+      },
+    );
+    const nested = withMCPRequestHeaders(firstConnection, { Authorization: 'Bearer outer' }, () =>
+      withMCPRequestHeaders(secondConnection, { Authorization: 'Bearer inner' }, () => ({
+        first: getMCPRequestHeaders(firstConnection),
+        second: getMCPRequestHeaders(secondConnection),
+      })),
+    );
+
+    release();
+    await Promise.all([first, second]);
+    expect(nested).toEqual({
+      first: { authorization: 'Bearer outer' },
+      second: { authorization: 'Bearer inner' },
+    });
+    expect(getMCPRequestHeaders(firstConnection)).toBeUndefined();
+  });
 });

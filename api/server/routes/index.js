@@ -8,6 +8,7 @@ const adminLangfuse = require('./admin/langfuse');
 const adminGrants = require('./admin/grants');
 const adminGroups = require('./admin/groups');
 const adminRoles = require('./admin/roles');
+const adminProjects = require('./admin/projects');
 const adminSkills = require('./admin/skills');
 const adminUsers = require('./admin/users');
 const adminAuditLog = require('./admin/audit');
@@ -25,6 +26,7 @@ const events = require('./events');
 const ingress = require('./ingress');
 const skills = require('./skills');
 const exhibits = require('./exhibits');
+const agentPlugins = require('./agent-plugins');
 const artifactShare = require('./artifactShare');
 const balance = require('./balance');
 const actions = require('./actions');
@@ -69,6 +71,7 @@ module.exports = {
   adminGrants,
   adminGroups,
   adminRoles,
+  adminProjects,
   adminSkills,
   adminUsers,
   adminAuditLog,
@@ -98,6 +101,7 @@ module.exports = {
   ingress,
   skills,
   exhibits,
+  agentPlugins,
   artifactShare,
   actions,
   presets,

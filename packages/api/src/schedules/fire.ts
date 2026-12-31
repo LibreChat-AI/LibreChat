@@ -9,9 +9,9 @@ import {
   createAgentTriggerEnvelope,
   getAgentTriggerIdempotencyKey,
 } from '../agents/triggers/envelope';
-import { hasEnd, onceAt, readCadence, computeNextRunAt, cadenceIntervalMinutes } from './cadence';
+import { hasEnd, onceAt, withRun, nextRunOf, readCadence, cadenceIntervalMinutes } from './cadence';
+import { decisionOf, latestStart, needsOnlySignIn, onlyUnreachable, recheckAt } from './wait';
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
-import { decisionOf, latestStart, onlyUnreachable, recheckAt } from './wait';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
 import { PreflightError } from '~/agents/authority/preflight';
 import { skipUnready } from '~/agents/authority/readiness';
@@ -160,13 +160,8 @@ export async function fireSchedule(
   // occurrence index) — see LEASE_SKEW_MARGIN_MS in data-schemas for the takeover
   // margin that protects the only cross-worker clock comparison.
   const now = options?.dbNow ?? new Date();
-  const nextRunAt = computeNextRunAt({
-    cadence: schedule.cadence,
-    timezone: schedule.timezone,
-    scheduleId: schedule.id,
-    endsAt: schedule.endsAt,
-    after: new Date(Math.max(now.getTime(), scheduledFor.getTime())),
-  });
+  const after = new Date(Math.max(now.getTime(), scheduledFor.getTime()));
+  let nextRunAt = nextRunOf(schedule, after);
   // Every worker-side schedule write is fenced on the claim token so a stale
   // worker (lease expired + re-claimed, or the schedule edited/re-enabled/deleted
   // — all of which rotate the token) cannot clobber the newer authoritative state.
@@ -357,16 +352,17 @@ export async function fireSchedule(
 
     // The owner's stored sign-in is missing or ended. Only they can renew it, so the schedule is
     // turned off and says why. A store or provider outage throws, and the occurrence is retried.
-    if (await deps.isSignInRequired?.(user)) {
+    const refuseSignedOut = async (): Promise<FireResult> => {
       if (options?.manual) {
         // The owner is looking at the answer, so there is nothing to turn off.
         await releaseManualLease();
-        return { fired: false, skipped: 'sign_in_required' as const };
+        return { fired: false, skipped: 'sign_in_required' };
       }
       await methods.disableSchedule(schedule.id, 'sign_in_required', claimToken);
       await advance();
-      return { fired: false, skipped: 'sign_in_required' as const };
-    }
+      return { fired: false, skipped: 'sign_in_required' };
+    };
+    if (await deps.isSignInRequired?.(user)) return refuseSignedOut();
 
     // The owner-config generation this occurrence was CLAIMED under, stamped onto every
     // run row (fired or skipped) so bookkeeping can derive its fence from the row.
@@ -612,6 +608,8 @@ export async function fireSchedule(
         mcp = failure.outcomes.map(skipUnready);
       } else if (failure && options?.manual !== true && onlyUnreachable(failure.outcomes)) {
         return skipForMCP(failure.outcomes.map(skipUnready));
+      } else if (failure?.code === 'mcp_reauth_required' && needsOnlySignIn(failure.outcomes)) {
+        return refuseSignedOut();
       } else {
         mcpFailure = { error: failure, message: failure?.message ?? 'MCP preflight unavailable' };
       }
@@ -846,7 +844,10 @@ export async function fireSchedule(
     // a billed generation. Manual run-now still revalidates (a delete/edit can land
     // after acquireManualRunLease); it only relaxes the `enabled` check since the
     // user explicitly triggered it.
+    // One of a limited number of runs is counted by the write that makes the same check, below.
+    const maxRuns = options?.manual === true ? undefined : schedule.maxRuns;
     if (
+      maxRuns == null &&
       claimToken != null &&
       !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
     ) {
@@ -871,6 +872,18 @@ export async function fireSchedule(
       );
       await rollbackReservation(conversationId);
       return stepAsideSuperseded();
+    }
+
+    // Right before the hand-over, so nothing between the two can leave a counted run undone.
+    if (maxRuns != null) {
+      const taken =
+        claimToken != null &&
+        (await methods.takeRun(schedule.id, claimToken, scheduledFor, maxRuns));
+      if (!taken) {
+        await rollbackReservation(conversationId);
+        return stepAsideSuperseded();
+      }
+      nextRunAt = nextRunOf(withRun(schedule, scheduledFor), after);
     }
 
     try {
@@ -915,6 +928,11 @@ export async function fireSchedule(
       ) {
         await advance();
         return { fired: false, error: message };
+      }
+      if (maxRuns != null) {
+        // Before the outcome, which would otherwise finish the schedule with this as its last run.
+        await methods.returnRun(schedule.id, scheduledFor);
+        nextRunAt = nextRunOf(schedule, after);
       }
       await methods.recordRunOutcome({
         scheduleId: schedule.id,

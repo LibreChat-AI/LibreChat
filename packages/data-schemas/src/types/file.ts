@@ -41,6 +41,8 @@ export type FileProvisionCommit = {
 };
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
+  /** A scheduled purge must still own the lease and see the same usage count. */
+  purgeClaim?: { startedAt: Date; usage: number | null; retentionMs?: number };
   /** The caller can still hold a sandbox pointer the original delete has already cleared. */
   unverifiedCodeRef?: true;
   updatedAt?: Date | string;
@@ -52,6 +54,7 @@ export type FileStorageDeleteClaim = FileStorageClaim & {
 
 /** Content snapshot whose primary and secondary storage cleanup must agree. */
 export type FileStorageCleanupParams = {
+  purgeClaim?: FileStorageDeleteClaim['purgeClaim'];
   deletionToken?: string;
   file_id: string;
   userId: string;
@@ -187,14 +190,19 @@ export interface StoredBlobFile {
   user: string;
   tenantId?: string;
   filepath: string;
+  storageKey?: string;
 }
 
 export interface IMongoFile extends Omit<Document, 'model'> {
   trashedAt?: Date;
   trashUploadExpiry?: Date;
+  trashUsage?: number;
+  trashUsageAt?: Date;
   purgeAfter?: Date;
   purgeStartedAt?: Date;
   purgeRetryable?: boolean;
+  purgeIntact?: boolean;
+  purgeIntactAt?: Date;
   user: Types.ObjectId;
   conversationId?: string;
   messageId?: string;
@@ -204,6 +212,7 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   temp_file_id?: string;
   bytes: number;
   text?: string;
+  pdfGaps?: TFile['pdfGaps'];
   /**
    * Format of the `text` field — `'html'` when the backend produced
    * a sanitized full-document HTML preview (e.g. office types via
@@ -318,6 +327,8 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    * failure; absent until the first one.
    */
   deletionRetryAt?: Date;
+  cleanupRefusedAt?: Date | null;
+  cleanupGraceUntil?: Date;
   /**
    * Set while a permanent holder keeps a file that had a retention deadline:
    * the file has no `expiredAt`, and this is the latest of the deadline it
@@ -326,6 +337,9 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    * default; read it with `+retentionHold`.
    */
   retentionHold?: Date;
+  /** Receipt keys for file usage written before the queue has a durable receipt. */
+  queuedUses?: string[];
+  queuedUploadHold?: Date;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;

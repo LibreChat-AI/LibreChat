@@ -134,7 +134,6 @@ test('renders login form', () => {
   expect(getByLabelText(/email/i)).toBeInTheDocument();
   expect(getByLabelText(/password/i)).toBeInTheDocument();
   expect(getByTestId(document.body, 'login-button')).toBeInTheDocument();
-  expect(getByRole('link', { name: /Sign up/i })).toBeInTheDocument();
   expect(getByRole('link', { name: /Sign up/i })).toHaveAttribute('href', '/register');
   const divider = getByText(/^or$/i);
   expect(getByTestId(document.body, 'login-button').compareDocumentPosition(divider)).toBe(
@@ -147,22 +146,18 @@ test('renders login form', () => {
     'href',
     'mock-server/oauth/google',
   );
-  expect(getByRole('link', { name: /Continue with Facebook/i })).toBeInTheDocument();
   expect(getByRole('link', { name: /Continue with Facebook/i })).toHaveAttribute(
     'href',
     'mock-server/oauth/facebook',
   );
-  expect(getByRole('link', { name: /Continue with Github/i })).toBeInTheDocument();
   expect(getByRole('link', { name: /Continue with Github/i })).toHaveAttribute(
     'href',
     'mock-server/oauth/github',
   );
-  expect(getByRole('link', { name: /Continue with Discord/i })).toBeInTheDocument();
   expect(getByRole('link', { name: /Continue with Discord/i })).toHaveAttribute(
     'href',
     'mock-server/oauth/discord',
   );
-  expect(getByRole('link', { name: /Test SAML/i })).toBeInTheDocument();
   expect(getByRole('link', { name: /Test SAML/i })).toHaveAttribute(
     'href',
     'mock-server/oauth/saml',

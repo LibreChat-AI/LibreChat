@@ -138,12 +138,18 @@ import {
   TERMINAL_PERSISTENCE_TIMEOUT_MS,
 } from './internal/timing';
 import { filterPersistableAbortContent } from './abortContent';
+import { withRunRecovery } from '~/agents/host/context';
 import { toClientPendingAction } from '~/agents/hitl/policy';
 import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
 import { getActionPromptCallId, projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
 import { isPrivateScheduleStream } from '~/schedules/private';
-import { sanitizeJobMetadata, isListedChatJob, partialAssistantFields } from './metadata';
+import {
+  sanitizeJobMetadata,
+  isListedChatJob,
+  isBackgroundChildJob,
+  partialAssistantFields,
+} from './metadata';
 
 /** Un-awaited coalesced publications allowed per stream before the emitter
  * awaits a receipt. Healthy settlement keeps outstanding counts in the single
@@ -166,6 +172,8 @@ type ToolCallWithExecutionStatus = Agents.AgentToolCall & {
 
 function resumeUserMessage(job: SerializableJobData): SerializableJobData['userMessage'] {
   const message = job.userMessage;
+  if (!message && job.questionId)
+    return { messageId: job.questionId, conversationId: job.conversationId };
   if (!job.compact || !message) return message;
   return { messageId: message.messageId, conversationId: message.conversationId, text: '' };
 }
@@ -928,6 +936,8 @@ interface RuntimeJobState {
   };
   /** Removes this generation's cross-replica preempt listener without touching a replacement. */
   preemptUnsubscribe?: () => void;
+  /** Told when a page follows a run that writes its answer only then. */
+  watched?: () => void;
   readyPromise: Promise<void>;
   resolveReady: () => void;
   startupTelemetry?: AgentStartupTelemetry;
@@ -1128,6 +1138,30 @@ class GenerationJobManagerClass {
    * successor that never owned the departing SSE response. */
   private fencedSubscriberDetachments = new Set<string>();
 
+  private readonly publications = new Map<Promise<void>, { streamId: string; startedAt: Date }>();
+
+  /** External persistence continues after provider drain. Track it under the same shutdown deadline. */
+  beginTerminalPublication(streamId: string): () => void {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.publications.set(promise, { streamId, startedAt: new Date() });
+    return () => {
+      this.publications.delete(promise);
+      resolve();
+    };
+  }
+
+  /** Map iteration follows insertion order. No publication begun before this time is still open. */
+  publicationFloor(): Date {
+    return this.publications.values().next().value?.startedAt ?? new Date();
+  }
+
+  isPublishing(streamId: string): boolean {
+    for (const publication of this.publications.values()) {
+      if (publication.streamId === streamId) return true;
+    }
+    return false;
+  }
+
   /** Rejects new jobs once graceful shutdown has started. */
   private shuttingDown = false;
 
@@ -1179,6 +1213,7 @@ class GenerationJobManagerClass {
   private approvalExpiredHandler: ApprovalExpiredHandler | undefined;
   private expiryReasonWriter: ExpiryReasonWriter | undefined;
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
+  private generationEndHandler?: (streamId: string, createdAt: number, at?: number) => void;
   private lostRunHandler: LostRunHandler | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
   /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
@@ -1220,18 +1255,21 @@ class GenerationJobManagerClass {
 
   /** Never throws: a failed hand-off leaves the steers parked, as before. */
   private async handleInterrupted(job: SerializableJobData): Promise<void> {
-    if (this.interruptedHandler == null || !job.userId) return;
+    const handler = this.interruptedHandler;
+    if (handler == null || !job.userId) return;
     try {
-      await this.interruptedHandler({
-        streamId: job.streamId,
-        createdAt: job.createdAt,
-        conversationId: job.conversationId ?? job.streamId,
-        userId: job.userId,
-        ...(job.tenantId != null && { tenantId: job.tenantId }),
-        /** An unsaved response leaves the user message as the turn's anchor. */
-        responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
-        ...(job.ephemeralRun != null && { ephemeralRun: job.ephemeralRun }),
-      });
+      await withRunRecovery(job.runTicketId, () =>
+        handler({
+          streamId: job.streamId,
+          createdAt: job.createdAt,
+          conversationId: job.conversationId ?? job.streamId,
+          userId: job.userId,
+          ...(job.tenantId != null && { tenantId: job.tenantId }),
+          /** An unsaved response leaves the user message as the turn's anchor. */
+          responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
+          ...(job.ephemeralRun != null && { ephemeralRun: job.ephemeralRun }),
+        }),
+      );
     } catch (error) {
       logger.error(
         `[GenerationJobManager] Interrupted steer hand-off failed: ${job.streamId}`,
@@ -1480,6 +1518,12 @@ class GenerationJobManagerClass {
     this.jobStore.setCompactionRetirement?.(handler);
   }
 
+  setGenerationEndHandler(
+    handler?: (streamId: string, createdAt: number, at?: number) => void,
+  ): void {
+    this.generationEndHandler = handler;
+  }
+
   setLostRunHandler(handler?: LostRunHandler): void {
     this.lostRunHandler = handler;
   }
@@ -1528,7 +1572,10 @@ class GenerationJobManagerClass {
 
   /** Installs a durable, generation-fenced terminal lifecycle adapter. */
   setTerminalHostActionHandler(handler?: TerminalHostActionHandler): void {
-    this.terminalHostActionHandler = handler;
+    this.terminalHostActionHandler =
+      handler &&
+      ((streamId, job, steps, content) =>
+        withRunRecovery(job.runTicketId, () => handler(streamId, job, steps, content)));
   }
 
   /**
@@ -1637,6 +1684,11 @@ class GenerationJobManagerClass {
       return;
     }
 
+    this.generationEndHandler?.(
+      streamId,
+      createdAt,
+      job?.createdAt === createdAt ? job.completedAt : undefined,
+    );
     if (runtime) {
       runtime.pausePersistenceTimeoutRetired = true;
     }
@@ -2537,7 +2589,12 @@ class GenerationJobManagerClass {
 
     const acknowledged: number[] = [];
     let allReceiptsDelivered = true;
-    const hasExpiredLease = receipts.some((receipt) => receipt.providerLeaseExpired === true);
+    let hasExpiredLease = false;
+    for (const [index, receipt] of receipts.entries()) {
+      hasExpiredLease ||= receipt.providerLeaseExpired === true;
+      const endedAt = receipt.completedAt ?? receipts[index + 1]?.createdAt ?? job.createdAt;
+      this.generationEndHandler?.(streamId, receipt.createdAt, endedAt);
+    }
     if (hasExpiredLease) {
       try {
         if (
@@ -2964,6 +3021,7 @@ class GenerationJobManagerClass {
               expectCreatedAt: job.createdAt,
             })
           ) {
+            this.generationEndHandler?.(streamId, job.createdAt);
             /** A direct terminal transition builds no claim, so it announces itself. */
             this.notifyGenerationSettled({
               streamId,
@@ -2982,6 +3040,7 @@ class GenerationJobManagerClass {
         try {
           const current = await this.jobStore.getJob(streamId);
           if (current?.createdAt === job.createdAt && current.status === 'error') {
+            this.generationEndHandler?.(streamId, current.createdAt, current.completedAt);
             this.notifyGenerationSettled({
               streamId,
               conversationId: current.conversationId,
@@ -3444,6 +3503,7 @@ class GenerationJobManagerClass {
       replacementEpochs.set(localPredecessor.createdAt, observedPredecessorJob?.conversationId);
     }
     for (const [predecessorCreatedAt, predecessorConversationId] of replacementEpochs) {
+      this.generationEndHandler?.(streamId, predecessorCreatedAt, jobData.createdAt);
       await this.notifyReplacedGeneration(
         streamId,
         predecessorCreatedAt,
@@ -3708,6 +3768,7 @@ class GenerationJobManagerClass {
         a2aAnswers: jobData.a2aAnswers,
         runTicketId: jobData.runTicketId,
         writesChat: jobData.writesChat,
+        questionId: jobData.questionId,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -3994,11 +4055,15 @@ class GenerationJobManagerClass {
   }
 
   getJobTerminalOutcome(job: t.GenerationJob): Agents.TerminalOutcome | undefined {
-    return terminalOutcome(
+    const outcome = terminalOutcome(
       job.status,
       { ...job.metadata, createdAt: job.createdAt, completedAt: job.completedAt },
       job.finalEvent,
     );
+    if (outcome?.status === 'aborted' && job.error === APPROVAL_EXPIRED_ERROR) {
+      outcome.approvalExpired = true;
+    }
+    return outcome;
   }
 
   async getGenerationEpoch(streamId: string): Promise<number> {
@@ -4634,10 +4699,16 @@ class GenerationJobManagerClass {
    * promoting a slow terminal writer to stale-owner recovery. */
   async getGenerationSettlementState(
     streamId: string,
-  ): Promise<GenerationSettlementState | undefined> {
+  ): Promise<
+    | (GenerationSettlementState & Pick<SerializableJobData, 'userId' | 'tenantId' | 'runTicketId'>)
+    | undefined
+  > {
     const job = await this.jobStore.getJob(streamId);
     if (job == null) return undefined;
     return {
+      userId: job.userId,
+      tenantId: job.tenantId,
+      runTicketId: job.runTicketId,
       createdAt: job.createdAt,
       completedAt: job.completedAt,
       status: job.status,
@@ -4792,8 +4863,9 @@ class GenerationJobManagerClass {
       jobData.status === 'requires_action' &&
       jobData.terminalPersistencePending === true
     ) {
-      jobData = await this._approvals.waitForPausePersistence(streamId, jobData.createdAt);
-      if (!jobData || (targetCreatedAt != null && jobData.createdAt !== targetCreatedAt)) {
+      const generation = jobData.createdAt;
+      jobData = await this._approvals.waitForPausePersistence(streamId, generation);
+      if (!jobData || jobData.createdAt !== generation) {
         return null;
       }
     }
@@ -4860,6 +4932,7 @@ class GenerationJobManagerClass {
       return null;
     }
 
+    this.generationEndHandler?.(streamId, createdAt, completedAt);
     const claim: TerminalJobClaim = Object.freeze({
       streamId,
       createdAt,
@@ -5387,9 +5460,11 @@ class GenerationJobManagerClass {
 
     if (beforeErrorPublication) {
       const recovery = this.terminalClaimRecoveries.get(claim);
+      let turnStored = false;
       let persistenceFinalized = false;
       try {
         const conversation = await beforeErrorPublication();
+        turnStored = true;
         persistenceFinalized =
           claim.terminalPersistenceOwner === 'external' ||
           (await this.finalizeTerminalPayload(
@@ -5404,8 +5479,17 @@ class GenerationJobManagerClass {
           `[GenerationJobManager] Failed required error persistence for ${streamId}:`,
           persistenceError,
         );
+        const owned = claim.terminalPersistenceOwner !== 'external';
+        /** Without a stored turn an open page has no history to read the reason from. Once the job
+         * is settled it gets the error the job holds, as a page that connects later does. */
+        if (owned && !turnStored) {
+          persistenceFinalized = await this.finalizeTerminalPayload(
+            claim,
+            JSON.stringify(buildTerminalPersistenceReconcile(claim)),
+          ).catch(() => false);
+        }
         try {
-          if (claim.terminalPersistenceOwner !== 'external')
+          if (owned && !persistenceFinalized)
             await this.publishTerminalPayload(claim, null, recovery != null);
         } catch (publishError) {
           logger.error(
@@ -5482,6 +5566,8 @@ class GenerationJobManagerClass {
       retainTerminalPersistence?: true;
       /** Nobody stopped it: the run ends as failed, with the same final event. */
       failed?: boolean;
+      /** A person stopped it: the reply of the final event is marked so. */
+      stopped?: boolean;
       /** Epoch observed by the authenticated route. Without this fence, a
        * same-stream replacement between authorization and the manager read
        * could be stopped by a stale request intended for its predecessor. */
@@ -5771,6 +5857,7 @@ class GenerationJobManagerClass {
     // Use the snapshot that selected the winning source status so host-side
     // content transforms see metadata committed by that transition.
     jobData = currentAfterConflict ?? jobData;
+    this.generationEndHandler?.(streamId, jobData.createdAt, terminalPersistenceStartedAt);
     const terminalClaim: TerminalJobClaim = Object.freeze({
       streamId,
       createdAt: jobData.createdAt,
@@ -5921,7 +6008,7 @@ class GenerationJobManagerClass {
               parentMessageId: userMessageId,
               conversationId: jobData.conversationId,
               content: abortContent,
-              ...partialAssistantFields(jobData),
+              ...partialAssistantFields(jobData, options?.stopped),
               sender: jobData.sender ?? 'AI',
               endpoint: jobData.endpoint,
               iconURL: jobData.iconURL,
@@ -8152,11 +8239,31 @@ class GenerationJobManagerClass {
     return published !== false;
   }
 
+  /** A failed live preview must not discard the tool's saved artifact. */
+  emitAttachment(
+    streamId: string,
+    attachment: Record<string, unknown>,
+    expectedCreatedAt?: number,
+  ): void {
+    void this.emitChunk(
+      streamId,
+      { event: 'attachment', data: attachment },
+      { expectedCreatedAt },
+    ).catch((error) => {
+      logger.error(
+        '[GenerationJobManager] Failed to stream attachment',
+        getSafeErrorMetadata(error),
+      );
+    });
+  }
+
   async emitChunk(
     streamId: string,
     event: t.ServerSentEvent,
     options?: {
       durable?: boolean;
+      /** A copy for whoever follows the run. Failing to write it never stops the run. */
+      optional?: boolean;
       expectedCreatedAt?: number;
       /** Atomically settles a claimed steer with its durable applied event. */
       deliveredSteer?: SteerQueueItem;
@@ -8238,7 +8345,7 @@ class GenerationJobManagerClass {
         }
       }
     } catch (error) {
-      if (options?.deliveredSteer == null) {
+      if (options?.deliveredSteer == null && options?.optional !== true) {
         this.interruptRedisStream(streamId, runtime, error);
       }
       throw error;
@@ -8256,7 +8363,7 @@ class GenerationJobManagerClass {
     runtime: RuntimeJobState,
     sequence: number,
     markSnapshotReady: () => void,
-    options?: { durable?: boolean; deliveredSteer?: SteerQueueItem },
+    options?: { durable?: boolean; optional?: boolean; deliveredSteer?: SteerQueueItem },
   ): Promise<void> {
     if (!this.isCurrentRuntime(streamId, runtime)) {
       if (options?.durable === true) {
@@ -8371,6 +8478,7 @@ class GenerationJobManagerClass {
           } catch (error) {
             if (
               options?.deliveredSteer == null &&
+              options?.optional !== true &&
               !this.interruptRedisStream(streamId, runtime, error)
             ) {
               this.retireRuntimeAfterDurableFence(streamId, runtime);
@@ -8378,7 +8486,7 @@ class GenerationJobManagerClass {
             throw error;
           }
           if (appended === false) {
-            if (options?.deliveredSteer == null) {
+            if (options?.deliveredSteer == null && options?.optional !== true) {
               this.retireRuntimeAfterDurableFence(streamId, runtime);
             }
             throw new Error(`Durable chunk append was fenced out for ${streamId}`);
@@ -8389,7 +8497,11 @@ class GenerationJobManagerClass {
         } else {
           void appendPromise
             .then((appended) => {
-              if (appended === false && options?.deliveredSteer == null) {
+              if (
+                appended === false &&
+                options?.deliveredSteer == null &&
+                options?.optional !== true
+              ) {
                 this.retireRuntimeAfterDurableFence(streamId, runtime);
               }
             })
@@ -8397,6 +8509,7 @@ class GenerationJobManagerClass {
               logger.error(`[GenerationJobManager] Failed to append chunk:`, err);
               if (
                 options?.deliveredSteer == null &&
+                options?.optional !== true &&
                 !this.interruptRedisStream(streamId, runtime, err)
               ) {
                 this.retireRuntimeAfterDurableFence(streamId, runtime);
@@ -8472,14 +8585,16 @@ class GenerationJobManagerClass {
       void publication.then(
         (published) => {
           runtime.outstandingCoalescedReceipts = (runtime.outstandingCoalescedReceipts ?? 1) - 1;
-          if (published === false) {
+          if (published === false && options?.optional !== true) {
             this.retireRuntimeAfterDurableFence(streamId, runtime);
           }
         },
         (err) => {
           runtime.outstandingCoalescedReceipts = (runtime.outstandingCoalescedReceipts ?? 1) - 1;
           logger.error(`[GenerationJobManager] Failed to publish coalesced chunk:`, err);
-          this.interruptRedisStream(streamId, runtime, err);
+          if (options?.optional !== true) {
+            this.interruptRedisStream(streamId, runtime, err);
+          }
         },
       );
       /**
@@ -8505,7 +8620,7 @@ class GenerationJobManagerClass {
           event,
           runtime.createdAt,
         );
-        if (published === false) {
+        if (published === false && options?.optional !== true) {
           this.retireRuntimeAfterDurableFence(streamId, runtime);
           if (options?.durable === true && options.deliveredSteer == null) {
             throw new Error(`Durable chunk publication was fenced out for ${streamId}`);
@@ -8559,6 +8674,9 @@ class GenerationJobManagerClass {
       return undefined;
     });
     if (published === false) {
+      if (options?.optional === true) {
+        return;
+      }
       this.retireRuntimeAfterDurableFence(streamId, runtime);
       if (options?.durable === true && options.deliveredSteer == null) {
         throw new Error(`Durable chunk publication was fenced out for ${streamId}`);
@@ -8570,6 +8688,53 @@ class GenerationJobManagerClass {
     if (runtime.startupTelemetry) {
       this.recordStartupEvent(runtime, event);
     }
+  }
+
+  /**
+   * For a run that writes its answer into its stream only while a page follows it. Its events come
+   * late, so a page gets them from the snapshot and not from this process's early buffer. Returns
+   * what removes the listener.
+   */
+  async onWatched(streamId: string, createdAt: number, callback: () => void): Promise<() => void> {
+    const runtime = this.runtimeState.get(streamId);
+    if (runtime?.createdAt !== createdAt) return () => undefined;
+    runtime.earlyEventBufferClosed = true;
+    runtime.watched = callback;
+    const unsubscribe = await this.eventTransport.onWatch?.(streamId, (generationId) => {
+      if (generationId === createdAt) runtime.watched?.();
+    });
+    return () => {
+      if (runtime.watched === callback) runtime.watched = undefined;
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }
+
+  /** Tells such a run, on whatever server it is, that a page follows it. Does not throw. */
+  follow(streamId: string, createdAt: number): void {
+    const runtime = this.runtimeState.get(streamId);
+    if (runtime?.createdAt === createdAt && runtime.watched) {
+      runtime.watched();
+      return;
+    }
+    void Promise.resolve(this.eventTransport.emitWatch?.(streamId, createdAt)).catch((error) => {
+      logger.warn(
+        '[GenerationJobManager] Failed to tell a run that a page follows it',
+        getSafeErrorMetadata(error),
+      );
+    });
+  }
+
+  /** Tells the pages that follow such a run to read the chat again: its answer is stored. */
+  async endWatch(streamId: string, createdAt: number, conversationId: string): Promise<void> {
+    const event: t.FinalEvent = {
+      final: true,
+      reconcile: true,
+      reconcileReason: 'terminal_payload_missing',
+      terminalStatus: 'complete',
+      generationCreatedAt: createdAt,
+      conversation: { conversationId },
+    };
+    await this.eventTransport.emitDone(streamId, event, createdAt);
   }
 
   private interruptRedisStream(
@@ -9544,12 +9709,13 @@ class GenerationJobManagerClass {
      *  one is being awaited — the controller registers its detached chain just before its
      *  initialization settlement resolves — and a one-time snapshot would return between
      *  the two, tearing down the store and transport under a still-running provider. */
-    while (this.openProviderExecutions.size > 0) {
+    while (this.openProviderExecutions.size > 0 || this.publications.size > 0) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         break;
       }
       const pending = [...this.openProviderExecutions.values()].map((entry) => entry.promise);
+      pending.push(...this.publications.keys());
       let timer: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
@@ -9563,6 +9729,11 @@ class GenerationJobManagerClass {
           clearTimeout(timer);
         }
       }
+    }
+    if (this.publications.size > 0) {
+      logger.warn(
+        `[GenerationJobManager] ${this.publications.size} terminal publication(s) still pending at shutdown`,
+      );
     }
     const unsettled = this.openProviderExecutions.size;
     if (unsettled > 0) {
@@ -10165,6 +10336,7 @@ class GenerationJobManagerClass {
       entry.settle();
     }
     this.openProviderExecutions.clear();
+    this.publications.clear();
   }
 
   /** Positive owner receipt; a job flag alone also covers initialization and owner loss. */
@@ -10676,6 +10848,8 @@ class GenerationJobManagerClass {
     streamId: string,
     expectedCreatedAt?: number,
     options?: {
+      /** Authorized status reads must settle an expired pause before history is reloaded. */
+      forStatus?: boolean;
       durableOnly?: boolean;
       validateEarlyBufferRecovery?: boolean;
       /**
@@ -10871,6 +11045,20 @@ class GenerationJobManagerClass {
     ) {
       return null;
     }
+    const pending = verifiedJob.pendingAction;
+    if (
+      options?.forStatus &&
+      expectedCreatedAt != null &&
+      verifiedJob.status === 'requires_action' &&
+      pending?.actionId &&
+      pending.actionId === verifiedJob.pendingActionId &&
+      Number.isFinite(pending.expiresAt) &&
+      isPendingActionExpired(verifiedJob)
+    ) {
+      // The route reads the job again after this snapshot. A concurrent answer or new
+      // pause wins over expiry through the action and generation checks in the store.
+      await this.expireApproval(streamId, pending.actionId, expectedCreatedAt);
+    }
     /** Redis reconstruction has no completion event for ask_user_question or an approval.
      * Apply their stamps from the generation-fenced job read so reload,
      * status, resume, and abort all expose the same authoritative content. */
@@ -11053,6 +11241,7 @@ class GenerationJobManagerClass {
       return false;
     }
 
+    this.generationEndHandler?.(streamId, expiredJob.createdAt, expiredJob.completedAt);
     await this.runApprovalExpiredHandler(streamId, expiredJob);
     await this.notifyApprovalExpiredRuntime(streamId, expiredJob.createdAt, observedRuntime);
     /** Expiry is a direct `requires_action -> aborted` transition that never builds a
@@ -11288,6 +11477,7 @@ class GenerationJobManagerClass {
       // The `errorEvent` flag (set by emitError) keeps this idempotent vs the win path.
       const runtime = this.runtimeState.get(streamId);
       if (job?.status === 'aborted' && job.error === APPROVAL_EXPIRED_ERROR) {
+        this.generationEndHandler?.(streamId, job.createdAt, job.completedAt);
         // Retry the durable host hook ONLY while its marker is unacknowledged, so a
         // successful ack prevents duplicate work. The terminal SSE relay below is
         // separately idempotent (emitError's errorEvent flag) and always runs so a
@@ -11514,6 +11704,7 @@ class GenerationJobManagerClass {
       if (this.runtimeState.get(streamId) !== observedRuntime) {
         continue;
       }
+      this.generationEndHandler?.(streamId, observedRuntime.createdAt);
       observedRuntime.startupTelemetry?.end('error', new Error(REAPED_JOB_ERROR));
       observedRuntime.startupTelemetry = undefined;
       this.releaseAbortSubscription(observedRuntime);
@@ -11527,8 +11718,11 @@ class GenerationJobManagerClass {
 
     // Also check runStepBuffers for any orphaned entries.
     if (this.runStepBuffers) {
-      for (const streamId of this.runStepBuffers.keys()) {
-        if (!(await this.jobStore.hasJob(streamId))) {
+      for (const [streamId, buffer] of this.runStepBuffers) {
+        if (
+          !(await this.jobStore.hasJob(streamId)) &&
+          this.runStepBuffers.get(streamId) === buffer
+        ) {
           this.runStepBuffers.delete(streamId);
         }
       }
@@ -11640,17 +11834,25 @@ class GenerationJobManagerClass {
   }
 
   /**
-   * What a page shows as running: the chats whose own stream it can follow, and in `answering` the
-   * chats that runs with a stream of their own write into (`writesChat`), each with its runs. Such a
-   * run has an id of its own, which names no chat, so it is not among `activeJobIds`, where a page
+   * What a page shows as running: the chats whose own stream it can follow, in `waitingJobIds` the
+   * subset of those currently paused waiting for this person's answer, and in `answering` the chats
+   * that runs with a stream of their own write into (`writesChat`), each with its runs. Such a run
+   * has an id of its own, which names no chat, so it is not among `activeJobIds`, where a page
    * would ask for a chat of that id. It is named here until its answer is stored, which for a
    * background response is after its job has ended.
    */
   async getActiveChatsForUser(
     userId: string,
     tenantId?: string,
-  ): Promise<{ activeJobIds: string[]; answering: Record<string, string[]> }> {
+  ): Promise<{
+    activeJobIds: string[];
+    waitingJobIds: string[];
+    besideJobIds?: string[];
+    answering: Record<string, string[]>;
+  }> {
     const answering = new Map<string, string[]>();
+    const waiting = new Set<string>();
+    const parents = new Set<string>();
     const isListed = (job: SerializableJobData) =>
       isListedChatJob(job) && !isPrivateScheduleStream(job.streamId);
     const note = (job: SerializableJobData) => {
@@ -11665,11 +11867,42 @@ class GenerationJobManagerClass {
       tenantId,
       (job) => {
         note(job);
-        return isListed(job) && (!job.conversationId || job.conversationId === job.streamId);
+        const parent = job.subagentParentConversationId;
+        if (
+          parent &&
+          isBackgroundChildJob(job) &&
+          !job.agentEventBindingId &&
+          !isPrivateScheduleStream(job.streamId) &&
+          !isPrivateScheduleStream(parent)
+        ) {
+          parents.add(parent);
+        }
+        const listed =
+          isListed(job) && (!job.conversationId || job.conversationId === job.streamId);
+        const retentionMs =
+          typeof job.retentionExpiresAt === 'string'
+            ? Date.parse(job.retentionExpiresAt)
+            : Number.NaN;
+        const retentionExpired = Number.isFinite(retentionMs) && retentionMs <= Date.now();
+        if (
+          listed &&
+          job.isTemporary !== true &&
+          !retentionExpired &&
+          job.status === 'requires_action' &&
+          !isPendingActionStale(job)
+        ) {
+          waiting.add(job.streamId);
+        }
+        return listed;
       },
       note,
     );
-    return { activeJobIds, answering: Object.fromEntries(answering) };
+    return {
+      activeJobIds,
+      waitingJobIds: [...waiting],
+      ...(parents.size && { besideJobIds: [...parents] }),
+      answering: Object.fromEntries(answering),
+    };
   }
 
   /** Returns every generation whose provider can still mutate user-owned data,

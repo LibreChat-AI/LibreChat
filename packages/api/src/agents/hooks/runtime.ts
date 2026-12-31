@@ -17,6 +17,7 @@ import { createGuardFailureRule, PluginHookFailure } from './guard';
 import { findFittingName, namesMcpTools } from './names';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { planPluginHooks } from './compatibility';
+import { awaitsCaller } from './continuation';
 
 export interface PluginHookRuntimeContext {
   sessionId?: string;
@@ -35,6 +36,7 @@ export interface PluginHookRuntimeContext {
   sessionStartSource?: string;
   model?: string;
   agentType?: string;
+  clientToolNames?: ReadonlySet<string>;
 }
 
 export interface PluginHookBatchToolCall {
@@ -557,6 +559,12 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
               : toolInput;
     const isGuard = targetEvent === 'PreToolUse' || targetEvent === 'UserPromptSubmit';
     const fire: HookCallback<HookEvent> = (event, signal) => {
+      if (
+        event.hook_event_name === 'Stop' &&
+        awaitsCaller(event.messages, context.clientToolNames)
+      ) {
+        return {};
+      }
       const input = withPresentNames(event, names);
       const sessionId = getSessionId(input, context);
       const compactTrigger = compactTriggers.get(sessionId);

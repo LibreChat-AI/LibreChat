@@ -39,7 +39,7 @@ test('a menu in a short dialog keeps the room of the window @scenario:dialog-men
     const response = await route.fetch();
     const body = await response.json();
     const server = body.servers['e2e-memory'];
-    server.tools = server.tools.slice(0, 1);
+    server.tools = server.tools.filter((tool: { name: string }) => tool.name === 'remember_fact');
     await route.fulfill({ response, json: body });
   });
   await page.goto(NEW_CHAT_PATH);
@@ -68,6 +68,10 @@ test('a menu in a short dialog keeps the room of the window @scenario:dialog-men
     const menu = page.getByRole('menu');
     const first = menu.getByRole('menuitemcheckbox').first();
 
+    /* A pinned server starts with no selected tools. Bulk approval needs an editable target. */
+    await expect(approval).toBeDisabled();
+    await dialog.getByRole('checkbox', { name: 'Select all' }).click();
+    await expect(approval).toBeEnabled();
     await approval.focus();
     await page.keyboard.press('Enter');
     await expect(first).toBeFocused();

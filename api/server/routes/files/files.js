@@ -54,6 +54,7 @@ const {
 } = require('librechat-data-provider');
 const {
   filterFile,
+  hasStoredFile,
   processDeleteRequest,
   processAgentFileUpload,
 } = require('~/server/services/Files/process');
@@ -74,7 +75,7 @@ const { getLogStores } = require('~/cache');
 const db = require('~/models');
 
 const router = express.Router();
-const trash = createTrashHandlers({ ...db, processDeleteRequest });
+const trash = createTrashHandlers({ ...db, processDeleteRequest, hasStoredFile });
 router.get('/catalog', (req, res) =>
   sendFileCatalog(req, res, {
     listCatalogFiles: db.listCatalogFiles,
@@ -106,7 +107,7 @@ router.get('/', (req, res) =>
  * Get files specific to an agent
  * @route GET /files/agent/:agent_id
  * @param {string} agent_id - The agent ID to get files for
- * @returns {Promise<TFile[]>} Array of files attached to the agent
+ * @returns {Promise<AgentFileEntry[]>} Attached files and labels for the caller’s trashed files
  */
 router.get('/agent/:agent_id', async (req, res) => {
   try {
@@ -149,8 +150,9 @@ router.get('/agent/:agent_id', async (req, res) => {
       return res.status(200).json([]);
     }
 
-    const files = await db.getFiles({ file_id: { $in: [...agentFileIds] } }, null, {
-      text: 0,
+    const files = await db.listAgentFiles([...agentFileIds], {
+      userId,
+      tenantId: req.user.tenantId,
     });
 
     res.status(200).json(sanitizeAzureFiles(files));
@@ -257,33 +259,33 @@ router.delete('/', async (req, res) => {
       const agentDeletion = await deleteAgentResourceFiles(
         {
           agentId: req.body.agent_id,
-          agentObjectId: agent._id.toString(),
           toolResource: req.body.tool_resource,
           requestedFileIds: fileIds,
           attachedFileIds: agent.tool_resources?.[req.body.tool_resource]?.file_ids ?? [],
           files: dbFiles.map((file) => ({
             file_id: file.file_id,
             owner: file.user?.toString() ?? null,
+            trashedAt: file.trashedAt,
             file,
           })),
           userId: req.user.id.toString(),
+          tenantId: req.user.tenantId,
+          config: req.config,
         },
         {
-          getSharedResourceFileIds: db.getSharedResourceFileIds,
           removeAgentResourceFiles: db.removeAgentResourceFiles,
-          deleteFiles: (agentFiles) => processDeleteRequest({ req, files: agentFiles }),
+          getUsedFileIds: db.getUsedFileIds,
+          trashFile: db.trashFile,
         },
       );
 
-      if (agentDeletion.outcome == null) {
-        res.status(200).json({ message: 'File associations removed successfully from agent' });
-        return;
-      }
-
       logger.debug(
-        `[/files] Agent files deleted successfully: ${agentDeletion.destroyedFileIds.join(', ')}`,
+        `[/files] Agent files removed: unlinked=${agentDeletion.unlinkedFileIds.join(', ')}, trashed=${agentDeletion.trashedFileIds.join(', ')}`,
       );
-      sendDeleteResult(agentDeletion.outcome, 'Files deleted successfully');
+      sendDeleteResult(
+        { trashedFileIds: agentDeletion.trashedFileIds },
+        'File associations removed successfully from agent',
+      );
       return;
     }
 
@@ -524,11 +526,12 @@ const fileDownload = createFileDownload({
   cleanFileName,
   getStrategyFunctions,
   getContentDisposition,
+  env: process.env,
 });
 
 const downloadArchive = createArchiveDownloadHandler({
   getStream: getOpenAIFileStream,
-  getMetadata: getDownloadFileMetadata,
+  getMetadata: (file) => getDownloadFileMetadata(file, process.env),
   getContentDisposition,
   logger,
 });
@@ -557,7 +560,7 @@ router.get(
         url: direct.url,
         filename: direct.filename,
         type: file.type || 'application/octet-stream',
-        metadata: getDownloadFileMetadata(file),
+        metadata: getDownloadFileMetadata(file, process.env),
       });
     } catch (error) {
       logger.error('[DOWNLOAD URL ROUTE] Error generating file download URL:', error);
@@ -589,7 +592,7 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader(
         'X-File-Metadata',
-        encodeURIComponent(JSON.stringify(getDownloadFileMetadata(file))),
+        encodeURIComponent(JSON.stringify(getDownloadFileMetadata(file, process.env))),
       );
       return res.send(textFile.text);
     }

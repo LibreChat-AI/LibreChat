@@ -1,0 +1,41 @@
+name: Document service version
+
+on:
+  pull_request:
+    paths:
+      - 'helm/librechat/Chart.yaml'
+      - '.github/scripts/extraction-version*'
+      - '.github/workflows/extraction-version.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  newest:
+    name: A release names the newest version
+    # A copy of the repository takes the version over and does not choose it.
+    if: github.repository == 'LibreChat-AI/LibreChat'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The pull request's merge commit and its base.
+          fetch-depth: 2
+          persist-credentials: false
+      - run: node --test .github/scripts/extraction-version.test.mjs
+      - name: Compare with the registry
+        env:
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          version() { git show "$1:helm/librechat/Chart.yaml" | sed -n 's/^appVersion: //p'; }
+          if [ "$MANUAL" != true ] && [ "$(version HEAD^1)" = "$(version HEAD)" ]; then
+            echo "Not a release: appVersion stays $(version HEAD)."
+            exit 0
+          fi
+          node .github/scripts/extraction-version.mjs

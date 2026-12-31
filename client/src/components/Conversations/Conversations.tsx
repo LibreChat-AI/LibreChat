@@ -11,20 +11,24 @@ import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ConversationDragItem } from './dnd';
 import {
+  isStatusGroup,
+  runningChats,
+  besideChats,
+  waitingChats,
+  splitRunningIds,
+  unlistedRunningIds,
+  WAITING_CHATS_GROUP,
+  RUNNING_CHATS_GROUP,
+  FINISHED_CHATS_GROUP,
+  groupConversationsByStatus,
+} from './running';
+import {
   CONVERSATION_DRAG_TYPE,
   markExternalHover,
   useAssignDroppedConversation,
   useEffectiveProjectId,
   useUnpinDroppedConversation,
 } from './dnd';
-import {
-  isStatusGroup,
-  runningChats,
-  unlistedRunningIds,
-  RUNNING_CHATS_GROUP,
-  FINISHED_CHATS_GROUP,
-  groupConversationsByStatus,
-} from './running';
 import {
   chatFilterCountAtom,
   chatFilterTagsAtom,
@@ -34,6 +38,7 @@ import {
 } from './chatFilters';
 import { useLocalize, TranslationKeys, useElementSize, useOuterScrollWindow } from '~/hooks';
 import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
+import useListedConversations from '~/hooks/Conversations/listed';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ErrorCard, ListLoading } from '~/components/ui';
 import { groupConversations, cn } from '~/utils';
@@ -171,6 +176,7 @@ type DateLabelProps = {
 };
 
 const statusSectionLabels: Record<string, TranslationKeys> = {
+  [WAITING_CHATS_GROUP]: 'com_a11y_chats_waiting_section',
   [RUNNING_CHATS_GROUP]: 'com_a11y_chats_running_section',
   [FINISHED_CHATS_GROUP]: 'com_a11y_chats_finished_section',
   com_ui_pinned: 'com_a11y_chats_pinned_section',
@@ -335,6 +341,21 @@ const Conversations: FC<ConversationsProps> = ({
     activeJobIdsRef.current = next;
     return next;
   }, [activeJobsData]);
+  const besideIds = useMemo(() => besideChats(activeJobsData), [activeJobsData]);
+  const listedIds = useMemo(
+    () => (besideIds.size ? new Set([...activeJobIds, ...besideIds]) : activeJobIds),
+    [activeJobIds, besideIds],
+  );
+  const waitingIdsRef = useRef<ReadonlySet<string> | null>(null);
+  const waitingIds = useMemo(() => {
+    const next = waitingChats(activeJobsData);
+    const previous = waitingIdsRef.current;
+    if (previous && next.size === previous.size && [...next].every((id) => previous.has(id))) {
+      return previous;
+    }
+    waitingIdsRef.current = next;
+    return next;
+  }, [activeJobsData]);
 
   const filteredConversations = useMemo(
     () => rawConversations.filter(Boolean) as TConversation[],
@@ -359,43 +380,46 @@ const Conversations: FC<ConversationsProps> = ({
   const isUnnarrowed =
     !search.query && !isArchivedView && filterTags.length === 0 && facetFilterCount === 0;
   const listsNewestFirst = sort.field === 'updatedAt' && sort.direction === 'desc';
-  const runningIdsToFetch = useMemo(
+  const unlistedIds = useMemo(
     () =>
       isUnnarrowed && isChatsExpanded && listsNewestFirst
-        ? unlistedRunningIds(datedConversations, activeJobIds).filter((id) =>
-            /** API runs can be many at once. `useReplyWatcher` refreshes the list for theirs. */
-            activeJobsData?.activeJobIds.includes(id),
-          )
+        ? unlistedRunningIds(datedConversations, listedIds)
         : [],
-    [
-      isUnnarrowed,
-      isChatsExpanded,
-      listsNewestFirst,
-      datedConversations,
-      activeJobIds,
-      activeJobsData,
-    ],
+    [isUnnarrowed, isChatsExpanded, listsNewestFirst, datedConversations, listedIds],
   );
-  const unlistedRunning = useRunningConversationsQuery(runningIdsToFetch);
+  const [runningIdsToFetch, answeringIds] = useMemo(
+    () => splitRunningIds(unlistedIds, activeJobsData),
+    [unlistedIds, activeJobsData],
+  );
+  const fetchedRunning = useRunningConversationsQuery(runningIdsToFetch);
+  /** API runs can be many at once, so nothing is asked for one: `useReplyWatcher` has refreshed
+   *  the lists when it began. */
+  const answeringRows = useListedConversations(answeringIds);
+  const unlistedRunning = useMemo(
+    () => [...fetchedRunning, ...answeringRows],
+    [fetchedRunning, answeringRows],
+  );
   /** The archive keeps its server order, while search still promotes active matches. */
   const groupedConversations = useMemo(
     () =>
       groupConversationsByStatus(
         datedConversations,
-        activeJobIds,
+        listedIds,
         {
           field: sort.field,
           direction: sort.direction,
           includePinned: isArchivedView,
         },
         isUnnarrowed ? unlistedRunning : undefined,
+        waitingIds,
       ),
     [
       datedConversations,
-      activeJobIds,
+      listedIds,
       isArchivedView,
       isUnnarrowed,
       unlistedRunning,
+      waitingIds,
       sort.direction,
       sort.field,
     ],
@@ -557,7 +581,8 @@ const Conversations: FC<ConversationsProps> = ({
       }
 
       if (item.type === 'convo') {
-        const isGenerating = activeJobIds.has(item.convo.conversationId ?? '');
+        const convoId = item.convo.conversationId ?? '';
+        const isGenerating = activeJobIds.has(convoId);
         /** Keyed by chat, not by the row index react-virtualized passes: an index key
          *  keeps a row's local state (an open delete dialog, a rename field) in its slot
          *  while a different chat moves into it. */
@@ -569,6 +594,8 @@ const Conversations: FC<ConversationsProps> = ({
               retainView={moveToTop}
               toggleNav={toggleNav}
               isGenerating={isGenerating}
+              isWorking={besideIds.has(convoId)}
+              isWaiting={waitingIds.has(convoId)}
               showProjectBadge
               draggable
             />
@@ -578,7 +605,7 @@ const Conversations: FC<ConversationsProps> = ({
 
       return null;
     },
-    [cache, flattenedItems, moveToTop, toggleNav, activeJobIds, sort.field],
+    [cache, flattenedItems, moveToTop, toggleNav, activeJobIds, besideIds, waitingIds, sort.field],
   );
 
   const getRowHeight = useCallback(

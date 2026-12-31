@@ -41,9 +41,6 @@ let lowlightPromise: Promise<LowlightModule> | null = null;
 let lowlightModule: LowlightModule | null = null;
 
 function loadLowlight(): Promise<LowlightModule> {
-  if (lowlightModule) {
-    return Promise.resolve(lowlightModule);
-  }
   if (!lowlightPromise) {
     lowlightPromise = import('lowlight').then((mod) => {
       lowlightModule = mod;

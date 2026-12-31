@@ -5,6 +5,7 @@ import { logger, tenantStorage, createMethods, createModels } from '@librechat/d
 import type { IUser, AppConfig, UserMethods } from '@librechat/data-schemas';
 import type { CommandStartedEvent } from 'mongodb';
 import {
+  openIdProfile,
   findOpenIDUser,
   getOpenIdEmail,
   isOpenIdEmailVerified,
@@ -134,7 +135,10 @@ describe('OpenID email evidence', () => {
     ).toBe(false);
   });
 
-  it('preserves the stored email on a subject-bound login with an unverified new address', () => {
+  it.each([
+    { email: 'new@example.com', emailVerified: false },
+    { email: '"Alex Smith"@example.org', emailVerified: true },
+  ])('preserves stored email when a subject supplies $email', ({ email, emailVerified }) => {
     const user = {
       _id: newId(),
       email: 'original@example.com',
@@ -142,8 +146,8 @@ describe('OpenID email evidence', () => {
     } as IUser;
     const updated = applyOpenIDProfile(user, {
       openidId: 'subject',
-      email: 'new@example.com',
-      emailVerified: false,
+      email,
+      emailVerified,
       name: 'User',
       username: 'user',
     });
@@ -963,6 +967,58 @@ describe('findOpenIDUser Mongo compatibility', () => {
     await mongoose.connection.dropDatabase();
     await User.syncIndexes();
   });
+
+  const saved = { name: 'Eva Rivera', username: 'river' };
+  const custom = { name: 'display', username: 'login' };
+  const email = 'eva@example.com';
+
+  it.each([
+    { scenario: 'malformed email', claims: { email: 'badmail' }, expected: saved },
+    { scenario: 'missing email', claims: {}, expected: saved },
+    { scenario: 'missing custom claims', claims: { email }, fields: custom, expected: saved },
+    {
+      scenario: 'blank custom claims',
+      claims: { email, display: ' ', login: '' },
+      fields: custom,
+      expected: saved,
+    },
+    {
+      scenario: 'explicit email claims',
+      claims: { email: 'badmail' },
+      fields: { name: 'email', username: 'email' },
+      expected: saved,
+    },
+    { scenario: 'usable email', claims: { email }, expected: { name: email, username: email } },
+    {
+      scenario: 'changed claims',
+      claims: { given_name: 'Eve', username: 'eve' },
+      expected: { name: 'Eve', username: 'eve' },
+    },
+    {
+      scenario: 'personal name',
+      claims: { display: 'Eve', login: 'eve' },
+      fields: custom,
+      nameUserSet: true,
+      expected: { ...saved, username: 'eve' },
+    },
+  ])(
+    'syncs usable OpenID profile fields for $scenario',
+    async ({ claims, fields = {}, nameUserSet, expected }) => {
+      const identity = { provider: 'openid', openidId: 'subject', openidIssuer: issuer };
+      await User.create({ ...identity, email, ...saved, nameUserSet });
+      const user = await methods.findUser(identity);
+      if (!user) throw new Error('Missing OpenID account');
+      const info = { sub: 'subject', name: 'Ignored by default', ...claims };
+      const updated = applyOpenIDProfile(user, {
+        ...openIdProfile(info, fields),
+        openidId: info.sub,
+        email: claims.email,
+        emailVerified: true,
+      });
+      await methods.updateProviderUser(user._id.toString(), updated);
+      expect(await methods.findUser(identity)).toMatchObject({ email, ...expected });
+    },
+  );
 
   it('keeps exact issuer lookup indexable on a seeded user collection', async () => {
     await seedUsers(1500);

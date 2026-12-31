@@ -152,16 +152,6 @@ beforeEach(() => {
   });
 });
 
-const renderCommand = () => {
-  const textAreaRef = makeTextarea('/');
-  const utils = render(
-    <MemoryRouter initialEntries={['/c/convo-1']}>
-      <PromptsCommand index={0} textAreaRef={textAreaRef} submitPrompt={jest.fn()} />
-    </MemoryRouter>,
-  );
-  return { textAreaRef, ...utils };
-};
-
 /** Renders `PromptsCommand` with a caller-supplied `textAreaRef`/`submitPrompt`,
  *  inside the same `MemoryRouter` the real app provides, since the component
  *  reads `useLocation()`. */
@@ -175,6 +165,23 @@ const renderPromptsCommand = (
       <PromptsCommand index={0} textAreaRef={textAreaRef} submitPrompt={submitPrompt} />
     </MemoryRouter>,
   );
+
+const renderCommand = () => {
+  const textAreaRef = makeTextarea('/');
+  const utils = renderPromptsCommand(textAreaRef, jest.fn());
+  return { textAreaRef, ...utils };
+};
+
+function deferPrompt() {
+  let resolve: (value: string) => void = () => {};
+  mockResolve.mockImplementationOnce(
+    () =>
+      new Promise<string>((done) => {
+        resolve = done;
+      }),
+  );
+  return (value: string) => resolve(value);
+}
 
 /** Fires a route change to a different path, the way browser Back/Forward
  *  moves `/c/:id` directly through the router without the conversation
@@ -393,13 +400,7 @@ describe('PromptsCommand Langfuse resolve', () => {
   });
 
   it('discards a Langfuse resolve that completes after the popover unmounts', async () => {
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     const submitPrompt = jest.fn();
     const textAreaRef = makeTextarea('/');
     const { unmount } = renderPromptsCommand(textAreaRef, submitPrompt);
@@ -417,13 +418,7 @@ describe('PromptsCommand Langfuse resolve', () => {
   });
 
   it('discards a Langfuse resolve and clears the busy flag when a new-chat reset renews the draft token', async () => {
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'new' };
     const submitPrompt = jest.fn();
     const textAreaRef = makeTextarea('/');
@@ -458,13 +453,7 @@ describe('PromptsCommand Langfuse resolve', () => {
   });
 
   it('discards a Langfuse resolve and clears the busy flag when a navigation starts, before the target conversation commits', async () => {
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'convo-1' };
     const submitPrompt = jest.fn();
     const textAreaRef = makeTextarea('/');
@@ -499,13 +488,7 @@ describe('PromptsCommand Langfuse resolve', () => {
   });
 
   it('discards a Langfuse resolve and clears the busy flag when the route pathname changes, before the conversation updates', async () => {
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'convo-1' };
     const submitPrompt = jest.fn();
     const textAreaRef = makeTextarea('/');
@@ -541,13 +524,7 @@ describe('PromptsCommand Langfuse resolve', () => {
   });
 
   it('lets a pending Langfuse resolve complete when a same-path re-navigation leaves the pathname unchanged', async () => {
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'new' };
     const submitPrompt = jest.fn();
     const textAreaRef = makeTextarea('/');
@@ -573,13 +550,7 @@ describe('PromptsCommand Langfuse resolve', () => {
   });
 
   it('lets a pending Langfuse resolve complete when a parameter edit replaces the conversation object on a draft chat', async () => {
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     mockConversation.current = { conversationId: 'new' };
     const submitPrompt = jest.fn();
     const textAreaRef = makeTextarea('/');
@@ -669,13 +640,7 @@ describe('PromptsCommand Langfuse resolve', () => {
   });
 
   it('supersedes a pending Langfuse resolve with a new selection, closing the popover and inserting the new prompt', async () => {
-    let resolveFn: (value: string) => void = () => {};
-    mockResolve.mockImplementationOnce(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveFn = resolve;
-        }),
-    );
+    const resolveFn = deferPrompt();
     const submitPrompt = jest.fn();
     const textAreaRef = makeTextarea('/');
     renderPromptsCommand(textAreaRef, submitPrompt);

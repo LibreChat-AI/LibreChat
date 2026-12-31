@@ -8,14 +8,19 @@ import { at, text } from './json.mts';
  * A Slack connection of an agent, with the account that its owner linked to a person in Slack. The
  * test is the gateway that takes messages from Slack and hands them to the app. Needs `slack`.
  */
-export async function connectSlack(harness: Harness, agent: string) {
+export async function connectSlack(
+  harness: Harness,
+  agent: string,
+  secrets: Record<string, string> = {},
+  person: string = harness.owner.id,
+) {
   const { db } = harness.store;
   const channelId = randomUUID();
   const slack = { teamId: 'T1', appId: 'A1' };
   const actor = { ...slack, externalUserId: `U${channelId.slice(0, 8)}` };
   /* The app writes it with a person's first channel. Without it their account counts as deleted. */
   const account = createHash('sha256')
-    .update(JSON.stringify([null, harness.owner.id, null]))
+    .update(JSON.stringify([null, person, null]))
     .digest('hex');
   await db
     .collection<{ _id: string }>('responsescopes')
@@ -27,12 +32,13 @@ export async function connectSlack(harness: Harness, agent: string) {
   await db.collection('agentchannels').insertOne({
     channelId,
     agentId: agent,
-    createdBy: harness.owner.id,
+    createdBy: person,
     type: 'slack',
     status: 'active',
     credentialMode: 'per_user',
     revision: 'one',
     slack: { ...slack, botUserId: 'B1', appIdVerified: true },
+    ...secrets,
     createdAt: new Date(),
   });
   await db.collection('channelidentities').insertOne({
@@ -46,7 +52,7 @@ export async function connectSlack(harness: Harness, agent: string) {
     ticketHash: randomUUID(),
     ticketExpiresAtMs: Date.now(),
     expiresAtMs: Date.now() + 3_600_000,
-    userId: harness.owner.id,
+    userId: person,
   });
 
   const post = (path: string, body: Json) =>
@@ -121,5 +127,5 @@ export async function connectSlack(harness: Harness, agent: string) {
     });
   };
 
-  return { say, prepare, answer, approve, follow };
+  return { say, prepare, answer, approve, follow, channelId, actor };
 }

@@ -30,13 +30,18 @@ import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
 import { triggerDownload } from '../../core/download';
 import { selectContents } from '../../core/selection';
+import { VISUAL_LANGUAGE } from '../../core/visual';
 import CodeBlock from '../parts/CodeBlock';
+import Visual from '../visual/Visual';
 
 type TCodeProps = {
   inline?: boolean;
   className?: string;
   children: React.ReactNode;
 };
+
+/** Only the exact word: \w+ stops early, so it would also take a `visual-basic` fence. */
+const VISUAL_CLASS = new RegExp(`(?:^|\\s)language-${VISUAL_LANGUAGE}(?:\\s|$)`);
 
 const isSingleLineCode = (children: React.ReactNode): boolean => {
   if (typeof children === 'string') {
@@ -57,10 +62,11 @@ export const code: React.ElementType = memo(function MarkdownCode({
   const lang = match && match[1];
   const isMath = lang === 'math';
   const isMermaid = lang === 'mermaid';
+  const isVisual = VISUAL_CLASS.test(className ?? '');
   const isSingleLine = isSingleLineCode(children);
 
   const { getNextIndex, getNextMermaidIndex, resetCounter } = useCodeBlockContext();
-  const blockIndex = useRef(getNextIndex(isMath || isMermaid || isSingleLine)).current;
+  const blockIndex = useRef(getNextIndex(isMath || isMermaid || isVisual || isSingleLine)).current;
   /* Mermaid fences do not consume a code-block index, so every one of them in a
    * message would otherwise share `blockIndex` and collapse onto a single
    * artifact id. They carry their own sequence instead. */
@@ -72,6 +78,8 @@ export const code: React.ElementType = memo(function MarkdownCode({
 
   if (isMath) {
     return <>{children}</>;
+  } else if (isVisual) {
+    return <Visual>{children}</Visual>;
   } else if (isMermaid && renderMermaid) {
     const content = typeof children === 'string' ? children : String(children);
     return <>{renderMermaid({ code: content, id: `mermaid-${mermaidIndex}`, guarded: true })}</>;
@@ -108,6 +116,8 @@ export const codeNoExecution: React.ElementType = memo(function MarkdownCodeNoEx
 
   if (lang === 'math') {
     return children;
+  } else if (VISUAL_CLASS.test(className ?? '')) {
+    return <Visual>{children}</Visual>;
   } else if (lang === 'mermaid' && renderMermaid) {
     const content = typeof children === 'string' ? children : String(children);
     return <>{renderMermaid({ code: content, guarded: false })}</>;

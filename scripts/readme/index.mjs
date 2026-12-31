@@ -3,17 +3,20 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import {
   LANGUAGES,
-  buildMessages,
+  buildRequest,
   cleanOutput,
   definitions,
   describe,
+  describeFailure,
   hash,
   isSwitcher,
   localizeAnchors,
   needsTranslation,
   punctuate,
+  readCompletion,
   renderSwitcher,
   reusable,
+  serialize,
   splitChunks,
   validate,
 } from './lib.mjs';
@@ -56,16 +59,17 @@ for (const code of langs) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function complete(code, chunk) {
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const { url, headers, body } = buildRequest({ baseUrl, apiKey, model }, code, chunk);
+  const response = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model, messages: buildMessages(LANGUAGES[code].name, chunk) }),
+    headers,
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000),
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const data = await response.json();
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || content.trim() === '') throw new Error('empty completion');
+  if (!response.ok) {
+    throw new Error(describeFailure(response.status, await response.json().catch(() => null)));
+  }
+  const content = readCompletion(model, await response.json());
   return punctuate(cleanOutput(content), code, chunk);
 }
 
@@ -102,7 +106,7 @@ const units = splitChunks(source);
 const chunks = units.map((unit) => unit.text);
 const context = definitions(source);
 const stored = JSON.parse((await readIfExists(CACHE)) ?? '{}');
-const cache = { version: 1 };
+const cache = {};
 const outputs = {};
 const runs = [];
 const available = await Promise.all(
@@ -165,5 +169,5 @@ if (switcher && switcher !== renderSwitcher('en', available)) {
 }
 
 for (const [file, content] of Object.entries(outputs)) await writeFile(file, content);
-await writeFile(CACHE, `${JSON.stringify(cache, null, 2)}\n`);
+await writeFile(CACHE, serialize(cache));
 if (summary) await writeFile(summary, describe(runs, force));

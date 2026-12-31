@@ -7,14 +7,15 @@ import { MODELS, PROVIDER } from './config.mts';
 import { golden, setup } from './harness.mts';
 import { Case } from './harness.mts';
 import { Browser } from './browser.mts';
-import { HOSTED } from './server.mts';
+import { HOSTED, SERVED } from './server.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /**
  * MCP servers that are programs. They run in the process that executes runs, whoever needs them:
  * `npm run e2e:golden:host` runs the same cases with that process beside the one that serves the
- * app, which then starts no program at all.
+ * app, which then starts no program at all. `service.test.mts` runs them with the program service.
  */
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'golden-programs-'));
 const log = path.join(folder, 'started');
@@ -56,7 +57,11 @@ async function until(what: string, done: () => boolean | Promise<boolean>): Prom
 }
 
 /** The process that every program has to be started by. */
-const runner = () => (HOSTED ? server.pids.host : server.pids.web);
+const runner = () => {
+  const { service, host, web } = server.pids;
+  if (SERVED) return service;
+  return HOSTED ? host : web;
+};
 const lists = async (name: string) => {
   const { token } = harness.owner;
   return JSON.stringify(await client.expect('/api/mcp/tools', { token })).includes(
@@ -137,9 +142,11 @@ test('a program gets the sign-in token its settings name, the same as in a run',
 
 test('a sign-in token that only the web process names is not passed on', async () => {
   const session = await browser.signIn();
-  assert.equal(await connect('split', session), !HOSTED);
+  /* The service gets the finished settings of whoever asks, so there is nothing to compare. */
+  const isCompared = HOSTED && !SERVED;
+  assert.equal(await connect('split', session), !isCompared);
   const given = started('split').map((one) => one.given);
-  if (!HOSTED) return assert.match(given.at(-1) ?? '', /^golden-access-/);
+  if (!isCompared) return assert.match(given.at(-1) ?? '', /^golden-access-/);
   assert.deepEqual(given, []);
   assert.match(fs.readFileSync(server.log, 'utf8'), /"split" is not running: .*different settings/);
 });
@@ -157,7 +164,7 @@ test('a scheduled run uses the program of its owner', async () => {
       name: 'Golden schedule',
       prompt: 'What is new?',
       agent_id: agent,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: DAILY,
       timezone: 'America/New_York',
       target: 'new',
       enabled: true,
@@ -193,13 +200,31 @@ test('the process that serves the app has started none of them', () => {
   assert.deepEqual([...new Set(started().map((one) => one.parent))], [runner()]);
 });
 
-if (HOSTED) {
+/** What the model is told when it uses the shared program. */
+async function useShared(): Promise<string> {
+  harness.provider.clear();
+  const run = new Case(harness);
+  const agent = await run.agent('main', { tools: ['echo_mcp_shared'] });
+  const call = { name: 'echo_mcp_shared', args: { value: 'again' } };
+  run.script('main', { tools: [call] }, { text: ['Done'] });
+  await chat.run(chat.turn(agent, 'Use the tool'));
+  return JSON.stringify(harness.provider.attempts.at(-1)?.messages);
+}
+
+if (HOSTED || SERVED) {
   test('programs end with the process that ran them, and come back with it', async () => {
     const before = started('shared').length;
-    await server.killHost();
+    await (SERVED ? server.killService() : server.killHost());
     await until('a program outlived its host', () => !started().some(isAlive));
     assert.equal((await client.send('/readyz')).status, 200);
-    await server.startHost();
+    if (SERVED) {
+      /* A host starts the shared ones as it starts. The service waits for the next use. */
+      assert.match(await useShared(), /the program service could not be reached/);
+      await server.startService();
+      assert.match(await useShared(), /echo: again/);
+    } else {
+      await server.startHost();
+    }
     await until('the shared program did not come back', async () => {
       await lists('shared');
       return started('shared').slice(before).some(isAlive);

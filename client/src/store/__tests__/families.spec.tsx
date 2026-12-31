@@ -166,6 +166,17 @@ describe('conversationByIndex URL mirroring', () => {
     ops.length = 0;
   };
 
+  it('keeps the router entry and user state when editing the draft model', async () => {
+    renderChat();
+    await seed();
+    const entry = { idx: 3, key: 'draft', usr: { from: 'projects' } };
+    window.history.replaceState(entry, '');
+
+    fireEvent.click(screen.getByRole('button', { name: 'edit-model' }));
+    await waitFor(() => expect(window.location.search).toContain('model=edited-1'));
+    expect(window.history.state).toEqual(entry);
+  });
+
   it('mirrors draft edits into the URL without minting history entries', async () => {
     renderChat();
     await seed();

@@ -11,6 +11,7 @@ import type {
   TStartupConfig,
 } from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { AgentForm } from '~/common';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import ModelPanel from './ModelPanel';
@@ -21,12 +22,10 @@ const mockEndpoints = jest.fn<TEndpointsConfig, []>(() => ({}));
 const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
-  Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
+  ...jest.requireActual('@librechat/client'),
+  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
   InfoHoverCard: ({ text, content }: { text?: string; content?: React.ReactNode }) => (
     <div>{content ?? text}</div>
-  ),
-  Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
-    <div role={role}>{children}</div>
   ),
   Switch: ({
     id,
@@ -50,21 +49,6 @@ jest.mock('@librechat/client', () => ({
       aria-label={ariaLabel}
       onClick={() => onCheckedChange(!checked)}
     />
-  ),
-  HoverCard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  HoverCardPortal: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  HoverCardTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  HoverCardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  CircleHelpIcon: () => null,
-  Button: ({
-    children,
-    onClick,
-    type,
-    'aria-label': ariaLabel,
-  }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button type={type} onClick={onClick} aria-label={ariaLabel}>
-      {children}
-    </button>
   ),
 }));
 
@@ -140,6 +124,7 @@ function TestForm({
   formRef,
   modelsError = false,
   modelsReady,
+  modelFailure,
   providers = [{ label: 'Custom', value: 'custom' }],
   setActivePanel = jest.fn(),
 }: {
@@ -152,6 +137,7 @@ function TestForm({
   models: Record<string, string[]>;
   modelsError?: boolean;
   modelsReady: boolean;
+  modelFailure?: LoadFailure | null;
   providers?: Array<{ label: string; value: string }>;
   setActivePanel?: jest.Mock;
 }) {
@@ -173,6 +159,7 @@ function TestForm({
         providers={providers}
         modelsError={modelsError}
         modelsReady={modelsReady}
+        modelFailure={modelFailure}
         setActivePanel={setActivePanel}
       />
     </FormProvider>
@@ -375,12 +362,12 @@ describe('ModelPanel', () => {
     expect(queryByRole('status')).toBeNull();
   });
 
-  it('displays a configured model label in the workspace header while keeping the model id', () => {
+  it('keeps the configured model without repeating its name in settings', () => {
     mockEndpoints.mockReturnValue({
       custom: { order: 0, modelLabels: { 'custom-model': ' Custom Model ' } },
     });
     const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
-    const { getByTestId } = render(
+    const { queryByText } = render(
       <WorkspaceContext.Provider value={true}>
         <TestForm
           defaultProvider="custom"
@@ -392,7 +379,7 @@ describe('ModelPanel', () => {
       </WorkspaceContext.Provider>,
     );
 
-    expect(getByTestId('parameters-model')).toHaveTextContent('Custom Model');
+    expect(queryByText('Custom Model')).toBeNull();
     expect(formRef.current?.getValues('model')).toBe('custom-model');
   });
 
@@ -427,12 +414,58 @@ describe('ModelPanel', () => {
   });
 
   it('explains the failure when the catalogue cannot be loaded', () => {
-    const { getByRole, container } = render(
-      <TestForm defaultProvider="custom" models={{}} modelsError={true} modelsReady={true} />,
+    const retry = jest.fn();
+    const { getByRole, queryByRole, container, rerender } = render(
+      <TestForm
+        defaultProvider="custom"
+        models={{}}
+        modelsError={true}
+        modelsReady={true}
+        modelFailure={{
+          error: new Error('down'),
+          isRetrying: false,
+          manualRetryFailed: false,
+          retry,
+        }}
+      />,
     );
 
     expect(getByRole('alert')).toHaveTextContent('com_error_models_not_loaded');
     expect(container.firstChild).toHaveAttribute('aria-busy', 'false');
+    fireEvent.click(getByRole('button', { name: 'com_ui_retry' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TestForm
+        defaultProvider="custom"
+        models={{}}
+        modelsError={true}
+        modelsReady={true}
+        modelFailure={{
+          error: new Error('down'),
+          isRetrying: true,
+          manualRetryFailed: true,
+          retry,
+        }}
+      />,
+    );
+    expect(getByRole('button', { name: 'Retrying' })).toHaveAttribute('aria-busy', 'true');
+    expect(getByRole('alert')).toHaveTextContent('Try refreshing the page');
+
+    rerender(
+      <TestForm
+        defaultProvider="custom"
+        models={{}}
+        modelsError={true}
+        modelsReady={true}
+        modelFailure={{
+          error: { isAxiosError: true, response: { status: 403 } },
+          isRetrying: false,
+          retry,
+        }}
+      />,
+    );
+    expect(queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
   });
 
   it('offers one selector for the provider and model in place of the two dropdowns', () => {
@@ -451,13 +484,18 @@ describe('ModelPanel', () => {
 
     expect(getByTestId('model-select')).toHaveTextContent('custom,other');
     expect(container.querySelector('label[for="provider"]')).not.toBeNull();
+    expect(container.querySelector('label[for="model"]')).toBeNull();
     expect(container.querySelector('#model')).toBeNull();
-    expect(container.querySelectorAll('label:not([for="agent-text-only"])')).toHaveLength(1);
+    expect(
+      container.querySelectorAll(
+        'label:not([for="agent-text-only"]):not([for$="-dynamic-switch"])',
+      ),
+    ).toHaveLength(1);
     expect(queryByTestId('parameters-model')).toBeNull();
   });
 
-  it('shows the parameters alone on a full page, naming the model as context', () => {
-    const { getByRole, getByTestId, queryByTestId } = render(
+  it('shows the parameters alone on a full page', () => {
+    const { getByRole, queryByText, queryByTestId } = render(
       <WorkspaceContext.Provider value={true}>
         <TestForm
           defaultProvider="custom"
@@ -469,16 +507,14 @@ describe('ModelPanel', () => {
     );
 
     expect(getByRole('heading', { name: 'com_ui_model_parameters' })).toBeInTheDocument();
-    expect(getByTestId('parameters-model')).toHaveTextContent('custom-model');
+    expect(queryByText('custom-model')).toBeNull();
     expect(queryByTestId('model-select')).toBeNull();
   });
 
-  /** A dialog over a wide page has room a panel does not, so it packs the sections and
-   *  moves the two ways out of it into the title line. */
-  it('packs the parameters on a full page, with Reset and Close in the title line', () => {
+  it('resets the model parameters even when a group is collapsed', () => {
     const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
     const setActivePanel = jest.fn();
-    const { container, getByRole, getByTestId } = render(
+    const { getByRole, queryByRole } = render(
       <WorkspaceContext.Provider value={true}>
         <TestForm
           defaultProvider={EModelEndpoint.openAI}
@@ -492,13 +528,9 @@ describe('ModelPanel', () => {
       </WorkspaceContext.Provider>,
     );
 
-    expect(getByTestId('parameters-packed')).toHaveTextContent('sampling');
-    expect(container.querySelector('section')).toBeNull();
-    const header = container.querySelector('header') as HTMLElement;
+    fireEvent.click(getByRole('button', { name: 'com_ui_params_limits_input' }));
+    expect(queryByRole('switch', { name: 'com_ui_agent_text_only' })).toBeNull();
     const reset = getByRole('button', { name: /com_ui_reset_var/ });
-    expect(header).toContainElement(reset);
-    expect(reset).toHaveTextContent('com_ui_reset');
-
     fireEvent.click(reset);
     expect(formRef.current?.getValues('model_parameters')).toEqual({});
     /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
@@ -522,15 +554,6 @@ describe('ModelPanel', () => {
     expect(container.querySelector('section')).not.toBeNull();
     const reset = getByRole('button', { name: /com_ui_reset_var/ });
     expect(container.querySelector('header')).not.toContainElement(reset);
-  });
-
-  it('asks for a model on a full page when none has been chosen yet', () => {
-    const { getByTestId } = render(
-      <WorkspaceContext.Provider value={true}>
-        <TestForm models={{}} modelsReady={true} />
-      </WorkspaceContext.Provider>,
-    );
-    expect(getByTestId('parameters-model')).toHaveTextContent('com_ui_select_model');
   });
 
   it.each([

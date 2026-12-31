@@ -220,9 +220,14 @@ export const themeAppearanceProperties: Readonly<
   roundControlRadius: '--theme-round-control-radius',
   surfaceRadius: '--theme-surface-radius',
   largeSurfaceRadius: '--theme-large-surface-radius',
+  composerRadius: '--theme-composer-radius',
+  callRadius: '--theme-call-radius',
   menuRadius: '--theme-menu-radius',
   popoverRadius: '--theme-popover-radius',
   menuPanelRadius: '--theme-menu-panel-radius',
+  hoverCardRadius: '--theme-hover-card-radius',
+  comboboxRadius: '--theme-combobox-radius',
+  comboboxItemRadius: '--theme-combobox-item-radius',
   compactPanelRadius: '--theme-compact-panel-radius',
   composerActionRadius: '--theme-composer-action-radius',
   inlineCodeWeight: '--theme-inline-code-weight',
@@ -337,9 +342,14 @@ export const defaultAppearance: IThemeAppearance = Object.freeze({
   roundControlRadius: '9999px',
   surfaceRadius: '1rem',
   largeSurfaceRadius: '1.5rem',
-  menuRadius: '0.7rem',
+  composerRadius: '1.75rem',
+  callRadius: '1rem',
+  menuRadius: '1rem',
   popoverRadius: '1rem',
-  menuPanelRadius: '0.75rem',
+  menuPanelRadius: '1rem',
+  hoverCardRadius: '0.75rem',
+  comboboxRadius: '1rem',
+  comboboxItemRadius: '0.5rem',
   compactPanelRadius: '0.5rem',
   composerActionRadius: '9999px',
   inlineCodeWeight: '600',
@@ -630,6 +640,10 @@ function withFloorableLengths(appearance: IThemeAppearance): IThemeAppearance {
  * the broader role and not the split one keeps what it drew. Pairs resolve in order, so a role can
  * follow one that is itself inherited; the other sign-in actions resolve before the sign-in corner
  * is derived, so they follow only a corner the theme names and otherwise keep `radiusLg`.
+ * The message field drew `largeSurfaceRadius`, the box of a tool call `rounded-lg` and the hover
+ * cards the corner of the model selector's panel, which itself keeps `radiusXl` where a theme names
+ * that and takes the corner of every other menu where it does not. The list under a text field
+ * drew `rounded-md`, and its rows `rounded-sm`.
  */
 const inheritedAppearance: ReadonlyArray<[keyof IThemeAppearance, keyof IThemeAppearance]> = [
   ['displayFontFamily', 'fontFamily'],
@@ -638,8 +652,14 @@ const inheritedAppearance: ReadonlyArray<[keyof IThemeAppearance, keyof IThemeAp
   ['labelSize', 'textSm'],
   ['dialogTitleSize', 'textLg'],
   ['dialogTitleFontFamily', 'displayFontFamily'],
+  ['composerRadius', 'largeSurfaceRadius'],
+  ['callRadius', 'radiusLg'],
   ['popoverRadius', 'radius2xl'],
   ['menuPanelRadius', 'radiusXl'],
+  ['hoverCardRadius', 'menuPanelRadius'],
+  ['menuPanelRadius', 'menuRadius'],
+  ['comboboxRadius', 'radiusMd'],
+  ['comboboxItemRadius', 'radiusSm'],
   ['compactPanelRadius', 'radiusLg'],
   ['composerActionRadius', 'roundControlRadius'],
   ['authActionRadius', 'authControlRadius'],

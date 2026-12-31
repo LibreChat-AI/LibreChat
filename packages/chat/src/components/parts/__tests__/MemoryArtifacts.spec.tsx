@@ -137,7 +137,7 @@ describe('MemoryArtifacts', () => {
   });
 
   describe('Collapse/Expand Functionality', () => {
-    test('uses the standard tool row and expanded panel styling', () => {
+    test('opens its panel under the standard tool row', () => {
       const attachments = [createMemoryAttachment('update', 'memory1')];
 
       render(<MemoryArtifacts attachments={attachments} />);
@@ -148,12 +148,7 @@ describe('MemoryArtifacts', () => {
 
       fireEvent.click(button);
 
-      expect(screen.getByTestId('memory-info').parentElement).toHaveClass(
-        'mb-2',
-        'mt-0',
-        'rounded-lg',
-        'bg-surface-secondary',
-      );
+      expect(screen.getByTestId('memory-info')).toBeInTheDocument();
     });
 
     test('toggles memory info visibility on button click', () => {
@@ -162,27 +157,18 @@ describe('MemoryArtifacts', () => {
       render(<MemoryArtifacts attachments={attachments} />);
 
       // Initially collapsed
+      const button = screen.getByRole('button');
+      expect(button).toHaveAttribute('aria-expanded', 'false');
       expect(screen.queryByTestId('memory-info')).not.toBeInTheDocument();
 
       // Click to expand
-      fireEvent.click(screen.getByRole('button'));
+      fireEvent.click(button);
+      expect(button).toHaveAttribute('aria-expanded', 'true');
       expect(screen.getByTestId('memory-info')).toBeInTheDocument();
 
       // Click to collapse
       fireEvent.click(screen.getByRole('button'));
       expect(screen.queryByTestId('memory-info')).not.toBeInTheDocument();
-    });
-
-    test('updates aria-expanded attribute correctly', () => {
-      const attachments = [createMemoryAttachment('update', 'memory1')];
-
-      render(<MemoryArtifacts attachments={attachments} />);
-
-      const button = screen.getByRole('button');
-      expect(button).toHaveAttribute('aria-expanded', 'false');
-
-      fireEvent.click(button);
-      expect(button).toHaveAttribute('aria-expanded', 'true');
     });
   });
 

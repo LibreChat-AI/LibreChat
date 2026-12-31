@@ -46,6 +46,27 @@ configuration-store outages are transient; they must never be treated as proof o
 Failure records contain only server names and resolution statuses, never exception
 messages or OAuth URLs. Successful dispatch records also retain the server outcomes.
 
+### A start, an end and a number of runs
+
+A repeating schedule may name `startsAt`, `endsAt` and `maxRuns`. `nextRunOf` (`cadence.ts`) is
+the one place that works out its next run from them.
+
+- `runsUsed` counts the runs handed over to start, whatever became of them. Skipped, missed and
+  manual runs are not counted. It is not `runCount`, which counts successful runs, manual ones
+  included.
+- `takeRun` alone raises it, by one conditional write right before the hand-over. It needs the
+  claim, a count below `maxRuns`, and an occurrence that is not in `runsUsedFor`, the latest ones
+  counted. So a retry adds nothing, and a crash can cost a run but never add one.
+- `returnRun` gives one back by the same mark, once: for a run that was missed or refused, that
+  ended as skipped because the balance ran out, or whose hand-over failed for certain. Where that
+  is unclear the run may have begun, and counts.
+- After the last run none is planned, and that run's outcome finishes the schedule. One given
+  back is planned again by the engine's sweep.
+- A server of v0.9.0 knows neither a start nor a number. It claims nothing before `retryAt`,
+  which holds the start, or a date far ahead where there is a number (`heldUntil`). That covers
+  the moment of an update, not running both for long: when someone decides there about a run that
+  waits for an MCP server, it clears `retryAt` and may start that run uncounted.
+
 ### A server that is not ready
 
 By default a schedule runs with what is ready. A server its agent uses that needs sign-in, is
@@ -54,7 +75,7 @@ unavailable, is not configured or may not be used does not refuse the schedule:
 - Creating, editing and enabling it are not refused.
 - A server that cannot be reached may only be starting. The occurrence stays due and its
   servers are checked again about once a minute, for up to `interface.schedules.mcpWaitMinutes`
-  (default 5, 0 does not wait). It holds no place meanwhile (`retryAt` on the schedule keeps it
+  (default 5, 0 does not wait). It holds no place meanwhile (`recheckAt` on the schedule keeps it
   from being claimed), and Run now does not wait. `mcpWait` says which servers and until when,
   for the card. The owner can end the wait there: `POST /:id/wait` stores the decision and a new
   `claimToken`, so a check already going steps aside, and the next claim carries it out. A server the last run already went without
@@ -548,6 +569,11 @@ do, so ownership, permissions, limits and readiness are checked once and in one 
   unless `toolApproval.allow` names it, or the person chose "Always allow" for the chat. Where
   nobody can see the question, the tool is taken from the run and `list_schedules` says why. An
   "Always allow" counts only in a run whose questions the person could answer.
+- A background response of an API key asks the key's owner, signed in, on the page of the
+  response (`isRunOfOwner` in `agents/responses/person.ts`). It asks each time: neither an
+  "Always allow" in the chat nor the agent's own `approval_mode` skips the question. A key of an
+  integration, one limited to its own chats, and one limited to its grants get no such tool. Other
+  API runs answer in the same request, so they cannot wait for a yes and get none either.
 - The question shows the agent, the whole prompt, when or how often it runs, and where the answer
   goes. It offers no edited call, so a changed request is a new call that asks again.
 - A run that a schedule or an event started can only list, unless

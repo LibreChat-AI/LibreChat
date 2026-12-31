@@ -4,6 +4,7 @@ import path from 'path';
 import childProcess from 'node:child_process';
 import { logger } from '@librechat/data-schemas';
 import { HookRegistry, executeHooks } from '@librechat/agents';
+import { AIMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import {
   getDeploymentPluginHookCapabilities,
   registerDeploymentPluginHooks,
@@ -459,6 +460,48 @@ describe('registerDeploymentPluginHooks', () => {
     expect(log.trim().split('\n')).toHaveLength(2);
   });
 
+  it('waits for the caller to answer a function call before running Stop hooks', async () => {
+    await writePlugin('check', { hooks: { Stop: [{ hooks: [run('log', 'stops', 'own')] }] } });
+    const root = path.join(pluginsDir, 'check');
+    await fs.promises.writeFile(
+      path.join(root, 'plugin.json'),
+      JSON.stringify({ $schema: pluginSchemaId('plugin', '1.1.0'), name: 'check' }),
+    );
+    await fs.promises.writeFile(
+      path.join(root, 'hooks.json'),
+      JSON.stringify({
+        $schema: pluginSchemaId('hooks', '1.1.0'),
+        hooks: {
+          Stop: [{ command: 'node', args: ['${PLUGIN_ROOT}/log.cjs', 'stops', 'portable'] }],
+        },
+      }),
+    );
+    await initialize();
+    const registry = new HookRegistry();
+    registerDeploymentPluginHooks({ registry, context: { clientToolNames: new Set(['weather']) } });
+    const call = new AIMessage({
+      content: '',
+      tool_calls: [{ name: 'weather', id: 'one', args: {} }],
+    });
+    const stop = {
+      hook_event_name: 'Stop',
+      runId: 'run',
+      stopHookActive: false,
+      continuationCount: 0,
+      continuationBudgetRemaining: 1,
+    } as const;
+    const log = path.join(dataDir, 'check', 'stops');
+    await executeHooks({ registry, input: { ...stop, messages: [call] } });
+    expect(fs.existsSync(log)).toBe(false);
+
+    const result = new ToolMessage({ tool_call_id: 'one', content: 'sunny' });
+    await executeHooks({
+      registry,
+      input: { ...stop, messages: [call, result, new AIMessage('Done')] },
+    });
+    expect(fs.readFileSync(log, 'utf8').trim().split('\n').sort()).toEqual(['own', 'portable']);
+  });
+
   it('serves the run seam through the plugin hook source', async () => {
     await writePlugin('seam');
     await initialize();
@@ -637,4 +680,34 @@ describe('registerDeploymentPluginHooks', () => {
       expect(result.decision).toBe(decision);
     },
   );
+
+  it('names a plugin as people know it when its guard fails', async () => {
+    const crash = { type: 'command', command: 'exit 1', commandWindows: 'exit 1' };
+    await writePlugin('broken', { hooks: { PreToolUse: [{ hooks: [crash] }] } });
+    const file = path.join(pluginsDir, 'broken', 'plugin.json');
+    const manifest = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    const $schema = pluginSchemaId('plugin', '1.1.0');
+    await fs.promises.writeFile(
+      file,
+      JSON.stringify({ ...manifest, $schema, displayName: 'Release helper' }),
+    );
+    await initializeDeploymentPlugins({
+      projectRoot: base,
+      env: { DEPLOYMENT_PLUGINS_DIR: pluginsDir, DEPLOYMENT_PLUGIN_DATA_DIR: dataDir },
+      hookCapabilities: getDeploymentPluginHookCapabilities({ DEPLOYMENT_PLUGIN_HOOKS: 'true' }),
+    });
+    const hooks = new HookRegistry();
+    registerDeploymentPluginHooks({ registry: hooks, askDecisionSupported: false });
+    const result = await executeHooks({
+      registry: hooks,
+      input: {
+        hook_event_name: 'PreToolUse',
+        runId: 'run-1',
+        toolName: 'deploy',
+        toolInput: {},
+        toolUseId: 'call-1',
+      },
+    });
+    expect(result.reason).toMatch(/^A guard of the plugin "Release helper" /);
+  });
 });

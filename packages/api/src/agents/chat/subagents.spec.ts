@@ -9,6 +9,7 @@ import type { ChatSubagentRun, SubagentDeps } from './subagents';
 import type { TurnScope } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
+import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { createSkillFilePrimer } from '~/agents/skillFiles';
 import { createSubagentCodeRouting } from '~/code/targets';
@@ -65,9 +66,11 @@ function setup({
       fileSearchAvailable: false,
       defaultActiveOnShare: false,
       toolIntentsAvailable: false,
+      visualsAvailable: false,
       backgroundToolsAvailable,
       accessibleSkillIds: [],
       editableSkillIds: [],
+      pluginServers: [],
       skillCreateAllowed: false,
       ephemeralSkillsToggle: false,
       skillsCapabilityEnabled: false,
@@ -264,11 +267,14 @@ describe('prepareSubagents', () => {
     expect(resolved.subagentGraphConfigs).toEqual([]);
   });
 
-  it.each(['fails to load', 'changed', 'is no longer shared'])(
+  it.each(['fails to load', 'changed', 'is no longer shared', 'changed and another lost access'])(
     'runs a child without its team when a member %s',
     async (reason) => {
       const denied = new Set<string>();
-      const { run, deps, primaryConfig } = setup({ ...withTeam(['agent_member']), denied });
+      const { run, deps, primaryConfig } = setup({
+        ...withTeam(['agent_member', 'agent_second']),
+        denied,
+      });
       await prepareSubagents(run, deps);
       if (reason === 'fails to load') {
         jest.mocked(deps.initializeAgent).mockImplementation(async ({ agent }) => {
@@ -276,7 +282,7 @@ describe('prepareSubagents', () => {
           return makeConfig(agent);
         });
       }
-      if (reason === 'changed') {
+      if (reason.startsWith('changed')) {
         const load = jest.mocked(deps.loadAgentCopy).getMockImplementation();
         jest.mocked(deps.loadAgentCopy).mockImplementation(async (query) => {
           const agent = (await load?.(query)) ?? null;
@@ -284,31 +290,46 @@ describe('prepareSubagents', () => {
         });
       }
       if (reason === 'is no longer shared') denied.add('agent_member');
+      if (reason === 'changed and another lost access') denied.add('agent_second');
 
       const [child] = primaryConfig.lazySubagentConfigs ?? [];
       const resolved = await child.resolve(call(child));
 
       expect(resolved.id).toBe(CHILD_ID);
       expect(resolved.subagentGraphConfigs).toEqual([]);
+      expect(Boolean(resolved.skippedEditedTeam)).toBe(reason.startsWith('changed'));
     },
   );
 
-  it('says whether a selected child changed or is no longer shared', async () => {
+  it('reports an edit only while the selected child is still available to the caller', async () => {
     const denied = new Set<string>();
     const { run, deps, primaryConfig } = setup({ denied });
     await prepareSubagents(run, deps);
     const [child] = primaryConfig.lazySubagentConfigs ?? [];
+    const select = () =>
+      child.resolve(call(child)).catch((error) =>
+        reportSubagentResolutionFailure(
+          {
+            phase: 'config',
+            subagentType: CHILD_ID,
+            aborted: false,
+            type: 'Error',
+            cause: 'unknown',
+            message: 'Subagent error: Unable to initialize the selected subagent.',
+          },
+          error,
+        ),
+      );
 
-    denied.add(CHILD_ID);
-    await expect(child.resolve(call(child))).rejects.toThrow(
-      `You no longer have access to subagent ${CHILD_ID}.`,
-    );
     jest
       .mocked(deps.loadAgentCopy)
-      .mockResolvedValue({ ...makeAgent(CHILD_ID), instructions: 'New' });
-    await expect(child.resolve(call(child))).rejects.toThrow(
-      `Subagent ${CHILD_ID} changed before it could be initialized.`,
-    );
+      .mockResolvedValue({ ...makeAgent(CHILD_ID), recursion_limit: 7 });
+    expect(await select()).toBe('configuration_changed');
+    denied.add(CHILD_ID);
+    expect(await select()).toBe('agent_unavailable');
+    denied.clear();
+    jest.mocked(deps.loadAgentCopy).mockResolvedValue(null);
+    expect(await select()).toBe('agent_unavailable');
   });
 
   it('sets up the team of a child once for all of its calls', async () => {

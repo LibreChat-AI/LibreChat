@@ -2,7 +2,7 @@ import { Constants, EModelEndpoint } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { PrepareResponseRunPromptParams, PreparedResponseRunPrompt } from '../remote/prompt';
-import type { TextKey } from '~/protection/private/crypto';
+import type { UnlockedText } from '~/protection/private/owner';
 import type { InternalMessage } from './service';
 import type { InputItem } from './types';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
@@ -36,7 +36,8 @@ export function prepareResponseReasoningPrompt<T extends PreparedResponseRunProm
     principal: { userId: string; tenantId?: string | null };
     primaryConfig: Agent;
     runAgents: readonly Agent[];
-    key?: TextKey;
+    /** Nothing where this process has no key: then no reasoning is kept or used. */
+    text?: UnlockedText;
     request: {
       input: string | InputItem[];
       include?: readonly string[];
@@ -68,7 +69,7 @@ export function prepareResponseReasoningPrompt<T extends PreparedResponseRunProm
     principal,
     primaryConfig,
     input.runAgents,
-    input.key,
+    input.text,
     {
       instructions: instructions || startedWithInstructions !== false,
       legacyCheckpoint: startedWithInstructions === 'legacy',

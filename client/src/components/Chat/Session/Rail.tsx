@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { PanelRight, Square, X } from 'lucide-react';
 import { getToolDisplayLabel, isDocumentId } from '@librechat/chat';
@@ -159,6 +159,49 @@ export default function SessionRail({
   useEffect(() => {
     if (sheet) closeRef.current?.focus({ preventScroll: true });
   }, [sheet]);
+
+  const orderedIds = [...subagents, ...tools].map((row) => row.id);
+  const prevIdsRef = useRef<string[]>(orderedIds);
+  const activeRow =
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement.closest<HTMLElement>('[data-testid="session-row"]')
+      : null;
+  const activeIndex =
+    activeRow != null && rootRef.current?.contains(activeRow) === true
+      ? Array.from(
+          rootRef.current.querySelectorAll<HTMLElement>('[data-testid="session-row"]'),
+        ).indexOf(activeRow)
+      : -1;
+  const activeId = activeIndex >= 0 ? prevIdsRef.current[activeIndex] : undefined;
+  const nextFocusId =
+    activeId != null && !orderedIds.includes(activeId)
+      ? (prevIdsRef.current.slice(activeIndex + 1).find((id) => orderedIds.includes(id)) ??
+        [...prevIdsRef.current.slice(0, activeIndex)]
+          .reverse()
+          .find((id) => orderedIds.includes(id)) ??
+        null)
+      : undefined;
+
+  useLayoutEffect(() => {
+    const nextIds = [
+      ...rows.filter((row) => row.kind === 'subagent'),
+      ...rows.filter((row) => row.kind === 'tool'),
+    ].map((row) => row.id);
+    prevIdsRef.current = nextIds;
+    if (nextFocusId === undefined) {
+      return;
+    }
+    const allRows = Array.from(
+      rootRef.current?.querySelectorAll<HTMLElement>('[data-testid="session-row"]') ?? [],
+    );
+    const nextIndex = nextFocusId == null ? -1 : nextIds.indexOf(nextFocusId);
+    const candidate = nextIndex >= 0 ? allRows[nextIndex] : undefined;
+    const nextRow = candidate?.closest('[inert]') == null ? candidate : undefined;
+    const target =
+      nextRow?.querySelector<HTMLElement>('button:not([disabled]):not([aria-disabled="true"])') ??
+      closeRef.current;
+    target?.focus({ preventScroll: true });
+  }, [rows, nextFocusId]);
 
   const openRow = useCallback(
     (row: TaskRow): boolean => {

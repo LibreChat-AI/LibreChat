@@ -6,9 +6,12 @@ import { createMethods, createModels, logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ChatAgentContext, ChatRunDeps, ChatRun } from './prepare';
 import type { ExecutionContext } from '~/agents/authority/context';
+import type { RunTrigger } from '~/agents/authority/trigger';
 import type { RequestBody } from '~/types/http';
 import type { TurnScope } from '~/agents/scope';
+import type { TurnFacts } from './turn.helper';
 import { endMCPLoad, PreflightError, noteMCPLoadFailure } from '~/agents/authority/readiness';
+import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE, SUBSCRIPTION_SOURCE } from './origin';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
 import { resolveAlwaysApplySkills, resolveManualSkills } from '~/agents/skills';
 import { primeInvokedSkillsForProfiles } from '~/agents/skillFiles';
@@ -18,8 +21,10 @@ import { AgentNotFoundError } from '~/agents/errors';
 import { getMCPRequestContext } from '~/mcp/request';
 import { createTurnUsage } from '~/insights/record';
 import { createTurnScope } from '~/agents/scope';
+import { applyTurnMemoryPolicy } from './policy';
 import { readChatTurnState } from './state';
 import { prepareChatRun } from './prepare';
+import { setTurn } from './turn.helper';
 
 const PRIMARY_ID = 'agent_primary';
 
@@ -73,6 +78,7 @@ function setup({ strict = false }: { strict?: boolean } = {}) {
     },
     tools: {
       createArtifactToolEnd: () => jest.fn(async () => undefined),
+      keptCalls: undefined,
       loadForExecution: jest.fn(async () => ({ loadedTools: [] })),
       enrichLoaded: ({ result }) => result,
       getActionObserver: () => undefined,
@@ -109,6 +115,7 @@ function setup({ strict = false }: { strict?: boolean } = {}) {
       listAlwaysApplySkills: undefined,
       getSkillByName: undefined,
       canCreate: jest.fn(note('skill create', false)),
+      findPlugins: jest.fn(async () => []),
       findAccessible: jest.fn(async ({ requiredPermissions }) => {
         calls.push(requiredPermissions === PermissionBits.VIEW ? 'skills view' : 'skills edit');
         return [];
@@ -148,6 +155,53 @@ const toolLoad = {
   tool_resources: undefined,
   codeExecutionContext: makeConfig(makeAgent(PRIMARY_ID)).codeExecutionContext,
 };
+
+describe('visuals in the answer of a chat run', () => {
+  const event = (type: string, source: object) => ({
+    agentTrigger: { event: { id: 'event-1', type, occurredAt: 1, source } },
+  });
+
+  it.each<[string, boolean, TurnFacts, RunTrigger | undefined]>([
+    ['a message in the web chat', true, {}, undefined],
+    ['a run of a schedule', true, { triggered: true, scheduled: true }, undefined],
+    [
+      'a message sent in Discord',
+      false,
+      { triggered: true, body: event(DISCORD_ASK_EVENT, { type: DISCORD_EVENT_SOURCE, id: 'd' }) },
+      undefined,
+    ],
+    [
+      'an event of a subscription',
+      false,
+      { triggered: true, body: event('comment', { type: SUBSCRIPTION_SOURCE, id: 's' }) },
+      undefined,
+    ],
+    [
+      'an event sent with an API key',
+      false,
+      { triggered: true, body: event('lead', { type: 'remote_api_key', id: 'key-1' }) },
+      undefined,
+    ],
+    [
+      'the answer to a question of a Discord run',
+      false,
+      {},
+      { delivery: { event: { type: DISCORD_ASK_EVENT } } } as unknown as RunTrigger,
+    ],
+    ['a bound thread of a subagent', false, { triggered: true, eventBinding: {} }, undefined],
+  ])('are offered or not for %s', async (_, offered, facts, restored) => {
+    const { run, deps, scope } = setup();
+    scope.config.endpoints!.agents!.capabilities = [AgentCapabilities.visuals];
+    const turn = Object.assign(scope, { body: { ...scope.body, ...(facts.body ?? {}) } });
+    setTurn(turn, facts);
+    /** What the web chat does before the run. A bound thread has to be told from its binding. */
+    if (facts.eventBinding == null) applyTurnMemoryPolicy(turn, restored);
+    await prepareChatRun(run, deps);
+    expect(deps.initializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ visualsAvailable: offered }),
+    );
+  });
+});
 
 describe('prepareChatRun', () => {
   it('counts a shared skill once across the added agent and foreground tools', async () => {

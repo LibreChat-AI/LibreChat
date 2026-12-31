@@ -10,6 +10,7 @@ import type {
 } from './provision';
 import type { OpenIDUserLookupResult } from '~/app/metrics';
 import { isMetricsConfigured, recordOpenIDUserLookup } from '~/app/metrics';
+import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
 import { profileEmail, profileText } from './profile';
 import { createUserOnce } from './provision';
 
@@ -39,7 +40,7 @@ export type OpenIDProfile = {
   openidId: string;
   openidIssuer?: string;
   username: string;
-  name: string;
+  name?: string;
   email?: string;
   emailVerified: boolean;
   idOnTheSource?: string;
@@ -380,6 +381,10 @@ export async function findOpenIDUser({
 
     if (!user && email && emailVerified === true && hasOpenIdLookupValue(openidId)) {
       user = await findUser({ email });
+      // A normalized email match must not bind an address we cannot accept as a replacement.
+      if (user && user.email !== email && !profileEmail(email)) {
+        return finish({ user: null, error: ErrorTypes.AUTH_FAILED, migration: false });
+      }
       logger.warn(
         `[${strategyName}] user ${user ? 'found' : 'not found'} with email: ${email} for openidId: ${openidId}`,
       );
@@ -489,16 +494,17 @@ export function openIdProfile(
   info: Record<string, unknown>,
   fields: { name?: string; username?: string },
 ): { name?: string; username: string } {
+  const email = profileEmail(info.email) ? info.email : '';
+  const claim = (key: string, separator?: string) =>
+    key === 'email' ? email : profileText(info[key], separator);
   const name = fields.name
-    ? profileText(info[fields.name])
+    ? claim(fields.name)
     : [profileText(info.given_name), profileText(info.family_name)].filter(Boolean).join(' ') ||
       profileText(info.username) ||
-      profileText(info.email);
+      email;
   const username = fields.username
-    ? profileText(info[fields.username], '_')
-    : profileText(info.preferred_username, '_') ||
-      profileText(info.username, '_') ||
-      profileText(info.email, '_');
+    ? claim(fields.username, '_')
+    : profileText(info.preferred_username, '_') || profileText(info.username, '_') || email;
   return { name: name || undefined, username };
 }
 
@@ -512,21 +518,39 @@ export function openIdIdentity(
   return { openidId: sub, idOnTheSource: oid || undefined };
 }
 
+/** When unusable verified mail leaves the saved address in place, admit both domains. */
+export function openIdPolicyEmail(
+  { email, emailVerified }: { email?: string; emailVerified: boolean },
+  user: UserRecord | null,
+  base: AppConfig,
+  config: AppConfig,
+): string | undefined {
+  if (user && emailVerified && email && !profileEmail(email)) {
+    if (
+      !isEmailDomainAllowed(user.email, base?.registration?.allowedDomains) ||
+      !isEmailDomainAllowed(email, config?.registration?.allowedDomains)
+    ) {
+      throw new Error(EMAIL_DOMAIN_NOT_ALLOWED);
+    }
+    return user.email;
+  }
+  return email;
+}
+
 /** Returns `user` carrying the current callback's claims, as every OpenID login refreshes them. */
 export function applyOpenIDProfile<T extends UserRecord>(user: T, profile: OpenIDProfile): T {
   const updated = {
     ...user,
     provider: 'openid',
     openidId: profile.openidId,
-    username: profile.username,
-    name: profile.name,
+    username: profile.username || user.username,
+    name: profile.name || user.name,
     idOnTheSource: profile.idOnTheSource,
   };
   if (profile.openidIssuer) {
     updated.openidIssuer = profile.openidIssuer;
   }
-  if (profile.emailVerified && profile.email && profile.email !== user.email) {
-    if (!profileEmail(profile.email)) throw new Error(ErrorTypes.AUTH_FAILED);
+  if (profile.emailVerified && profileEmail(profile.email) && profile.email !== user.email) {
     updated.email = profile.email;
     updated.emailVerified = profile.emailVerified;
   }

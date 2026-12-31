@@ -399,7 +399,7 @@ describe('createRemoteAgentExecutor', () => {
     ];
     Object.assign(deps, {
       db: { isSubagentOwnerAdmissible, getMessages: async () => rows },
-      getTextKey: () => undefined,
+      getOwnerText: () => undefined,
       getUsageKey: () => undefined,
       getMCPManager: () => ({}),
     });

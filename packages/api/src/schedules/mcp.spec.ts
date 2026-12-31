@@ -5,6 +5,7 @@ import type { ParsedServerConfig } from '../mcp/types';
 import { OboTokenResolutionError, createLazyOboUpstreamTokenProvider } from '../mcp/oauth/obo';
 import { bindUpstreamTokenProviderResolver, createScheduleMCPPreflight } from './mcp';
 import { PreflightError } from '~/agents/authority/preflight';
+import { getExchangeTarget } from '~/mcp/oauth/request';
 
 const principal = { id: 'owner', role: 'USER' };
 const server: ParsedServerConfig = { type: 'streamable-http', url: 'https://mcp.example.test/mcp' };
@@ -173,7 +174,7 @@ it('reports missing unattended OBO credentials without offering a browser reconn
     const provider = createLazyOboUpstreamTokenProvider(
       options.upstreamTokenProviderResolver!,
       options.signal,
-      { mcpServer: options.serverName, scopes: options.serverConfig!.obo!.scopes },
+      { mcpServer: options.serverName, scopes: getExchangeTarget(options.serverConfig!.obo!) },
     );
     await provider();
     throw new Error('A missing provider must never connect');

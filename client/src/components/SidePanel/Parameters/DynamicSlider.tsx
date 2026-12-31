@@ -171,8 +171,8 @@ function DynamicSlider({
       )}
     >
       <div className="grid h-full w-full content-between items-center gap-2">
-        <div className="flex w-full items-center justify-between">
-          <span className="flex items-center gap-1">
+        <div className="flex w-full items-center justify-between gap-1 @max-[16rem]/agent-params:flex-wrap">
+          <span className="flex min-w-0 items-center gap-1 @max-[16rem]/agent-params:basis-full">
             <Label
               htmlFor={`${settingKey}-dynamic-setting`}
               className="text-start text-xs font-medium wrap-break-word"
@@ -191,22 +191,29 @@ function DynamicSlider({
               id={`${settingKey}-dynamic-setting-input-number`}
               disabled={readonly}
               value={inputValue ?? defaultValue}
-              onChange={(value) => setInputValue(Number(value))}
+              stepBase={typeof defaultValue === 'number' ? defaultValue : undefined}
+              onChange={(value) => {
+                if (value != null) setInputValue(Number(value));
+              }}
+              resolveStep={(next, current) => {
+                if (!range) {
+                  return next;
+                }
+                // A step down from the first positive budget goes back to automatic.
+                return current === range.positiveMin && next < current
+                  ? range.min
+                  : clampSettingRange(next, range);
+              }}
+              onStep={() => flushInputValue()}
               /** Clicking Save blurs this first, so the pending edit is
                *  committed before submitPreset reads the preset. */
               onBlur={handleNumberBlur}
               max={range ? range.max : (options?.length ?? 0) - 1}
               min={range ? range.min : 0}
               step={range ? (range.step ?? 1) : 1}
-              controls={false}
+              variant="option"
               aria-label={localize(label as TranslationKeys)}
-              className={cn(
-                defaultTextProps,
-                cn(
-                  optionText,
-                  'reset-rc-number-input reset-rc-number-input-text-right group-hover/temp:border-border-light h-auto w-12 border-0 py-1 text-xs',
-                ),
-              )}
+              className="text-xs @max-[16rem]/agent-params:ms-auto"
             />
           ) : (
             <Input
@@ -219,7 +226,7 @@ function DynamicSlider({
                 defaultTextProps,
                 cn(
                   optionText,
-                  'reset-rc-number-input group-hover/temp:border-border-light h-auto w-14 border-0 py-1 pl-1 text-center text-xs',
+                  'group-hover/temp:border-border-light h-auto w-14 border-0 py-1 pl-1 text-center text-xs',
                 ),
               )}
             />

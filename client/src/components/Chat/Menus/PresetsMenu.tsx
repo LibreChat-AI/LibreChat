@@ -108,6 +108,7 @@ const PresetsMenu: FC = () => {
       {presetToSave && (
         <SaveAsPresetDialog
           open={saveAsDialogOpen}
+          triggerRef={presetsMenuTriggerRef}
           onOpenChange={setSaveAsDialogOpen}
           preset={presetToSave}
         />

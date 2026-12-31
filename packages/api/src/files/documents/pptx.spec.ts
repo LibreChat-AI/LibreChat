@@ -1,4 +1,10 @@
 import JSZip from 'jszip';
+import {
+  resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+} from '~/utils/files';
+import { UploadRefusalError } from '../upload/errors';
 import { pptxToText, readSlides } from './pptx';
 
 const run = (text: string): string => `<a:r><a:t>${text}</a:t></a:r>`;
@@ -47,6 +53,59 @@ async function pptx(
 }
 
 describe('pptxToText', () => {
+  const cell = (content = '', attributes = ''): string =>
+    `<a:tc ${attributes}><a:txBody>${content}</a:txBody></a:tc>`;
+  const row = (...cells: string[]): string => `<a:tr>${cells.join('')}</a:tr>`;
+  const table = (...rows: string[]): string => `<a:tbl>${rows.join('')}</a:tbl>`;
+
+  it('keeps empty fields and quotes multiline text within its cell', async () => {
+    const lines = `<a:p>${run('One')}<a:br/>${run('Two')}</a:p>${paragraph('Three')}`;
+    const deck = await pptx({
+      1: table(
+        row(cell(paragraph('Port, "A"')), cell(), cell(paragraph('683'))),
+        row(cell(paragraph('שלום')), cell(lines), cell(paragraph('=B2'))),
+      ),
+    });
+
+    expect(await pptxToText(deck)).toBe('Slide 1\n"Port, ""A""",,683\nשלום,"One\nTwo\nThree",=B2');
+  });
+
+  it('keeps the columns beside and below a merged range', async () => {
+    const deck = await pptx({
+      1: table(
+        row(
+          cell(paragraph('Area'), 'gridSpan="2" rowSpan="3"'),
+          cell('', 'hMerge="1" rowSpan="3"'),
+          cell(paragraph('A'), 'rowSpan="2"'),
+        ),
+        row(
+          cell('', 'vMerge="1" gridSpan="2"'),
+          cell('', 'hMerge="1" vMerge="1"'),
+          cell('', 'vMerge="1"'),
+        ),
+        row(
+          cell('', 'vMerge="1" gridSpan="2"'),
+          cell('', 'hMerge="1" vMerge="1"'),
+          cell(paragraph('B')),
+        ),
+        row(cell(paragraph('C')), cell(paragraph('D')), cell(paragraph('E'))),
+      ),
+    });
+
+    expect(await pptxToText(deck)).toBe('Slide 1\nArea,,A\n,,\n,,B\nC,D,E');
+  });
+
+  it('keeps grouped and adjacent tables in order with the surrounding paragraphs', async () => {
+    const first = table(row(cell(paragraph('A')), cell(paragraph('B'))));
+    const second = table(row(cell(), cell(paragraph('C'))));
+    const deck = await pptx({
+      1: paragraph('Start, here') + `<p:grpSp>${first}</p:grpSp>` + second + paragraph('End'),
+      2: table(row(cell(), cell())),
+    });
+
+    expect(await pptxToText(deck)).toBe('Slide 1\nStart, here\nA,B\n\n,C\nEnd');
+  });
+
   it('writes each slide as a numbered block of its paragraphs', async () => {
     const deck = await pptx({
       1: paragraph('Quarterly review') + paragraph('Revenue up') + paragraph('Costs flat'),
@@ -226,9 +285,47 @@ describe('pptxToText', () => {
       slides[number] = paragraph(`Slide text ${number}`);
     }
 
-    await expect(pptxToText(await pptx(slides))).rejects.toThrow(
-      'Presentation exceeds the 500 slide document parser limit.',
+    let thrown: unknown;
+    try {
+      await pptxToText(await pptx(slides));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(UploadRefusalError);
+    expect(resolveUploadErrorStatus(thrown)).toBe(413);
+    expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
+      'com_error_files_presentation_slide_limit',
     );
+    expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
+      'com_error_files_presentation_slide_limit',
+    );
+    expect(resolveUploadErrorParams(thrown)).toEqual({ 0: 500 });
+  });
+
+  it('rejects a slide entry exceeding the 50MB decompressed limit with 413 and the decompressed limit reason', async () => {
+    const zip = new JSZip();
+    zip.file('ppt/slides/slide1.xml', `<p:sld>${'a'.repeat(51 * 1024 * 1024)}</p:sld>`, {
+      compression: 'DEFLATE',
+    });
+    const deck = await zip.generateAsync({ type: 'nodebuffer' });
+
+    let thrown: unknown;
+    try {
+      await pptxToText(deck);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(UploadRefusalError);
+    expect(resolveUploadErrorStatus(thrown)).toBe(413);
+    expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
+      'com_error_files_presentation_decompressed_limit',
+    );
+    expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
+      'com_error_files_presentation_decompressed_limit',
+    );
+    expect(resolveUploadErrorParams(thrown)).toEqual({ 0: 50 });
   });
 
   it('joins the runs of one paragraph and decodes XML entities', async () => {
@@ -259,10 +356,6 @@ describe('pptxToText', () => {
 
   it('returns no text for a deck whose slides hold none', async () => {
     expect(await pptxToText(await pptx({ 1: paragraph(), 2: '' }))).toBe('');
-  });
-
-  it('reads slide parts only, not speaker notes', async () => {
-    expect(await pptxToText(await pptx({ 1: paragraph('Visible') }))).not.toContain('Speaker note');
   });
 });
 

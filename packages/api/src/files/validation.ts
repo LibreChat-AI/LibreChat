@@ -9,8 +9,9 @@ import {
 } from 'librechat-data-provider';
 import type { PdfPageCountConfig, PdfPageCountLimits } from 'librechat-data-provider';
 import type { ProviderRoute } from './route';
+import { DocumentServiceError } from './upload/errors';
+import { readPdfPageCount } from './documents/reader';
 import { getModelMaxTokens } from '~/utils/tokens';
-import { parsePdfInProcess } from './pdf-process';
 import { isProviderEndpoint } from './route';
 
 /**
@@ -46,9 +47,20 @@ export interface ValidationResult {
 
 // Copied with a document block when it is renamed, omitted from provider JSON.
 export const pdfPages: unique symbol = Symbol('pdfPages');
+// Copied with a document block when it is renamed, omitted from provider JSON.
+export const pdfImageLimit: unique symbol = Symbol('pdfImageLimit');
+
+/** Direct OpenAI drops rendered PDF page images past page 150 while still reading text. */
+export const OPENAI_PDF_IMAGE_PAGE_LIMIT = 150;
+
+export interface PdfImageLimitFile {
+  file_id?: string;
+  filename: string;
+}
 
 export interface PDFValidationResult {
   pageCount?: number;
+  imagePageLimitExceeded?: boolean;
   isValid: boolean;
   error?: string;
 }
@@ -93,7 +105,14 @@ export async function validatePdf(
   }
 
   if (isOpenAILikeProvider(provider)) {
-    return validateOpenAIPdf(fileSize, configuredFileSizeLimit, route.endpoint ?? provider);
+    return validateOpenAIPdf(
+      pdfBuffer,
+      fileSize,
+      configuredFileSizeLimit,
+      provider,
+      parser,
+      route.endpoint ?? provider,
+    );
   }
 
   if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
@@ -162,6 +181,12 @@ export async function countPdfPages(
       const count = await parsePdfPageCount(pdfBuffer, limits);
       cachePdfPageCount(key, count);
       return count;
+    } catch (error) {
+      /* Nothing was learned about this PDF, so the next turn asks again. */
+      if (error instanceof DocumentServiceError) {
+        return null;
+      }
+      throw error;
     } finally {
       inFlightPdfPageCounts.delete(key);
     }
@@ -175,7 +200,7 @@ async function parsePdfPageCount(
   pdfBuffer: Buffer,
   limits: PdfPageCountLimits,
 ): Promise<number | null> {
-  const count = await parsePdfInProcess(pdfBuffer, limits);
+  const count = await readPdfPageCount(pdfBuffer, limits);
   if (count === null) {
     logger.warn('Could not count PDF pages, leaving the page limit to the provider');
   }
@@ -382,15 +407,16 @@ export async function validateBedrockDocument(
   }
 }
 
-/**
- * Validates if a PDF meets OpenAI's requirements
- * @param fileSize - The file size in bytes
- * @param configuredFileSizeLimit - Optional configured file size limit from fileConfig (in bytes)
- * @returns Promise that resolves to validation result
- */
+/** Direct OpenAI API only: excludes Azure OpenAI, other OpenAI-like providers, and custom gateways. */
+const isDirectOpenAI = (provider: Providers, endpoint?: string): boolean =>
+  provider === Providers.OPENAI && (endpoint ?? provider) === EModelEndpoint.openAI;
+
 async function validateOpenAIPdf(
+  pdfBuffer: Buffer,
   fileSize: number,
   configuredFileSizeLimit: number | undefined,
+  provider: Providers,
+  parser: PdfPageCountConfig | undefined,
   endpoint: string,
 ): Promise<PDFValidationResult> {
   const providerLimit = isProviderEndpoint(endpoint)
@@ -406,7 +432,25 @@ async function validateOpenAIPdf(
     };
   }
 
-  return { isValid: true };
+  if (
+    !isDirectOpenAI(provider, endpoint) ||
+    !pdfBuffer ||
+    pdfBuffer.length < 5 ||
+    !pdfBuffer.subarray(0, 5).toString().startsWith('%PDF-')
+  ) {
+    return { isValid: true };
+  }
+
+  let pageCount: number | null;
+  try {
+    pageCount = await countPdfPages(pdfBuffer, parser);
+  } catch {
+    return { isValid: true };
+  }
+
+  return pageCount != null && pageCount > OPENAI_PDF_IMAGE_PAGE_LIMIT
+    ? { isValid: true, imagePageLimitExceeded: true }
+    : { isValid: true };
 }
 
 /**

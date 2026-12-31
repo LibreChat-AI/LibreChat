@@ -38,8 +38,6 @@ const REST = 150;
 
 type Answer = {
   source: ChatMentionSource;
-  /** What these options answer. */
-  query: string;
   options: readonly ChatMentionOption[];
   phase: 'pending' | 'ready' | 'failed';
 };
@@ -158,7 +156,6 @@ export function createMentionSearch(): MentionSearch {
       const before = answers;
       answers = sources.map((source) => ({
         source,
-        query,
         phase: 'pending',
         /* What was found for an earlier query stays while it still fits this one. A source that was
            replaced may mean other records by the same name. */

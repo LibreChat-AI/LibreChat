@@ -20,8 +20,8 @@ import {
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type { TArtifactLive, TLiveCall, TLiveLine, TLiveQuestion } from 'librechat-data-provider';
+import type { AllMethods, AppConfig, ArtifactOrigin, IUser } from '@librechat/data-schemas';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { IncomingHttpHeaders } from 'http';
 import type { AddressInfo } from 'net';
 import type { OboTokenResolver, UpstreamTokenProvider } from '~/mcp/oauth/obo';
@@ -31,6 +31,7 @@ import type { AdminAuditEvent } from '~/admin/audit';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import type { LiveHandlers } from './handlers';
 import type { LiveSession } from './servers';
+import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
 import { registryStatusCache } from '~/mcp/registry/cache/RegistryStatusCache';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createLiveHandlers, createLiveLimiter } from './handlers';
@@ -396,6 +397,7 @@ async function publish(
   calls: Record<string, TLiveCall>,
   baseVersion = 1,
   user = author,
+  origin?: ArtifactOrigin,
 ): Promise<void> {
   const files = [{ path: 'index.html', content: `${baseVersion}` }];
   const done = await db.publishArtifact(
@@ -404,6 +406,7 @@ async function publish(
       baseVersion,
       artifactId: id,
       user,
+      origin,
       calls: writeCalls({ calls }),
       findLinks: async () => ({ ok: true, value: [] }),
     },
@@ -810,6 +813,82 @@ describe('nothing reaches the server', () => {
     expect(await run(viewer, page)).toEqual(['ok']);
     live = { enabled: true, mcp: { allow: { warehouse: { tools: ['run_report'] } } } };
     expect(await run(viewer, page)).toEqual(['ok']);
+  });
+
+  it.each<[string, Tools, string]>([
+    ['the name under which a chat shows the tool', {}, 'ok'],
+    ['another tool of the server', { report: reads() }, 'not_allowed'],
+  ])('and follows a rule that allows %s', async (_what, others, code) => {
+    const tools = { warehouse_report: reads(), ...others };
+    const { server, viewer, page } = await setUp(tools, {
+      sales: { ...report, tool: 'warehouse_report' },
+    });
+    const before = server.requests.length;
+    expect(await run(viewer, page)).toEqual(['ok']);
+    const { length } = server.requests;
+    server.received.length = 0;
+    toolApproval = { enabled: true, mode: 'dontAsk', allow: ['report_mcp_warehouse'] };
+    expect(await run(viewer, page)).toEqual([code]);
+    expect(server.received).toHaveLength(code === 'ok' ? 1 : 0);
+    /** The server is asked for nothing more than without a rule. */
+    expect(server.requests.length - length).toBeLessThanOrEqual(length - before);
+    const { body }: { body: TLiveQuestion } = await ask(viewer, page).expect(200);
+    expect(body.offers).toHaveLength(code === 'ok' ? 1 : 0);
+  });
+});
+
+describe('a rule that wants to know where a page comes from', () => {
+  afterEach(clearToolApprovalHooks);
+
+  it('learns the agent, and the chat only for the person whose chat it is', async () => {
+    const { author, viewer, page } = await setUp();
+    const origin = { by: 'model' as const, agentId: 'agent_1', conversationId: 'chat-1' };
+    await publish(page, { sales: report }, 1, author, origin);
+    const seen: unknown[] = [];
+    registerToolApprovalHook((context) => ({ executingAgentId, threadId }) => {
+      const { userId, conversationId, unknown } = context;
+      seen.push([userId, conversationId, executingAgentId, threadId, unknown]);
+      return {};
+    });
+    toolApproval = { enabled: true, mode: 'bypass' };
+    for (const [user, chat, unknown] of [
+      [author, 'chat-1', []],
+      [viewer, undefined, ['conversation']],
+    ]) {
+      seen.length = 0;
+      await agree(String(user), page, { version: 2 });
+      expect(await run(String(user), page, [EU], 2)).toEqual(['ok']);
+      expect(seen.length).toBeGreaterThan(1);
+      for (const told of seen) expect(told).toEqual([user, chat, 'agent_1', chat, unknown]);
+    }
+  });
+
+  it('can tell a page that a person made by hand from one it knows nothing about', async () => {
+    const { author, viewer, page } = await setUp();
+    await publish(page, { sales: report }, 1, author, { by: 'person' });
+    const seen: unknown[] = [];
+    registerToolApprovalHook(({ unknown }) => {
+      seen.push(unknown);
+      return undefined;
+    });
+    toolApproval = { enabled: true, mode: 'bypass' };
+    await run(viewer, page, [EU], 2);
+    expect(seen.pop()).toEqual([]);
+    await run(viewer, page, [EU], 1);
+    expect(seen.pop()).toEqual(['agent', 'conversation']);
+  });
+
+  it('stops a call by it', async () => {
+    const { author, viewer, page } = await setUp();
+    const origin = { by: 'model' as const, agentId: 'agent_1' };
+    await publish(page, { sales: report }, 1, author, origin);
+    expect(await run(viewer, page, [EU], 2)).toEqual(['ok']);
+    registerToolApprovalHook(() => ({ executingAgentId }) => ({
+      decision: executingAgentId === 'agent_1' ? 'deny' : 'allow',
+    }));
+    toolApproval = { enabled: true, mode: 'bypass' };
+    expect(await run(viewer, page, [EU], 2)).toEqual(['not_allowed']);
+    expect(await run(viewer, page, [EU], 1)).toEqual(['ok']);
   });
 });
 
@@ -1308,7 +1387,7 @@ async function startProvider() {
       Object.assign(error, { retryable, oboFailureReason: 'exchange_failed' });
     const res = await fetch(`http://127.0.0.1:${port}/token`, {
       method: 'POST',
-      body: new URLSearchParams({ assertion: signIn, scope }),
+      body: new URLSearchParams({ assertion: signIn, scope: String(scope) }),
     }).catch((error) => {
       throw tag(error, false);
     });
@@ -1916,6 +1995,18 @@ describe('what an author declares', () => {
     expect(await review(author, { sales: report })).toMatchObject({
       error: { code: 'live_disabled' },
     });
+  });
+
+  it('follows a rule for the name under which a chat shows the tool', async () => {
+    const { server, author } = await setUp();
+    const list = { ...report, tool: 'warehouse_list' };
+    toolApproval = { enabled: true, mode: 'dontAsk', allow: ['list_mcp_warehouse'] };
+    expect(await review(author, { list })).toMatchObject({ ok: true });
+    server.tools = { ...server.tools, list: reads() };
+    await disconnect();
+    expect(faultsOf(await review(author, { list }))).toEqual([
+      expect.stringContaining('needs an approval at each call'),
+    ]);
   });
 
   it('says when the person has to connect first, or the server does not answer', async () => {

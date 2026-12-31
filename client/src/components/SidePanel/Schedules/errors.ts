@@ -61,6 +61,7 @@ export function scheduleMCPStatusLabel(outcome: ScheduleMCPOutcome): Translation
   // administrator are not what reconnecting the server does.
   if (needsBackgroundSignIn(outcome)) return 'com_ui_schedule_mcp_background_sign_in';
   if (needsUnattendedProvider(outcome)) return 'com_ui_schedule_mcp_unattended_auth';
+  if (outcome.signedOut) return 'com_ui_schedule_mcp_signed_out';
   if (needsScheduleAuthorization(outcome)) return 'com_ui_schedule_mcp_authorization';
   if (outcome.skipped === true && outcome.status !== 'ready')
     return MCP_SKIPPED_LABELS[outcome.status];
@@ -164,6 +165,7 @@ export function scheduleMCPCardOutcomes(
 const needsOtherRecovery = (outcome: ScheduleMCPOutcome): boolean =>
   outcome.status === 'ready' ||
   outcome.status === 'mcp_permission_denied' ||
+  outcome.signedOut === true ||
   needsUnattendedProvider(outcome) ||
   needsScheduleAuthorization(outcome);
 
@@ -236,6 +238,9 @@ export function scheduleMCPErrorMessage(
   if (response?.data?.code === 'fixed_schedule_target_unavailable')
     return localize('com_ui_schedule_target_unavailable');
   if (response?.data?.code === 'time_passed') return localize('com_ui_schedule_time_passed');
+  if (response?.data?.code === 'start_after_end')
+    return localize('com_ui_schedule_start_after_end');
+  if (response?.data?.code === 'max_runs_used') return localize('com_ui_schedule_max_runs_used');
   if (response?.data?.code === 'workspace_enable_required')
     return localize('com_ui_schedule_workspace_enable_required');
   return response?.data?.code === 'mcp_unavailable'

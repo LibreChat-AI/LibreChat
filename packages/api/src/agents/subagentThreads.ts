@@ -1,12 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import {
-  EModelEndpoint,
-  Constants,
-  ContentTypes,
-  subagentActivityConfigSchema,
-} from 'librechat-data-provider';
-import {
   mapChatMessagesToStoredMessages,
   mapStoredMessagesToChatMessages,
 } from '@librechat/agents/langchain/messages';
@@ -16,6 +10,13 @@ import {
   InMemorySubagentTaskStore,
   SubagentResolutionError,
 } from '@librechat/agents';
+import {
+  EModelEndpoint,
+  Constants,
+  ContentTypes,
+  SubagentNotice,
+  subagentActivityConfigSchema,
+} from 'librechat-data-provider';
 import type {
   InMemorySubagentTaskStoreOptions,
   SubagentTaskClaim,
@@ -281,6 +282,7 @@ const hasDurableControlReceipt = (invocation: ControlInvocationRecord): boolean 
   invocation.receiptPersisted === true;
 
 interface TaskThreadLease {
+  scope: SubagentThreadScope;
   scopeId: string;
   idempotencyKey: string;
   taskId: string;
@@ -660,8 +662,14 @@ function childAgentId(request: SubagentTaskStartRequest): string | undefined {
   return request.subagentType === 'self' ? request.parentAgentId : request.subagentType;
 }
 
-/** A subagent that could not start says why in the SDK's fixed, model-facing wording. */
+/** A detached failure can reach the model in a later answer. */
 function publicFailureDetail(error: unknown): string {
+  if (
+    error instanceof SubagentResolutionError &&
+    error.resolutionCause === 'configuration_changed'
+  ) {
+    return SubagentNotice.detached;
+  }
   return error instanceof SubagentThreadPublicError || error instanceof SubagentResolutionError
     ? error.message.slice(0, 2_000)
     : 'The child run could not be completed.';
@@ -1724,6 +1732,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     }
 
     const lease: TaskThreadLease = active ?? {
+      scope,
       scopeId: request.scopeId,
       idempotencyKey,
       taskId: '',
@@ -2019,10 +2028,14 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
                   canDispatchDetached: () => (completed || ownsLease()) && canDetach(),
                 },
                 () =>
-                  runWithDetachedSubagentUsage(detachedUsage, () => {
-                    childStarted = true;
-                    return request.run(activityRuntime, preparedThread.initialMessages);
-                  }),
+                  runWithDetachedSubagentUsage(
+                    detachedUsage,
+                    () => {
+                      childStarted = true;
+                      return request.run(activityRuntime, preparedThread.initialMessages);
+                    },
+                    runtime.signal,
+                  ),
               );
               if (runtime.signal.aborted) {
                 throw runtime.signal.reason ?? new Error('Subagent task was cancelled.');
@@ -2172,6 +2185,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
           settleSubagent((request as HostSubagentTaskStartRequest).turnUsage, execution, {
             signal: runtime.signal,
             started: () => childStarted,
+            agentId: request.parentAgentId,
           });
           if (!releaseContext && !releaseUsage) return execution;
           return execution.finally(() => {
@@ -2987,6 +3001,25 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
       this.activeThreads.delete(lockKey);
     }
     return result;
+  }
+
+  /** When generation jobs are disabled or a stream failed to open, the live
+   * lease is the only local evidence of work. Ignore terminal persistence. */
+  unstreamedChats(userId: string, tenantId?: string): string[] {
+    const ids = new Set<string>();
+    const expectedTenant = tenantId || undefined;
+    for (const { scope, running, settling, generation } of this.activeThreads.values()) {
+      if (
+        running &&
+        !settling &&
+        generation == null &&
+        scope.userId === userId &&
+        (scope.tenantId || undefined) === expectedTenant
+      ) {
+        ids.add(scope.parentConversationId);
+      }
+    }
+    return [...ids];
   }
 
   /** Finds a provisional child lease before its conversation is durable. */

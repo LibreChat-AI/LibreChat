@@ -4,6 +4,7 @@ import type { PluginDiagnostic, PluginLoadResult } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
 import type { PluginHooksResult } from './hooks';
 import type { ManifestResult } from './manifest';
+import type { PluginMcpResult } from './mcp';
 import { loadPluginHooks, loadPortableHooks, reportUnexecutedHooks } from './hooks';
 import { realpathAllowingMissing, resolveWithinRoot } from './paths';
 import { PLUGIN_MANIFEST_FILE, PLUGIN_MCP_FILE } from './constants';
@@ -181,6 +182,25 @@ async function readHooks(
   return dataDirectory === undefined
     ? { diagnostics: [] }
     : loadPluginHooks(realRoot, capabilities);
+}
+
+/**
+ * Only the MCP servers of a package. Local ones are left out: without a folder for `PLUGIN_DATA`
+ * none of them can start.
+ */
+export async function loadPluginServers(root: string): Promise<PluginMcpResult> {
+  const realRoot = await realpathAllowingMissing(root);
+  const [manifest, { document, diagnostics }] = await Promise.all([
+    readManifest(realRoot),
+    readMcpDocument(realRoot),
+  ]);
+  if (manifest.status === 'rejected') {
+    return { servers: [], diagnostics: manifest.diagnostics };
+  }
+  if (document === undefined) {
+    return { servers: [], diagnostics };
+  }
+  return readMcpConfig(document, { realRoot, declaredVersion: manifest.version });
 }
 
 /**

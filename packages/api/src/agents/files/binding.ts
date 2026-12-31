@@ -29,14 +29,7 @@ export interface ChatRunFileBindings<TContext extends RunFileToolContext = RunFi
     agentId: string,
     context?: SubagentExecutionContext,
   ) => CodeExecutionContext | undefined;
-  wrapProvision: (
-    fallback: ProvisionCallback,
-  ) => (
-    names: string[],
-    agentId?: string,
-    signal?: AbortSignal,
-    context?: SubagentExecutionContext,
-  ) => Promise<CodeEnvFile[] | void>;
+  wrapProvision: (fallback: ProvisionCallback) => ProvisionCallback;
   wrapToolEnd: (fallback: ToolEndCallback) => ToolEndCallback;
 }
 

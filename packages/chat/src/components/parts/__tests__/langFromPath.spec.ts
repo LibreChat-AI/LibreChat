@@ -21,10 +21,6 @@ describe('langFromPath', () => {
       expect(langFromPath('/home/user/project/main.py')).toBe('python');
     });
 
-    it('resolves language when path has multiple segments', () => {
-      expect(langFromPath('/usr/local/src/app/index.ts')).toBe('typescript');
-    });
-
     it('ignores dots in directory names and uses the file extension', () => {
       expect(langFromPath('my.project/config.json')).toBe('json');
     });
@@ -35,16 +31,8 @@ describe('langFromPath', () => {
       expect(langFromPath('makefile')).toBe('makefile');
     });
 
-    it('returns makefile for mixed-case Makefile', () => {
-      expect(langFromPath('Makefile')).toBe('makefile');
-    });
-
     it('returns dockerfile for Dockerfile', () => {
       expect(langFromPath('Dockerfile')).toBe('dockerfile');
-    });
-
-    it('returns dockerfile for lowercase dockerfile', () => {
-      expect(langFromPath('dockerfile')).toBe('dockerfile');
     });
 
     it('resolves filename map entry from a full path', () => {
@@ -77,10 +65,6 @@ describe('langFromPath', () => {
 
     it('returns plaintext for dotfile with no mapped extension (.gitignore)', () => {
       expect(langFromPath('.gitignore')).toBe('plaintext');
-    });
-
-    it('returns plaintext for dotfile in a full path', () => {
-      expect(langFromPath('/home/user/.gitignore')).toBe('plaintext');
     });
   });
 

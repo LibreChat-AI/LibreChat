@@ -1537,6 +1537,26 @@ describe('unattended MCP admission', () => {
     },
   );
 
+  it.each([
+    ['needs it', { signedOut: true as const }, true],
+    ['wants a sign-in of its own', {}, false],
+  ])(
+    'says whether a server %s when it looks for the stored sign-in',
+    async (_case, detail, needed) => {
+      const isSignInRequired = jest.fn(async () => false);
+      const deps = makeCreateDeps({
+        isSignInRequired,
+        preflightMCP: async () => {
+          throw new PreflightError([{ server: 'Graph', status: 'mcp_reauth_required', ...detail }]);
+        },
+      });
+      const req = makeCreateReq();
+      Object.assign(req.body, { mcpStrict: true });
+      await createSchedulesHandlers(deps).createSchedule(req, makeRes().res);
+      expect(isSignInRequired).toHaveBeenCalledWith(expect.any(String), needed);
+    },
+  );
+
   it('still refuses a create when the check names no server to leave out, or could not be made', async () => {
     for (const failure of [new PreflightError([]), new Error('registry down')]) {
       const deps = makeCreateDeps({
@@ -2415,5 +2435,94 @@ describe('updateSchedule on when a schedule ends', () => {
     expect((await edit(finished, { enabled: true })).captured.status).toBe(400);
     const again = await edit(finished, { enabled: true, endsAt: day(3).toISOString() });
     expect(again).toMatchObject({ revived: true, unset: { finishedAt: 1 } });
+  });
+
+  it('starts later where it is told to, and plans the next run from there', async () => {
+    const { set } = await edit({}, { startsAt: day(5).toISOString() });
+    expect(set).toMatchObject({ startsAt: expect.any(Date), retryAt: expect.any(Date) });
+    const { startsAt, nextRunAt, retryAt } = set as Record<string, Date>;
+    expect(nextRunAt.getTime()).toBeGreaterThanOrEqual(startsAt.getTime());
+    expect(retryAt).toEqual(startsAt);
+    const cleared = await edit({ startsAt: day(5) }, { startsAt: null });
+    expect(cleared.unset).toEqual({ startsAt: 1, retryAt: 1 });
+    expect((cleared.set as Record<string, Date>).nextRunAt.getTime()).toBeLessThan(
+      day(2).getTime(),
+    );
+  });
+
+  it('refuses a start that is not before the end, whichever of the two is edited', async () => {
+    const refused = { status: 400, body: { code: 'start_after_end' } };
+    const start = await edit({ endsAt: day(3) }, { startsAt: day(4).toISOString() });
+    expect(start.captured).toMatchObject(refused);
+    const end = await edit({ startsAt: day(4) }, { endsAt: day(3).toISOString() });
+    expect(end.captured).toMatchObject(refused);
+    expect(start.set ?? end.set).toBeUndefined();
+  });
+
+  it('counts from when the number of runs is first set', async () => {
+    const { set, unset } = await edit({ runCount: 40 }, { maxRuns: 10 });
+    expect(set).toMatchObject({ maxRuns: 10, runsUsed: 0, retryAt: expect.any(Date) });
+    expect(unset).toEqual({ runsUsedFor: 1 });
+  });
+
+  it('leaves the count alone when the number changes, as a run may start meanwhile', async () => {
+    const { set, unset } = await edit({ maxRuns: 10, runsUsed: 4 }, { maxRuns: 15 });
+    expect(set).toMatchObject({ maxRuns: 15 });
+    expect(set).not.toHaveProperty('runsUsed');
+    expect(unset).toBeUndefined();
+    const cleared = await edit({ maxRuns: 10, runsUsed: 4 }, { maxRuns: null });
+    expect(cleared.unset).toEqual({ maxRuns: 1, runsUsed: 1, runsUsedFor: 1, retryAt: 1 });
+  });
+
+  it('keeps the count when an edit sends the same number again', async () => {
+    const { set, unset } = await edit({ maxRuns: 10, runsUsed: 4 }, { maxRuns: 10, name: 'Same' });
+    expect(set).toMatchObject({ name: 'Same' });
+    expect(set).not.toHaveProperty('maxRuns');
+    expect(set).not.toHaveProperty('runsUsed');
+    expect(unset).toBeUndefined();
+  });
+
+  it('refuses a number of runs it has had, and goes on with a higher one', async () => {
+    const refused = { status: 400, body: { code: 'max_runs_used' } };
+    const stored = { maxRuns: 10, runsUsed: 4 };
+    expect((await edit(stored, { maxRuns: 4 })).captured).toMatchObject(refused);
+    const finished = {
+      maxRuns: 4,
+      runsUsed: 4,
+      enabled: false,
+      nextRunAt: undefined,
+      finishedAt: day(-1),
+    };
+    expect((await edit(finished, { enabled: true })).captured).toMatchObject(refused);
+    const again = await edit(finished, { enabled: true, maxRuns: 5 });
+    expect(again).toMatchObject({ revived: true, unset: { finishedAt: 1 } });
+    expect(again.set).toMatchObject({ maxRuns: 5, nextRunAt: expect.any(Date) });
+  });
+
+  it('lets one be renamed while the last of its runs is going, and not run more often', async () => {
+    const stored = { maxRuns: 4, runsUsed: 4, nextRunAt: undefined };
+    expect((await edit(stored, { name: 'Renamed' })).captured.status ?? 200).toBe(200);
+    expect((await edit(stored, { timezone: 'Asia/Tokyo' })).captured).toMatchObject({
+      status: 400,
+      body: { code: 'max_runs_used' },
+    });
+  });
+
+  it('drops the start and the number of one that runs once from now on', async () => {
+    const cadence = { frequency: 'once', at: day(2).toISOString() };
+    const stored = { startsAt: day(1), maxRuns: 3, runsUsed: 1 };
+    const { unset } = await edit(stored, { cadence, maxRuns: 5, startsAt: day(1).toISOString() });
+    expect(unset).toEqual({ startsAt: 1, maxRuns: 1, runsUsed: 1, runsUsedFor: 1, retryAt: 1 });
+  });
+
+  it('sends the count with the number of runs, and neither without one', () => {
+    const plain = { ...row, name: 'Report', prompt: 'Report', runCount: 7 } as unknown as ISchedule;
+    expect(toWireSchedule(plain)).not.toHaveProperty('runsUsed');
+    expect(toWireSchedule({ ...plain, runsUsed: 2, maxRuns: 5 })).toMatchObject({
+      maxRuns: 5,
+      runsUsed: 2,
+      runCount: 7,
+    });
+    expect(toWireSchedule({ ...plain, maxRuns: 5 })).toMatchObject({ runsUsed: 0 });
   });
 });

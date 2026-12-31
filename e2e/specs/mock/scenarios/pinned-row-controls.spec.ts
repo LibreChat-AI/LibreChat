@@ -16,6 +16,7 @@ import {
   setFavorites,
 } from './pinned.helpers';
 import type { ModelFavorite, SeededPin } from './pinned.helpers';
+import { clickRowMenu, hoverSidebarRow } from './sidebar';
 
 /* Seeding a pinned list and reloading is the slow part of every test here, and it
  * runs in hooks, which do not read a `test.setTimeout` call made inside a test
@@ -89,7 +90,7 @@ test.describe('pinned row controls', () => {
     const badge = row.getByTestId('convo-unpin-button');
     const restingRadius = await borderRadius(row);
 
-    await row.hover();
+    await hoverSidebarRow(row);
     const trigger = row.getByRole('button', { name: 'Conversation menu options' });
     await expect(trigger).toBeVisible();
     await trigger.hover();
@@ -154,11 +155,7 @@ test.describe('pinned row controls', () => {
     test.skip(!hasHover, 'pointer hover is a desktop-only path');
     const row = pinnedConvoRow(page, seededPins[0].title);
     const badge = row.getByTestId('convo-unpin-button');
-    await row.hover();
-
-    const trigger = row.getByRole('button', { name: 'Conversation menu options' });
-    await expect(trigger).toBeVisible();
-    await trigger.click();
+    await clickRowMenu(row);
     const menu = page.getByRole('menu').last();
     await expect(menu).toBeVisible();
     await menu.hover();

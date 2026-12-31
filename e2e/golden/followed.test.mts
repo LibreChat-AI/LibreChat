@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import { afterEach, test } from 'node:test';
+import type { Json } from './json.mts';
+import type { Stream } from './client.mts';
+import { ask, Remote } from './remote.mts';
+import { Case, setup } from './harness.mts';
+import { Gate } from './timeline.mts';
+import { at, parse, text } from './json.mts';
+import { until } from './ways.mts';
+
+/**
+ * A page that has the chat of an API run open gets the answer while it is written, from the stream
+ * that web chat uses: first what there is, then each new event, then that the answer is stored.
+ */
+const harness = setup({ replicated: true });
+const remote = new Remote(harness);
+const timeout = 120_000;
+const GUARDED = 'guarded_mcp_plain';
+const PLAIN = 'echo_mcp_plain';
+const PROTOCOL = { 'X-LibreChat-Generation-Protocol': '2' };
+
+const MODES = ['json', 'stream', 'completions', 'completions stream', 'background'] as const;
+type Mode = (typeof MODES)[number];
+
+const own = () => ({ token: harness.owner.token });
+const messages = (words: string) =>
+  harness.store.db.collection('messages').find({ user: harness.owner.id, text: words }).toArray();
+
+let count = 0;
+let over: (() => Promise<unknown>) | undefined;
+afterEach(async () => {
+  await over?.();
+  over = undefined;
+  await harness.store.settled(async () => (await active()) === undefined);
+});
+
+/** The run that writes into a chat, as the page is told of it. */
+async function active(): Promise<{ run: string; conversation: string } | undefined> {
+  const reply = await harness.client.expect('/api/agents/chat/active', own());
+  const [chat] = Object.entries(Object(at(reply, 'answering')) as Record<string, string[]>);
+  return chat && { conversation: chat[0], run: chat[1][0] };
+}
+
+/** Opens the chat of a run, as a page does that finds it in `active`. */
+async function follow(run: string): Promise<Stream> {
+  const path = `/api/agents/chat/stream/${run}?generationProtocolVersion=2&resume=true`;
+  const stream = await harness.client.stream(path, { ...own(), headers: PROTOCOL });
+  assert.equal(stream.status, 200);
+  return stream;
+}
+
+const sent = (stream: Stream): string => JSON.stringify(stream.frames);
+
+/** The answer as the page has it: what there was when it came, and each piece since. */
+function shown({ frames }: Stream): string {
+  const parts = frames.flatMap(({ data }) => [
+    ...((at(data, 'resumeState', 'aggregatedContent') ?? []) as Json[]),
+    ...((at(data, 'data', 'delta', 'content') ?? []) as Json[]),
+  ]);
+  return parts.map((part) => part?.text ?? part?.think ?? '').join('');
+}
+
+const shows = (stream: Stream, words: string) =>
+  until(`"${words}" in ${sent(stream)}`, async () =>
+    shown(stream).includes(words) || sent(stream).includes(words) ? true : undefined,
+  );
+
+async function begin(mode: Mode, guarded: boolean, extra: Json = {}) {
+  harness.provider.clear();
+  const wait = new Gate();
+  const words = `Followed question ${++count}`;
+  const run = new Case(harness);
+  run.script(
+    'main',
+    {
+      reasoning: 'A first thought.',
+      text: ['Before ', 'the tool.'],
+      tools: [{ name: guarded ? GUARDED : PLAIN, args: { value: 'one' } }],
+    },
+    { wait, text: ['After ', 'the tool.'] },
+  );
+  const agent = await run.agent('main', { tools: [guarded ? GUARDED : PLAIN] });
+  const protocol = mode.startsWith('completions') ? 'completions' : 'responses';
+  const body = ask(protocol, agent, words, {
+    store: true,
+    ...(mode.endsWith('stream') && { stream: true }),
+    ...(mode === 'background' && { background: true }),
+    ...extra,
+  });
+  const path = `/api/agents/v1/${protocol === 'completions' ? 'chat/completions' : protocol}`;
+  const caller = new AbortController();
+  const ended = harness.client
+    .request(path, { token: harness.owner.key, body }, caller.signal)
+    .then(async (reply) => parse(await reply.text()))
+    .catch((error: unknown) => {
+      if (!caller.signal.aborted) throw error;
+    });
+  over = () => {
+    wait.open();
+    return ended;
+  };
+  return { words, wait, ended, leave: () => caller.abort() };
+}
+
+for (const mode of MODES) {
+  test(`${mode}: an open chat gets the answer while it is written`, { timeout }, async () => {
+    const { words, wait, ended } = await begin(mode, false);
+    const { run, conversation } = await until('the chat', active);
+    const page = await follow(run);
+    for (const part of ['A first thought.', 'Before the tool.', PLAIN]) await shows(page, part);
+    const [asked] = await messages(words);
+    assert.ok(sent(page).includes(asked.messageId), 'it says which question it answers');
+    assert.ok(!shown(page).includes('After'));
+
+    /** A second page comes later and starts from the content that there is. */
+    const second = await follow(run);
+    await shows(second, 'Before the tool.');
+    wait.open();
+    await ended;
+    for (const each of [page, second]) {
+      await each.ended;
+      assert.equal(shown(each).split('Before the tool.').length, 2, sent(each));
+      const last = each.frames.at(-1)?.data;
+      assert.equal(at(last, 'final'), true, sent(each).slice(-1500));
+      assert.equal(at(last, 'reconcile'), true);
+    }
+    const stored = JSON.stringify(
+      await harness.client.expect(`/api/messages/${conversation}`, own()),
+    );
+    for (const part of ['Before the tool.', 'After the tool.']) assert.ok(stored.includes(part));
+  });
+}
+
+test('an open chat is told that a run stopped by its caller is over', { timeout }, async () => {
+  const { ended } = await begin('background', false);
+  const { run } = await until('the chat', active);
+  const page = await follow(run);
+  await shows(page, 'Before the tool.');
+  const id = text(await ended, 'id');
+  await harness.client.expect(`/api/agents/v1/responses/${id}/cancel`, {
+    token: harness.owner.key,
+    body: {},
+  });
+  await page.ended;
+  assert.notEqual(page.frames.at(-1)?.event, 'connection lost', sent(page));
+  assert.equal(at((await remote.poll(id)).body, 'status'), 'cancelled');
+});
+
+for (const mode of ['json', 'completions'] as const) {
+  test(`${mode}: an open chat is told that the caller of a run left`, { timeout }, async () => {
+    const { leave } = await begin(mode, false);
+    const { run } = await until('the chat', active);
+    const page = await follow(run);
+    await shows(page, 'Before the tool.');
+    leave();
+    await page.ended;
+    assert.notEqual(page.frames.at(-1)?.event, 'connection lost', sent(page));
+  });
+}
+
+test('an open chat is told what a run asks its person, and of its end', { timeout }, async () => {
+  const { words, wait, ended } = await begin('background', true);
+  const response = text(await ended, 'id');
+  const { run } = await until('the chat', active);
+  const page = await follow(run);
+  await shows(page, 'on_pending_action');
+  await remote.poll(response, (body) => at(body, 'required_action') != null);
+  const review = `/api/agents/responses/${response}/review`;
+  const pending = at((await harness.client.send(review, own())).body, 'pendingAction');
+  await harness.client.expect(review, {
+    ...own(),
+    body: {
+      actionId: at(pending, 'actionId'),
+      decisions: (at(pending, 'payload', 'action_requests') as Json[]).map((request) => ({
+        tool_call_id: request.tool_call_id,
+        decision: 'approve',
+      })),
+    },
+  });
+  wait.open();
+  await remote.poll(response);
+  await page.ended;
+  assert.equal(at(page.frames.at(-1)?.data, 'final'), true, sent(page).slice(-1500));
+  assert.equal((await messages(words)).length, 1);
+});

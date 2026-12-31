@@ -180,10 +180,12 @@ export const startedAsNewConversation = ({
 
 export const mergeRegenerateFinalMessages = ({
   messages,
+  requestMessage,
   responseMessage,
   initialResponseId,
 }: {
   messages: TMessage[];
+  requestMessage?: Partial<TMessage> | null;
   responseMessage: TMessage;
   initialResponseId?: string | null;
 }): TMessage[] => {
@@ -201,7 +203,8 @@ export const mergeRegenerateFinalMessages = ({
       continue;
     }
 
-    finalMessages.push(message);
+    const files = requestMessage?.messageId === message.messageId ? requestMessage.files : null;
+    finalMessages.push(files?.some((f) => f.pdfGaps) ? { ...message, files } : message);
   }
 
   if (!inserted) {
@@ -209,6 +212,31 @@ export const mergeRegenerateFinalMessages = ({
   }
 
   return finalMessages;
+};
+
+/**
+ * The rows before a finished turn, as the pane shows them now. `captured` is the list the turn
+ * started on. The history can have been read again since, so its rows are taken from `shown`, and
+ * the rows leading to `leafId` that it lacks are added.
+ */
+export const getShownHistory = (
+  captured: TMessage[],
+  shown: Map<string, TMessage>,
+  leafId?: string | null,
+): TMessage[] => {
+  const held = new Set<string>();
+  const history = captured.map((message) => {
+    held.add(message.messageId);
+    return shown.get(message.messageId) ?? message;
+  });
+  const missed: TMessage[] = [];
+  let row = leafId ? shown.get(leafId) : undefined;
+  while (row != null && !held.has(row.messageId)) {
+    held.add(row.messageId);
+    missed.push(row);
+    row = row.parentMessageId ? shown.get(row.parentMessageId) : undefined;
+  }
+  return [...history, ...missed.reverse()];
 };
 
 export const getExistingConversationAbortMessages = ({

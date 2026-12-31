@@ -814,6 +814,23 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
     expect(readTwoFactorSetupToken()).toBe('refreshed token');
   });
 
+  it('stays on the page that asks for a code and checks for no session there', () => {
+    window.history.replaceState({}, '', '/login/2fa?tempToken=challenge');
+    renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(capturedAuthContext?.isAuthReady).toBe(true);
+    expect(window.location.search).toBe('?tempToken=challenge');
+  });
+
+  it('checks for a session on that address without a challenge', () => {
+    window.history.replaceState({}, '', '/login/2fa');
+    renderProviderLive();
+
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a required setup route mounted when refresh fails after reload', () => {
     window.history.replaceState({}, '', '/login/2fa/setup');
     persistTwoFactorSetupToken('setup-token');

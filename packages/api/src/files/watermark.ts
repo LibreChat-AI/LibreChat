@@ -1,4 +1,3 @@
-import sharp from 'sharp';
 import {
   Constants,
   IMAGE_WATERMARK_COLOR_STYLES,
@@ -21,6 +20,8 @@ import {
   IMAGE_EDIT_OAI_TOOL,
   GEMINI_IMAGE_GEN_TOOL,
 } from '~/tools/toolkits/mapping';
+import { changePicture, inspectPicture } from './pictures';
+import { drawSvg, drawSvgPixels } from './pictures/draw';
 import { resolveImageMimeType } from './mime';
 import { mcpToolPattern } from '~/mcp/utils';
 
@@ -41,9 +42,6 @@ const RESERVED_MCP_PREFIXES: readonly string[] = [
   `${Constants.mcp_server}${Constants.mcp_delimiter}`,
   `oauth${Constants.mcp_delimiter}`,
 ];
-
-/** Formats for which sharp supports preserving plain EXIF metadata on output. */
-const EXIF_SUPPORTED_OUTPUT_FORMATS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp']);
 
 const MIN_TEXT_CANVAS_WIDTH = 32;
 const MIN_TEXT_CANVAS_HEIGHT = 20;
@@ -73,7 +71,7 @@ export function requestUiLanguage(req?: {
   }
   const header = req?.headers?.['accept-language'];
   if (typeof header === 'string' && header.trim()) {
-    return header.split(',')[0];
+    return header.split(',')[0].split(';')[0].trim();
   }
   return undefined;
 }
@@ -87,18 +85,17 @@ export type WatermarkOverlay = {
   text: string | null;
 };
 
+/** An image too small for legible text gets a badge without any. */
+export type WatermarkLabel = 'text' | 'badge';
+
 export type WatermarkedImageBuffer = {
   buffer: Buffer;
   bytes: number;
   width: number;
   height: number;
   type: string | undefined;
+  label: WatermarkLabel;
 };
-
-/** Whether sharp can retain plain EXIF metadata when encoding `format`. */
-export function supportsExifOutputFormat(format?: string | null): boolean {
-  return Boolean(format && EXIF_SUPPORTED_OUTPUT_FORMATS.has(format.toLowerCase()));
-}
 
 /** Whether `toolName` identifies a real MCP tool invocation rather than a reserved internal token. */
 export function isMcpImageToolName(toolName: string): boolean {
@@ -225,14 +222,11 @@ async function measureRenderedTextWidth(text: string, fontSize: number): Promise
     `<text x="${pad}" y="${fontSize + pad}" font-family="${WATERMARK_FONT_FAMILY}" ` +
     `font-size="${fontSize}" font-weight="600" fill="#000000">${escapeSvgText(text)}</text>` +
     `</svg>`;
-  const { data, info } = await sharp(Buffer.from(svg))
-    .ensureAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
+  const { data, width, height } = await drawSvgPixels(svg);
   let maxX = -1;
-  for (let y = 0; y < info.height; y++) {
-    for (let x = 0; x < info.width; x++) {
-      const i = (y * info.width + x) * 4;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
       if (data[i + 3] > 20 && data[i] < 128) {
         maxX = Math.max(maxX, x);
       }
@@ -551,7 +545,7 @@ function resolveBurnLanguage(configured?: string, uiLanguage?: string): string {
   if (configured && configured !== 'auto') {
     return configured;
   }
-  const code = uiLanguage?.trim().toLowerCase().split(/[-_]/)[0];
+  const code = uiLanguage?.trim().toLowerCase().split(/[-_;]/)[0];
   return code && /^[a-z]{2}$/.test(code) ? code : 'en';
 }
 
@@ -587,9 +581,7 @@ export async function applyImageWatermark(
   inputBuffer: Buffer,
   watermark?: ApplyImageWatermarkOptions,
 ): Promise<WatermarkedImageBuffer> {
-  const metadata = await sharp(inputBuffer).metadata();
-  const width = metadata.autoOrient?.width ?? metadata.width;
-  const height = metadata.autoOrient?.height ?? metadata.height;
+  const { width, height } = (await inspectPicture(inputBuffer)).upright;
   if (!width || !height) {
     throw new Error('Cannot apply watermark to image without valid dimensions');
   }
@@ -603,29 +595,18 @@ export async function applyImageWatermark(
     color: resolved.color,
     size: resolved.size,
   });
-
-  let pipeline = sharp(inputBuffer)
-    .rotate()
-    .composite([
-      {
-        input: Buffer.from(overlay.svg),
-        left: Math.round(overlay.left),
-        top: Math.round(overlay.top),
-      },
-    ]);
-
-  if (supportsExifOutputFormat(metadata.format)) {
-    pipeline = pipeline.keepExif();
-  }
-
-  const outputBuffer = await pipeline.toBuffer();
-  const outputMetadata = await sharp(outputBuffer).metadata();
+  const { buffer, facts } = await changePicture(
+    inputBuffer,
+    [{ upright: true, keepExif: true, overlay: { left: overlay.left, top: overlay.top } }],
+    await drawSvg(overlay.svg),
+  );
 
   return {
-    buffer: outputBuffer,
-    bytes: outputBuffer.length,
-    width: outputMetadata.width ?? width,
-    height: outputMetadata.height ?? height,
-    type: resolveImageMimeType(outputMetadata),
+    buffer,
+    bytes: buffer.length,
+    width: facts.width,
+    height: facts.height,
+    type: resolveImageMimeType(facts),
+    label: overlay.text === null ? 'badge' : 'text',
   };
 }

@@ -1,5 +1,5 @@
 const FacebookStrategy = require('passport-facebook').Strategy;
-const { createOAuthStateStore } = require('@librechat/api');
+const { createOAuthStateStore, profileName, resolveOAuthCallbackUrl } = require('@librechat/api');
 const socialLogin = require('./socialLogin');
 
 const getProfileDetails = ({ profile }) => ({
@@ -7,7 +7,7 @@ const getProfileDetails = ({ profile }) => ({
   id: profile.id,
   avatarUrl: profile.photos?.[0]?.value,
   username: profile.displayName,
-  name: profile.name?.givenName + ' ' + profile.name?.familyName,
+  name: profileName([profile.name?.givenName, profile.name?.familyName], profile.displayName),
   emailVerified: false, // The Graph profile email has no address-specific verification claim.
 });
 
@@ -19,15 +19,21 @@ const getFacebookConfig = (callbackURL) => ({
   clientSecret: process.env.FACEBOOK_CLIENT_SECRET,
   callbackURL,
   proxy: true,
-  scope: ['public_profile'],
-  profileFields: ['id', 'email', 'name'],
+  scope: ['public_profile', 'email'],
+  profileFields: ['id', 'email', 'name', 'displayName'],
 });
 
 /** @param {Omit<import('@librechat/api').OAuthStateStoreOptions, 'provider'>} stateOptions */
 const facebookStrategy = (stateOptions) =>
   new FacebookStrategy(
     {
-      ...getFacebookConfig(`${process.env.DOMAIN_SERVER}${process.env.FACEBOOK_CALLBACK_URL}`),
+      ...getFacebookConfig(
+        resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          process.env.FACEBOOK_CALLBACK_URL,
+          '/oauth/facebook/callback',
+        ),
+      ),
       store: createOAuthStateStore({ ...stateOptions, provider: 'facebook' }),
     },
     facebookLogin,
@@ -35,7 +41,13 @@ const facebookStrategy = (stateOptions) =>
 
 const facebookAdminStrategy = () =>
   new FacebookStrategy(
-    getFacebookConfig(`${process.env.DOMAIN_SERVER}/api/admin/oauth/facebook/callback`),
+    getFacebookConfig(
+      resolveOAuthCallbackUrl(
+        process.env.DOMAIN_SERVER,
+        undefined,
+        '/api/admin/oauth/facebook/callback',
+      ),
+    ),
     facebookAdminLogin,
   );
 

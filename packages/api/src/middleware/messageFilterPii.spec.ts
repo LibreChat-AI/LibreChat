@@ -793,6 +793,28 @@ describe('configureMessageFilterRegexValidator (RE2 config-load validation)', ()
     expect(parses('(a)\\1')).toBe(false);
   });
 
+  it('rejects empty-matching custom patterns for redact once wired', () => {
+    configureMessageFilterRegexValidator();
+    const parse = (action: 'block' | 'audit' | 'redact' | undefined, regex: string) =>
+      filtersConfigSchema.safeParse({
+        messages: {
+          pii: {
+            ...(action == null ? {} : { action }),
+            starterPatterns: [],
+            customPatterns: [{ id: 'rule', label: 'Rule', regex }],
+          },
+        },
+      }).success;
+
+    for (const regex of ['a*', 'foo|', '\\b']) {
+      expect(parse('redact', regex)).toBe(false);
+      expect(parse(undefined, regex)).toBe(true);
+      expect(parse('block', regex)).toBe(true);
+      expect(parse('audit', regex)).toBe(true);
+    }
+    expect(parse('redact', '\\bORG-[A-Z0-9]{6,}')).toBe(true);
+  });
+
   it('fails closed with 400 when every configured pattern fails to compile', () => {
     const { capturedRes, nextCalls } = runMiddleware(
       {

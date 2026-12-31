@@ -15,10 +15,12 @@ let methods: ReturnType<typeof createRefreshTokenBridgeMethods>;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false });
   if (!mongoose.models.RefreshTokenBridge) {
     mongoose.model<t.IRefreshTokenBridge>('RefreshTokenBridge', refreshTokenBridgeSchema);
   }
+  /** Built once, so that no first write of a test waits for them. */
+  await mongoose.models.RefreshTokenBridge.createIndexes();
 });
 
 afterAll(async () => {
@@ -27,12 +29,15 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await mongoose.connection.dropDatabase();
+  await mongoose.models.RefreshTokenBridge.deleteMany({});
   methods = createRefreshTokenBridgeMethods(mongoose);
 });
 
 describe('RefreshTokenBridge Methods', () => {
   it('creates uniqueness and TTL indexes before the first write', async () => {
+    /** Without the indexes from `beforeAll`, and with methods that have not looked for them yet. */
+    await mongoose.connection.dropDatabase();
+    methods = createRefreshTokenBridgeMethods(mongoose);
     await methods.upsertRefreshTokenBridge({
       oldRefreshTokenHash: 'old-hash',
       encryptedNewRefreshToken: 'encrypted-new',

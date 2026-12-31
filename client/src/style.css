@@ -98,6 +98,10 @@ html {
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
 }
+/* A spinner waiting behind its label would otherwise draw the page again on every frame. */
+.t-icon-swap[data-state='a'] .t-icon[data-icon='b'] svg {
+  animation: none;
+}
 /* Leave room for moving parts such as the magnifier pivoting around its handle. */
 [data-icon-motion-scope] svg[class*='lucide'] {
   overflow: visible;
@@ -681,6 +685,10 @@ html {
   }
 }
 
+@utility pt-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
  * `Collapse`, `SignIn`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */
@@ -787,12 +795,13 @@ html[data-input-modality='keyboard']
   flex-direction: column;
   overflow: auto;
   overscroll-behavior: contain;
-  border-radius: var(--theme-menu-radius, 0.7rem);
+  border-radius: var(--theme-menu-radius, 1rem);
   border-width: 1px;
   border-style: solid;
   border-color: rgb(var(--border-menu) / var(--border-menu-alpha, var(--border-light-alpha, 1)));
   background-color: rgb(var(--surface-popover));
-  padding: 0.5rem;
+  /* With the 1px border, 0.5rem to the rows, whose corner is then the panel's less that gap. */
+  padding: calc(0.5rem - 1px);
   color: rgb(var(--text-primary));
   /* The `menuShadow` role, whose light default is this literal. */
   box-shadow: var(

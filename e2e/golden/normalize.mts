@@ -22,7 +22,7 @@ const ROOT = '00000000-0000-0000-0000-000000000000';
 const DROPPED = new Set(['_id', '__v', '_meiliIndex', 'contentHash']);
 
 const TIME_KEYS =
-  /^(created|updated|completed|started|ended|expires|expired|finished|received|scheduled|lastResponse|occurred|admitted|settled)(_?at)?$|(At|_at|Date)$|^(timestamp|time|date)$/i;
+  /^(created|updated|completed|started|ended|expires|expired|finished|received|scheduled|lastResponse|occurred|admitted|settled)(_?at)?$|(At|_at|Date)$|^(timestamp|time|date|hour)$/i;
 const DURATION_KEYS = /(Ms|_ms|Duration|duration|elapsed|latency|Seconds)$/;
 
 /** Counted by the app from text. `tokenCount` is the one stored on a message. */
@@ -31,6 +31,9 @@ const ESTIMATE_KEYS =
 
 /** The same in the refusal of an empty balance, which is JSON in a string. */
 const ESTIMATED = /("(?:tokenCost|promptTokens)":)\d+/g;
+
+/** How long it ran, in what a background task says of itself. */
+const ELAPSED = /(\\?"elapsed_ms\\?":)\d+/g;
 
 const ID_KEYS =
   /^(id|.*Id|.*_id|.*Ids|streamId|thread_id|item_id|call_id|hash|idempotencyKey|deliveryId)$/;
@@ -145,7 +148,8 @@ export class Normalizer {
       .replace(ENCODED, describeFile)
       .replace(ISO, '<time>')
       .replace(MILLIS, '<time>')
-      .replace(ESTIMATED, '$1"<estimate>"');
+      .replace(ESTIMATED, '$1"<estimate>"')
+      .replace(ELAPSED, '$1"<duration>"');
   }
 }
 

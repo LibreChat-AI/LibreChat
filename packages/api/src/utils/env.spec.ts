@@ -10,8 +10,10 @@ import {
   encodeHeaderValue,
   toSendableAddress,
 } from './env';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { getUserApiKeyVariable } from '~/mcp/registry/binding';
 import { applyRequestHeaders } from '~/mcp/utils';
+import { refuseTokens } from './oidc';
 
 function isStdioOptions(options: MCPOptions): options is Extract<MCPOptions, { type?: 'stdio' }> {
   return !options.type || options.type === 'stdio';
@@ -523,26 +525,6 @@ describe('resolveHeaders', () => {
     });
   });
 
-  it('should handle boolean user fields', () => {
-    const user = createTestUser({
-      id: 'user-123',
-
-      role: 'admin',
-    });
-
-    const headers = {
-      'User-Role': '{{LIBRECHAT_USER_ROLE}}',
-      'User-Id': '{{LIBRECHAT_USER_ID}}',
-    };
-
-    const result = resolveHeaders({ headers, user });
-
-    expect(result).toEqual({
-      'User-Role': 'admin',
-      'User-Id': 'user-123',
-    });
-  });
-
   it('should handle multiple occurrences of the same placeholder', () => {
     const user = createTestUser({
       id: 'user-123',
@@ -816,37 +798,25 @@ describe('resolveHeaders', () => {
   });
 
   describe('non-string header values (type guard tests)', () => {
-    it('should handle numeric header values without crashing', () => {
+    it('should handle mixed header values without crashing', () => {
       const headers = {
         'X-Number': 12345 as unknown as string,
+        'X-Boolean-True': true as unknown as string,
+        'X-Boolean-False': false as unknown as string,
+        'X-Null': null as unknown as string,
+        'X-Undefined': undefined as unknown as string,
+        'X-Object': { nested: 'value' } as unknown as string,
+        'X-Array': ['value1', 'value2'] as unknown as string,
         'X-String': 'normal-string',
       };
       const result = resolveHeaders({ headers });
       expect(result['X-Number']).toBe('12345');
-      expect(result['X-String']).toBe('normal-string');
-    });
-
-    it('should handle boolean header values without crashing', () => {
-      const headers = {
-        'X-Boolean-True': true as unknown as string,
-        'X-Boolean-False': false as unknown as string,
-        'X-String': 'normal-string',
-      };
-      const result = resolveHeaders({ headers });
       expect(result['X-Boolean-True']).toBe('true');
       expect(result['X-Boolean-False']).toBe('false');
-      expect(result['X-String']).toBe('normal-string');
-    });
-
-    it('should handle null and undefined header values', () => {
-      const headers = {
-        'X-Null': null as unknown as string,
-        'X-Undefined': undefined as unknown as string,
-        'X-String': 'normal-string',
-      };
-      const result = resolveHeaders({ headers });
       expect(result['X-Null']).toBe('null');
       expect(result['X-Undefined']).toBe('undefined');
+      expect(result['X-Object']).toBe('[object Object]');
+      expect(result['X-Array']).toBe('value1,value2');
       expect(result['X-String']).toBe('normal-string');
     });
 
@@ -859,26 +829,6 @@ describe('resolveHeaders', () => {
       const result = resolveHeaders({ headers, user });
       expect(result['X-Number']).toBe('42');
       expect(result['X-String-With-Placeholder']).toBe('user-123');
-    });
-
-    it('should handle objects in header values', () => {
-      const headers = {
-        'X-Object': { nested: 'value' } as unknown as string,
-        'X-String': 'normal-string',
-      };
-      const result = resolveHeaders({ headers });
-      expect(result['X-Object']).toBe('[object Object]');
-      expect(result['X-String']).toBe('normal-string');
-    });
-
-    it('should handle arrays in header values', () => {
-      const headers = {
-        'X-Array': ['value1', 'value2'] as unknown as string,
-        'X-String': 'normal-string',
-      };
-      const result = resolveHeaders({ headers });
-      expect(result['X-Array']).toBe('value1,value2');
-      expect(result['X-String']).toBe('normal-string');
     });
 
     it('should handle numeric values with env variables', () => {
@@ -1465,7 +1415,7 @@ describe('processMCPEnv', () => {
   });
 
   describe('non-string values (type guard tests)', () => {
-    it('should handle numeric values in env without crashing', () => {
+    it('should handle mixed values in env without crashing', () => {
       const options: MCPOptions = {
         type: 'stdio',
         command: 'mcp-server',
@@ -1473,38 +1423,32 @@ describe('processMCPEnv', () => {
         env: {
           PORT: 8080 as unknown as string,
           TIMEOUT: 30000 as unknown as string,
-          API_KEY: '${TEST_API_KEY}',
-        },
-      };
-
-      const result = processMCPEnv({ options });
-
-      if (isStdioOptions(result)) {
-        expect(result.env?.PORT).toBe('8080');
-        expect(result.env?.TIMEOUT).toBe('30000');
-        expect(result.env?.API_KEY).toBe('test-api-key-value');
-      }
-    });
-
-    it('should handle boolean values in env without crashing', () => {
-      const options: MCPOptions = {
-        type: 'stdio',
-        command: 'mcp-server',
-        args: [],
-        env: {
           DEBUG: true as unknown as string,
           PRODUCTION: false as unknown as string,
+          NULL_VALUE: null as unknown as string,
+          UNDEFINED_VALUE: undefined as unknown as string,
+          NORMAL_VALUE: 'normal',
+          OBJECT_VALUE: { nested: 'value' } as unknown as string,
+          ARRAY_VALUE: ['item1', 'item2'] as unknown as string,
+          STRING_VALUE: 'normal',
           API_KEY: '${TEST_API_KEY}',
         },
       };
 
       const result = processMCPEnv({ options });
 
-      if (isStdioOptions(result)) {
-        expect(result.env?.DEBUG).toBe('true');
-        expect(result.env?.PRODUCTION).toBe('false');
-        expect(result.env?.API_KEY).toBe('test-api-key-value');
-      }
+      if (!isStdioOptions(result)) throw new Error('Expected stdio');
+      expect(result.env?.PORT).toBe('8080');
+      expect(result.env?.TIMEOUT).toBe('30000');
+      expect(result.env?.DEBUG).toBe('true');
+      expect(result.env?.PRODUCTION).toBe('false');
+      expect(result.env?.NULL_VALUE).toBe('null');
+      expect(result.env?.UNDEFINED_VALUE).toBe('undefined');
+      expect(result.env?.NORMAL_VALUE).toBe('normal');
+      expect(result.env?.OBJECT_VALUE).toBe('[object Object]');
+      expect(result.env?.ARRAY_VALUE).toBe('item1,item2');
+      expect(result.env?.STRING_VALUE).toBe('normal');
+      expect(result.env?.API_KEY).toBe('test-api-key-value');
     });
 
     it('should handle numeric values in args without crashing', () => {
@@ -1518,27 +1462,6 @@ describe('processMCPEnv', () => {
 
       if (isStdioOptions(result)) {
         expect(result.args).toEqual(['--port', '8080', '--timeout', '30000']);
-      }
-    });
-
-    it('should handle null and undefined values in env', () => {
-      const options: MCPOptions = {
-        type: 'stdio',
-        command: 'mcp-server',
-        args: [],
-        env: {
-          NULL_VALUE: null as unknown as string,
-          UNDEFINED_VALUE: undefined as unknown as string,
-          NORMAL_VALUE: 'normal',
-        },
-      };
-
-      const result = processMCPEnv({ options });
-
-      if (isStdioOptions(result)) {
-        expect(result.env?.NULL_VALUE).toBe('null');
-        expect(result.env?.UNDEFINED_VALUE).toBe('undefined');
-        expect(result.env?.NORMAL_VALUE).toBe('normal');
       }
     });
 
@@ -1592,27 +1515,6 @@ describe('processMCPEnv', () => {
         expect(result.env?.PORT).toBe('8080');
         expect(result.env?.USER_ID).toBe('user-123');
         expect(result.env?.API_KEY).toBe('test-api-key-value');
-      }
-    });
-
-    it('should handle objects and arrays in env values', () => {
-      const options: MCPOptions = {
-        type: 'stdio',
-        command: 'mcp-server',
-        args: [],
-        env: {
-          OBJECT_VALUE: { nested: 'value' } as unknown as string,
-          ARRAY_VALUE: ['item1', 'item2'] as unknown as string,
-          STRING_VALUE: 'normal',
-        },
-      };
-
-      const result = processMCPEnv({ options });
-
-      if (isStdioOptions(result)) {
-        expect(result.env?.OBJECT_VALUE).toBe('[object Object]');
-        expect(result.env?.ARRAY_VALUE).toBe('item1,item2');
-        expect(result.env?.STRING_VALUE).toBe('normal');
       }
     });
 
@@ -2387,7 +2289,6 @@ describe('createSafeUser', () => {
     const safeUser = createSafeUser(user);
 
     expect(safeUser.id).toBe('real-id');
-    expect(safeUser.id).not.toBe(objectId.toString());
   });
 
   it('replaces a falsy (empty-string) id with _id', () => {
@@ -2514,6 +2415,18 @@ describe('resolveHeaders stripUnresolved', () => {
 
     expect(result).not.toHaveProperty('X-Access');
     expect(result).not.toHaveProperty('X-Token');
+  });
+
+  it('refuses a token placeholder, and nothing else, when the sign-in is known to be missing', () => {
+    const missing = new BackgroundSignInRequiredError('missing');
+    const user = { ...createTestUser({ id: 'user-123' }), federatedTokens: refuseTokens(missing) };
+    const resolve = (value: string) =>
+      resolveHeaders({ headers: { 'X-Value': value }, user, stripUnresolved: true });
+
+    expect(() => resolve('Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}')).toThrow(missing);
+    expect(() => resolve('{{LIBRECHAT_OPENID_TOKEN}}')).toThrow(missing);
+    expect(() => resolve('{{LIBRECHAT_OPENID_ID_TOKEN}}')).toThrow(missing);
+    expect(resolve('{{LIBRECHAT_USER_ID}}')).toEqual({ 'X-Value': 'user-123' });
   });
 
   it('omits the credential header but strips identity placeholders to empty', () => {
@@ -2849,16 +2762,6 @@ describe('resolveHeaders agent placeholders', () => {
         stripUnresolved: true,
       }),
     ).toEqual({ 'X-Agent-Id': persistedAgent.id });
-  });
-
-  it('resolves the agent id for a persisted agent', () => {
-    const result = resolveHeaders({
-      headers: { ...agentHeaders },
-      agent: persistedAgent,
-      stripUnresolved: true,
-    });
-
-    expect(result['X-Agent-Id']).toBe('agent_HTbJ5rDW0kOOK1a5MPBSt');
   });
 
   it.each(['1', '12'])(

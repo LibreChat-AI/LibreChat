@@ -48,7 +48,7 @@ describe('pasted text fallback', () => {
     const result = partitionComposerFiles('Prompt', files);
     expect(result.text).toBe(`Prompt\n\n${formatPastedText(' A\n')}\n\n${formatPastedText('B')}`);
     expect(result.files).toEqual([expect.objectContaining({ file_id: 'complete' })]);
-    expect(result.submittedFileIds).toEqual(['key-b', 'complete', undefined]);
+    expect(result.submittedFileIds).toStrictEqual(['key-b', 'complete', undefined]);
     expect(result.canceledUploadIds).toEqual([
       'key-a',
       'pending-a',

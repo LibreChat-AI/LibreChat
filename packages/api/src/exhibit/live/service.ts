@@ -32,6 +32,7 @@ import type {
   OpenLiveServers,
 } from './servers';
 import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from '../service';
+import type { ApproveTool, ToolOrigin, ToolRequest } from './approve';
 import type { OboTokenResolutionReason } from '~/mcp/oauth/obo';
 import type { MCPAgentTools } from '~/mcp/apps/scope';
 import type { AdminAuditEvent } from '~/admin/audit';
@@ -39,7 +40,6 @@ import type { CheckArtifactAccess } from '../access';
 import type { ServerOwner, ToolKind } from './rules';
 import type { MCPDirectTool } from '~/mcp/apps';
 import type { CountCall, Need } from './limits';
-import type { ApproveTool } from './approve';
 import type { Refusal } from './explain';
 import { explainConflict, findConflict, isAllowed, kindOf } from './rules';
 import { digestCall, digestPage, digestSeen, stampOf } from './consent';
@@ -49,6 +49,7 @@ import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { isAuthorizationRequired } from '~/mcp/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isShortNameTaken } from '~/mcp/apps/scope';
 import { checkAccess } from '~/middleware/access';
 import { findOwnTools, namesOf } from './own';
 import { buildArguments } from './arguments';
@@ -65,6 +66,7 @@ const KINDS: readonly ToolKind[] = ['reads', 'silent'];
 const REFUSED_EXCHANGE = new Set<OboTokenResolutionReason>([
   'exchange_failed',
   'empty_exchange_response',
+  'setup_required',
 ]);
 
 type Failed = Extract<TLiveAnswer, { ok: false }>;
@@ -79,6 +81,8 @@ interface OpenLive {
   page: string;
   consent: ArtifactConsent | null;
   settings: LiveSettings;
+  /** For the rules about tools. */
+  origin: ToolOrigin;
 }
 
 /** A question, and what is kept when it is answered. */
@@ -103,6 +107,16 @@ export interface Declared {
   agent?: MCPAgentTools;
   /** Left out for a new artifact. */
   artifactId?: string;
+  /** The agent that declares them, and its chat. */
+  origin?: ToolOrigin;
+}
+
+/** The chat is a private one, so it is left out for anybody but the person who made the version. */
+function getOrigin({ origin, createdBy }: LeanArtifactVersion, userId: string): ToolOrigin {
+  const absent = origin?.by === 'person' ? null : undefined;
+  const { agentId = absent, conversationId = absent } = origin ?? {};
+  const isHidden = conversationId !== null && createdBy.user.toString() !== userId;
+  return { agentId, conversationId: isHidden ? undefined : conversationId };
 }
 
 type FindServer = (call: TLiveCall) => { ok: true; server: LiveServer } | Failed;
@@ -324,7 +338,16 @@ export function createLiveService({
     const page = digestPage(publisher, calls.values());
     return {
       ok: true,
-      value: { artifact, version, calls, publisher, page, consent, settings },
+      value: {
+        artifact,
+        version,
+        calls,
+        publisher,
+        page,
+        consent,
+        settings,
+        origin: getOrigin(version, user.id),
+      },
     };
   }
 
@@ -438,8 +461,22 @@ export function createLiveService({
     }
   }
 
+  /**
+   * Asks the rules before anything connects to the server, as if no other tool had the short name
+   * of this one. Whether one has is seen in the server's list, for `isStillApproved`.
+   */
+  const isApproved = (session: LiveSession, request: ToolRequest, signal: AbortSignal) =>
+    approveTool(session, { ...request, catalog: [request.tool] }, signal);
+
+  const isStillApproved = async (
+    session: LiveSession,
+    request: ToolRequest,
+    catalog: readonly string[],
+    signal: AbortSignal,
+  ) => !isShortNameTaken(request, catalog) || approveTool(session, { ...request, catalog }, signal);
+
   async function ask(session: LiveSession, live: OpenLive, signal: AbortSignal): Promise<Asked> {
-    const { artifact, version, calls, publisher, consent, settings } = live;
+    const { artifact, version, calls, publisher, consent, settings, origin } = live;
     const { artifactId } = artifact;
     const makerId = artifact.author.toString();
     const ending = endingOf(session, live.settings, signal);
@@ -454,10 +491,17 @@ export function createLiveService({
       const { tool } = call;
       const place = { ...ending, server, purpose: 'ask' as const };
       const looked = await within(session, { artifactId, settings }, place, async (limit) => {
-        const request = { server: server.name, tool, args: sampleArguments(call) };
-        return (await approveTool(session, request, limit))
-          ? kindOfTool(await server.use(async ({ findTool }) => findTool(tool), limit))
-          : null;
+        const request = { server: server.name, tool, args: sampleArguments(call), origin };
+        if (!(await isApproved(session, request, limit))) {
+          return null;
+        }
+        return server.use(
+          async ({ findTool, listTools }) =>
+            (await isStillApproved(session, request, listTools(), limit))
+              ? kindOfTool(findTool(tool))
+              : null,
+          limit,
+        );
       });
       if (!looked.ok) {
         return { name, call, code: looked.code };
@@ -539,7 +583,7 @@ export function createLiveService({
     { name, params = {} }: TLiveRequest['calls'][number],
     ending: Ending,
   ): Promise<TLiveAnswer> {
-    const { publisher, settings } = live;
+    const { publisher, settings, origin } = live;
     const { artifactId } = live.artifact;
     const answer = live.consent?.answers.find((given) => given.page === live.page);
     /** Without one nothing is looked at, so that a page cannot learn who has which server. */
@@ -578,7 +622,8 @@ export function createLiveService({
       { artifactId, settings },
       { ...ending, server, purpose: 'run' },
       async (limit): Promise<TLiveAnswer> => {
-        if (!(await approveTool(session, { server: server.name, tool, args }, limit))) {
+        const request = { server: server.name, tool, args, origin };
+        if (!(await isApproved(session, request, limit))) {
           return refuse('not_allowed');
         }
         const isWithin = () =>
@@ -587,13 +632,16 @@ export function createLiveService({
         if (server.isExchanged && !(await isWithin())) {
           return refuse('busy');
         }
-        return server.use(async ({ findTool, callTool }): Promise<TLiveAnswer> => {
+        return server.use(async ({ findTool, listTools, callTool }): Promise<TLiveAnswer> => {
           const kind = kindOfTool(findTool(tool));
           if (!kind) {
             return refuse('not_allowed');
           }
           if (!hasAllowed(kind)) {
             return refuse('declined');
+          }
+          if (!(await isStillApproved(session, request, listTools(), limit))) {
+            return refuse('not_allowed');
           }
           if (!server.isExchanged && !(await isWithin())) {
             return refuse('busy');
@@ -618,7 +666,7 @@ export function createLiveService({
     session: LiveSession,
     call: TLiveCall,
     state: LiveServerState | undefined,
-    { agent, artifactId = '' }: Pick<Declared, 'agent' | 'artifactId'>,
+    { agent, artifactId = '', origin }: Pick<Declared, 'agent' | 'artifactId' | 'origin'>,
     ending: Ending,
   ): Promise<{ ok: true; tool: string } | { ok: false; reason: Refusal }> {
     if (!state?.ok) {
@@ -629,20 +677,21 @@ export function createLiveService({
     const place = { ...ending, server, purpose: 'ask' as const };
     const looked = await within(session, { artifactId, settings }, place, async (limit) => {
       const found = await server.use(async ({ findTool, listTools }) => {
-        const names = findOwnTools(listTools(), server.name, agent);
+        const catalog = listTools();
+        const names = findOwnTools(catalog, server.name, agent);
         const tool = names.get(call.tool);
         const usable = [...new Set(names.values())].filter(
           (name) =>
             kindOfTool(findTool(name)) !== null &&
             isAllowed(settings.mcp, server.owner, server.name, name),
         );
-        return { tool, usable };
+        return { tool, usable, catalog };
       }, limit);
-      const { tool, usable } = found;
+      const { tool, usable, catalog } = found;
       if (tool === undefined || !usable.includes(tool)) {
         return { tool: null, usable, isOwn: tool !== undefined };
       }
-      const request = { server: server.name, tool, args: sampleArguments(call) };
+      const request = { server: server.name, tool, args: sampleArguments(call), catalog, origin };
       return (await approveTool(session, request, limit)) ? { tool } : null;
     });
     if (!looked.ok) {
@@ -656,7 +705,7 @@ export function createLiveService({
   }
 
   return {
-    async review(session, { live, kept, agent, artifactId }, signal) {
+    async review(session, { live, kept, agent, artifactId, origin }, signal) {
       const settings = liveSettingsOf(session);
       if (!settings.enabled) {
         return fail('live_disabled');
@@ -702,7 +751,8 @@ export function createLiveService({
           const state = servers
             ? servers.states.get(call.server)
             : { ok: false as const, code: 'failed' as const };
-          const result = await reviewCall(session, call, state, { agent, artifactId }, ending);
+          const place = { agent, artifactId, origin };
+          const result = await reviewCall(session, call, state, place, ending);
           return { name, call, result };
         }),
       );

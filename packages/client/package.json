@@ -1,6 +1,6 @@
 {
   "name": "@librechat/client",
-  "version": "0.4.87",
+  "version": "0.4.88",
   "description": "React components for LibreChat",
   "repository": {
     "type": "git",
@@ -119,7 +119,7 @@
     "jest": "^30.2.0",
     "jest-environment-jsdom": "^30.2.0",
     "jotai": "^2.12.5",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "librechat-data-provider": "*",
     "lucide": "^0.528.0",
     "lucide-react": "^0.528.0",

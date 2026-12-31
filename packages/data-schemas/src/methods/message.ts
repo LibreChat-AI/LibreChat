@@ -1667,6 +1667,7 @@ export function createMessageMethods(
       };
       /** Written only from the provider items `saveMessage` splits off a response's content. */
       deleteProviderItemsFields(update);
+      delete update.trashAware;
       delete update.artifactRevisions;
       delete update.checkpointReservation;
       delete update.playgroundEdge;
@@ -2165,6 +2166,7 @@ export function createMessageMethods(
           else scopes.set(key, { user, conversationId, retention });
         }
         const normalizedMessage = sanitizeMessageUpdate(message);
+        delete normalizedMessage.trashAware;
         delete normalizedMessage.playgroundOrigin;
         deleteProviderItemsFields(normalizedMessage);
         const splitBulkContent = splitProviderItems(normalizedMessage.content);
@@ -3519,6 +3521,7 @@ export function createMessageMethods(
     const claim = fixedScheduleClaim(deps);
     try {
       const { messageId, ...update } = message;
+      delete update.trashAware;
       deleteProviderItemsFields(update);
       const splitUpdateContent = splitProviderItems(update.content);
       if (splitUpdateContent != null) {

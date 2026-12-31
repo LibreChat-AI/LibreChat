@@ -521,10 +521,12 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
     ): ScheduleMCPOutcome[] => {
       if (error instanceof ScheduledMCPBearerError || error instanceof RunGrantPolicyError)
         return error.outcomes;
-      const { status, detail } = mcpFailure({ error, reauth });
-      return outcomesForOwners(server, status, owners).map((outcome) =>
-        detail != null ? { ...outcome, detail } : outcome,
-      );
+      const { status, detail, signedOut } = mcpFailure({ error, reauth });
+      return outcomesForOwners(server, status, owners).map((outcome) => ({
+        ...outcome,
+        ...(detail != null && { detail }),
+        ...(signedOut && { signedOut }),
+      }));
     };
     const isReady = (outcomes: ScheduleMCPOutcome[]) =>
       outcomes.every((outcome) => outcome.status === 'ready');

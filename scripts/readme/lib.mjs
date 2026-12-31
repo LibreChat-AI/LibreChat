@@ -4,6 +4,11 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
 
+/**
+ * `informal` matches a word that addresses the reader in the wrong form. `terms` follows the
+ * LibreChat interface (`client/src/locales`) where it has a word, except that the Chinese README
+ * keeps Agent in English.
+ */
 export const LANGUAGES = {
   zh: {
     name: 'Simplified Chinese',
@@ -11,8 +16,64 @@ export const LANGUAGES = {
     file: 'README.zh.md',
     script: /\p{Script=Han}/u,
     fullwidth: true,
+    informal: /你/,
+    terms: {
+      Agents: 'Agent',
+      Subagents: '子 Agent',
+      Marketplace: '市场',
+      Projects: '项目',
+      Prompts: '提示词',
+      Presets: '预设',
+      Models: '模型',
+      Conversations: '对话',
+      Endpoints: '端点',
+      Secrets: '密钥',
+      Automations: '自动化',
+      'MCP servers': 'MCP 服务器',
+      Share: '共享',
+      Approve: '批准',
+      Fork: '分叉',
+    },
+    rules: [
+      'Address the reader as 您, never as 你.',
+      'Write Agent for both "agent" and "agents", with a capital A and without an s, never 智能体 or 代理.',
+      'Use full-width Chinese punctuation around Chinese text, also for brackets and after bold labels, and 、 between the items of an enumeration.',
+      'Put a space between Chinese characters and Latin words or numbers, and none between Chinese characters.',
+    ],
   },
-  ru: { name: 'Russian', label: 'Русский', file: 'README.ru.md', script: /\p{Script=Cyrillic}/u },
+  ru: {
+    name: 'Russian',
+    label: 'Русский',
+    file: 'README.ru.md',
+    script: /\p{Script=Cyrillic}/u,
+    informal: /^(?:ты|тебя|тебе|тобой|тво(?:й|я|ё|е|и|его|ему|ей|ю|их|им|ими|ём|ем))$/i,
+    terms: {
+      Agents: 'агенты',
+      Subagents: 'субагенты',
+      Artifacts: 'артефакты',
+      Skills: 'навыки',
+      Marketplace: 'библиотека',
+      Projects: 'проекты',
+      Prompts: 'промпты',
+      Presets: 'пресеты',
+      Models: 'модели',
+      Conversations: 'диалоги',
+      Chats: 'чаты',
+      Endpoints: 'эндпоинты',
+      'MCP servers': 'MCP-серверы',
+      AI: 'ИИ',
+      Changelog: 'список изменений',
+      'Agent Management API': 'API управления агентами',
+      'Deployment Skills': 'навыки уровня развёртывания',
+      'Dictate from selected text': 'надиктовать ответ на выделенный текст',
+    },
+    rules: [
+      'Address the reader with the formal вы, never with ты.',
+      'Decline and capitalize the Russian terms as the sentence needs, and do not leave their English form in a Russian sentence.',
+      'When the verbs of a series take different objects or cases, as in "search, edit, and run commands" or "create, save, and share presets", give each verb the object it needs instead of sharing one.',
+      'Keep a sentence grammatical across a link: write "со [списком изменений]", not "с [списком изменений]".',
+    ],
+  },
 };
 
 export const GLOSSARY = [
@@ -41,6 +102,9 @@ export const GLOSSARY = [
   'GitHub',
   'Discord',
   'YouTube',
+  'LibreChat Agents',
+  'Agents API',
+  'Code Artifacts',
 ];
 
 export const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -123,6 +187,14 @@ const rawCodeDelta = (html) =>
   (html.match(/<(?:code|pre)[\s>]/gi) ?? []).length -
   (html.match(/<\/(?:code|pre)>/gi) ?? []).length;
 
+const VOID_TAG = /^<(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b|\/>$/i;
+
+/** Change in the number of open HTML elements that an HTML fragment causes. */
+const elementDelta = (html) =>
+  (html.match(HTML_PIECE) ?? [])
+    .filter((tag) => !tag.startsWith('<!--') && !VOID_TAG.test(tag))
+    .reduce((delta, tag) => delta + (tag.startsWith('</') ? -1 : 1), 0);
+
 function walk(node, visit) {
   visit(node);
   for (const child of node.children ?? []) walk(child, visit);
@@ -194,13 +266,26 @@ function htmlTokens(raw) {
   return tokens;
 }
 
+/** The Markdown blocks that hold running text; a list item keeps its text in paragraphs. */
+const TEXT_BLOCKS = new Set(['paragraph', 'heading', 'tableCell']);
+const LINKS = new Set(['link', 'linkReference']);
+const MARKS = new Set(['strong', 'emphasis', 'delete']);
+
 /**
  * The structure of a chunk with prose masked: everything a translation must reproduce exactly.
  * Prose is dropped rather than masked, since word order legitimately moves it around links,
  * code and emphasis (a verb-final language puts text after a trailing link).
+ *
+ * `tokens` must match in order. `blocks` lists the inline code of each text block, which word order
+ * may rearrange within that block; code in a link label or an HTML element belongs to it and stays
+ * in `tokens`.
  */
 function skeleton(markdown) {
   const tokens = [];
+  const blocks = [];
+  const marks = [];
+  let inLink = false;
+  let elements = 0;
   const push = (token) => {
     if (token !== 'T') tokens.push(token);
   };
@@ -212,11 +297,18 @@ function skeleton(markdown) {
       const emoji = node.value.match(/\p{Extended_Pictographic}/gu);
       return emoji && push(`emoji:${emoji.join('')}`);
     }
-    if (node.type === 'inlineCode') return push(`code:${node.value}`);
+    if (node.type === 'inlineCode') {
+      if (inLink || elements > 0) return push(`code:${node.value}`);
+      return blocks.at(-1).push([...marks, `\`${node.value}\``].join(' '));
+    }
     if (node.type === 'code') return push(`fence:${node.lang ?? ''}:${node.value}`);
     if (node.type === 'html') {
       rawCode = Math.max(rawCode + rawCodeDelta(node.value), 0);
-      return htmlTokens(node.value).forEach(push);
+      elements = Math.max(elements + elementDelta(node.value), 0);
+      // The prefix keeps a raw `</root>` or `<paragraph>` apart from the tokens of the tree itself.
+      return htmlTokens(node.value).forEach((token) =>
+        push(token === 'T' ? token : `html:${token}`),
+      );
     }
     if (node.type === 'image') {
       return push(`image:${node.url}:${node.title ? 'titled' : ''}:${node.alt ? 'alt' : ''}`);
@@ -236,12 +328,52 @@ function skeleton(markdown) {
     ].filter((value) => value !== undefined && value !== null);
     const tag = [node.type, ...detail].join(':');
     if (!node.children) return push(tag);
+    if (TEXT_BLOCKS.has(node.type)) blocks.push([]);
+    if (LINKS.has(node.type)) inLink = true;
+    if (MARKS.has(node.type)) marks.push(node.type);
     push(`<${tag}>`);
     node.children.forEach(visit);
     push(`</${node.type}>`);
+    if (MARKS.has(node.type)) marks.pop();
+    if (LINKS.has(node.type)) inLink = false;
   };
   visit(parse(markdown));
-  return tokens;
+  return { tokens, blocks };
+}
+
+const MAX_NAMED_LENGTH = 60;
+
+/** What `pieces` holds beyond `others`, counting repeats. */
+function surplus(pieces, others) {
+  const rest = [...others];
+  return pieces.filter((piece) => {
+    const at = rest.indexOf(piece);
+    if (at !== -1) rest.splice(at, 1);
+    return at === -1;
+  });
+}
+
+/**
+ * The first difference between two skeletons, if any. The workflow log is public, so it names only
+ * text of the source, never text that appears in the translation alone.
+ */
+function difference(source, translated) {
+  const at = source.tokens.findIndex((token, index) => token !== translated.tokens[index]);
+  if (at !== -1) return `structure differs near ${source.tokens[at].slice(0, MAX_NAMED_LENGTH)}`;
+  // Only the tree's own closing root token ends a list, so equal tokens up to there mean equal
+  // lengths and equal text blocks, and the blocks pair up by position.
+  const known = new Set(source.blocks.flat());
+  for (const [index, pieces] of source.blocks.entries()) {
+    const [missing] = surplus(pieces, translated.blocks[index]);
+    if (missing) return `inline code missing: ${missing.slice(0, MAX_NAMED_LENGTH)}`;
+    const extra = surplus(translated.blocks[index], pieces);
+    if (extra.length === 0) continue;
+    const named = extra.find((piece) => known.has(piece));
+    return named
+      ? `inline code repeated: ${named.slice(0, MAX_NAMED_LENGTH)}`
+      : 'inline code added that is not in the source';
+  }
+  return undefined;
 }
 
 /** Common lowercase English words; capitalized names such as language names legitimately stay. */
@@ -249,20 +381,16 @@ const commonWords = (words) => words.filter((word) => /^[a-z]{4,}$/.test(word));
 
 /**
  * Returns a list of problems with a translation: any difference in structure, links, code or
- * attributes from its source, and output that is empty, short, or not in the target language.
+ * attributes from its source (inline code may change order within a block), and output that is
+ * empty, short, or not in the target language.
  * `context` holds the document's reference definitions (see `definitions`).
  */
 export function validate(source, translated, code, context = '') {
   const problems = [];
   if (translated.trim() === '') return ['output is empty'];
   const withContext = (markdown) => (context ? `${markdown}\n\n${context}` : markdown);
-  const a = skeleton(withContext(source));
-  const b = skeleton(withContext(translated));
-  const at = a.findIndex((token, index) => token !== b[index]);
-  if (at !== -1 || a.length !== b.length) {
-    const near = (a[Math.max(at, 0)] ?? b[Math.max(at, 0)] ?? '').slice(0, 60);
-    problems.push(`structure differs near ${near}`);
-  }
+  const problem = difference(skeleton(withContext(source)), skeleton(withContext(translated)));
+  if (problem) problems.push(problem);
   const script = LANGUAGES[code]?.script;
   const words = proseWords(source, context);
   const sameWords = (a, b) => a.length === b.length && a.every((word, index) => word === b[index]);
@@ -282,6 +410,10 @@ export function validate(source, translated, code, context = '') {
     problems.push(
       'output is not in the target language (add intentional English terms to GLOSSARY)',
     );
+  }
+  const informal = LANGUAGES[code]?.informal;
+  if (informal && proseWords(translated, context).some((word) => informal.test(word))) {
+    problems.push('output addresses the reader informally');
   }
   if (script && words.length >= MIN_WORDS_FOR_CONTENT_CHECK) {
     if (translated.length < source.length * MIN_LENGTH_RATIO) problems.push('output is truncated');
@@ -359,13 +491,24 @@ export const reusable = (cached, source, code, context = '') =>
     ? cached
     : undefined;
 
-const FULLWIDTH = { ',': '，', ':': '：', ';': '；', '!': '！', '?': '？' };
+const FULLWIDTH = {
+  ',': '，',
+  ':': '：',
+  ';': '；',
+  '!': '！',
+  '?': '？',
+  '(': '（',
+  ')': '）',
+};
 /**
  * ASCII punctuation touching Chinese text. A space before the mark goes too (`**标题** :`), but a
  * space after it stays: `**标签：** 正文` needs that space to render bold.
  */
 const HALFWIDTH =
   /(?<=[\p{Script=Han}）」』》])[ \t]*([,:;!?])|([,:;!?])(?=[\p{Script=Han}（「『《])/gu;
+/** A bracket of an ASCII pair with Chinese text inside, and any space before the opening one. */
+const BRACKETS =
+  /[ \t]*(\()(?=[^()\n]*\p{Script=Han}[^()\n]*\))|(?<=\([^()\n]*\p{Script=Han}[^()\n]*)(\))/gu;
 /** Source between two text nodes that a reader does not see: emphasis markers and link targets. */
 const INVISIBLE = /^[*_~[\]]*$/;
 /**
@@ -375,15 +518,11 @@ const INVISIBLE = /^[*_~[\]]*$/;
 const RAW_PIECE = /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);|\\[!-/:-@[-`{-~]|[\s\S]/gi;
 
 /**
- * Turns ASCII punctuation beside Chinese text into its full-width form, as Chinese prose writes it.
- * Each chunk is translated separately, so without this one section uses `，：` and the next `,:`.
- * Only Markdown text changes: URLs, code, raw HTML and attribute values are left as they are, and
- * so is text copied verbatim from `source`, such as the list of language names.
+ * The text a reader sees, with `offsets` mapping each character back to `markdown`, or -1 where it
+ * must stay as it is. Text nodes separated only by markup are joined, so `**[标签](url)**:` sees the
+ * colon follow `签`.
  */
-export function punctuate(markdown, code, source = '') {
-  if (!LANGUAGES[code]?.fullwidth) return markdown;
-  // The text a reader sees, with `offsets` mapping each character back to `markdown`. Text nodes
-  // separated only by markup are joined, so `**[标签](url)**:` sees the colon follow `签`.
+function visibleText(markdown, source) {
   let visible = '';
   const offsets = [];
   let last = null;
@@ -414,8 +553,14 @@ export function punctuate(markdown, code, source = '') {
     }
     last = end.offset;
   });
+  return { visible, offsets };
+}
+
+/** Replaces each mark that `pattern` captures, with any space it matched before the mark. */
+function widen(markdown, source, pattern) {
+  const { visible, offsets } = visibleText(markdown, source);
   const edits = [];
-  for (const match of visible.matchAll(HALFWIDTH)) {
+  for (const match of visible.matchAll(pattern)) {
     const mark = match[1] ?? match[2];
     const from = offsets[match.index];
     const to = offsets[match.index + match[0].length - 1] + 1;
@@ -425,6 +570,45 @@ export function punctuate(markdown, code, source = '') {
     (text, { from, to, mark }) => text.slice(0, from) + mark + text.slice(to),
     markdown,
   );
+}
+
+/** Widens the colon that ends a bold label, inside or right after the bold text. */
+function widenLabels(markdown) {
+  const at = [];
+  walk(parse(markdown), (node) => {
+    if (node.type !== 'strong') return;
+    const end = node.position.end.offset;
+    const inside = node.children.at(-1)?.position.end.offset - 1;
+    if (markdown[inside] === ':' && markdown[inside - 1] !== '\\') at.push(inside);
+    else if (markdown[end] === ':') at.push(end);
+  });
+  return at.reduceRight(
+    (text, index) => text.slice(0, index) + FULLWIDTH[':'] + text.slice(index + 1),
+    markdown,
+  );
+}
+
+/**
+ * Turns ASCII punctuation beside Chinese text into its full-width form, as Chinese prose writes it.
+ * Each chunk is translated separately, so without this one section uses `，：` and the next `,:`.
+ * A bold label counts as beside Chinese text even if it is a Latin name (`**Skills:** 安装`).
+ * Only Markdown text changes: URLs, code, raw HTML and attribute values are left as they are, and
+ * so is text copied verbatim from `source`, such as the list of language names.
+ */
+export function punctuate(markdown, code, source = '') {
+  const { fullwidth, script } = LANGUAGES[code] ?? {};
+  if (!fullwidth || !script.test(markdown)) return markdown;
+  const bracketed = widen(markdown, source, BRACKETS);
+  return widenLabels(widen(bracketed, source, HALFWIDTH));
+}
+
+/** Fixes the language order, so a run for one language does not reorder the cache file. */
+export function serialize(entries) {
+  const cache = { version: 1 };
+  for (const code of Object.keys(LANGUAGES)) {
+    if (entries[code]) cache[code] = entries[code];
+  }
+  return `${JSON.stringify(cache, null, 2)}\n`;
 }
 
 /**
@@ -468,19 +652,47 @@ export function describe(runs, force = false) {
   ].join('\n');
 }
 
+/** Words joined by underscores or capitals. Digits and hyphens are left out: ids and keys use them. */
+const IDENTIFIER = /^[a-z]+(?:_[a-z]+)*$/i;
+const MAX_IDENTIFIER_LENGTH = 48;
+
+const identifier = (value) =>
+  typeof value === 'string' && value.length <= MAX_IDENTIFIER_LENGTH && IDENTIFIER.test(value)
+    ? value
+    : undefined;
+
+/**
+ * Names a failed request by its status and the error's `type` and `code`. The workflow log is
+ * public and an error message can name an account or a host, so nothing else of `body` is used.
+ */
+export function describeFailure(status, body) {
+  const error = body?.error;
+  const type = identifier(error?.type);
+  const code = identifier(error?.code) ?? identifier(error?.details?.error_code);
+  const parts = [type && `type ${type}`, code && `code ${code}`].filter(Boolean);
+  return parts.length > 0 ? `HTTP ${status}, ${parts.join(', ')}` : `HTTP ${status}`;
+}
+
 /** Drops a code fence the model sometimes wraps around its answer. */
 export function cleanOutput(text) {
   const wrapped = /^\s*```(?:markdown|md|html)?\n([\s\S]*)\n```\s*$/.exec(text);
   return (wrapped ? wrapped[1] : text).replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 }
 
-export function buildMessages(language, chunk) {
+function buildMessages(code, chunk) {
+  const { name, terms, rules } = LANGUAGES[code];
+  const kept = GLOSSARY.filter((term) => !(term in terms));
+  const pairs = Object.entries(terms).map(([term, word]) => `${term} = ${word}`);
   const system = [
-    `You translate fragments of the LibreChat README from English into ${language}.`,
+    `You translate fragments of the LibreChat README from English into ${name}.`,
     'Reply with the translated fragment only: no commentary, and no code fence around it.',
     'Keep Markdown and HTML structure, tags, attribute names, URLs, file paths, inline code, badges and emoji exactly as given.',
-    'Translate human-readable prose, headings, link text, and alt, title and aria-label values.',
-    `Keep these terms in English: ${GLOSSARY.join(', ')}, plus product and brand names.`,
+    'Translate human-readable prose, headings, labels, link text, and alt, title and aria-label values, feature names included.',
+    'Write natural sentences, as a native technical writer would put the same meaning, instead of following the English word for word. Leave nothing out and add nothing.',
+    `Keep these terms in English: ${kept.join(', ')}, plus product, brand and model names.`,
+    `Use these words for LibreChat terms, in singular and plural: ${pairs.join('; ')}.`,
+    ...rules,
+    'Copy a list of language names exactly as given.',
     'Keep the same number of lines and list items as the input, and keep links in the same order.',
     'Write a reference link such as [Label] or [Label][] as [translated label][Label] so it still resolves.',
     'Leave a space between bold or italic markers and neighbouring words so the Markdown still renders.',
@@ -489,4 +701,41 @@ export function buildMessages(language, chunk) {
     { role: 'system', content: system },
     { role: 'user', content: chunk },
   ];
+}
+
+const ANTHROPIC_VERSION = '2023-06-01';
+/** Thinking counts towards this limit too, so it is far above what the longest section needs. */
+const MAX_TOKENS = 16_000;
+
+/** Claude models are called in the shape of Anthropic's Messages API, all others as chat completions. */
+const usesMessages = (model) => model.startsWith('claude-');
+
+/** The URL, headers and body that ask `model` for the translation of one chunk. */
+export function buildRequest({ baseUrl, apiKey, model }, code, chunk) {
+  const messages = buildMessages(code, chunk);
+  const headers = { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` };
+  if (!usesMessages(model)) {
+    return { url: `${baseUrl}/chat/completions`, headers, body: { model, messages } };
+  }
+  const [system, user] = messages;
+  return {
+    url: `${baseUrl}/messages`,
+    headers: { ...headers, 'anthropic-version': ANTHROPIC_VERSION },
+    body: { model, max_tokens: MAX_TOKENS, system: system.content, messages: [user] },
+  };
+}
+
+/** The text of a successful answer. Throws when it is empty or, for Claude, not finished. */
+export function readCompletion(model, data) {
+  let content = data?.choices?.[0]?.message?.content;
+  if (usesMessages(model)) {
+    const reason = data?.stop_reason;
+    if (reason !== 'end_turn') {
+      throw new Error(`incomplete answer, stop reason ${identifier(reason) ?? 'unknown'}`);
+    }
+    const blocks = Array.isArray(data.content) ? data.content : [];
+    content = blocks.map((block) => (block?.type === 'text' ? block.text : '')).join('');
+  }
+  if (typeof content !== 'string' || content.trim() === '') throw new Error('empty completion');
+  return content;
 }

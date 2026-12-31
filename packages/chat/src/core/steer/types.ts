@@ -42,8 +42,9 @@ export type PendingSteer = {
   preempt?: boolean;
   /** Monotonic server revision; delayed ACKs cannot undo SSE corrections. */
   preemptRevision?: number;
-  /** The code approval mode the steer was sent under. A retry repeats it, so a
-   *  turn the server promotes from this steer starts under the same mode. */
+  /** The code approval mode the steer was last sent under. A turn the server
+   *  promotes from this steer starts under it. A retry by hand takes the mode
+   *  the composer shows by then. */
   codeApprovalMode?: CodeApprovalMode;
   /** Exact server generation this steer belongs to. Conversation ids are
    * reused by later turns, so retries/arm/cancel must retain this epoch rather
@@ -59,6 +60,10 @@ export type PendingSteer = {
  *  passed to `ask` as `overrideFiles` on drain. Steering itself is text-only,
  *  so any during-run submit with media routes here as one unit. */
 export type QueuedMessage = {
+  /** An active local edit reserves this position. Even an empty draft is a reservation. */
+  draft?: string;
+  /** A local text edit retained as a manual draft if this tab reloads. */
+  edited?: true;
   id: string;
   text: string;
   createdAt: number;
@@ -89,6 +94,12 @@ export type QueuedMessage = {
    * the failure surface offers Retry and "Send as new", and auto-sending here
    * would start a turn the user never asked for with text that was refused. */
   needsExplicitSend?: boolean;
+  /** Its start POST ended ambiguously (5xx, network error, timeout, or after
+   * an uncertain retry), so the server may already have taken this message. */
+  deliveryUncertain?: boolean;
+  /** User message ids attempted for this row; seeing any confirmed in chat
+   * history or a live run proves the server took it and clears the row. */
+  sentMessageIds?: string[];
   /** Why a plugin did not let it in. The row waits until its writer changes or resends it. */
   refusal?: PluginRefusal;
   /** Its writer chose to send it although a plugin could not check it. */

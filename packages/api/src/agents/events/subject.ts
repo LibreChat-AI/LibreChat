@@ -61,6 +61,10 @@ import type { ReplyTarget } from './provider';
 import type { ReplyDeps } from './reply';
 import type { RunRef } from './row';
 import {
+  BACKGROUND_SIGN_IN_REQUIRED_CODE,
+  BACKGROUND_SIGN_IN_REQUIRED_MESSAGE,
+} from '~/auth/background/errors';
+import {
   createRunGrantExecution,
   grantExecution,
   requireCurrentGrant,
@@ -295,6 +299,7 @@ function counted(status: string): { failed: boolean } | undefined {
  */
 const REASONS: Readonly<Record<string, string>> = {
   [AGENT_GONE]: 'rbac_denied',
+  [BACKGROUND_SIGN_IN_REQUIRED_MESSAGE]: BACKGROUND_SIGN_IN_REQUIRED_CODE,
   'Scheduled run was stopped': 'stopped',
   'Scheduled run was interrupted before completion': 'preempted',
   'Scheduled run reached its tool call limit before completion': 'step_limit',

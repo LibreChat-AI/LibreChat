@@ -10,21 +10,16 @@ import {
 import type { JSONRPCMessage, Transport } from '@modelcontextprotocol/client';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import type { ProgramStart, ProgramStarter, ProgramValues } from '~/mcp/types';
+import type { ProgramFailure } from '~/mcp/programs/wire';
 import type { RunHostSettings } from './settings';
-import type { RunHostTarget } from './client';
-import { createLineReader } from './lines';
-
-export const PROGRAM_PATHS = {
-  /** Starts a program. The answer goes on for as long as it runs, one message to a line. */
-  open: '/api/agents/programs',
-  /** Takes what is written to a program, and ends it (`DELETE`). */
-  messages: '/api/agents/programs/messages',
-} as const;
-
-/** Names a program and the replica that runs it. */
-export const PROGRAM_HEADER = 'x-librechat-program';
-/** Counts what is written to a program, so that nothing which is sent again is written twice. */
-export const PROGRAM_STEP_HEADER = 'x-librechat-program-step';
+import {
+  PROGRAM_FAILURES,
+  PROGRAM_HEADER,
+  PROGRAM_PATHS,
+  PROGRAM_STEP_HEADER,
+  ProgramError,
+} from '~/mcp/programs/wire';
+import { createLineReader } from '~/mcp/programs/lines';
 
 /** Below the 1 MB that common proxies take in one request. */
 const CHUNK_BYTES = 512 * 1024;
@@ -59,31 +54,8 @@ export const programSchema: z.ZodType<ProgramRequest> = z
   })
   .strict();
 
-const REASONS = {
-  unknown_program: 'the agent host has no program of this name in its settings',
-  program_settings_differ:
-    'the agent host and the web process have different settings for it, or different environment variables that they use',
-  program_person_unavailable: 'the agent host did not find the account it runs for',
-  program_not_started: 'it could not be started, see the log of the agent host',
-  program_unavailable: 'the agent host could not be reached',
-  program_gone: 'the connection to it was lost',
-} as const;
-
-export type ProgramFailure = keyof typeof REASONS;
-
 const refusalSchema = z.object({ error: z.object({ code: z.string() }) });
-const isFailure = (code: string): code is ProgramFailure => code in REASONS;
-
-/** Says why a program does not run, and nothing that its settings or its output hold. */
-export class ProgramError extends Error {
-  constructor(
-    readonly code: ProgramFailure,
-    serverName: string,
-  ) {
-    super(`The program of the MCP server "${serverName}" is not running: ${REASONS[code]}`);
-    this.name = 'ProgramError';
-  }
-}
+const isFailure = (code: string): code is ProgramFailure => code in PROGRAM_FAILURES;
 
 async function readRefusal(answer: IncomingMessage): Promise<ProgramFailure> {
   let text = '';
@@ -103,13 +75,52 @@ const agents = {
   'https:': new HttpsAgent({ keepAlive: true }),
 };
 
-type ProgramHost = Pick<RunHostSettings, 'host' | 'programPingMs' | 'programIdleMs'>;
+/** Where programs run instead of in this process. */
+export interface ProgramPlace {
+  /** For the log. */
+  name: string;
+  /** `http://` or `https://`, or `unix:` and the path of a socket. */
+  url: string;
+  /** Read for each request. */
+  token: () => string;
+  pingMs: number;
+  idleMs: number;
+}
+
+/** What every request for a program says, whatever else its place wants to know. */
+interface ProgramOpening {
+  server: string;
+  maxBufferSize?: number;
+}
+
+const SOCKET = 'unix:';
+
+/** Asks the place of programs. The caller ends the request and listens to it. */
+export function askPlace(
+  { url, token }: Pick<ProgramPlace, 'url'> & Partial<Pick<ProgramPlace, 'token'>>,
+  path: string,
+  {
+    method = 'GET',
+    headers,
+    keep = false,
+  }: { method?: string; headers?: Record<string, string>; keep?: boolean } = {},
+): ClientRequest {
+  const socketPath = url.startsWith(SOCKET) ? url.slice(SOCKET.length) : undefined;
+  const target = new URL(path, socketPath ? 'http://localhost' : url);
+  const secure = target.protocol === 'https:';
+  return (secure ? requestHttps : requestHttp)(target, {
+    method,
+    socketPath,
+    agent: keep && agents[secure ? 'https:' : 'http:'],
+    headers: { ...headers, ...(token && { authorization: `Bearer ${token()}` }) },
+  });
+}
 
 /**
- * The web process's end of a program that runs in the agent host. Closing it, or losing the
+ * The web process's end of a program that runs somewhere else. Closing it, or losing the
  * connection, ends the program.
  */
-class RemoteProgram implements Transport {
+export class RemoteProgram implements Transport {
   onclose?: Transport['onclose'];
   onerror?: Transport['onerror'];
   onmessage?: Transport['onmessage'];
@@ -133,18 +144,25 @@ class RemoteProgram implements Transport {
   private line: Promise<void> = Promise.resolve();
 
   constructor(
-    private readonly settings: ProgramHost,
-    private readonly request: ProgramRequest,
+    private readonly place: ProgramPlace,
+    private readonly request: ProgramOpening,
   ) {}
 
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
       this.settle = (error) => (error ? reject(error) : resolve());
       const body = Buffer.from(JSON.stringify(this.request));
-      this.stream = this.ask(PROGRAM_PATHS.open, 'POST', {
+      const headers = {
         'content-type': 'application/json',
         'content-length': String(body.length),
-      });
+      };
+      try {
+        this.stream = askPlace(this.place, PROGRAM_PATHS.open, { method: 'POST', headers });
+      } catch {
+        /** Its token is not there yet. */
+        return this.end('program_unavailable');
+      }
+      this.stream.setNoDelay(true);
       this.stream.once('error', () => this.end('program_unavailable'));
       this.stream.once('response', (answer) => void this.listen(answer));
       this.stream.end(body);
@@ -184,24 +202,6 @@ class RemoteProgram implements Transport {
     this.end();
   }
 
-  private ask(
-    path: string,
-    method: string,
-    headers: Record<string, string>,
-    keep = false,
-  ): ClientRequest {
-    const { url, token }: RunHostTarget = this.settings.host;
-    const target = new URL(path, url);
-    const secure = target.protocol === 'https:';
-    const request = (secure ? requestHttps : requestHttp)(target, {
-      method,
-      agent: keep && agents[secure ? 'https:' : 'http:'],
-      headers: { ...headers, authorization: `Bearer ${token}` },
-    });
-    request.setNoDelay(true);
-    return request;
-  }
-
   private async listen(answer: IncomingMessage): Promise<void> {
     if (answer.statusCode !== 200) return this.end(await readRefusal(answer));
     /** The host applies the server's own limit. This one only guards against a broken stream. */
@@ -238,16 +238,16 @@ class RemoteProgram implements Transport {
   private open(program: string): void {
     this.program = program;
     this.spokeAt = Date.now();
-    this.timer = setInterval(() => this.check(), this.settings.programPingMs);
+    this.timer = setInterval(() => this.check(), this.place.pingMs);
     this.timer.unref();
     this.settle?.();
   }
 
   private check(): void {
-    const { programPingMs, programIdleMs } = this.settings;
+    const { pingMs, idleMs } = this.place;
     const now = Date.now();
-    if (now - this.heardAt > programIdleMs) return this.end('program_gone');
-    if (now - this.spokeAt < programPingMs / 2) return;
+    if (now - this.heardAt > idleMs) return this.end('program_gone');
+    if (now - this.spokeAt < pingMs / 2) return;
     /** One that does not arrive is no loss: the host allows for some. */
     this.write('POST').then(
       (status) => status === 410 && this.end('program_gone'),
@@ -265,7 +265,7 @@ class RemoteProgram implements Transport {
     }
     /** A message that arrived in part cannot be followed by another. */
     this.end('program_gone');
-    throw new ProgramError('program_gone', this.request.server);
+    throw new ProgramError('program_gone', this.request.server, this.place.name);
   }
 
   private write(method: string, bytes: Buffer = Buffer.alloc(0), step?: number): Promise<number> {
@@ -277,8 +277,9 @@ class RemoteProgram implements Transport {
         [PROGRAM_HEADER]: this.program ?? '',
         ...(step != null && { [PROGRAM_STEP_HEADER]: String(step) }),
       };
-      const request = this.ask(PROGRAM_PATHS.messages, method, headers, true);
-      request.setTimeout(this.settings.programIdleMs, () => request.destroy(new Error('timeout')));
+      const request = askPlace(this.place, PROGRAM_PATHS.messages, { method, headers, keep: true });
+      request.setNoDelay(true);
+      request.setTimeout(this.place.idleMs, () => request.destroy(new Error('timeout')));
       request.once('error', reject);
       request.once('response', (answer) => {
         answer.resume();
@@ -295,9 +296,9 @@ class RemoteProgram implements Transport {
     clearInterval(this.timer);
     this.stream?.destroy();
     const { server } = this.request;
-    const error = new ProgramError(failure ?? 'program_gone', server);
+    const error = new ProgramError(failure ?? 'program_gone', server, this.place.name);
     if (failure) {
-      logger.warn(`[agent host] ${error.message}`, { code: failure });
+      logger.warn(`[${this.place.name}] ${error.message}`, { code: failure });
       this.onerror?.(error);
     }
     this.settle?.(error);
@@ -305,19 +306,30 @@ class RemoteProgram implements Transport {
   }
 }
 
-/**
- * Starts the programs of MCP servers in the agent host. Without one they run in this process, and
- * there is nothing to hand in.
- */
-export function createProgramStarter(settings?: ProgramHost): ProgramStarter | undefined {
-  if (!settings) return;
-  return ({ serverName, user, server, values }: ProgramStart) =>
-    new RemoteProgram(settings, {
+/** The agent host as the place of programs. */
+export const readHostPlace = ({
+  host: { url, token },
+  programPingMs,
+  programIdleMs,
+}: Pick<RunHostSettings, 'host' | 'programPingMs' | 'programIdleMs'>): ProgramPlace => ({
+  url,
+  name: 'agent host',
+  token: () => token,
+  pingMs: programPingMs,
+  idleMs: programIdleMs,
+});
+
+/** Starts the programs of MCP servers in the agent host, which reads their commands itself. */
+export const createProgramStarter =
+  (place: ProgramPlace): ProgramStarter =>
+  ({ serverName, user, server, values }: ProgramStart) => {
+    const request: ProgramRequest = {
       server: serverName,
       ...(user?.id && {
         person: { userId: user.id, ...(user.tenantId && { tenantId: user.tenantId }) },
       }),
       values,
       ...(server.maxBufferSize != null && { maxBufferSize: server.maxBufferSize }),
-    });
-}
+    };
+    return new RemoteProgram(place, request);
+  };

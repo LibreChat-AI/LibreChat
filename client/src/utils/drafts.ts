@@ -5,8 +5,9 @@ import {
   MAX_FILE_TEXT_PREVIEW_LENGTH,
 } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import type { QueuedMessage } from '@librechat/chat';
+import { COMPOSER_CONTEXT_PREFIX, PARKED_DRAFTS_PREFIX, unstoredDrafts } from './localStorage';
 import { STORAGE_OWNER_KEY, canWriteAccountStorage } from './storageOwner';
-import { COMPOSER_CONTEXT_PREFIX, unstoredDrafts } from './localStorage';
 import { isPasteSubmitted } from './files';
 
 export type PendingTextAttachmentDraft = {
@@ -835,8 +836,11 @@ export const getFilesDraft = (id: string): FilesDraft => {
 };
 
 const TAB_SESSION_STORAGE_KEY = 'librechat-tab-session';
+const TAB_HANDOFF_KEY = 'librechat-tab-handoff';
 
 let documentTabId: string | null = null;
+/** A failed write can leave a missing key or the id copied from another tab. */
+let failedSessionValue: string | null | undefined;
 
 /** Identifies this browser tab for the session. `sessionStorage` is per-tab and survives that
  * tab's reloads, which is exactly the ownership an unsaved-chat draft needs: the draft key is
@@ -845,10 +849,11 @@ let documentTabId: string | null = null;
  *
  * One caveat decides the shape below: duplicated and opener-created tabs start with a COPY of
  * the original's `sessionStorage`, so a stored id on its own proves nothing. Reload of the same
- * document legitimately keeps it, and so does Back/Forward after the document was evicted from
- * the back-forward cache (Navigation Timing reports `back_forward`, not `reload`). Every other
- * entry into a document mints a fresh id, because an inherited one would attribute another
- * tab's live drafts to this composer. */
+ * document legitimately keeps it. Chromium reports Duplicate Tab as back_forward, so neither
+ * history traversal nor a direct link proves ownership of a live draft. A history return can
+ * reclaim an unused handoff after eviction from the back-forward cache. For a direct link the
+ * previous document must also have hidden after this navigation began. A duplicate made while
+ * the original is parked on another site can only carry an older handoff. */
 /** `crypto.randomUUID` is missing on insecure origins and in older webviews, and letting that
  * throw would leave the tab with no identity at all: every draft would be written unowned and
  * every guard here would read another tab's record as its own. The id only has to tell tabs
@@ -872,8 +877,16 @@ const resolveBrowserTabId = (): string => {
   try {
     const stored = sessionStorage.getItem(TAB_SESSION_STORAGE_KEY);
     if (documentTabId != null && stored === documentTabId) {
+      failedSessionValue = undefined;
       return documentTabId;
     }
+    if (documentTabId != null && stored === failedSessionValue) {
+      sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, documentTabId);
+      failedSessionValue = undefined;
+      return documentTabId;
+    }
+    const handoff = sessionStorage.getItem(TAB_HANDOFF_KEY);
+    if (handoff != null) sessionStorage.removeItem(TAB_HANDOFF_KEY);
     const navigationType =
       typeof performance.getEntriesByType === 'function'
         ? performance.getEntriesByType('navigation')[0]?.type
@@ -881,13 +894,19 @@ const resolveBrowserTabId = (): string => {
     if (
       stored != null &&
       stored !== '' &&
-      (navigationType === 'reload' || navigationType === 'back_forward')
+      (navigationType === 'reload' ||
+        (navigationType === 'back_forward' && !isTabLive(stored)) ||
+        (handoff != null &&
+          (navigationType === 'back_forward' || Number(handoff) > performance.timeOrigin) &&
+          readTabPresence(stored)?.handoff === handoff))
     ) {
       documentTabId = stored;
       return stored;
     }
     documentTabId = mintTabId();
+    failedSessionValue = stored;
     sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, documentTabId);
+    failedSessionValue = undefined;
     return documentTabId;
   } catch {
     /** Session storage can be blocked or full while `localStorage` still works. Returning '' here
@@ -906,6 +925,7 @@ const resolveBrowserTabId = (): string => {
 type TabPresence = {
   seenAt: number;
   suspended?: boolean;
+  handoff?: string;
   attachments?: Record<string, string[]>;
   /** Ids this tab held recently, kept for a while after they leave the composer. Sending a
    * message empties the map and clears the draft, so without this a file reattached here and
@@ -917,6 +937,7 @@ type TabPresence = {
 type StoredTabPresence = {
   seenAt?: number;
   suspended?: boolean;
+  handoff?: string;
   attachments?: unknown;
   recent?: unknown;
 };
@@ -984,6 +1005,7 @@ const readTabPresence = (tabId: string): TabPresence | null => {
     return {
       seenAt: parsed.seenAt,
       suspended: parsed.suspended === true,
+      handoff: typeof parsed.handoff === 'string' ? parsed.handoff : undefined,
       attachments: toAttachments(parsed.attachments),
       recent: toRecent(parsed.recent),
     };
@@ -992,11 +1014,13 @@ const readTabPresence = (tabId: string): TabPresence | null => {
   }
 };
 
-const writeTabPresence = (tabId: string, presence: TabPresence): void => {
+const writeTabPresence = (tabId: string, presence: TabPresence): boolean => {
   try {
     localStorage.setItem(`${TAB_PRESENCE_KEY_PREFIX}${tabId}`, JSON.stringify(presence));
+    return true;
   } catch {
     // A tab that cannot record a heartbeat reads as gone, which only ever releases its claims.
+    return false;
   }
 };
 
@@ -1032,7 +1056,7 @@ const readLiveTabs = (): Map<string, TabPresence> => {
 
 /** Marks this tab as present. Only ever writes this tab's own key, so concurrent beats cannot
  * overwrite one another. */
-const recordTabPresence = (tabId: string, suspended = false): void => {
+const recordTabPresence = (tabId: string, suspended = false, handoff?: string): boolean => {
   /** Read before sweeping, never after. Timers pause while the machine sleeps, so a perfectly
    * live tab can come back with its own record already past the liveness window; letting the
    * sweep reap it first and then rewriting from nothing published an empty presence, and because
@@ -1043,9 +1067,10 @@ const recordTabPresence = (tabId: string, suspended = false): void => {
    * off cleanup meant a profile that never had a failed deletion accumulated a record for every
    * tab it had ever opened, until the origin quota ran out and draft writes began failing. */
   readLiveTabs();
-  writeTabPresence(tabId, {
+  return writeTabPresence(tabId, {
     seenAt: Date.now(),
     ...(suspended ? { suspended: true } : {}),
+    handoff,
     ...(existing?.attachments != null ? { attachments: existing.attachments } : {}),
     ...(existing?.recent != null ? { recent: existing.recent } : {}),
   });
@@ -1230,12 +1255,41 @@ const startTabHeartbeat = (tabId: string): void => {
    * the window is for. `persisted` is the one case worth marking: the document is going into the
    * back-forward cache with a frozen heartbeat, so it is parked for the longer grace and beats
    * normally again on `pageshow`. */
+  let parked: string | undefined;
   window.addEventListener('pagehide', (event) => {
-    if (heartbeatTabId != null && event.persisted) {
-      recordTabPresence(heartbeatTabId, true);
+    if (heartbeatTabId == null) return;
+    const token = String(performance.timeOrigin + performance.now());
+    parked = recordTabPresence(heartbeatTabId, event.persisted, token) ? token : undefined;
+    try {
+      if (parked != null && sessionStorage.getItem(TAB_SESSION_STORAGE_KEY) === heartbeatTabId) {
+        sessionStorage.setItem(TAB_HANDOFF_KEY, parked);
+      }
+    } catch {
+      // Storage can become unavailable between opening and leaving the page.
     }
   });
-  window.addEventListener('pageshow', beat);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && heartbeatTabId != null && parked != null) {
+      // Another document in this tab may have left a different handoff.
+      // Compare only claims for the same owner, including a return in a copy.
+      try {
+        const same = sessionStorage.getItem(TAB_SESSION_STORAGE_KEY) === heartbeatTabId;
+        const handoff = same ? sessionStorage.getItem(TAB_HANDOFF_KEY) : parked;
+        const presence = readTabPresence(heartbeatTabId);
+        sessionStorage.removeItem(TAB_HANDOFF_KEY);
+        if (handoff != null && presence != null && presence.handoff !== handoff) {
+          sessionStorage.removeItem(TAB_SESSION_STORAGE_KEY);
+          failedSessionValue = undefined;
+          getBrowserTabId();
+          return;
+        }
+        if (!same) sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, heartbeatTabId);
+      } catch {
+        // Keep the document's identity when session storage is blocked.
+      }
+    }
+    beat();
+  });
 };
 
 export const getBrowserTabId = (): string => {
@@ -1425,6 +1479,22 @@ export const collectDraftedAttachmentIds = (excludeIds: string[] = []): Set<stri
     }
   } catch {
     // An unreadable store just means no drafted ids to protect beyond the caller's own.
+  }
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key == null || !key.startsWith(PARKED_DRAFTS_PREFIX)) {
+        continue;
+      }
+      const draftId = key.slice(PARKED_DRAFTS_PREFIX.length);
+      for (const row of getParkedDrafts(draftId)) {
+        for (const file of row.files ?? []) {
+          if (file.file_id) ids.add(file.file_id);
+        }
+      }
+    }
+  } catch {
+    // Ignore blocked sessionStorage.
   }
   return ids;
 };
@@ -1782,6 +1852,30 @@ export const isAskAnswerDraftId = (id?: string | null): boolean =>
 /** Where a chat remembers which pause it last showed, so typed text is found again after it. */
 export const getPauseDraftId = (conversationId: string): string => `ask-pause:${conversationId}`;
 
+const cardPrefix = (conversationId: string) =>
+  `ask-card:[${JSON.stringify(getLocalStorageItem(STORAGE_OWNER_KEY))},${JSON.stringify(conversationId)},`;
+
+/** Text only, scoped to the account that owns storage and the exact pause in this chat. */
+export function getCardDraftId(conversationId: string, actionId: string): string {
+  return `${cardPrefix(conversationId)}${JSON.stringify(actionId)}]`;
+}
+
+/** A deleted chat may have older card drafts than the last pause it displayed. */
+export function clearPauseDrafts(conversationId: string): void {
+  clearDraft(getPauseDraftId(conversationId));
+  const prefix = LocalStorageKeys.TEXT_DRAFT + cardPrefix(conversationId);
+  for (const key of unstoredDrafts.keys()) {
+    if (key.startsWith(prefix)) unstoredDrafts.delete(key);
+  }
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(prefix)) removeLocalStorageItem(key);
+    }
+  } catch {
+    // Storage can be blocked even while listing keys.
+  }
+}
+
 export type ComposerContextDraft = {
   quotes?: string[];
   manualSkills?: string[];
@@ -1832,8 +1926,10 @@ export const clearAllComposerContextDrafts = (keep?: ReadonlySet<string>): void 
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i);
       if (
-        key?.startsWith(COMPOSER_CONTEXT_PREFIX) &&
-        !keep?.has(key.slice(COMPOSER_CONTEXT_PREFIX.length))
+        (key?.startsWith(COMPOSER_CONTEXT_PREFIX) &&
+          !keep?.has(key.slice(COMPOSER_CONTEXT_PREFIX.length))) ||
+        (key?.startsWith(PARKED_DRAFTS_PREFIX) &&
+          !keep?.has(key.slice(PARKED_DRAFTS_PREFIX.length)))
       ) {
         sessionStorage.removeItem(key);
       }
@@ -1841,4 +1937,56 @@ export const clearAllComposerContextDrafts = (keep?: ReadonlySet<string>): void 
   } catch {
     // Ignore blocked sessionStorage
   }
+};
+
+const PARKED_DRAFT_ID_PREFIX = 'returned-';
+
+export const isParkedDraftRow = (row: Pick<QueuedMessage, 'id' | 'deliveryUncertain'>): boolean =>
+  row.id.startsWith(PARKED_DRAFT_ID_PREFIX) || row.deliveryUncertain === true;
+
+export const getParkedDrafts = (id: string): QueuedMessage[] => {
+  try {
+    const key = `${PARKED_DRAFTS_PREFIX}${id}`;
+    const parsed = JSON.parse(sessionStorage.getItem(key) ?? 'null') as {
+      owner?: string | null;
+      rows?: QueuedMessage[];
+    } | null;
+    if (!parsed || !Array.isArray(parsed.rows)) return [];
+    if ((parsed.owner ?? null) !== getLocalStorageItem(STORAGE_OWNER_KEY)) {
+      sessionStorage.removeItem(key);
+      return [];
+    }
+    return parsed.rows;
+  } catch {
+    return [];
+  }
+};
+
+export const setParkedDrafts = (id: string, rows: QueuedMessage[]): void => {
+  try {
+    const key = `${PARKED_DRAFTS_PREFIX}${id}`;
+    const parked = rows.filter(isParkedDraftRow);
+    if (parked.length === 0) {
+      sessionStorage.removeItem(key);
+    } else if (canWriteAccountStorage()) {
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({ owner: getLocalStorageItem(STORAGE_OWNER_KEY), rows: parked }),
+      );
+    }
+  } catch {
+    // Ignore blocked or full sessionStorage
+  }
+};
+
+export const persistParkedDraft = (id: string, row: QueuedMessage): void => {
+  const existing = getParkedDrafts(id);
+  const index = existing.findIndex((item) => item.id === row.id);
+  if (index >= 0) {
+    const next = existing.slice();
+    next[index] = row;
+    setParkedDrafts(id, next);
+    return;
+  }
+  setParkedDrafts(id, [...existing, row]);
 };

@@ -1057,3 +1057,42 @@ describe('bindViolationReporter', () => {
     );
   });
 });
+
+describe('agentCreateSchema avatar validation', () => {
+  const base = { provider: 'openAI', model: 'gpt-4o-mini', tools: [] };
+
+  test.each(['s3', 'azure_blob', 'cloudfront', 'firebase'])(
+    'drops a rewritten /images/ path when source is %s',
+    (source) => {
+      const result = agentCreateSchema.safeParse({
+        ...base,
+        avatar: { filepath: '/images/65cfb246f7ecadb8b1e8036c/agent-1-avatar-123.png', source },
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.avatar).toBeUndefined();
+      }
+    },
+  );
+
+  test('keeps http(s) remote avatars and local /images/ paths on create, and echoed avatars on update', () => {
+    const remoteAvatar = {
+      filepath: 'https://bucket.s3.us-east-1.amazonaws.com/avatars/u/a.png',
+      source: 's3',
+    };
+    const localAvatar = {
+      filepath: '/images/65cfb246f7ecadb8b1e8036c/agent-1-avatar-123.png',
+      source: 'local',
+    };
+    expect(agentCreateSchema.parse({ ...base, avatar: remoteAvatar }).avatar).toEqual(remoteAvatar);
+    expect(agentCreateSchema.parse({ ...base, avatar: localAvatar }).avatar).toEqual(localAvatar);
+    expect(
+      agentUpdateSchema.safeParse({
+        avatar: {
+          filepath: '/images/65cfb246f7ecadb8b1e8036c/agent-1-avatar-123.png',
+          source: 's3',
+        },
+      }).success,
+    ).toBe(true);
+  });
+});

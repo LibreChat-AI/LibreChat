@@ -1,7 +1,7 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { Button as MockButton } from '@librechat/client';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { Button as MockButton, ToastContext } from '@librechat/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import '@testing-library/jest-dom';
 import type { MutableSnapshot } from 'recoil';
@@ -18,6 +18,7 @@ let mockShare: {
   shareId: 'share-1',
   snapshotFiles: true,
 };
+const showToast = jest.fn();
 const mockCopyLink = jest.fn(() => true);
 const mockAnnouncePolite = jest.fn();
 const mockGetMessagesByConvoId = jest.fn();
@@ -152,12 +153,14 @@ const renderShareButton = (conversationId = ACTIVE_CONVERSATION_ID, links?: bool
     ...render(
       <QueryClientProvider client={queryClient}>
         <RecoilRoot initializeState={initializeState}>
-          <ShareButton
-            conversationId={conversationId}
-            open={true}
-            onOpenChange={jest.fn()}
-            links={links}
-          />
+          <ToastContext.Provider value={{ showToast }}>
+            <ShareButton
+              conversationId={conversationId}
+              open={true}
+              onOpenChange={jest.fn()}
+              links={links}
+            />
+          </ToastContext.Provider>
         </RecoilRoot>
       </QueryClientProvider>,
     ),
@@ -300,13 +303,13 @@ describe('ShareButton', () => {
     });
   });
 
-  it('does not announce a copy that never reached the clipboard', () => {
+  it('reports a failed copy without announcing success', () => {
     mockCopyLink.mockReturnValue(false);
     renderShareButton();
 
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_copy_link' }));
 
-    expect(mockCopyLink).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith({ message: 'com_ui_copy_failed', status: 'error' });
     expect(mockAnnouncePolite).not.toHaveBeenCalled();
   });
 

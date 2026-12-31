@@ -12,6 +12,7 @@ import {
   OPENID_TOKEN_FIELDS,
   OPENID_CREDENTIAL_PLACEHOLDER_PATTERN,
   isOpenIDTokenValid,
+  getTokenRefusal,
   extractOpenIDTokenInfo,
   processOpenIDPlaceholders,
   OpenIDReauthRequiredError,
@@ -411,6 +412,9 @@ export function processAgentPlaceholders(value: string, agent: Partial<Agent>): 
 /** A `{{NAME}}` in a template. No name contains a brace. */
 const TEMPLATE_PLACEHOLDER = /\{\{([^{}]+)\}\}/g;
 
+/** The placeholders that stand for a token of the user. */
+const OPENID_CREDENTIAL = /^\{\{LIBRECHAT_OPENID_(?:(?:ACCESS_|ID_)?TOKEN)\}\}$/;
+
 const OPENID_PLACEHOLDER = new RegExp(`^\\{\\{${OPENID_PLACEHOLDER_NAMES}\\}\\}$`);
 
 /**
@@ -509,7 +513,11 @@ function processSingleValue({
             : undefined,
         (text) => readUserValue(text, user, isHeader),
         (text) => beforeCredentialResolution?.(text),
-        (text) => readOpenIDValue(text, readOpenID),
+        (text) => {
+          const refusal = OPENID_CREDENTIAL.test(text) && getTokenRefusal(user);
+          if (refusal) throw refusal;
+          return readOpenIDValue(text, readOpenID);
+        },
         (text) => readBodyValue(text, body, isHeader),
       ];
 

@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState, useEffect } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { Search, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Button, Skeleton, EmptyState, SectionIcons, InfoHoverCard } from '@librechat/client';
@@ -9,6 +8,7 @@ import {
   LISTING_KINDS,
   LISTING_SORTS,
   PermissionTypes,
+  ListingCursorErrorCodes,
 } from 'librechat-data-provider';
 import type { ListingKind, ListingSort } from 'librechat-data-provider';
 import type React from 'react';
@@ -22,20 +22,19 @@ import {
 import { useReportedListingsQuery, useReviewQueueQuery } from '~/data-provider/Marketplace/review';
 import { WorkspaceActions, WorkspaceSearch } from '~/components/Workspace/presentation';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
 import { TableSkeletons } from '~/components/Workspace/Skeletons';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import SearchBar from '~/components/Agents/SearchBar';
 import AgentGrid from '~/components/Agents/AgentGrid';
-import PageError, { usePageRetry } from './PageError';
 import { useHasAccess, useLocalize } from '~/hooks';
-import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import Listings, { Featured } from './Listings';
+import { KINDS, errorCode } from './meta';
 import Filters, { ALL } from './Filters';
 import useRetryDelays from './delays';
-import { KINDS } from './meta';
 import { cn } from '~/utils';
 
 function ReviewDot() {
@@ -119,14 +118,22 @@ export default function Marketplace() {
       ? (sortParam as ListingSort)
       : 'newest';
 
-  const filters = { kind, category, q: q || undefined, sort, mine, shared };
-  const list = useListingsInfiniteQuery(filters);
-  const queryClient = useQueryClient();
-  const loadError = useLoadFailure(list);
-  const delays = useRetryDelays();
-  const paging = usePageRetry(list, JSON.stringify(filters), () =>
-    queryClient.resetQueries([QueryKeys.listings, filters]),
+  const filters = useMemo(
+    () => ({ kind, category, q: q || undefined, sort, mine, shared }),
+    [kind, category, q, sort, mine, shared],
   );
+  const filterKey = JSON.stringify(filters);
+  const listKey = useMemo(() => [QueryKeys.listings, filters] as const, [filters]);
+  const list = useListingsInfiniteQuery(filters);
+  const loadError = useLoadFailure(list, filterKey, listKey);
+  const cursorMismatch =
+    list.isError && errorCode(list.error) === ListingCursorErrorCodes.ORDERING_MISMATCH;
+  const staleError = useStaleFailure(
+    cursorMismatch ? { ...list, fetchNextPage: list.refetch } : list,
+    filterKey,
+    listKey,
+  );
+  const delays = useRetryDelays();
   const filtered = kind != null || category != null || q !== '' || mine || shared;
   const promoted = usePromotedListingsQuery({ enabled: !filtered });
   /* The legacy Agents grid has a category list of its own, so the picker works before any listing is seen. */
@@ -149,6 +156,9 @@ export default function Marketplace() {
   }, [data, rail]);
   const truncated = data?.pages.some((page) => page.truncated) === true;
   const loading = list.isLoading || list.isPreviousData;
+  /* An agent that a listing in the list stands for is that row, not one more below. */
+  const listed = useMemo(() => new Set(items.flatMap((item) => item.agentIds ?? [])), [items]);
+  const [covered, setCovered] = useState(false);
 
   /* Categories are not their own endpoint: the filter offers every one a page has shown. */
   const categories = useMemo(() => {
@@ -204,13 +214,9 @@ export default function Marketplace() {
         />
       </div>
     );
-  } else if (list.isError && (!data || items.length === 0)) {
+  } else if (staleError && items.length === 0) {
     results = (
-      <PageError
-        message="com_marketplace_error_load"
-        busy={list.isFetching}
-        onRetry={() => list.refetch()}
-      />
+      <LoadError beside title={localize('com_marketplace_error_load')} failure={staleError} />
     );
   } else if (loading) {
     results = <Skeletons />;
@@ -229,16 +235,21 @@ export default function Marketplace() {
     results = (
       <div className={cn(list.isFetching && !list.isFetchingNextPage && 'opacity-70')}>
         {items.length > 0 && <Listings items={items} mine={mine} origin={origin} />}
-        {list.isError && (
-          <PageError
-            message="com_marketplace_error_load"
-            busy={list.isFetching}
-            onRetry={paging.retry}
+        {staleError && (
+          <LoadError
+            beside
+            className="mt-3"
+            title={localize('com_marketplace_error_load')}
+            failure={staleError}
           />
         )}
-        {list.hasNextPage && !list.isError && (
+        {list.hasNextPage && !staleError && (
           <div className="mt-4 flex justify-center">
-            <Button variant="outline" disabled={list.isFetchingNextPage} onClick={paging.next}>
+            <Button
+              variant="outline"
+              disabled={list.isFetchingNextPage}
+              onClick={() => void list.fetchNextPage({ cancelRefetch: false })}
+            >
               {localize(list.isFetchingNextPage ? 'com_ui_loading' : 'com_marketplace_more')}
             </Button>
           </div>
@@ -248,6 +259,7 @@ export default function Marketplace() {
   }
 
   const count = items.length + rail.length;
+  const showCount = !loading && !loadError && count > 0;
   const moderator = config?.marketplaceModerator === true;
   const heading = 'text-text-primary mb-2 flex items-center gap-1.5 text-sm font-semibold';
 
@@ -319,11 +331,10 @@ export default function Marketplace() {
               </section>
             )}
             <div className={cn('flex flex-col gap-3', !legacy && 'flex-1')}>
-              {!loading && !(list.isError && !data) && count > 0 && (
+              {showCount && (
                 <div className="flex items-center gap-1.5">
                   <p
-                    /* The legacy agents list announces its own count under this id. */
-                    id={legacy ? undefined : 'search-results-count'}
+                    id="search-results-count"
                     className="text-text-secondary text-sm"
                     role="status"
                   >
@@ -340,11 +351,11 @@ export default function Marketplace() {
               {results}
             </div>
             {legacy && (
-              <section aria-labelledby="marketplace-shared-with-you">
+              <section aria-labelledby="marketplace-shared-with-you" hidden={covered}>
                 <h2 id="marketplace-shared-with-you" className={heading}>
                   {localize('com_marketplace_shared_with_you')}
                 </h2>
-                {/* The v1 list: agents this account can open that were never published as listings. */}
+                {/* The v1 list: agents this account can open that no listing above stands for. */}
                 <AgentGrid
                   compact
                   embedded
@@ -353,6 +364,10 @@ export default function Marketplace() {
                   searchQuery={q}
                   mine={mine ? 1 : 0}
                   scrollElementRef={scroller}
+                  exclude={listed}
+                  pending={loading && list.isFetching && list.failureCount === 0 && !loadError}
+                  hasListings={showCount}
+                  onCovered={setCovered}
                 />
               </section>
             )}

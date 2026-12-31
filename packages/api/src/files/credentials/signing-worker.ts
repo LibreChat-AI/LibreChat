@@ -1,5 +1,6 @@
 import { fetch } from 'undici';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { parentPort } from 'node:worker_threads';
 import { initSync, WasmBuilder, WasmReader } from '@contentauth/c2pa-wasm';
 import type { CoseSigner, SigningAlgorithm, StampRequest } from './cose';
@@ -26,6 +27,8 @@ export interface SignJob {
   /** The picture an area edit was made from. Its bytes are absent when they are too large to read. */
   parent?: { data?: Uint8Array; type?: string };
   source: ImageSource;
+  /** `image` is what the service returned: nothing has changed it, recorded or not. */
+  unchanged?: boolean;
   actions: { action: string; description?: string; digitalSourceType?: string }[];
   version: string;
   alg: SigningAlgorithm;
@@ -136,13 +139,27 @@ function createStampRequest(url: string, deadline: number): StampRequest | undef
  */
 type Lineage = 'created' | 'original' | 'service' | 'source' | 'named';
 
+/** Names the part of an area edit for the module, which puts a reference to it in its place. */
+const PART = 'service-result';
+
+/**
+ * An ingredient is a statement of ours, so its name and ID are too: without an ID the module takes
+ * the one in the picture's own metadata, which can be any text.
+ */
 async function addIngredient(
   builder: WasmBuilder,
-  ingredient: { title: string; relationship: 'parentOf' | 'componentOf' },
+  ingredient:
+    | { title: string; relationship: 'parentOf' }
+    /* The module lists only a parent among our own statements unless told otherwise. */
+    | { title: string; relationship: 'componentOf'; label: string; is_created: true },
   type: string | undefined,
   data: Uint8Array | undefined,
 ): Promise<void> {
-  const described = JSON.stringify({ ...ingredient, ...(type ? { format: type } : {}) });
+  const described = JSON.stringify({
+    ...ingredient,
+    instance_id: `xmp:iid:${randomUUID()}`,
+    ...(type ? { format: type } : {}),
+  });
   if (data && type) {
     await builder.addIngredientFromBlob(described, type, new SyncBlob(data, type));
     return;
@@ -159,9 +176,13 @@ async function addLineage(builder: WasmBuilder, job: SignJob, lineage: Lineage):
   const whole = lineage === 'original';
   /* Added before the parent: after one named without its bytes, the module adds a second. */
   if (job.parent) {
-    const component = { title: 'Original image', relationship: 'componentOf' as const };
     const data = whole || lineage === 'service' ? job.original : undefined;
-    await addIngredient(builder, component, job.originalType, data);
+    await addIngredient(
+      builder,
+      { title: 'Original image', relationship: 'componentOf', label: PART, is_created: true },
+      job.originalType,
+      data,
+    );
   }
   await addIngredient(
     builder,
@@ -185,8 +206,27 @@ function carriedBytes(job: SignJob, lineage: Lineage): number {
 }
 
 async function signOnce(job: SignJob, lineage: Lineage, signer: CoseSigner): Promise<Uint8Array> {
+  /* A part of the image has to come with the action that put it there. */
+  const placed = { action: 'c2pa.placed', parameters: { ingredientIds: [PART] } };
+  const actions = job.parent ? [placed, ...job.actions] : job.actions;
+  /* True only for an image that was opened and saved as it is, which the specification requires.
+     Otherwise more may have happened than is listed: sharp re-encodes without an action, a service
+     does not say how it made an image, and a record that is not carried along is lost. */
+  const complete = job.unchanged === true && lineage === 'original' && actions.length === 0;
+  /* The edits are LibreChat's own, so they go in a created actions assertion. Passing them in the
+     builder definition (instead of addAction) keeps them out of gathered_assertions, which the
+     specification reserves for assertions supplied by other components. */
   const builder = WasmBuilder.fromJson(
-    JSON.stringify({ claim_generator_info: [{ name: 'LibreChat', version: job.version }] }),
+    JSON.stringify({
+      claim_generator_info: [{ name: 'LibreChat', version: job.version }],
+      assertions: [
+        {
+          label: 'c2pa.actions.v2',
+          created: true,
+          data: { allActionsIncluded: complete, actions },
+        },
+      ],
+    }),
     CONTEXT,
   );
   try {
@@ -195,9 +235,6 @@ async function signOnce(job: SignJob, lineage: Lineage, signer: CoseSigner): Pro
     } else {
       builder.setIntent('edit');
       await addLineage(builder, job, lineage);
-    }
-    for (const action of job.actions) {
-      builder.addAction(action);
     }
     return await builder.sign(signer, [], job.type, new SyncBlob(job.image, job.type));
   } finally {

@@ -6,6 +6,7 @@ import {
   Alert,
   Button,
   Checkbox,
+  ErrorCard,
   InfoHoverCard,
   Label,
   OGDialog,
@@ -19,8 +20,10 @@ import {
   useUninstallListingMutation,
   useUpdateListingInstallMutation,
 } from '~/data-provider';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { Payload, Section, Disclosure } from './Review/Content';
 import Denied, { lacking, useMayCreate } from './Rights';
+import { useRefresh } from '~/components/ui/Refresh';
 import { errorCode, errorKey, KINDS } from './meta';
 import Dependencies from './Dependencies';
 import Capabilities from './Capabilities';
@@ -28,7 +31,6 @@ import { useLocalize } from '~/hooks';
 import Connect from './Connect';
 import Dialog from './Dialog';
 import TurnOn from './TurnOn';
-import Retry from './Retry';
 
 const LABELS = {
   install: 'com_marketplace_install',
@@ -98,6 +100,17 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       : undefined,
     listing.kind,
   );
+  const scope = `${listing.id}:${open}`;
+  const statusFailure = useQueryFailure(status, scope);
+  const recheck = useRefresh(
+    {
+      isError: false,
+      isFetching: status.isFetching,
+      refetch: () => status.refetch({ cancelRefetch: false }),
+    },
+    scope,
+    { quiet: true },
+  );
   const polled = status.data;
   const settled =
     pending && status.dataUpdatedAt >= since && polled?.state && polled.state !== 'pending'
@@ -122,7 +135,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     removed ||
     (result != null && result.state !== 'failed' && !unavailable && !waiting && !missing);
   /** A status read that failed while waiting: the install may still run, so only a re-read is offered. */
-  const stalled = waiting && status.isError;
+  const stalled = waiting && statusFailure != null;
   /** An attempt known to have failed, the only case that offers to run it again. */
   const failed = failure != null || result?.state === 'failed' || missing || gone;
   const { may, readAt } = useMayCreate();
@@ -142,7 +155,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     intent === 'uninstall' ? 'com_marketplace_no_delete_copy' : KINDS[refusedKind].denied;
   /** A requirement the server confirmed as unavailable; a failed status read confirms nothing. */
   const missed =
-    intent === 'uninstall' || status.isError
+    intent === 'uninstall' || statusFailure != null
       ? []
       : (status.data?.requirements ?? []).filter((item) => item.state === 'unavailable');
   const blocked = missed.length > 0;
@@ -410,21 +423,34 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
                   requires={version?.requires ?? []}
                   requirements={status.data?.requirements}
                 />
-                {(broken || retryPreview) && (
-                  <Alert variant="warning">
-                    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                      <span>
-                        {localize(
-                          broken ? 'com_marketplace_blocked' : 'com_marketplace_status_unread',
-                        )}
-                      </span>
-                      <Retry
-                        label="com_marketplace_check_status"
-                        working={status.isFetching}
-                        onClick={() => status.refetch()}
-                      />
-                    </div>
-                  </Alert>
+                {broken && (
+                  <ErrorCard
+                    variant="warning"
+                    message={localize('com_marketplace_blocked')}
+                    action={{
+                      label: localize('com_marketplace_check_status'),
+                      'aria-busy': recheck.busy,
+                      onClick: recheck.run,
+                    }}
+                  />
+                )}
+                {!broken && incomplete && statusFailure != null && (
+                  <ErrorCard
+                    message={localize('com_marketplace_error_install_status')}
+                    manualRetryFailed={statusFailure.manualRetryFailed}
+                    action={retryAction(statusFailure, localize('com_marketplace_check_status'))}
+                  />
+                )}
+                {!broken && statusFailure == null && retryPreview && (
+                  <ErrorCard
+                    variant="warning"
+                    message={localize('com_marketplace_status_unread')}
+                    action={{
+                      label: localize('com_marketplace_check_status'),
+                      'aria-busy': recheck.busy,
+                      onClick: recheck.run,
+                    }}
+                  />
                 )}
               </div>
             </Section>
@@ -458,7 +484,14 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     </Alert>
   );
 
-  const unread = <Alert variant="warning">{localize('com_marketplace_status_unread')}</Alert>;
+  const unread = (
+    <ErrorCard
+      variant="warning"
+      message={localize('com_marketplace_status_unread')}
+      manualRetryFailed={statusFailure?.manualRetryFailed}
+      action={retryAction(statusFailure, localize('com_marketplace_check_status'))}
+    />
+  );
 
   let body = content;
   if (stalled) {
@@ -492,17 +525,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   );
   if (done) {
     selection = <Button onClick={close}>{localize('com_ui_done')}</Button>;
-  } else if (stalled) {
-    selection = (
-      <Retry
-        variant="default"
-        size="default"
-        label="com_marketplace_check_status"
-        working={status.isFetching}
-        onClick={() => status.refetch()}
-      />
-    );
-  } else if (working) {
+  } else if (working || stalled) {
     selection = closer;
   }
 
@@ -511,7 +534,6 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       <Dialog
         title={title}
         showCancelButton={!done && !stalled && !working}
-        buttons={stalled ? closer : undefined}
         main={body}
         selection={selection}
       />

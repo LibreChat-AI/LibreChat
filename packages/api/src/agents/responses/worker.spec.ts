@@ -25,7 +25,7 @@ import {
 } from './worker';
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { prepareRemoteResponseFileMessages } from '../remote/documents';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { createKeylessText } from '~/protection/private/keys.helper';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
 import { createBackgroundResponseTransport } from './transport';
 import { projectCanonicalResponseTurn } from './turnProjection';
@@ -34,7 +34,7 @@ import { createStoredToolContinuation } from './continuation';
 import { sealBackgroundFileRequest } from './fileRequest';
 import { convertInputToMessages } from './service';
 
-const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
+const getOwnerText = createKeylessText;
 
 const secret = 'worker-test-secret';
 const userId = new mongoose.Types.ObjectId().toString();
@@ -92,7 +92,7 @@ async function fixture(
             payload as Parameters<typeof sealBackgroundFileRequest>[0],
             serialized,
             { ...owner, responseId, conversationId: 'conversation', agentId: 'agent' },
-            getFileCipher,
+            getOwnerText,
           )
         : serialized,
     });
@@ -113,7 +113,7 @@ it.each([1, 2] as const)('recovers a v%s turn receipt with role-only input', asy
           { index: 0, messageId: 'role-only', parentMessageId: 'root' },
           { index: 1, messageId: 'typed', parentMessageId: 'role-only' },
         ];
-  const projected = projectCanonicalResponseTurn(record, {
+  const projected = await projectCanonicalResponseTurn(record, {
     generationCreatedAt: 1,
     providerExecutionId: 'provider',
     status: 'completed',
@@ -156,7 +156,7 @@ it('recovers the exact sealed file envelope from a v3 terminal receipt through w
     if (!admitted) throw new Error('Missing authenticated worker');
     const recipient = { provider: 'anthropic' };
     const host = {
-      getFileCipher: admission?.getFileCipher,
+      getOwnerText: admission?.getOwnerText,
       req: req as ServerRequest,
       principal: admitted,
       primaryConfig: recipient,
@@ -201,8 +201,8 @@ it('recovers the exact sealed file envelope from a v3 terminal receipt through w
         ],
       }),
     };
-    const projected = projectCanonicalResponseTurn(record, receipt, admission?.getFileCipher);
-    expect(projectCanonicalResponseTurn(record, receipt, admission?.getFileCipher)).toEqual(
+    const projected = await projectCanonicalResponseTurn(record, receipt, admission?.getOwnerText);
+    expect(await projectCanonicalResponseTurn(record, receipt, admission?.getOwnerText)).toEqual(
       projected,
     );
     const row = projected!.messages[0];
@@ -245,7 +245,7 @@ it('uses the stored admitted continuation without rereading the original parent'
   expect(response.body.input).toEqual(input);
   expect(getMessage).not.toHaveBeenCalled();
   const origin = { responseId: 'resp_original', callIds: ['call_lookup'] };
-  const projected = projectCanonicalResponseTurn(record, {
+  const projected = await projectCanonicalResponseTurn(record, {
     generationCreatedAt: 1,
     providerExecutionId: 'provider',
     status: 'completed',
@@ -290,7 +290,7 @@ it.each([
   ['no start, when an older server wrote it', undefined],
 ])('recovers a turn with %s', async (_label, conversationCreatedAt) => {
   const record = await fixture('owner', 'Hi');
-  const projected = projectCanonicalResponseTurn(record, {
+  const projected = await projectCanonicalResponseTurn(record, {
     generationCreatedAt: 1,
     providerExecutionId: 'provider',
     status: 'completed',
@@ -328,7 +328,7 @@ it('projects mcpServerName from turn intent onto canonical background output and
     { type: 'function_call_output', call_id: 'call_input', output: '16.0' },
   ];
   const record = await fixture('owner', input);
-  const projected = projectCanonicalResponseTurn(record, {
+  const projected = await projectCanonicalResponseTurn(record, {
     generationCreatedAt: 1,
     providerExecutionId: 'provider',
     status: 'completed',
@@ -378,7 +378,7 @@ it('projects mcpServerName from turn intent onto canonical background output and
     content: [{ tool_call: { id: 'call_output', mcpServerName: 'Connector__Company' } }],
   });
 
-  expect(() =>
+  await expect(
     projectCanonicalResponseTurn(record, {
       generationCreatedAt: 1,
       providerExecutionId: 'provider',
@@ -403,7 +403,7 @@ it('projects mcpServerName from turn intent onto canonical background output and
         trace: {},
       }),
     }),
-  ).toThrow('Response turn projection identity changed');
+  ).rejects.toThrow('Response turn projection identity changed');
 });
 
 function app(contextTenant?: string, onWorker?: RequestHandler) {
@@ -414,7 +414,7 @@ function app(contextTenant?: string, onWorker?: RequestHandler) {
   server.use((req, res, next) => tenantStorage.run({ tenantId: contextTenant }, next));
   server.use(
     createBackgroundResponseWorkerAuth(
-      { storage, getFileCipher, signingSecret: () => secret, findUser, authorize, onError },
+      { storage, getOwnerText, signingSecret: () => secret, findUser, authorize, onError },
       (req, res) => {
         res.status(403).end();
       },
@@ -701,7 +701,6 @@ it.each([true, false])(
       storage,
       getOrigin: () => 'http://127.0.0.1:3088',
       signingSecret: () => secret,
-      acknowledgementTimeoutMs: async () => 120000,
       fetch: async (_input, init) => {
         attempts++;
         const headers = Object.fromEntries(new Headers(init?.headers).entries());
@@ -712,7 +711,7 @@ it.each([true, false])(
       },
     });
     try {
-      await expect(transport(record)).rejects.toMatchObject({
+      await expect(transport(record, { acknowledgementTimeoutMs: 120000 })).rejects.toMatchObject({
         code: RESPONSE_WORKER_TOKEN_EXPIRED,
         certainty: 'definite',
         retryable: true,
@@ -720,17 +719,19 @@ it.each([true, false])(
       expect(admissions).toBe(0);
       expect(f.authorize).not.toHaveBeenCalled();
       if (allowed) {
-        await expect(transport(record)).resolves.toEqual({
+        await expect(transport(record, { acknowledgementTimeoutMs: 120000 })).resolves.toEqual({
           status: 'started',
           generationCreatedAt: 1234,
         });
         expect(admissions).toBe(1);
       } else {
-        await expect(transport(record)).rejects.toMatchObject({
-          code: 'invalid_response_worker',
-          status: 401,
-          retryable: false,
-        });
+        await expect(transport(record, { acknowledgementTimeoutMs: 120000 })).rejects.toMatchObject(
+          {
+            code: 'invalid_response_worker',
+            status: 401,
+            retryable: false,
+          },
+        );
         expect(admissions).toBe(0);
         expect((await storage.read({ userId }, responseId))?.generationCreatedAt).toBeUndefined();
       }

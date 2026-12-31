@@ -10,13 +10,14 @@ import {
   MCPOAuthSecretReentryRequiredError,
   isOAuthAuthenticationError,
 } from '~/mcp/errors';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { OAuthPromptUnattendedError } from '~/mcp/oauth/unattended';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { IssuerError } from '~/mcp/oauth/issuer';
 
 /** Why a server is not ready, as the outcome it stands for. */
-export type MCPFailure = Pick<ScheduleMCPOutcome, 'detail' | 'signInRefused'> & {
+export type MCPFailure = Pick<ScheduleMCPOutcome, 'detail' | 'signInRefused' | 'signedOut'> & {
   status: Exclude<ScheduleMCPStatus, 'ready'>;
 };
 
@@ -56,6 +57,11 @@ export function mcpFailure(cause: MCPFailureCause): MCPFailure {
   if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
     return { status: 'mcp_configuration_missing', detail: 'unattended_auth_required' };
   }
+  if (error instanceof OboTokenResolutionError && error.reason === 'setup_required') {
+    return { status: 'mcp_configuration_missing' };
+  }
+  if (error instanceof BackgroundSignInRequiredError)
+    return { status: 'mcp_reauth_required', signedOut: true };
   if (error instanceof IssuerError) return { status: 'mcp_reauth_required', signInRefused: true };
   if (
     reauth === true ||
@@ -127,6 +133,7 @@ export function skipUnready(outcome: ScheduleMCPOutcome): ScheduleMCPOutcome {
     server: outcome.server,
     ...(outcome.agentId != null && { agentId: outcome.agentId }),
     ...(outcome.signInRefused && { signInRefused: outcome.signInRefused }),
+    ...(outcome.signedOut && { signedOut: outcome.signedOut }),
     ...(reason != null && { reason }),
     ...(outcome.recovery != null && { recovery: outcome.recovery }),
     status: outcome.status,

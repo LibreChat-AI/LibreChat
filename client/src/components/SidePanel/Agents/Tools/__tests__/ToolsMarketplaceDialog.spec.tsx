@@ -48,6 +48,7 @@ jest.mock('~/Providers', () => ({
     regularTools: [{ pluginKey: 'dalle', name: 'DALL-E', description: 'Images' }],
     mcpServersMap: mockMcpServersMap,
     actions: [],
+    availableMCPServersMap: {},
   }),
 }));
 
@@ -58,6 +59,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAgentCapabilities: () => ({ defaultDeferLoadingEnabled: false }),
   useHasAccess: () => true,
+  useMCPServerManager: () => ({ getServerStatusIconProps: () => null }),
   useCategories: () => ({ categories: [] }),
   useAuthContext: () => ({ user: { id: 'u1' } }),
   useToolFavorites: () => ({
@@ -153,7 +155,7 @@ jest.mock('@librechat/client', () => {
     ({ children, asChild, ...rest }: any) =>
       React.createElement(asChild ? React.Fragment : tag, asChild ? null : rest, children);
   return {
-    EmptyState: jest.requireActual('@librechat/client').EmptyState,
+    FilterInput: jest.requireActual('@librechat/client').FilterInput,
     TooltipAnchor: ({ render }: any) => render,
     Button: ({ children, onClick, asChild, ...rest }: any) =>
       asChild
@@ -227,6 +229,29 @@ describe('ToolsMarketplaceDialog', () => {
     expect(mockSetValue).toHaveBeenCalledWith(
       'tools',
       expect.arrayContaining(['dalle']),
+      expect.objectContaining({ shouldDirty: true }),
+    );
+  });
+
+  test('an action endpoint is never offered for removal as a missing plugin', () => {
+    mockCapabilities = ['tools', 'actions'];
+    mockWatchedTools = ['lookup_action_example_com'];
+    render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
+    expect(
+      screen.queryByRole('button', { name: 'com_ui_tools_unavailable' }),
+    ).not.toBeInTheDocument();
+  });
+
+  test('a removed plugin can be detached without losing an unavailable server or capability', () => {
+    mockWatchedTools = ['old-plugin', 'mcp_archive', 'schedule', 'dalle'];
+    mockGetValues.mockReturnValue(mockWatchedTools);
+    render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'com_ui_tools_unavailable', pressed: true }),
+    );
+    expect(mockSetValue).toHaveBeenCalledWith(
+      'tools',
+      ['mcp_archive', 'schedule', 'dalle'],
       expect.objectContaining({ shouldDirty: true }),
     );
   });
@@ -380,7 +405,9 @@ describe('ToolsMarketplaceDialog', () => {
       ],
     ]);
     render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
-    fireEvent.click(screen.getByRole('button', { name: /enumerated/ }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /enumerated.*com_nav_mcp_status_connected/ }),
+    );
     expect(mockSetValue).toHaveBeenCalledWith(
       'tools',
       ['sys__server__sys_mcp_enumerated', 'search_mcp_enumerated', 'read_mcp_enumerated'],
@@ -477,11 +504,11 @@ describe('ToolsMarketplaceDialog', () => {
     expect(screen.getByText('com_ui_tools_view_favorites_empty')).toBeInTheDocument();
   });
 
-  test('below md the rail is replaced by a functional filter chip row', () => {
+  test('filters the catalog on small screens', () => {
     mockIsDesktop = false;
     render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
     expect(screen.getByRole('group', { name: 'com_ui_tools_marketplace' })).toBeInTheDocument();
-    expect(screen.queryByText('com_ui_tools_create_new')).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: /com_ui_tools_view_favorites/ }));
     expect(screen.getByText('com_ui_tools_view_favorites_empty')).toBeInTheDocument();
   });

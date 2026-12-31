@@ -1,5 +1,5 @@
 import { ErrorTypes } from 'librechat-data-provider';
-import { logger, tenantStorage } from '@librechat/data-schemas';
+import { logger, tenantStorage, duplicateKeyFields } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { MongoServerError, ValidationError, CustomError } from '~/types';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
@@ -7,11 +7,12 @@ import { buildTenantIsolationErrorLogContext } from './auth';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 
 const handleDuplicateKeyError = (err: MongoServerError, res: Response) => {
+  const fields = err.keyValue ? Object.keys(err.keyValue) : (duplicateKeyFields(err) ?? []);
   logger.warn('Duplicate key error', {
     mongoCode: err.code,
-    fields: err.keyValue ? Object.keys(err.keyValue) : [],
+    fields,
   });
-  const field = err.keyValue ? `${JSON.stringify(Object.keys(err.keyValue))}` : 'unknown';
+  const field = fields.length > 0 ? JSON.stringify(fields) : 'unknown';
   const code = 409;
   res
     .status(code)
@@ -44,6 +45,11 @@ function isMongoServerError(err: unknown): err is MongoServerError {
 /** Type guard for CustomError with statusCode and body */
 function isCustomError(err: unknown): err is CustomError {
   return err !== null && typeof err === 'object' && 'statusCode' in err && 'body' in err;
+}
+
+/** Type guard for a form with more text fields than its route accepts */
+function isFormFieldError(err: Error): boolean {
+  return err.name === 'MulterError' && 'code' in err && err.code === 'LIMIT_FIELD_COUNT';
 }
 
 /**
@@ -116,6 +122,10 @@ export const ErrorController = (
 
     if (isCustomError(error) && error.statusCode && error.body) {
       return res.status(error.statusCode).send(error.body);
+    }
+
+    if (isFormFieldError(err)) {
+      return res.status(400).send({ message: 'Too many form fields' });
     }
 
     const tenantIsolationContext = buildTenantIsolationErrorLogContext(req, err);

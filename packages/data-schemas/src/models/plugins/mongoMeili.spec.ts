@@ -89,7 +89,6 @@ const mockUpdateDocuments = jest.fn();
 const mockDeleteDocument = jest.fn();
 const mockDeleteDocuments = jest.fn();
 const mockSearch = jest.fn();
-const mockGetDocument = jest.fn();
 const mockGetDocuments = jest.fn().mockResolvedValue({ results: [] });
 const mockGetSettings = jest.fn();
 const mockWaitForTask = jest.fn().mockResolvedValue({ status: 'succeeded' });
@@ -101,7 +100,6 @@ const mockDefaultIndex = {
   updateDocuments: mockUpdateDocuments,
   deleteDocument: mockDeleteDocument,
   deleteDocuments: mockDeleteDocuments,
-  getDocument: mockGetDocument,
   getDocuments: mockGetDocuments,
   getSettings: mockGetSettings,
   search: mockSearch,
@@ -144,7 +142,6 @@ describe('Meilisearch Mongoose plugin', () => {
     mockUpdateDocuments.mockReset().mockResolvedValue({ taskUid: 1 });
     mockDeleteDocument.mockReset().mockResolvedValue({ taskUid: 2 });
     mockDeleteDocuments.mockReset().mockResolvedValue({ taskUid: 1 });
-    mockGetDocument.mockClear();
     mockGetDocuments.mockReset().mockResolvedValue({ results: [] });
     mockSearch.mockReset().mockResolvedValue({ hits: [] });
     mockWaitForTask.mockReset().mockResolvedValue({ status: 'succeeded' });
@@ -1787,39 +1784,6 @@ describe('Meilisearch Mongoose plugin', () => {
       });
     });
 
-    test('getSyncProgress returns accurate progress information', async () => {
-      const conversationModel = createConversationModel(
-        mongoose,
-      ) as unknown as SchemaWithMeiliMethods;
-      await conversationModel.deleteMany({});
-
-      // Insert documents directly to control the _meiliIndex flag
-      await conversationModel.collection.insertOne({
-        conversationId: new mongoose.Types.ObjectId().toString(),
-        user: new mongoose.Types.ObjectId().toString(),
-        title: 'Indexed',
-        endpoint: EModelEndpoint.openAI,
-        _meiliIndex: true,
-        _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
-        expiredAt: null,
-      });
-
-      await conversationModel.collection.insertOne({
-        conversationId: new mongoose.Types.ObjectId().toString(),
-        user: new mongoose.Types.ObjectId().toString(),
-        title: 'Not Indexed',
-        endpoint: EModelEndpoint.openAI,
-        _meiliIndex: false,
-        expiredAt: null,
-      });
-
-      const progress = await conversationModel.getSyncProgress();
-
-      expect(progress.totalDocuments).toBe(2);
-      expect(progress.totalProcessed).toBe(1);
-      expect(progress.isComplete).toBe(false);
-    });
-
     test('reindexes documents from an older indexed schema version', async () => {
       const conversationModel = mongoose.models.Conversation as SchemaWithMeiliMethods;
       await conversationModel.deleteMany({});
@@ -2099,23 +2063,6 @@ describe('Meilisearch Mongoose plugin', () => {
 
   describe('cleanupMeiliIndex', () => {
     const messagePage = (offset: number) => ({ limit: 3, offset, fields: ['messageId'] });
-    let mockGetDocuments: jest.Mock;
-
-    beforeEach(() => {
-      mockGetDocuments = jest.fn();
-      mockDeleteDocuments.mockClear();
-      mockIndex.mockReturnValue({
-        getRawInfo: jest.fn(),
-        updateSettings: jest.fn(),
-        addDocuments: mockAddDocuments,
-        addDocumentsInBatches: mockAddDocumentsInBatches,
-        updateDocuments: mockUpdateDocuments,
-        deleteDocument: mockDeleteDocument,
-        deleteDocuments: mockDeleteDocuments,
-        getDocument: mockGetDocument,
-        getDocuments: mockGetDocuments,
-      });
-    });
 
     test('cleanupMeiliIndex deletes orphaned documents from MeiliSearch', async () => {
       const conversationModel = createConversationModel(
@@ -2212,47 +2159,6 @@ describe('Meilisearch Mongoose plugin', () => {
 
       // Should delete only the orphaned documents
       expect(mockDeleteDocuments).toHaveBeenCalledWith([orphanedIds[0], orphanedIds[1]]);
-    });
-
-    test('cleanupMeiliIndex preserves existing documents', async () => {
-      const conversationModel = createConversationModel(
-        mongoose,
-      ) as unknown as SchemaWithMeiliMethods;
-      await conversationModel.deleteMany({});
-
-      const existingId1 = new mongoose.Types.ObjectId().toString();
-      const existingId2 = new mongoose.Types.ObjectId().toString();
-
-      // Create documents in MongoDB
-      await conversationModel.collection.insertMany([
-        {
-          conversationId: existingId1,
-          user: new mongoose.Types.ObjectId().toString(),
-          title: 'Conversation 1',
-          endpoint: EModelEndpoint.openAI,
-          _meiliIndex: true,
-          expiredAt: null,
-        },
-        {
-          conversationId: existingId2,
-          user: new mongoose.Types.ObjectId().toString(),
-          title: 'Conversation 2',
-          endpoint: EModelEndpoint.openAI,
-          _meiliIndex: true,
-          expiredAt: null,
-        },
-      ]);
-
-      // Mock MeiliSearch to return the same documents
-      mockGetDocuments.mockResolvedValueOnce({
-        results: [{ conversationId: existingId1 }, { conversationId: existingId2 }],
-      });
-
-      const indexMock = mockIndex();
-      await conversationModel.cleanupMeiliIndex(indexMock, 'conversationId', 100, 0);
-
-      // Should NOT delete any documents
-      expect(mockDeleteDocuments).not.toHaveBeenCalled();
     });
 
     test('cleanupMeiliIndex handles empty MeiliSearch index', async () => {

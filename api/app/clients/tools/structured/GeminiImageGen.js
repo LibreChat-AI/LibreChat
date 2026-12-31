@@ -6,12 +6,15 @@ const { tool } = require('@librechat/agents/langchain/tools');
 const { ContentTypes, EImageOutputType } = require('librechat-data-provider');
 const {
   geminiToolkit,
+  supportsGeminiImageSize,
+  getGeminiImageModel,
   loadServiceKey,
   ToolInputError,
   EMPTY_IMAGE_MESSAGE,
   assertImagePrompt,
   attachProviderImage,
   guardAreaEdit,
+  logToolFailure,
   readImageStream,
   resolveDownloadPath,
   verifyBase64Image,
@@ -75,6 +78,7 @@ function replaceUnwantedChars(inputString) {
  * @param {Object} options - Initialization options
  * @param {string} [options.GEMINI_API_KEY] - Gemini API key (resolved by loadAuthValues)
  * @param {string} [options.GOOGLE_KEY] - Google API key (resolved by loadAuthValues)
+ * @param {string} options.location - Vertex AI location
  * @returns {Promise<GoogleGenAI>} - The initialized client
  */
 async function initializeGeminiClient(options = {}) {
@@ -104,7 +108,7 @@ async function initializeGeminiClient(options = {}) {
   return new GoogleGenAI({
     vertexai: true,
     project: serviceKey.project_id,
-    location: process.env.GOOGLE_CLOUD_LOCATION || process.env.GOOGLE_LOC || 'global',
+    location: options.location,
     googleAuthOptions: { credentials: serviceKey },
   });
 }
@@ -114,7 +118,14 @@ async function initializeGeminiClient(options = {}) {
  * @param {Object} params - Parameters
  * @returns {Promise<Array>} - Array of inline data objects
  */
-async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy }) {
+async function convertImagesToInlineData({
+  imageFiles,
+  image_ids,
+  req,
+  fileStrategy,
+  redact,
+  secrets,
+}) {
   if (!image_ids || image_ids.length === 0) {
     return [];
   }
@@ -149,7 +160,6 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
     );
 
     for (const file of fetchedFiles) {
-      requestFilesMap[file.file_id] = file;
       orderedFiles[indexOfMissing[file.file_id]] = file;
     }
   }
@@ -180,7 +190,14 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
         inlineData: { mimeType, data: base64Data },
       });
     } catch (error) {
-      logger.error('[GeminiImageGen] Error processing image:', imageFile.file_id, error);
+      logToolFailure({
+        tool: 'gemini_image_gen',
+        message: 'Error processing image',
+        error,
+        redact,
+        secrets,
+        context: { fileId: imageFile.file_id },
+      });
     }
   }
 
@@ -312,11 +329,13 @@ function createGeminiImageTool(fields = {}) {
         return [[{ type: ContentTypes.TEXT, text: gate.message }], { content: [], file_ids: [] }];
       }
 
+      const location = process.env.GOOGLE_CLOUD_LOCATION || process.env.GOOGLE_LOC || 'global';
       let ai;
       try {
         ai = await initializeGeminiClient({
           GEMINI_API_KEY,
           GOOGLE_KEY,
+          location,
         });
       } catch (error) {
         return [
@@ -333,18 +352,24 @@ function createGeminiImageTool(fields = {}) {
           image_ids,
           req,
           fileStrategy,
+          redact: geminiImageGenTool.redact ?? fields.redact,
+          secrets: [GEMINI_API_KEY, GOOGLE_KEY],
         });
         contents.push(...contextImages);
         logger.debug('[GeminiImageGen] Added', contextImages.length, 'context images');
       }
 
       let apiResponse;
-      const geminiModel = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+      const geminiModel = getGeminiImageModel(
+        process.env.GEMINI_IMAGE_MODEL,
+        location,
+        Boolean(GEMINI_API_KEY || GOOGLE_KEY),
+      );
       const config = {
         responseModalities: ['TEXT', 'IMAGE'],
       };
 
-      const supportsImageSize = !geminiModel.includes('gemini-2.5-flash-image');
+      const supportsImageSize = supportsGeminiImageSize(geminiModel);
       if (aspectRatio || (imageSize && supportsImageSize)) {
         config.imageConfig = {};
         if (aspectRatio) {
@@ -384,7 +409,14 @@ function createGeminiImageTool(fields = {}) {
 
       const safetyBlock = checkForSafetyBlock(apiResponse);
       if (safetyBlock) {
-        logger.warn('[GeminiImageGen] Safety block:', safetyBlock);
+        logToolFailure({
+          level: 'warn',
+          tool: 'gemini_image_gen',
+          message: 'Safety block',
+          detail: safetyBlock,
+          redact: geminiImageGenTool.redact ?? fields.redact,
+          secrets: [GEMINI_API_KEY, GOOGLE_KEY],
+        });
         const errorMsg = 'Image blocked by content safety filters. Please try different content.';
         return [[{ type: ContentTypes.TEXT, text: errorMsg }], { content: [], file_ids: [] }];
       }

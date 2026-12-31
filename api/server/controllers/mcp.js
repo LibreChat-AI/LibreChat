@@ -7,10 +7,9 @@
  */
 const { randomUUID } = require('crypto');
 const mongoose = require('mongoose');
-const { logger, getTenantId, SystemCapabilities } = require('@librechat/data-schemas');
+const { logger, getTenantId } = require('@librechat/data-schemas');
 const {
   checkAccess,
-  isUserSourced,
   getUserVarSetup,
   createAuthIdentityContext,
   MCPConnection,
@@ -23,6 +22,7 @@ const {
   listMCPServers,
   violatesOboLockdown,
   createMCPServerAuditor,
+  createEditableServers,
   settleMCPCommit,
   getMCPErrorResponse,
   prepareMCPServerOAuthDeletion,
@@ -217,7 +217,6 @@ const getMCPTools = async (req, res) => {
       );
     }
 
-    // Process each configured server
     for (const serverName of configuredServers) {
       try {
         const serverTools = serverToolsMap.get(serverName);
@@ -261,7 +260,6 @@ const getMCPTools = async (req, res) => {
           }
         }
 
-        // Only add server if it has tools or is configured
         if (server.tools.length > 0 || serverConfig) {
           mcpServers[serverName] = server;
         }
@@ -280,62 +278,7 @@ const getMCPTools = async (req, res) => {
     res.status(status).json({ message: error.message });
   }
 };
-/**
- * Mirrors canAccessResource's capability bypass plus per-resource ACL EDIT check.
- * `skipCapabilityWithoutDbIds` lets the list path skip the MANAGE_MCP_SERVERS probe
- * when no DB-backed server is present; no list consumer reads the edit-gated fields
- * the bypass would disclose. The detail route must not set it.
- */
-async function computeCanEditByServer(req, serverConfigs, { skipCapabilityWithoutDbIds } = {}) {
-  const canEditByServer = new Map();
-  const dbIdsToCheck = [];
-  const dbIdToServerName = new Map();
-  for (const [name, config] of Object.entries(serverConfigs)) {
-    if (config.dbId) {
-      dbIdsToCheck.push(config.dbId);
-      dbIdToServerName.set(String(config.dbId), name);
-      continue;
-    }
-    canEditByServer.set(name, isUserSourced(config));
-  }
-  if (skipCapabilityWithoutDbIds === true && dbIdsToCheck.length === 0) {
-    return canEditByServer;
-  }
-  let bypass = false;
-  try {
-    bypass = await hasCapability(req.user, SystemCapabilities.MANAGE_MCP_SERVERS);
-  } catch (err) {
-    logger.warn(`[computeCanEditByServer] Capability bypass check failed: ${err.message}`);
-  }
-  if (bypass) {
-    for (const name of Object.keys(serverConfigs)) {
-      canEditByServer.set(name, true);
-    }
-    return canEditByServer;
-  }
-  if (dbIdsToCheck.length > 0) {
-    try {
-      const permsMap = await getResourcePermissionsMap({
-        userId: req.user.id,
-        role: req.user.role,
-        resourceType: ResourceType.MCPSERVER,
-        resourceIds: dbIdsToCheck,
-      });
-      for (const [dbIdStr, name] of dbIdToServerName) {
-        const bits = permsMap.get(dbIdStr) ?? 0;
-        canEditByServer.set(name, (bits & PermissionBits.EDIT) !== 0);
-      }
-    } catch (err) {
-      logger.warn(
-        `[computeCanEditByServer] ACL lookup failed, defaulting to no edit: ${err.message}`,
-      );
-      for (const name of dbIdToServerName.values()) {
-        canEditByServer.set(name, false);
-      }
-    }
-  }
-  return canEditByServer;
-}
+const findEditableServers = createEditableServers({ hasCapability, getResourcePermissionsMap });
 
 /**
  * Get all MCP servers with permissions
@@ -352,7 +295,7 @@ const getMCPServersList = async (req, res) => {
     const response = await listMCPServers(servers, {
       enabled: config?.interfaceConfig?.mcpServers?.contacts,
       computeCanEdit: (configs) =>
-        computeCanEditByServer(req, configs, { skipCapabilityWithoutDbIds: true }),
+        findEditableServers(req.user, configs, { skipCapabilityWithoutDbIds: true }),
       getFirstOwnerIdsByResource: db.getFirstOwnerIdsByResource,
       findOwnerContactUsers: db.findOwnerContactUsers,
       logger,
@@ -484,7 +427,7 @@ const getMCPServerById = async (req, res) => {
       return res.status(404).json({ message: 'MCP server not found' });
     }
 
-    const canEditMap = await computeCanEditByServer(req, { [serverName]: parsedConfig });
+    const canEditMap = await findEditableServers(req.user, { [serverName]: parsedConfig });
     const canEdit = canEditMap.get(serverName) ?? false;
     res.status(200).json(redactServerSecrets(parsedConfig, { canEdit }));
   } catch (error) {

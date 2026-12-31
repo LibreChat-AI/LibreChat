@@ -1,5 +1,5 @@
 import type { TCheckpointerConfig, TMarketplaceConfigInput } from 'librechat-data-provider';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type {
   UserErasureDeps,
   MCPOAuthErasureHooks,
@@ -9,6 +9,7 @@ import type {
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
 import type { FinalizedDeletion } from '../files/finalize';
 import type { MCPServerLookupOptions } from '~/mcp/types';
+import type { AgentPictures } from '~/storage/replaced';
 import { getAvatarFileStrategy } from '~/storage/avatar';
 import { deleteStoredAvatar } from '~/storage/replaced';
 
@@ -47,7 +48,7 @@ export interface ErasureResolverDeps {
     uninstallOAuthMCP: MCPOAuthErasureHooks['uninstallOAuthMCP'];
   };
   /** Data-layer methods used by the cascade. */
-  db: ErasureBaseDeps;
+  db: Omit<ErasureBaseDeps, 'deleteUserAgents'> & Pick<AllMethods, 'deleteUserAgents'>;
   getAppConfig: (options: {
     role?: string;
     userId: string;
@@ -74,6 +75,7 @@ export interface ErasureResolverDeps {
   fallbackFileStrategy?: string;
   /** The delete operation of a storage strategy, by source. */
   getFileDeleter: Parameters<typeof deleteStoredAvatar>[0]['getDeleter'];
+  pictures: Pick<AgentPictures, 'clean'>;
   getMCPManager: () =>
     | { disconnectUserConnection: (userId: string, serverName: string) => Promise<unknown> }
     | null
@@ -147,7 +149,15 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () => deps.db.eraseOwnerListings?.(userId, attempts)),
         deleteUserInstalls: (userId) =>
           inTargetTenant(async () => deps.db.deleteUserInstalls?.(userId)),
-        deleteUserAgents: (userId) => inTargetTenant(async () => deps.db.deleteUserAgents(userId)),
+        deleteUserPlugins: (userId) =>
+          inTargetTenant(async () => deps.db.deleteUserPlugins(userId)),
+        deleteUserAgents: (userId) =>
+          inTargetTenant(async () =>
+            deps.db.deleteUserAgents(
+              userId,
+              deps.pictures.clean(appConfig as AppConfig | undefined),
+            ),
+          ),
         deleteUserSkillUploadIntents: (userId) =>
           inTargetTenant(async () => deps.db.deleteUserSkillUploadIntents(userId)),
         findMCPServerOAuthTokenUserIds: (serverName) =>

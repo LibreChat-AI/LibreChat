@@ -18,9 +18,10 @@ function getPickerOrigin(base: string) {
   }
 }
 
-/** `loading` until the picker reports its page loaded; `error` when it cannot open (no token, or
- * it never finished loading); `retrying` while a retry runs behind the error. */
-export type SharePointPickerStatus = 'loading' | 'ready' | 'error' | 'retrying';
+/** `loading` until the picker reports its page loaded; `forbidden` when token exchange is
+ * refused (HTTP 403); `error` when it cannot open for another reason; `retrying` while a retry
+ * runs behind the error. */
+export type SharePointPickerStatus = 'loading' | 'ready' | 'error' | 'forbidden' | 'retrying';
 
 interface UseSharePointPickerProps {
   containerNode: HTMLDivElement | null;
@@ -52,12 +53,38 @@ export default function useSharePointPicker({
   const localize = useLocalize();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const portRef = useRef<MessagePort | null>(null);
+  const activeEventListenerRef = useRef<((event: MessageEvent) => void) | null>(null);
+  const activePortListenerRef = useRef<((event: MessageEvent) => void) | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(containerNode);
+  containerRef.current = containerNode;
   const channelIdRef = useRef<string>('');
   /** Names the open waiting on a token, so a close or a newer open can call it off. */
   const requestRef = useRef(0);
   /** Turns an open that never finishes loading into an error the user can retry. */
   const timerRef = useRef<ReturnType<typeof setTimeout>>();
   const [status, setStatus] = useState<SharePointPickerStatus>('loading');
+
+  const teardown = useCallback(() => {
+    requestRef.current += 1;
+    clearTimeout(timerRef.current);
+    if (activeEventListenerRef.current) {
+      window.removeEventListener('message', activeEventListenerRef.current);
+      activeEventListenerRef.current = null;
+    }
+    if (portRef.current) {
+      if (activePortListenerRef.current) {
+        portRef.current.removeEventListener('message', activePortListenerRef.current);
+        activePortListenerRef.current = null;
+      }
+      portRef.current.close();
+      portRef.current = null;
+    }
+    if (containerRef.current) {
+      containerRef.current.innerHTML = '';
+    }
+    iframeRef.current = null;
+    channelIdRef.current = '';
+  }, []);
 
   const { data: startupConfig } = useGetStartupConfig();
   const sharePointBaseUrl = startupConfig?.sharePointBaseUrl;
@@ -99,7 +126,10 @@ export default function useSharePointPicker({
 
             switch (command.command) {
               case 'authenticate': {
-                const token = await getToken();
+                const { token, status: tokenStatus } = await getToken();
+                if (port !== portRef.current) {
+                  return;
+                }
                 if (token?.access_token) {
                   port.postMessage({
                     type: 'result',
@@ -122,6 +152,10 @@ export default function useSharePointPicker({
                       },
                     },
                   });
+                  if (tokenStatus === 403) {
+                    teardown();
+                    setStatus('forbidden');
+                  }
                 }
                 break;
               }
@@ -195,7 +229,7 @@ export default function useSharePointPicker({
         console.error('Error processing port message:', error);
       }
     },
-    [getToken, onFilesSelected, onClose],
+    [getToken, onFilesSelected, onClose, teardown],
   );
 
   // Initialization message handler - establishes MessagePort communication
@@ -211,11 +245,10 @@ export default function useSharePointPicker({
         const message = event.data;
 
         if (message?.type === 'initialize' && message.channelId === channelIdRef.current) {
-          // Get the MessagePort from the event
           portRef.current = event.ports[0];
 
           if (portRef.current) {
-            // Set up the port message listener
+            activePortListenerRef.current = portMessageHandler;
             portRef.current.addEventListener('message', portMessageHandler);
             portRef.current.start();
 
@@ -245,14 +278,14 @@ export default function useSharePointPicker({
         setStatus('error');
       }
     }, getClientLimit('sharepointPickerMs'));
-    const token = await getToken();
+    const { token, status: tokenStatus } = await getToken();
     if (request !== requestRef.current) {
       return;
     }
 
     if (!token?.access_token) {
       clearTimeout(timerRef.current);
-      setStatus('error');
+      setStatus(tokenStatus === 403 ? 'forbidden' : 'error');
       return;
     }
 
@@ -355,27 +388,10 @@ export default function useSharePointPicker({
       setStatus('error');
     }
   };
-  const activeEventListenerRef = useRef<((event: MessageEvent) => void) | null>(null);
-
   const cleanup = useCallback(() => {
-    requestRef.current += 1;
-    clearTimeout(timerRef.current);
+    teardown();
     setStatus('loading');
-    if (activeEventListenerRef.current) {
-      window.removeEventListener('message', activeEventListenerRef.current);
-      activeEventListenerRef.current = null;
-    }
-    if (portRef.current) {
-      portRef.current.removeEventListener('message', portMessageHandler);
-      portRef.current.close();
-      portRef.current = null;
-    }
-    if (containerNode) {
-      containerNode.innerHTML = '';
-    }
-    iframeRef.current = null;
-    channelIdRef.current = '';
-  }, [containerNode, portMessageHandler]);
+  }, [teardown]);
 
   /** The window and port listeners must not outlive the component, even if the owner never closes the picker. */
   const cleanupRef = useRef(cleanup);

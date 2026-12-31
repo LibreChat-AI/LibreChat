@@ -162,7 +162,7 @@ export default function ReadFileCall({
             <div
               className={cn(
                 toolPanelSpacingClassName,
-                'border-border-light bg-surface-secondary overflow-hidden rounded-lg border',
+                'border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border',
               )}
             >
               <CodeWindowHeader language={fileName} label={filePath || undefined} code={output} />

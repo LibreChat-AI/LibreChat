@@ -1,4 +1,4 @@
-import { useId, useState, useMemo, useEffect, useCallback } from 'react';
+import { useId, useRef, useState, useMemo, useEffect, useCallback } from 'react';
 import { Wrench, Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import {
@@ -37,6 +37,7 @@ import {
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { useLocalize, useHasAccess, useMCPServerManager } from '~/hooks';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
@@ -46,15 +47,17 @@ import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { useSecretLine } from '~/components/Secrets/line';
 import { computeToggleAction } from './items/mutations';
-import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { Panel, isEphemeralAgent } from '~/common';
 import ItemDialog from './ItemDialog/ItemDialog';
 import Secrets from '~/components/Secrets/Entry';
+import { getMcpStatus } from './items/auth';
 import { LoadError } from '~/components/ui';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
 import ToolRow from './ToolRow';
+import { cn } from '~/utils';
+import List from './List';
 
 interface Props {
   agentId: string;
@@ -65,7 +68,9 @@ const isMemoryItem = (item: AgentItem): item is BuiltinItem =>
 
 export default function ToolsSection({ agentId }: Props) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const { showToast } = useToastContext();
+  const opener = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [dialogItem, setDialogItem] = useState<AgentItem | null>(null);
@@ -73,8 +78,14 @@ export default function ToolsSection({ agentId }: Props) {
   const [pendingMcpRemoval, setPendingMcpRemoval] = useState<string | null>(null);
 
   const { control, getValues, setValue } = useFormContext<AgentForm>();
-  const { activePanel, agentsConfig, regularTools, mcpServersMap, catalogFailure } =
-    useAgentPanelContext();
+  const {
+    activePanel,
+    agentsConfig,
+    regularTools,
+    mcpServersMap,
+    catalogFailure,
+    mcpToolsFailure,
+  } = useAgentPanelContext();
   const isStored = isStoredAgent(agentId);
   const mayUseSecrets = allowsSecrets(agentsConfig);
   const { data: secretsData } = useAgentSecretsQuery(agentId, isStored && agentsConfig != null);
@@ -111,9 +122,9 @@ export default function ToolsSection({ agentId }: Props) {
         status: 'success',
       });
     },
-    onError: (error) => {
+    onError: () => {
       showToast({
-        message: (error as Error).message || localize('com_ui_delete_action_error'),
+        message: localize('com_ui_delete_action_error'),
         status: 'error',
       });
     },
@@ -322,6 +333,9 @@ export default function ToolsSection({ agentId }: Props) {
     const enabled = new Set(tools);
     const sortsServers = unlistedMcpItems.length > 0;
     const combined = [...listed, ...unlistedMcpItems].sort((a, b) => {
+      if (workspace && (isMemoryItem(a) || isMemoryItem(b))) {
+        return Number(isMemoryItem(a)) - Number(isMemoryItem(b));
+      }
       const kindDiff = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
       if (kindDiff !== 0) {
         return kindDiff;
@@ -343,35 +357,83 @@ export default function ToolsSection({ agentId }: Props) {
             }
           : item,
       );
-  }, [listed, unlistedMcpItems, tools]);
+  }, [listed, unlistedMcpItems, tools, workspace]);
   const skillItems = useMemo(() => selected.filter((item) => item.kind === 'skill'), [selected]);
+
+  const toolsSection = (
+    <SelectedSection
+      title={localize('com_ui_tools_section_title')}
+      addLabel={localize('com_ui_add_tools')}
+      emptyLabel={localize('com_ui_tools_empty')}
+      emptyHint={localize('com_ui_tools_empty_hint')}
+      items={toolItems}
+      failure={tools.length > 0 ? catalogFailure : mcpToolsFailure}
+      onAdd={(event) => {
+        opener.current = event.currentTarget;
+        setOpen(true);
+      }}
+      onInfo={setDialogItem}
+      onRemove={handleQuickRemove}
+      secretsOf={secretsOf}
+      resetKey={agentId}
+    />
+  );
+
+  const secretsEntry = showsSecrets && (
+    <Secrets secrets={secretsData?.secrets} isOff={!mayUseSecrets} />
+  );
+
+  const skillsSection = showSkills && (
+    <SkillsSection
+      items={skillItems}
+      onAdd={(event) => {
+        opener.current = event.currentTarget;
+        setSkillsOpen(true);
+      }}
+      onInfo={setDialogItem}
+      onRemove={handleQuickRemove}
+      resetKey={agentId}
+    />
+  );
 
   return (
     <>
-      <SelectedSection
-        title={localize('com_ui_tools_section_title')}
-        addLabel={localize('com_ui_add_tools')}
-        emptyLabel={localize('com_ui_tools_empty')}
-        emptyHint={localize('com_ui_tools_empty_hint')}
-        items={toolItems}
-        failure={tools.length > 0 ? catalogFailure : null}
-        onAdd={() => setOpen(true)}
-        onInfo={setDialogItem}
-        onRemove={handleQuickRemove}
-        secretsOf={secretsOf}
-      />
-      {showsSecrets && <Secrets secrets={secretsData?.secrets} isOff={!mayUseSecrets} />}
-      {showSkills && (
-        <SkillsSection
-          items={skillItems}
-          onAdd={() => setSkillsOpen(true)}
-          onInfo={setDialogItem}
-          onRemove={handleQuickRemove}
+      {workspace ? (
+        <div className="@container flex w-full min-w-0 flex-col gap-2">
+          <div
+            data-agent-libraries={showSkills ? '' : undefined}
+            className={cn(
+              'grid grid-cols-1 items-start gap-2',
+              showSkills && '@[34rem]:grid-cols-2 @[34rem]:gap-x-8',
+            )}
+          >
+            <div className="min-w-0">{toolsSection}</div>
+            {skillsSection && <div className="min-w-0">{skillsSection}</div>}
+          </div>
+          {secretsEntry}
+        </div>
+      ) : (
+        <>
+          {toolsSection}
+          {secretsEntry}
+          {skillsSection}
+        </>
+      )}
+      {open && (
+        <ToolsMarketplaceDialog
+          triggerRef={opener}
+          open={open}
+          onOpenChange={setOpen}
+          agentId={agentId}
         />
       )}
-      {open && <ToolsMarketplaceDialog open={open} onOpenChange={setOpen} agentId={agentId} />}
       {skillsOpen && (
-        <SkillsDialog open={skillsOpen} onOpenChange={setSkillsOpen} agentId={agentId} />
+        <SkillsDialog
+          triggerRef={opener}
+          open={skillsOpen}
+          onOpenChange={setSkillsOpen}
+          agentId={agentId}
+        />
       )}
       <ItemDialog item={dialogItem} agentId={agentId} onClose={() => setDialogItem(null)} />
       <OGDialog
@@ -436,11 +498,13 @@ interface SelectedSectionProps {
   items: AgentItem[];
   /** Set when some of the agent's tools could not be looked up, so the list may be short. */
   failure?: LoadFailure | null;
-  onAdd: () => void;
+  onAdd: React.MouseEventHandler<HTMLButtonElement>;
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
   /** Which secrets of the agent an item uses, in a few words. */
   secretsOf: (item: AgentItem) => SecretLine | undefined;
+  /** Resets list expansion when switching agents. */
+  resetKey?: string;
 }
 
 function SelectedSection({
@@ -454,10 +518,14 @@ function SelectedSection({
   onInfo,
   onRemove,
   secretsOf,
+  resetKey,
 }: SelectedSectionProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const headingId = useId();
+  const { getServerStatusIconProps: statusOf } = useMCPServerManager({
+    observeToolAuthorization: workspace,
+  });
   const notice = failure != null && (
     <LoadError
       beside
@@ -467,28 +535,33 @@ function SelectedSection({
     />
   );
   if (workspace) {
-    /* A page row: the label, a line about it while it is empty, and Add at the end. */
     return (
-      <div className="flex flex-col pb-2">
-        <RowHead label={title} info={emptyHint}>
-          <AddButton label={addLabel} onClick={onAdd} />
+      <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-2">
+        <RowHead id={headingId} label={title} info={emptyHint}>
+          <AddButton showLabel label={localize('com_ui_add_tool')} onClick={onAdd} />
         </RowHead>
         {notice}
-        {items.length > 0 && (
-          <ul className="-mx-2 flex flex-col">
-            {items.map((item) => (
-              <li key={`${item.kind}:${item.id}`}>
-                <ToolRow
-                  item={item}
-                  onInfo={onInfo}
-                  onRemove={isMemoryItem(item) ? undefined : onRemove}
-                  secrets={secretsOf(item)}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+        <List
+          minRows={1}
+          items={items}
+          resetKey={resetKey}
+          getKey={(item) => `${item.kind}:${item.id}`}
+          empty={notice ? undefined : { icon: Wrench, title: emptyLabel }}
+          renderItem={(item) => (
+            <ToolRow
+              item={item}
+              onInfo={onInfo}
+              status={
+                item.kind === 'mcp'
+                  ? getMcpStatus(item.server, statusOf(item.server.serverName), localize)
+                  : undefined
+              }
+              onRemove={isMemoryItem(item) ? undefined : onRemove}
+              secrets={secretsOf(item)}
+            />
+          )}
+        />
+      </section>
     );
   }
   return (

@@ -48,6 +48,13 @@ import {
   useMCPConnectionStatus,
 } from '~/hooks';
 import {
+  getFlowFailure,
+  getMCPFailure,
+  mcpFailureKeys,
+  isSignInFailure,
+  getMCPReinitializeErrorMessage,
+} from './errors';
+import {
   getServerInitState,
   mcpDialogServerAtom,
   mcpConnectResultsAtom,
@@ -60,7 +67,6 @@ import {
   reconcileMCPConnectResult,
 } from './connection';
 import { useGetStartupConfig, useMCPServersQuery, useMCPToolsQuery } from '~/data-provider';
-import { getMCPReinitializeErrorMessage, getMCPFailure } from './errors';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import useLoadFailure, { useStaleFailure } from '../useLoadFailure';
 import { openInNewTab } from '~/utils';
@@ -346,9 +352,11 @@ export function useMCPServerManager({
   const fail = useCallback(
     (serverName: string, failure: MCPFailure, message: string) => {
       updateServerInitState(serverName, { failure });
+      if (isSignInFailure(failure))
+        void queryClient.invalidateQueries([QueryKeys.mcpConnectionStatus]);
       notify(serverName, message, 'error');
     },
-    [notify, updateServerInitState],
+    [notify, queryClient, updateServerInitState],
   );
 
   const refreshServers = useCallback(
@@ -572,20 +580,16 @@ export function useMCPServerManager({
             return;
           }
 
-          if (shouldFailMCPOAuthFallback(terminalFlowError, serverStatus)) {
-            fail(serverName, 'connect', localize('com_ui_mcp_error_connect'));
-            if (timeoutId) {
-              clearTimeout(timeoutId);
+          if (
+            flowOutcome === 'failed' ||
+            shouldFailMCPOAuthFallback(terminalFlowError, serverStatus)
+          ) {
+            const failure = getFlowFailure(flowStatus?.error);
+            if (failure === 'timeout' || (failure === 'connect' && elapsedTime >= oauthTimeoutMs)) {
+              stopForOAuthTimeout(elapsedTime);
+              return;
             }
-            cleanupServerState(serverName);
-            return;
-          }
-
-          if (flowOutcome === 'failed') {
-            fail(serverName, 'connect', localize('com_ui_mcp_error_connect'));
-            if (timeoutId) {
-              clearTimeout(timeoutId);
-            }
+            fail(serverName, failure, localize(mcpFailureKeys[failure]));
             cleanupServerState(serverName);
             return;
           }
@@ -811,6 +815,7 @@ export function useMCPServerManager({
         onSuccess: () => {
           if (!isCurrent()) return;
           cleanupServerState(serverName);
+          updateServerInitState(serverName, { failure: 'cancelled' });
           void refreshServers();
           notify(
             serverName,
@@ -832,6 +837,7 @@ export function useMCPServerManager({
       cleanupServerState,
       localize,
       cancelMCPOAuth,
+      updateServerInitState,
       sessionStore,
       titleOf,
     ],
@@ -1037,6 +1043,7 @@ export function useMCPServerManager({
         localize('com_ui_mcp_disconnected_success', { 0: titleOf(serverName) }),
         'success',
       );
+      return true;
     },
     [
       fail,
@@ -1065,9 +1072,11 @@ export function useMCPServerManager({
 
   const clearFailure = useCallback(
     (serverName: string) => {
-      updateServerInitState(serverName, { failure: null });
+      if (!isSignInFailure(readServer(serverName).failure)) {
+        updateServerInitState(serverName, { failure: null });
+      }
     },
-    [updateServerInitState],
+    [readServer, updateServerInitState],
   );
 
   const handleDialogOpenChange = useCallback((open: boolean) => {

@@ -13,6 +13,24 @@ describe('mergeQuerySettingsWithSpec', () => {
     temperature: 0.7,
   };
 
+  it('keeps an agent preset only for links that stay on that agent', () => {
+    const preset: TPreset = {
+      endpoint: EModelEndpoint.agents,
+      agent_id: 'agent_1',
+      spec: 'coder',
+      model: 'first-model',
+      promptPrefix: 'First agent only',
+      instructions: 'Use the attached workspace',
+      codeEnvironmentMode: 'attached',
+      codeWorkspaces: [{ environmentId: 'vm', workspaceId: 'project' }],
+    };
+    const link = { endpoint: EModelEndpoint.agents, agent_id: 'agent_2' };
+    expect(mergeQuerySettingsWithSpec(preset, link)).toEqual({ ...link, ...specDisplayFieldReset });
+    expect(
+      mergeQuerySettingsWithSpec(preset, { ...link, agent_id: 'agent_1', temperature: 0 }),
+    ).toEqual({ ...preset, ...specDisplayFieldReset, temperature: 0 });
+  });
+
   describe('when specPreset is active and query has no spec', () => {
     it('clears all spec display fields for agent share links', () => {
       const querySettings: TPreset = {

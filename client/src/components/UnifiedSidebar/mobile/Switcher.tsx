@@ -20,11 +20,13 @@ function Switcher({
   onLeaveInsights,
   onNavigate,
   routeActiveId,
+  currentPage,
 }: {
   links: NavLink[];
   onLeaveInsights?: () => void;
   onNavigate?: () => void;
   routeActiveId?: string;
+  currentPage?: string;
 }) {
   const localize = useLocalize();
   const menuId = useId();
@@ -36,13 +38,16 @@ function Switcher({
   const activeId = routeActiveId ?? panelId;
   const activeLink = links.find((link) => link.id === activeId);
 
+  /** The drawer title describes its contents. The check in the list follows the page. */
+  const currentId = links.some((link) => link.id === currentPage) ? currentPage : activeId;
+
   const items = useMemo<t.MenuItemProps[]>(
     () =>
       links.map((link) => ({
         id: `nav-panel-${link.id}`,
         label: localize(link.title),
-        ariaChecked: link.id === activeId,
-        className: link.id === activeId ? 'bg-surface-nav-selected' : undefined,
+        ariaChecked: link.id === currentId,
+        className: link.id === currentId ? 'bg-surface-nav-selected' : undefined,
         icon: (
           <span className="text-text-primary flex" aria-hidden="true">
             <SidebarIcon icon={link.icon} className="size-5" />
@@ -70,7 +75,7 @@ function Switcher({
     [
       links,
       panelId,
-      activeId,
+      currentId,
       localize,
       setActive,
       onNavigate,

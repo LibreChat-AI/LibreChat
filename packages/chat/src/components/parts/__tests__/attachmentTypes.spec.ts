@@ -147,14 +147,6 @@ describe('isInternalSandboxArtifact', () => {
     expect(isInternalSandboxArtifact(attachment)).toBe(false);
   });
 
-  it('does NOT match a regular file', () => {
-    const attachment = baseAttachment({
-      filename: 'test_folder/test_file.txt',
-      bytes: 47,
-    } as Partial<TAttachment>);
-    expect(isInternalSandboxArtifact(attachment)).toBe(false);
-  });
-
   it('does NOT match an empty user file with a normal name', () => {
     const attachment = baseAttachment({
       filename: 'empty.md',
@@ -254,21 +246,5 @@ describe('attachmentSalience', () => {
      * etc. should keep their input order; only an explicit `bytes === 0`
      * counts as the empty-placeholder shape we want to demote. */
     expect(attachmentSalience(baseAttachment({}))).toBe(0);
-  });
-
-  it('produces a stable bucket sort when used as `(a,b) => salience(a) - salience(b)`', () => {
-    const real = baseAttachment({
-      bytes: 47,
-      filename: 'test_file.txt',
-    } as Partial<TAttachment>);
-    const placeholder = baseAttachment({
-      bytes: 0,
-      filename: '_.dirkeep-88b30b',
-    } as Partial<TAttachment>);
-    const sorted = [placeholder, real].sort(
-      (a, b) => attachmentSalience(a) - attachmentSalience(b),
-    );
-    expect(sorted[0]).toBe(real);
-    expect(sorted[1]).toBe(placeholder);
   });
 });

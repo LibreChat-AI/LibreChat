@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { ConfigStoreHarness } from './conformance';
 import { describeConfigStoreConformance } from './conformance';
+import { loseNextConfigCreate } from '~/methods/test-helpers';
 import { createConfigStore } from '~/methods/config';
 import { createConfigModel } from '~/models/config';
 
@@ -32,17 +33,7 @@ const harness: ConfigStoreHarness = {
     await mongoose.models.Config.deleteMany({});
   },
 
-  /** The driver applies the insert, then reports the error a dropped connection gives. */
-  loseNextCreateAcknowledgement() {
-    const collection = mongoose.models.Config.collection;
-    const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
-    jest.spyOn(collection, 'findOneAndUpdate').mockImplementationOnce((async (
-      ...args: Parameters<typeof findOneAndUpdate>
-    ) => {
-      await findOneAndUpdate(...args);
-      throw new mongoose.mongo.MongoNetworkError('connection reset after the write was applied');
-    }) as unknown as typeof collection.findOneAndUpdate);
-  },
+  loseNextCreateAcknowledgement: () => loseNextConfigCreate(mongoose),
 };
 
 describeConfigStoreConformance(harness);

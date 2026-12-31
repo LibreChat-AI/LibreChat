@@ -25,11 +25,14 @@ import {
 import { configSchema, messageFilterPiiSchema } from './config';
 
 /** The server registers RE2 at startup (`configureMessageFilterRegexValidator`); do the same here. */
-const re2Sizer = (pattern: string): number | null => {
+const re2Sizer = (pattern: string): { programSize: number; matchesEmpty: boolean } | null => {
   try {
     const compiled = RE2JS.compile(pattern);
     try {
-      return compiled.programSize();
+      return {
+        programSize: compiled.programSize(),
+        matchesEmpty: compiled.matcher('').find(),
+      };
     } finally {
       compiled.reset();
     }
@@ -122,6 +125,39 @@ describe('filtersConfigSchema', () => {
     expect(
       filtersConfigSchema.safeParse({ messages: { pii: { action: 'forward' } } }).success,
     ).toBe(false);
+  });
+
+  it('rejects empty-matching custom patterns for action redact while keeping block and audit accepted', () => {
+    const withPattern = (action: 'block' | 'audit' | 'redact' | undefined, regex: string) =>
+      filtersConfigSchema.safeParse({
+        messages: {
+          pii: {
+            ...(action == null ? {} : { action }),
+            starterPatterns: [],
+            customPatterns: [{ id: 'rule', label: 'Rule', regex }],
+          },
+        },
+      });
+
+    for (const regex of ['a*', 'foo|']) {
+      const redacted = withPattern('redact', regex);
+      expect(redacted.success).toBe(false);
+      if (!redacted.success) {
+        expect(redacted.error.issues[0]?.path).toEqual([
+          'messages',
+          'pii',
+          'customPatterns',
+          0,
+          'regex',
+        ]);
+        expect(redacted.error.issues[0]?.message).toContain('empty string');
+      }
+      expect(withPattern(undefined, regex).success).toBe(true);
+      expect(withPattern('block', regex).success).toBe(true);
+      expect(withPattern('audit', regex).success).toBe(true);
+    }
+
+    expect(withPattern('redact', 'ORG-[A-Z0-9]+').success).toBe(true);
   });
 
   it('bounds opt-in transformation controls and validates placeholder categories', () => {

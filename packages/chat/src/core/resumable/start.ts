@@ -10,10 +10,12 @@ export const getReconnectDelay = (attempt: number): number =>
 export const START_GENERATION_NETWORK_RETRIES = 3;
 export const START_GENERATION_READINESS_TIMEOUT_MS = 120000;
 const SERVER_NOT_READY_CODE = 'SERVER_NOT_READY';
+const RUN_NOT_TAKEN_HEADER = 'x-lc-run-not-taken';
 const PREDECESSOR_MISMATCH_CODE = 'GENERATION_PREDECESSOR_MISMATCH';
 const STEER_RECOVERY_REQUEST_PREFIX = 'steer-recovery:';
 
 export type StartGenerationError = {
+  hadNetworkRetry?: boolean;
   code?: string;
   response?: {
     status?: number;
@@ -188,6 +190,25 @@ export const isServerNotReadyError = (error: unknown): boolean => {
   return candidate?.response?.status === 503 && code === SERVER_NOT_READY_CODE;
 };
 
+/** Whether a 503 start refusal explicitly reports that no run host took the turn. */
+export const isRunNotTakenError = (error: unknown): boolean => {
+  const candidate = toStartGenerationError(error);
+  if (candidate?.response?.status !== 503) {
+    return false;
+  }
+  const headers = candidate.response.headers;
+  if (headers == null) {
+    return false;
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() === RUN_NOT_TAKEN_HEADER) {
+      const raw = Array.isArray(value) ? value[0] : value;
+      return String(raw).trim() === '1';
+    }
+  }
+  return false;
+};
+
 export const getRetryAfterDelay = (error: unknown, fallbackDelay: number): number => {
   const headers = toStartGenerationError(error)?.response?.headers;
   const rawValue = headers?.['retry-after'] ?? headers?.['Retry-After'];
@@ -223,3 +244,23 @@ export const waitForRetryDelay = (delay: number, signal?: AbortSignal): Promise<
 
     signal?.addEventListener('abort', onAbort, { once: true });
   });
+
+/**
+ * Sends a decision until the server is ready for it. That answer says nothing was started, so the
+ * same decision may be sent again; every other failure is the caller's. The pause grows, as each
+ * try counts against the limit of messages a person may send.
+ */
+export async function sendWhenReady<T>(send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const deadline = Date.now() + START_GENERATION_READINESS_TIMEOUT_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send();
+    } catch (error) {
+      const remaining = deadline - Date.now();
+      if (!isServerNotReadyError(error) || remaining <= 0) throw error;
+      const backoff = Math.min(1000 * Math.pow(2, attempt), 8000);
+      const delay = Math.min(Math.max(getRetryAfterDelay(error, 0), backoff), remaining);
+      if (!(await waitForRetryDelay(delay, signal))) throw error;
+    }
+  }
+}

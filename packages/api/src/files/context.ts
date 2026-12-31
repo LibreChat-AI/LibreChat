@@ -1,7 +1,13 @@
 import { logger } from '@librechat/data-schemas';
-import { FileSources, mergeFileConfig, hasModelReadableText } from 'librechat-data-provider';
+import {
+  FileSources,
+  formatPdfPages,
+  resolveFileTokenLimit,
+  mergeFileConfig,
+  hasModelReadableText,
+} from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
-import type { SentAttachmentHandler } from './encode/utils';
+import type { SentAttachmentHandler } from './encode/sent';
 import type { TokenCountFn } from '~/utils/text';
 import type { TurnCaller } from '~/agents/scope';
 import type { RequestBody } from '~/types';
@@ -20,6 +26,20 @@ export type TextCaller = TurnCaller & { body?: Pick<RequestBody, 'fileTokenLimit
 export const ATTACHMENT_ONLY_TEXT = 'Please refer to the attached file(s).';
 
 /**
+ * Names the files of a message that the model gets no content of, because only tools open them.
+ * The notes of those tools list every file of the chat; this tells which message brought which.
+ * Built from the message alone, so it reads the same on every later turn.
+ */
+export function describeToolFiles(
+  files: readonly ({ filename?: string; llmDeliveryPath?: string | null } | null | undefined)[],
+): string | undefined {
+  const names = files.flatMap((file) =>
+    file?.llmDeliveryPath === 'none' && file.filename ? [JSON.stringify(file.filename)] : [],
+  );
+  return names.length ? `Files attached to this message: ${names.join(', ')}` : undefined;
+}
+
+/**
  * Title-generation input for a turn the user sent without typing anything.
  * Immediate title timing runs before any response exists, so the attachment
  * filenames are the only conversation-specific signal available; without them
@@ -34,25 +54,20 @@ export function getAttachmentTitleText(files?: TFile[] | null): string {
   return filenames.length > 0 ? `Attached file(s): ${filenames.join(', ')}` : '';
 }
 
+export { resolveFileTokenLimit };
+
 /**
- * The file token limit for one request. A conversation may ask for less than the configured
- * limit, never more: the configured limit is the upper bound. Without a usable value from the
- * request, the configured limit applies.
+ * Tells the model that it has only the start of a file. Built from the name alone, so the prompt
+ * stays the same on every later turn.
  */
-export function resolveFileTokenLimit(
-  requested: number | string | undefined,
-  configured: number | undefined,
-): number | undefined {
-  const value = typeof requested === 'string' && requested.trim() ? Number(requested) : requested;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    return configured;
-  }
-  return configured == null ? value : Math.min(value, configured);
-}
+const describeCut = (filename: string): string =>
+  `[The file ${JSON.stringify(filename)} continues. Only the first part is included here because of its length.]`;
 
 /**
  * Extracts text context from attachments and returns formatted text.
  * This handles text that was already extracted from files (OCR, transcriptions, document text, etc.)
+ * A file over the token limit is cut, and a line outside the block of file text says so. That line
+ * counts toward the limit; a limit too small to hold it and some text leaves it out.
  * @param params - The parameters object
  * @param params.attachments - Array of file attachments
  * @param params.req - Express request object for config access
@@ -65,7 +80,7 @@ export async function extractFileContext({
   onSentFile,
   tokenCountFn,
 }: {
-  attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename'> & {
+  attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename' | 'pdfGaps'> & {
     file_id?: string;
     source?: string;
     llmDeliveryPath?: string;
@@ -86,11 +101,13 @@ export async function extractFileContext({
   );
 
   if (!fileTokenLimit) {
-    // If no token limit, return undefined (no processing)
     return undefined;
   }
 
   let resultText = '';
+  let isBlockOpen = false;
+  let notes = '';
+  let position = 0;
 
   for (const file of attachments) {
     const source = file.source ?? FileSources.local;
@@ -100,10 +117,14 @@ export async function extractFileContext({
 
     const hasTextDelivery = file.llmDeliveryPath === 'text' || source === FileSources.text;
     if (hasTextDelivery && hasModelReadableText(file) && file.text) {
+      const note = describeCut(file.filename);
+      const noteTokens = await tokenCountFn(note);
+      const hasRoom = noteTokens < fileTokenLimit;
       const { text: limitedText, wasTruncated } = await processTextWithTokenLimit({
         text: file.text,
         tokenLimit: fileTokenLimit,
         tokenCountFn,
+        reserve: hasRoom ? noteTokens : 0,
       });
 
       if (wasTruncated) {
@@ -112,15 +133,33 @@ export async function extractFileContext({
         );
       }
 
-      resultText += `${!resultText ? 'Attached document(s):\n```md' : '\n\n---\n\n'}# "${file.filename}"\n${limitedText}\n`;
-      onSentFile?.(file);
+      if (!resultText) {
+        resultText = 'Attached document(s):\n```md';
+      } else {
+        resultText += isBlockOpen ? '\n\n---\n\n' : '\n\n```md\n';
+      }
+      resultText += `# "${file.filename}"\n${limitedText}\n`;
+      isBlockOpen = !(wasTruncated && hasRoom);
+      if (!isBlockOpen) {
+        resultText += `\n\`\`\`\n${note}`;
+      }
+      position++;
+      const gaps = file.pdfGaps;
+      const pages =
+        gaps &&
+        !wasTruncated &&
+        limitedText.trim() &&
+        formatPdfPages(gaps, (start, end) => start + ' to ' + end);
+      if (pages) {
+        const label = gaps.missing === 1 ? 'page' : 'pages';
+        notes += `\nLibreChat note for document ${position}: no readable text on ${label} ${pages}${pages.endsWith('…') ? '' : '.'}`;
+      }
+      onSentFile?.(file, pages ? 'pdfGaps' : undefined);
     }
   }
 
-  if (resultText) {
-    resultText += '\n```';
-    return resultText;
+  if (!resultText) {
+    return undefined;
   }
-
-  return undefined;
+  return (isBlockOpen ? `${resultText}\n\`\`\`` : resultText) + notes;
 }

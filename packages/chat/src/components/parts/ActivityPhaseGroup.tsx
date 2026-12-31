@@ -36,6 +36,7 @@ import { useKeptFocus } from '../../react/parts/memory';
 import { mapAttachments } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
 import useServerIcons from '../../react/parts/icons';
+import useToolLabels from '../../react/parts/labels';
 import StackedToolIcons from './StackedToolIcons';
 import PackageLivePhaseHeader from './phase/Live';
 import { HeaderActionSlotContext } from './slot';
@@ -74,6 +75,14 @@ function schedulePostPaint(callback: () => void): () => void {
     }
   };
 }
+
+/** How many calls of a span were stopped, in words. */
+const nameStopped = (localize: ReturnType<typeof useLocalize>, count: number): string =>
+  count > 0
+    ? localize(count === 1 ? 'com_ui_one_action_cancelled' : 'com_ui_n_actions_cancelled', {
+        0: String(count),
+      })
+    : '';
 
 /** Glyphs a span header shows: up to this many, of which at most `SPAN_SITES`
  *  are the sites a web search read. */
@@ -158,10 +167,11 @@ function LivePhaseHeader({
   const language = useLanguage();
   const host = useMessagePartsHost();
   const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
+  const findLabel = useToolLabels();
   const attachmentsById = useMemo(() => mapAttachments(attachments ?? []), [attachments]);
   const activity = useMemo(
-    () => getLiveActivity(parts, localize, mcpServerNames, attachmentsById, expanded),
-    [parts, localize, mcpServerNames, attachmentsById, expanded],
+    () => getLiveActivity(parts, localize, mcpServerNames, attachmentsById, expanded, findLabel),
+    [parts, localize, mcpServerNames, attachmentsById, expanded, findLabel],
   );
   /** A code card names its sandbox startup from events outside the content
    *  array. The row reads the same signal for its newest call, so the span
@@ -209,12 +219,7 @@ function LivePhaseHeader({
     failed > 0
       ? localize('com_ui_n_of_n_actions_failed', { 0: String(failed), 1: String(total) })
       : '';
-  const cancelledNote =
-    cancelled > 0
-      ? localize(cancelled === 1 ? 'com_ui_one_action_cancelled' : 'com_ui_n_actions_cancelled', {
-          0: String(cancelled),
-        })
-      : '';
+  const cancelledNote = nameStopped(localize, cancelled);
   const detail = [failedNote, cancelledNote].filter(Boolean).join(' · ');
 
   /** Announcements have their own identity, apart from the ticker's. A line
@@ -338,6 +343,7 @@ export default function ActivityPhaseGroup({
    *  line read, so the three can never disagree about the count. */
   const {
     failed: failedCount,
+    cancelled: cancelledCount,
     empty: emptyCount,
     doubtful: doubtfulCount,
     notRun: notRunCount,
@@ -345,10 +351,11 @@ export default function ActivityPhaseGroup({
   } = useMemo(
     () =>
       outcomeParts == null
-        ? { failed: 0, empty: 0, doubtful: 0, notRun: 0, total: 0 }
+        ? { failed: 0, cancelled: 0, empty: 0, doubtful: 0, notRun: 0, total: 0 }
         : summarizeSpan(outcomeParts, attachmentsById),
     [outcomeParts, attachmentsById],
   );
+  const cancelledNote = nameStopped(localize, cancelledCount);
   const emptyNote =
     emptyCount > 0 ? localize('com_ui_n_actions_empty', { 0: String(emptyCount) }) : '';
   const notRunNote =
@@ -634,7 +641,9 @@ export default function ActivityPhaseGroup({
             aria-label={
               showLiveHeader
                 ? undefined
-                : [label, emptyNote, notRunNote, doubtLabel].filter(Boolean).join(', ')
+                : [label, cancelledNote, emptyNote, notRunNote, doubtLabel]
+                    .filter(Boolean)
+                    .join(', ')
             }
             /** Unresolved ids are skipped, so one list covers a row with no
              *  multiplier, no outcome note and no doubt as well as a row with all. */
@@ -667,6 +676,7 @@ export default function ActivityPhaseGroup({
                   )}
                 </RailGlyph>
                 <PhaseLabel text={label} animate={smoothStreaming} />
+                {cancelledNote && <QuietNote>{cancelledNote}</QuietNote>}
                 {emptyNote && <QuietNote>{emptyNote}</QuietNote>}
                 {notRunNote && <QuietNote>{notRunNote}</QuietNote>}
               </>

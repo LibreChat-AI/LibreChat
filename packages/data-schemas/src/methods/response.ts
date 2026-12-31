@@ -16,6 +16,7 @@ import {
   responseOwnerScope,
   responseOwnerFilter,
   isResponseScopeClosed,
+  readResponseScopes,
   initializeResponseScopes,
 } from './responseScope';
 import { createStoredResponseModel, A2A_TASK_PREFIX } from '~/models/response';
@@ -34,6 +35,9 @@ export type {
   ResponseResumeIntent,
   ResponseTerminalReceipt,
 } from '~/models/response';
+
+/** Who reads a response, with its conversation where the reader knows it. */
+export type ResponseReader = ResponseOwner & { conversationId?: string };
 
 export interface ResponseReservation extends ResponseOwner {
   /** A successful reservation durably accepts publication work. */
@@ -261,7 +265,8 @@ export interface ResponseStorage {
     responseId: string,
     token: { kind: 'create' | 'resume'; id: string },
   ): Promise<boolean>;
-  read(owner: ResponseOwner, responseId: string): Promise<StoredResponseRecord | null>;
+  /** An owner that names the conversation, as a stored response does, saves a round trip. */
+  read(owner: ResponseReader, responseId: string): Promise<StoredResponseRecord | null>;
   /** Only how far it is, and when that was written. */
   readState(
     owner: ResponseOwner,
@@ -295,6 +300,7 @@ export interface ResponseStorage {
     owner: ResponseOwner,
     responseId: string,
     now: number,
+    options?: { unlessPrepared: boolean },
   ): Promise<StoredResponseRecord | null>;
 }
 
@@ -427,16 +433,32 @@ export function createResponseStorage(
       ...(rows.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
     };
   }
+  /** The response, unless its scope is closed. Both are looked up at once if the reader knows the
+   * conversation; a response of another one is checked against its own. */
+  async function whileOpen<T extends StoredResponseRecord>(
+    { userId, tenantId, conversationId }: ResponseReader,
+    found: Promise<T | null>,
+  ): Promise<T | null> {
+    const owner = { userId, tenantId };
+    const [record, closed] = await Promise.all([
+      found,
+      conversationId != null && isResponseScopeClosed(mongoose, owner, conversationId),
+    ]);
+    if (!record) return null;
+    if (record.conversationId === conversationId) return closed ? null : record;
+    return (await isResponseScopeClosed(mongoose, owner, record.conversationId)) ? null : record;
+  }
   /** The check every write of an accepted run makes first. The writes that follow only update:
    * a scope that closes in between hides the row from every reader and then sweeps it. */
-  async function readOpen(owner: ResponseOwner, responseId: string) {
-    const record = await model
-      .findOne({ ...scope(owner), responseId })
-      .read('primary')
-      .lean();
-    if (!record || (await isResponseScopeClosed(mongoose, owner, record.conversationId)))
-      return null;
-    return record;
+  function readOpen(owner: ResponseReader, responseId: string) {
+    return whileOpen(
+      owner,
+      model
+        .findOne({ ...scope(owner), responseId })
+        .read('primary')
+        .lean()
+        .exec(),
+    );
   }
   /** Joins a run to its open conversation and aligns every response with the earliest deadline.
    * Raising the revision also stops a replacement of the conversation id that saw no response. */
@@ -850,14 +872,16 @@ export function createResponseStorage(
           replayed: true,
         };
       };
-      const prior = await find();
-      await initializeResponseScopes(
-        mongoose,
-        responseScopeKeys(input, prior?.conversationId ?? input.conversationId),
-      );
-      if (prior) return replay(prior);
-      if (await isResponseScopeClosed(mongoose, input, input.conversationId))
-        return { ok: false, code: 'response_unavailable' };
+      const [prior, scopes] = await Promise.all([
+        find(),
+        readResponseScopes(mongoose, input, input.conversationId),
+      ]);
+      if (prior) {
+        await initializeResponseScopes(mongoose, responseScopeKeys(input, prior.conversationId));
+        return replay(prior);
+      }
+      await scopes.createMissing();
+      if (scopes.closed) return { ok: false, code: 'response_unavailable' };
       // Add first, then check. An eraser closes a scope and then sweeps its rows, so either it
       // finds this row or `admit` finds the scope closed. The unique request key picks one winner.
       let record: StoredResponseRecord & { _id: unknown };
@@ -913,10 +937,10 @@ export function createResponseStorage(
       });
     },
     async listPendingTerminals(cursor, limit, before) {
-      // `materializing` is brief, so the `{ status, _id }` index leaves few rows to check.
+      // A receipt without a chat turn keeps its active status. Use the same { status, _id } index.
       return scanOwners(cursor, limit, {
-        status: 'materializing',
-        pendingTerminal: { $exists: true },
+        status: { $in: [...active, 'materializing'] },
+        $or: [{ pendingTerminal: { $exists: true } }, { preparedTerminal: { $exists: true } }],
         updatedAt: { $lte: before },
       });
     },
@@ -967,11 +991,14 @@ export function createResponseStorage(
       );
       return updated.matchedCount === 1;
     },
-    async read(owner, responseId) {
-      const record = await model.findOne({ ...scope(owner), responseId }).lean();
-      if (record && (await isResponseScopeClosed(mongoose, owner, record.conversationId)))
-        return null;
-      return record;
+    read(owner, responseId) {
+      return whileOpen(
+        owner,
+        model
+          .findOne({ ...scope(owner), responseId })
+          .lean()
+          .exec(),
+      );
     },
     async readState(owner, responseId) {
       return model
@@ -980,12 +1007,23 @@ export function createResponseStorage(
         .lean();
     },
     async readCleanupIdentity(owner, responseId, retained) {
-      const record = await model
+      const readAnchors = (conversationId: string) =>
+        createResponseScopeModel(mongoose)
+          .find({ _id: { $in: responseScopeKeys(owner, conversationId) } })
+          .select('closed expiredAt deadline')
+          .lean()
+          .exec();
+      const readRecord = model
         .findOne({ ...responseOwnerScope(owner), responseId })
         .select(
           'userId tenantId responseId agentId conversationId requestKey sourceKeyId parentMessageId generationCreatedAt expiredAt pendingTerminal.checkpointNamespace pendingTerminal.checkpointConfigJSON preparedTerminal.checkpointNamespace preparedTerminal.checkpointConfigJSON review.checkpointConfigJSON review.providerExecutionId',
         )
-        .lean();
+        .lean()
+        .exec();
+      const [record, retainedAnchors] = await Promise.all([
+        readRecord,
+        retained && readAnchors(retained.conversationId),
+      ]);
       // Retained data comes only from an internal job/receipt, never request input.
       // Validate it even when the row exists before using any fallback checkpoint fields.
       const retainedCandidate =
@@ -1004,10 +1042,11 @@ export function createResponseStorage(
       if (!source) return null;
       const now = new Date();
       const [ownerKey, conversationKey] = responseScopeKeys(owner, source.conversationId);
-      const anchors = await createResponseScopeModel(mongoose)
-        .find({ _id: { $in: [ownerKey, conversationKey] } })
-        .select('closed expiredAt deadline')
-        .lean();
+      // A scope closes before its rows go, so the scope that explains a missing row is read after it.
+      const anchors =
+        record && retainedAnchors && record.conversationId === retained?.conversationId
+          ? retainedAnchors
+          : await readAnchors(source.conversationId);
       const ownerAnchor = anchors.find((anchor) => anchor._id === ownerKey);
       const conversationAnchor = anchors.find((anchor) => anchor._id === conversationKey);
       // A noted deadline counts once the row is gone, even if the scope still has a later one.
@@ -1185,7 +1224,7 @@ export function createResponseStorage(
         .lean();
       return record ? { ok: true, record } : conflict;
     },
-    async requestCancellation(owner, responseId, now) {
+    async requestCancellation(owner, responseId, now, options) {
       if (!Number.isFinite(now) || now <= 0) throw new TypeError('Invalid cancellation time');
       await model.updateOne(
         {
@@ -1194,6 +1233,7 @@ export function createResponseStorage(
           status: { $in: [...active, 'materializing'] },
           cancellationRequestedAt: { $exists: false },
           pendingTerminal: { $exists: false },
+          ...(options?.unlessPrepared && { preparedTerminal: { $exists: false } }),
         },
         { $set: { cancellationRequestedAt: now } },
       );

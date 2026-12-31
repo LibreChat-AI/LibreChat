@@ -1,3 +1,4 @@
+import { APPROVAL_EXPIRED_ERROR, ContentTypes } from 'librechat-data-provider';
 import type { TMessage, TPendingSteer, TAgentQueuedTurnReceipt } from 'librechat-data-provider';
 import type { useStore } from 'jotai';
 import type { StreamStatusResponse, GenerationProtocolVersion } from '../../../core';
@@ -8,8 +9,13 @@ import {
   parkDetachedRunEnd,
   isDetachedRunManual,
   detachedRunByConvoId,
+  queuedMessagesByConvoId,
 } from '../../steer/queue';
-import { settleFinishedSteers, isQueuedTurnSuccessorOwed } from '../../../core';
+import {
+  settleFinishedSteers,
+  isQueuedTurnSuccessorOwed,
+  pruneConfirmedQueuedMessages,
+} from '../../../core';
 import { revealedQueuedTurnFamily } from '../../steer/atoms';
 
 /** The steer chips a finished run settles. */
@@ -43,8 +49,8 @@ export type MissedRun = {
  * between two status reads, and its outcome is then the only trace of it here: it names the
  * reply, and a history without that reply predates the run, so reading it again shows the turn.
  *
- * Only a completed run is read this way, since that is the outcome whose reply is certain to be
- * stored. The run counts as drawn once a read asked for it has landed, whatever it held: a
+ * Expiry can also finish during the status read, after history already loaded the paused reply.
+ * Ask again if the reply lacks its notice. Once that read lands it counts as drawn: a
  * reply the user has since deleted stays absent, and asking on every status read would download
  * the conversation again for nothing. A read that failed has drawn nothing and nothing else
  * repeats it, so it is made again, each time after twice the wait and at most `REDRAW_LIMIT`
@@ -57,11 +63,12 @@ function drawMissedRun(
   terminal: StreamStatusResponse['terminalOutcome'],
   messages: TMessage[] | undefined,
 ): void {
-  if (terminal?.status !== 'complete') {
-    return;
-  }
-  if (messages?.some((message) => message.messageId === terminal.responseMessageId)) {
-    return;
+  if (terminal?.status !== 'complete' && !terminal?.approvalExpired) return;
+  const reply = messages?.find((message) => message.messageId === terminal.responseMessageId);
+  if (reply) {
+    if (!terminal.approvalExpired) return;
+    const last = reply.content?.[reply.content.length - 1];
+    if (last?.type === ContentTypes.ERROR && last.error === APPROVAL_EXPIRED_ERROR) return;
   }
   const now = Date.now();
   const last = drawn.get(conversationId);
@@ -146,6 +153,14 @@ export function settleFinishedRun({
   // Legacy or expired outcomes can only be inferred from rows returned by a fresh server read.
   const detachedFamily = detachedRunByConvoId(conversationId);
   const terminal = streamStatus.terminalOutcome;
+  const confirmedTerminal = terminal?.status === 'complete' ? terminal : undefined;
+  jotaiStore.set(queuedMessagesByConvoId(conversationId), (prev) =>
+    pruneConfirmedQueuedMessages(prev, {
+      messages: getMessages(),
+      userMessageIds: [confirmedTerminal?.userMessageId],
+      clientRequestIds: [confirmedTerminal?.clientRequestId],
+    }),
+  );
   if (
     terminal?.clientRequestId &&
     settleFirstQueue(jotaiStore, terminal.clientRequestId, conversationId)
@@ -158,10 +173,10 @@ export function settleFinishedRun({
   }
   const detachedRun = jotaiStore.get(detachedFamily);
   /** A run the pane left mid-stream reloads the history itself, below. */
-  if (detachedRun == null) {
+  if (detachedRun == null || terminal?.approvalExpired) {
     drawMissedRun(cache, drawn, conversationId, terminal, getMessages());
-    return;
   }
+  if (detachedRun == null) return;
   if (isDetachedRunManual(jotaiStore.get, conversationId, detachedRun)) {
     jotaiStore.set(detachedFamily, null);
     return;

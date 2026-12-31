@@ -10,9 +10,10 @@ import type {
 import type { ContinuationMessage } from './continuation';
 import type { ProcessResult, Spawn } from './process';
 import type { GuardFailureRule } from './guard';
-import { findAsker, followsHook } from './continuation';
+import { findAsker, followsHook, awaitsCaller } from './continuation';
 import { describeExit, runProcess } from './process';
 import { spawnWindowsProgram } from './windows';
+import { childEnv } from '~/utils/childEnv';
 
 /** The events of Agent Plugins §7.3. A client that supports portable hooks supports all of them. */
 export const PORTABLE_HOOK_EVENTS = [
@@ -277,6 +278,9 @@ export interface RegisterPortableHooksOptions extends PortableHookSettings {
   profiler?: ToolProfiler;
   /** For a run that goes on after a pause: what it said and was told before. */
   readEarlier?: () => Promise<readonly ContinuationMessage[]>;
+  /** §7.3.8: `false` where the agent could not go on, so nobody is asked whether it should. */
+  canContinue?: boolean;
+  clientToolNames?: ReadonlySet<string>;
 }
 
 const commonInput = ({ context }: PortableHookSettings): CommonInput => ({
@@ -284,11 +288,21 @@ const commonInput = ({ context }: PortableHookSettings): CommonInput => ({
   cwd: context.cwd,
 });
 
+type ToolHookInput = PreToolUseHookInput | PostToolUseHookInput | PostToolUseFailureHookInput;
+
+/**
+ * §7.3.6: some providers use the id of a call again in a later answer or for an agent that works
+ * beside this one. Each time the call belongs to another step, whose id a pause does not change.
+ * A call that no answer of a model holds, such as one from code, has no step.
+ */
+const toCallId = ({ stepId, runId, executingAgentId, toolUseId }: ToolHookInput): string =>
+  (stepId ? [stepId, toolUseId] : [runId, executingAgentId, toolUseId]).filter(Boolean).join(':');
+
 function toolFields(
-  input: PreToolUseHookInput | PostToolUseHookInput | PostToolUseFailureHookInput,
+  input: ToolHookInput,
 ): Pick<ToolInput, 'tool_use_id' | 'tool_name' | 'tool_input'> {
   return {
-    tool_use_id: input.toolUseId,
+    tool_use_id: toCallId(input),
     tool_name: input.toolName,
     tool_input: input.toolInput,
   };
@@ -302,15 +316,13 @@ async function runHandler<E extends PortableHookEvent>(
     ...run
   }: Pick<PortableHookRun<E>, 'event' | 'input' | 'handler' | 'timeoutMs' | 'signal'>,
 ): Promise<PortableHookResult<E>> {
-  /** PowerShell needs `PATHEXT` to find and run programs. */
-  const { PATHEXT } = process.env;
   const result = await runPortableHook({
     ...run,
     root,
     signal,
     env: {
       ...getDefaultEnvironment(),
-      ...(PATHEXT !== undefined && { PATHEXT }),
+      ...childEnv('command'),
       PLUGIN_ROOT: root,
       PLUGIN_DATA: dataDirectory,
     },
@@ -428,7 +440,10 @@ export function registerPortableHooks(options: RegisterPortableHooksOptions): nu
  * with every reason.
  */
 function registerStop(options: RegisterPortableHooksOptions): number {
-  const { registry, plugins, timeoutMs, readEarlier } = options;
+  const { registry, plugins, timeoutMs, readEarlier, canContinue = true } = options;
+  if (!canContinue) {
+    return 0;
+  }
   const handlers = plugins.flatMap((plugin) =>
     (plugin.hooks.Stop ?? []).map((handler) => ({ plugin, handler })),
   );
@@ -445,7 +460,7 @@ function registerStop(options: RegisterPortableHooksOptions): number {
       async (stop, signal) => {
         const { messages, stopReason, continuationCount, continuationBudgetRemaining } = stop;
         asked = false;
-        if (stopReason != null) {
+        if (stopReason != null || awaitsCaller(messages, options.clientToolNames)) {
           return {};
         }
         continued ??= continuationCount > 0 && followsHook((await readEarlier?.()) ?? []);

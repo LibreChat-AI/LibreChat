@@ -231,6 +231,21 @@ describe('desktop imperative drag resize, instant keyboard toggle, and focus han
     jest.restoreAllMocks();
   });
 
+  it('ignores a queued resize when released back at the origin before paint', () => {
+    jest.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
+    const { getByRole } = render(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory />
+      </MemoryRouter>,
+    );
+    const handle = getByRole('separator', { name: 'Resize sidebar' });
+    fireEvent(handle, new MouseEvent('pointerdown', { bubbles: true, clientX: 362 }));
+    fireEvent(window, new MouseEvent('pointermove', { clientX: 480 }));
+    fireEvent(window, new MouseEvent('pointerup', { clientX: 362 }));
+
+    expect(localStorage.getItem('side:width')).toBeNull();
+  });
+
   it('updates aside width and aria-valuenow imperatively during drag and commits once on pointerup', () => {
     const { container, getByRole } = render(
       <MemoryRouter>

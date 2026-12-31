@@ -1,11 +1,13 @@
-import { cloneElement, useMemo, useState } from 'react';
+import { cloneElement, useContext, useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Clock, Plus } from 'lucide-react';
+import { Clock, Plus, Workflow } from 'lucide-react';
 import { Button, DropdownPopup } from '@librechat/client';
 import type { ConnectionChoice, ConnectionProvider } from 'librechat-data-provider';
 import type { MenuItemProps } from '@librechat/client';
-import type { RefObject } from 'react';
+import type { Ref } from 'react';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
+import { AddLabel } from '~/components/SidePanel/Agents/Page/ActionHead';
+import { CardContext } from '~/components/Workspace/Page/Section';
 import CreateButton from '~/components/Workspace/CreateButton';
 import { useLocalize } from '~/hooks';
 
@@ -38,13 +40,17 @@ interface CreateMenuProps {
   connections: readonly ConnectionChoice[];
   /** Compact `section-add` style used inside Agent Builder's Automations section. */
   compact?: boolean;
+  /** The agent page names what is being added, even for one available trigger. */
+  addLabel?: string;
   /** Optional menuId override when mounted alongside another CreateMenu. */
   menuId?: string;
   /** Optional test id override (defaults to `automations-create-menu`). */
   testId?: string;
   /** Hide unconnected providers when the caller only offers direct creation (e.g. Agent Builder). */
   hideUnconnected?: boolean;
-  triggerRef?: RefObject<HTMLButtonElement>;
+  /** Why no event can start a run, said where an event trigger would otherwise be offered. */
+  eventsNotice?: string;
+  triggerRef?: Ref<HTMLButtonElement>;
   onPick: (trigger: CreateTrigger) => void;
   onConnect: (provider: ConnectionProvider) => void;
 }
@@ -61,15 +67,19 @@ export default function CreateMenu({
   canSetup,
   connections,
   compact = false,
+  addLabel,
   menuId = 'automations-create-menu',
   testId = 'automations-create-menu',
   hideUnconnected = false,
+  eventsNotice,
   triggerRef,
   onPick,
   onConnect,
 }: CreateMenuProps) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
+  /** In a card the button's text ends where the card's fields do. */
+  const card = useContext(CardContext);
 
   const connectedProviders = useMemo(
     () => new Set(connections.map((choice) => choice.provider)),
@@ -99,10 +109,13 @@ export default function CreateMenu({
     })) {
       const connected = connectedProviders.has(provider);
       const providerName = localize(sourceLabels[provider]);
+      const eventLabel = addLabel
+        ? localize('com_ui_automations_event_provider', { 0: providerName })
+        : providerName;
       entries.push({
         id: `${menuId}-${provider}`,
         label: connected
-          ? providerName
+          ? eventLabel
           : localize('com_ui_automations_connect_provider', { 0: providerName }),
         icon: <ProviderIcon provider={provider} />,
         onClick: () => {
@@ -114,15 +127,33 @@ export default function CreateMenu({
         },
       });
     }
+    if (eventsNotice != null) {
+      entries.push({
+        id: `${menuId}-events-notice`,
+        label: localize('com_ui_events_group_event'),
+        render: ({ children, ...props }) => (
+          <div {...props}>
+            {children}
+            <span className="text-text-secondary col-start-2 text-xs">{eventsNotice}</span>
+          </div>
+        ),
+        icon: <Workflow aria-hidden="true" />,
+        disabled: true,
+        className:
+          'grid max-w-72 grid-cols-[auto_1fr] gap-y-1 whitespace-normal hover:bg-transparent',
+      });
+    }
     return entries;
   }, [
     menuId,
+    addLabel,
     canSchedule,
     atScheduleLimit,
     canEvents,
     canSetup,
     connections,
     hideUnconnected,
+    eventsNotice,
     connectedProviders,
     localize,
     onPick,
@@ -133,11 +164,18 @@ export default function CreateMenu({
     return null;
   }
 
-  const label = localize('com_ui_automations_new');
+  const label = addLabel ?? localize('com_ui_automations_new');
   const trigger = compact ? (
-    <Button type="button" variant="section-add" size="xs" aria-label={label}>
-      <Plus className="size-3.5" aria-hidden="true" />
-      <span>{localize('com_ui_add')}</span>
+    <Button
+      type="button"
+      variant="section-add"
+      size={addLabel ? undefined : 'xs'}
+      className={card && !addLabel ? '-me-2.5' : undefined}
+      data-open={open ? '' : undefined}
+      aria-label={label}
+    >
+      <Plus data-add-icon="" className="size-3.5" aria-hidden="true" />
+      {addLabel ? <AddLabel label={addLabel} /> : <span>{localize('com_ui_add')}</span>}
     </Button>
   ) : (
     <CreateButton label={label} />

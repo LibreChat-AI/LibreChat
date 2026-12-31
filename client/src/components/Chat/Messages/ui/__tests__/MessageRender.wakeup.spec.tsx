@@ -99,6 +99,7 @@ function renderMessage(
   siblings: { siblingIdx?: number; siblingCount?: number } = {},
 ) {
   const queryClient = new QueryClient();
+  queryClient.setQueryData([QueryKeys.endpoints], {});
   queryClient.setQueryData(
     [QueryKeys.messages, 'conversation-1'],
     [

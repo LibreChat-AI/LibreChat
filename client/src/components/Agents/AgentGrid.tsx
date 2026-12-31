@@ -20,16 +20,20 @@ interface AgentGridProps {
   sort?: t.AgentSortOption;
   /** When 1, restrict the list to agents authored by the current user. */
   mine?: 0 | 1;
-  /** Clears the search, offered when it is what left the grid empty. */
   /** Inside a page that has other content, so an empty grid does not claim the viewport. */
   compact?: boolean;
   /** Shares a scroller with other content, so the grid never moves it on its own. */
   embedded?: boolean;
+  /** Agents (`_id`) the page already shows as something else, so the grid leaves them out. */
+  exclude?: ReadonlySet<string>;
+  /** `exclude` is not known yet: the grid loads until then, so no card shows and then goes. */
+  pending?: boolean;
+  /** The listings count already describes the search field. */
+  hasListings?: boolean;
+  /** Told whether `exclude` took every agent there is. */
+  onCovered?: (covered: boolean) => void;
 }
 
-/**
- * Component for displaying a grid of agent cards
- */
 const AgentGrid: React.FC<AgentGridProps> = ({
   category,
   searchQuery,
@@ -39,10 +43,13 @@ const AgentGrid: React.FC<AgentGridProps> = ({
   mine,
   compact,
   embedded,
+  exclude,
+  pending,
+  hasListings,
+  onCovered,
 }) => {
   const localize = useLocalize();
 
-  // Get category data from API
   const { categories } = useAgentCategories();
 
   // Build query parameters based on current state. Keep this aligned with the
@@ -75,7 +82,6 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     return params;
   }, [category, searchQuery, sort, mine]);
 
-  // Use infinite query for marketplace agents
   const {
     data,
     dataUpdatedAt,
@@ -107,13 +113,20 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     }
     return agents;
   }, [data?.pages]);
+  const keptAgents = useMemo(
+    () =>
+      exclude?.size
+        ? currentAgents.filter((agent) => agent._id == null || !exclude.has(agent._id))
+        : currentAgents,
+    [currentAgents, exclude],
+  );
 
   /**
    * `keepPreviousData` deliberately leaves the prior query's pages in `data` while a
    * replacement scope is loading or failing. Those rows belong to another search/filter
    * scope and must not remain actionable while the new request reports its result.
    */
-  const visibleAgents = isPreviousData ? [] : currentAgents;
+  const visibleAgents = isPreviousData || pending ? [] : keptAgents;
   const hasData = visibleAgents.length > 0;
   const scopeKey = useMemo(() => JSON.stringify(queryParams), [queryParams]);
   /**
@@ -170,7 +183,19 @@ const AgentGrid: React.FC<AgentGridProps> = ({
   }
   const heldFailure = failureRef.current?.scope === scopeKey ? failureRef.current : null;
   const failure = heldFailure?.error ?? null;
-  const isPendingResults = isPreviousData || (!hasData && (isLoading || isFetching || hasNextPage));
+  const isPendingResults =
+    pending || isPreviousData || (!hasData && (isLoading || isFetching || hasNextPage));
+  const covered =
+    !failure &&
+    !pending &&
+    !isPreviousData &&
+    !hasNextPage &&
+    currentAgents.length > 0 &&
+    keptAgents.length === 0;
+  useLayoutEffect(() => {
+    onCovered?.(covered);
+    return () => onCovered?.(false);
+  }, [covered, onCovered]);
   useLayoutEffect(() => {
     if (!embedded && isPendingResults && scrollElementRef.current) {
       scrollElementRef.current.scrollTop = 0;
@@ -260,10 +285,10 @@ const AgentGrid: React.FC<AgentGridProps> = ({
 
   // An empty cursor page can occur when its selected agents change during the request.
   useEffect(() => {
-    if (data && !hasData && hasNextPage && !isFetching && !error) {
+    if (data && !pending && !hasData && hasNextPage && !isFetching && !error) {
       loadMore();
     }
-  }, [data, hasData, hasNextPage, isFetching, error, loadMore]);
+  }, [data, pending, hasData, hasNextPage, isFetching, error, loadMore]);
 
   /**
    * Get category display name from API data or use fallback
@@ -333,11 +358,14 @@ const AgentGrid: React.FC<AgentGridProps> = ({
            was waiting for. `cancelRefetch: false` so a click, the card's backoff and the
            query's own reconnect refetch coalesce into one request instead of each
            restarting the previous one. */
-        onRetry={() =>
+        onRetry={() => {
+          if (isFetching) {
+            return;
+          }
           void (heldFailure?.kind === 'next-page' && heldFailure.pages > 0
             ? fetchNextPage({ cancelRefetch: false })
-            : refetch({ cancelRefetch: false }))
-        }
+            : refetch({ cancelRefetch: false }));
+        }}
         isRetrying={isFetching}
         context={{
           searchQuery,
@@ -381,7 +409,7 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     listPlaceholder = (
       <GridSkeleton scrollElementRef={scrollElementRef} label={localize('com_agents_loading')} />
     );
-  } else if (!hasData) {
+  } else if (!hasData && !covered) {
     listPlaceholder = (
       /* The same states the workspace sections show, centered in what is left of the page. */
       <div
@@ -413,7 +441,6 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     );
   }
 
-  // Main content component with proper semantic structure
   const mainContent = (
     <div
       ref={panelRef}
@@ -426,12 +453,19 @@ const AgentGrid: React.FC<AgentGridProps> = ({
          still take focus the rows dropped when a scope change remounted them. */
       tabIndex={isPendingResults ? 0 : -1}
     >
-      {hasData && !failure && (
-        <div id="search-results-count" className="sr-only" aria-live="polite" aria-atomic="true">
-          {localize('com_agents_grid_announcement', {
-            count: visibleAgents?.length || 0,
-            category: getCategoryDisplayName(category),
-          })}
+      {((hasData && !failure) || (embedded && !hasListings)) && (
+        <div
+          id={hasListings ? undefined : 'search-results-count'}
+          className="sr-only"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {!failure &&
+            !isPendingResults &&
+            localize('com_agents_grid_announcement', {
+              count: visibleAgents.length,
+              category: getCategoryDisplayName(category),
+            })}
         </div>
       )}
 
@@ -452,7 +486,7 @@ const AgentGrid: React.FC<AgentGridProps> = ({
         embedded={embedded}
       />
 
-      {isFetchingNextPage && (
+      {isFetchingNextPage && hasData && (
         <div
           className="flex justify-center py-8"
           role="status"

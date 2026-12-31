@@ -114,7 +114,7 @@ export default function Usage({
     <section
       aria-labelledby={headingId}
       data-testid={testId}
-      className="border-border-light rounded-theme-menu-panel min-w-0 border p-3 [--collapsible-duration:0.25s] [--collapsible-ease:cubic-bezier(0.4,0,0.2,1)]"
+      className="border-border-light rounded-theme-hover-card min-w-0 border p-3 [--collapsible-duration:0.25s] [--collapsible-ease:cubic-bezier(0.4,0,0.2,1)]"
     >
       <Collapsible open={expanded} onOpenChange={setExpanded}>
         <h3 aria-labelledby={headingId}>

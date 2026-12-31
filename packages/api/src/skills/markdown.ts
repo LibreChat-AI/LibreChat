@@ -1,7 +1,7 @@
 import yaml from 'js-yaml';
 import { isDeepStrictEqual } from 'node:util';
+import { skillFrontmatterOpening } from 'librechat-data-provider';
 import {
-  escapeRegExp,
   validateSkillBody,
   PACKAGE_PATH_CHARS,
   validateRelativePath,
@@ -124,13 +124,13 @@ export function splitSkillFrontmatter(content: string):
   | {
       block: string;
       body: string;
-      /** Each fence stands alone on its line, so every reader finds the same block. */
+      /** Both fences are plain, so the editor can preserve them verbatim. */
       isFenced: boolean;
     }
   | { error: string }
   | null {
   const trimmed = content.trimStart();
-  if (!/^---(?:[ \t]+#[^\r\n]*)?[ \t]*\r?\n/.test(trimmed)) {
+  if (!skillFrontmatterOpening(trimmed)) {
     return null;
   }
   const afterOpening = trimmed.slice(3);
@@ -229,22 +229,25 @@ export function skillNameMismatchError(frontmatterName: string, skillName: strin
   return `${SKILL_MD} frontmatter name "${frontmatterName}" must match path skill name "${skillName}". edit_file cannot rename skills; keep the name unchanged or create a new skills/{newName}/SKILL.md.`;
 }
 
+/** The end of a line that sets a flag, from its colon on. */
+const FLAG_VALUE = /:\s*(["']?)(true|false)\1\s*(?:#.*)?$/i;
+
 /**
  * Whether each boolean setting stands on a plain `key: true` line. Some readers look for the line
  * instead of parsing the YAML, and miss a quoted key, a value on the next line or a `{ }` mapping.
  */
 function hasPlainFlags(block: string, frontmatter: Record<string, unknown>): boolean {
+  const plain = new Set<string>();
+  for (const line of block.split('\n')) {
+    const end = FLAG_VALUE.exec(line.trimEnd());
+    if (end) {
+      plain.add(`${line.slice(0, end.index).trim()}:${end[2]}`.toLowerCase());
+    }
+  }
   return Object.entries(frontmatter).every(([key, value]) => {
     const flag =
       typeof value === 'boolean' || typeof value === 'string' ? `${value}`.toLowerCase() : '';
-    if (flag !== 'true' && flag !== 'false') {
-      return true;
-    }
-    const line = new RegExp(
-      `^\\s*${escapeRegExp(key)}\\s*:\\s*(["']?)${flag}\\1\\s*(?:#.*)?$`,
-      'i',
-    );
-    return block.split('\n').some((candidate) => line.test(candidate.trimEnd()));
+    return (flag !== 'true' && flag !== 'false') || plain.has(`${key}:${flag}`.toLowerCase());
   });
 }
 

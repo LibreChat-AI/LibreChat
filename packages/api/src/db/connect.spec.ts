@@ -1,7 +1,7 @@
 import { Mongoose } from 'mongoose';
 import { EventEmitter } from 'events';
-import { logger } from '@librechat/data-schemas';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { logger, prepareIndexes } from '@librechat/data-schemas';
 import type { MongoConnectionCache, MongoConnectionLike, MongooseLike } from './connect';
 import {
   DEFAULT_MAX_IDLE_TIME_MS,
@@ -143,6 +143,11 @@ describe('buildMongoConnectionOptions', () => {
   });
 });
 
+async function waitFor(done: () => Promise<boolean>): Promise<void> {
+  while (!(await done().catch(() => false)))
+    await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
 describe('createMongoConnector', () => {
   beforeEach(() => {
     jest.spyOn(logger, 'info').mockImplementation(() => logger);
@@ -150,24 +155,50 @@ describe('createMongoConnector', () => {
     jest.spyOn(logger, 'error').mockImplementation(() => logger);
   });
 
-  test('prepares collections before secondaryPreferred transactions unless explicitly disabled', async () => {
+  test('prepares collections and indexes with secondaryPreferred unless explicitly disabled', async () => {
     const server = await MongoMemoryServer.create();
     const mongoose = new Mongoose();
     try {
-      mongoose.model('ChannelReply', new mongoose.Schema({ conversationId: String }));
+      const address = { type: String, unique: true };
+      const Reply = mongoose.model(
+        'ChannelReply',
+        new mongoose.Schema({ conversationId: String, address }),
+      );
+      const names = async () => Object.keys(await Reply.collection.indexInformation());
       const connect = (db: string, env: NodeJS.ProcessEnv) =>
         createMongoConnector({
           mongoose,
           uri: `${server.getUri(db)}?readPreference=secondaryPreferred`,
           env,
+          prepareIndexes: () => prepareIndexes(mongoose),
         })();
 
       const managed = await connect('managed', {});
       expect(await managed.listCollections()).toContainEqual(
         expect.objectContaining({ name: 'channelreplies' }),
       );
+      /** Explicit builds of a feature wait for this, as they do for Mongoose's own. */
+      await Reply.init();
+      expect(await names()).toEqual(['_id_', 'address_1']);
+      const logs = mongoose.connection.collection('logs');
+      await waitFor(async () => (await logs.indexes()).length === 3);
+
+      await Reply.collection.insertOne({ address: 'a' });
+      await Reply.collection.dropIndex('address_1');
       await mongoose.disconnect();
-      const manual = await connect('manual', { MONGO_AUTO_CREATE: 'false' });
+      await connect('managed', {});
+      await Reply.init();
+      expect(await names()).toEqual(['_id_']);
+      await mongoose.disconnect();
+
+      await connect('unindexed', { MONGO_AUTO_INDEX: 'false' });
+      expect(await names()).toEqual(['_id_']);
+      await mongoose.disconnect();
+
+      const manual = await connect('manual', {
+        MONGO_AUTO_CREATE: 'false',
+        MONGO_AUTO_INDEX: 'false',
+      });
       expect(await manual.listCollections()).toEqual([]);
     } finally {
       await mongoose.disconnect();

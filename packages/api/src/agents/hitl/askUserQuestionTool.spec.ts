@@ -125,7 +125,7 @@ describe('ask_user_question tool contract', () => {
       );
     });
 
-    test('accepts checkpointed legacy arguments without advertising them', async () => {
+    test('accepts checkpointed legacy arguments', async () => {
       const promise = createAskUserQuestionTool().invoke({
         id: 'legacy-call',
         name: ASK_USER_QUESTION_TOOL_NAME,
@@ -134,7 +134,6 @@ describe('ask_user_question tool contract', () => {
       });
 
       await expect(promise).rejects.toThrow('No configurable found in config');
-      expect(AskUserQuestionToolDefinition.schema.required).toEqual(['questions']);
     });
   });
 

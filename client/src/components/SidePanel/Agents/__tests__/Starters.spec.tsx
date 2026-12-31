@@ -3,6 +3,7 @@ import { Constants } from 'librechat-data-provider';
 import { FormProvider, useForm } from 'react-hook-form';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import type { AgentForm } from '~/common';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import Starters from '../Starters';
 
 jest.mock('~/hooks', () => ({
@@ -142,5 +143,40 @@ describe('Agent conversation starters', () => {
 
     expect(screen.getByPlaceholderText('com_ui_max_starters_reached')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'com_ui_max_starters_reached' })).toBeDisabled();
+  });
+
+  it('leaves the agent page still until a press outside the free line has ended', async () => {
+    const user = userEvent.setup();
+    render(
+      <WorkspaceContext.Provider value={true}>
+        <StartersHarness />
+        <button type="button" aria-label="tools" />
+      </WorkspaceContext.Provider>,
+    );
+    await user.type(screen.getByRole('textbox'), 'Plan my week');
+    await user.pointer({
+      keys: '[MouseLeft>]',
+      target: screen.getByRole('button', { name: 'tools' }),
+    });
+    expect(latest).toEqual([]);
+    act(() => formMethods?.setValue('conversation_starters', ['Set meanwhile']));
+    await user.pointer({ keys: '[/MouseLeft]' });
+    expect(latest).toEqual(['Set meanwhile', 'Plan my week']);
+  });
+
+  it('turns what is left on the free line of the agent page into a starter', async () => {
+    const user = userEvent.setup();
+    render(
+      <WorkspaceContext.Provider value={true}>
+        <StartersHarness initial={['First']} />
+      </WorkspaceContext.Provider>,
+    );
+
+    const line = screen.getByPlaceholderText('com_agents_starters_add');
+    await user.type(line, 'Second');
+    await user.click(screen.getByRole('textbox', { name: 'com_ui_conversation_starters 1' }));
+
+    expect(latest).toEqual(['First', 'Second']);
+    expect(line).toHaveValue('');
   });
 });

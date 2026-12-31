@@ -284,6 +284,31 @@ export function getMCPAuthEntries(auth: TUpdateUserPlugins['auth']): MCPAuthEntr
   return entries;
 }
 
+/** Whether a plugin key targets an MCP server or one of its tools. */
+export function isMCPPluginKey(pluginKey: unknown): boolean {
+  return (
+    typeof pluginKey === 'string' &&
+    (pluginKey.startsWith(Constants.mcp_prefix) || pluginKey.includes(Constants.mcp_delimiter))
+  );
+}
+
+/** Writes to MCP user values require MCP_SERVERS.USE; uninstall and null-only removals stay open. */
+export function shouldCheckMCPPluginUse(req?: {
+  body?: { pluginKey?: unknown; action?: unknown; auth?: TUpdateUserPlugins['auth'] };
+}): boolean {
+  const { pluginKey, action, auth } = req?.body ?? {};
+  if (!isMCPPluginKey(pluginKey) || action === 'uninstall') {
+    return false;
+  }
+  if (action === 'install') {
+    const entries = getMCPAuthEntries(auth);
+    if (entries.length > 0 && entries.every(([, value]) => value === null)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Reject reserved credential names before the plugin controller changes any state. */
 export const rejectReservedPluginAuth: RequestHandler = (req, res, next) => {
   const auth = req.body?.auth;

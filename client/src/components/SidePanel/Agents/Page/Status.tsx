@@ -1,3 +1,4 @@
+import { MessageSquarePlus } from 'lucide-react';
 import type { SaveState } from '~/components/Workspace/Page/Status';
 import Status from '~/components/Workspace/Page/Status';
 import { useUnsaved } from './unsaved';
@@ -23,5 +24,10 @@ export function FormStatus({
 export function StartLabel() {
   const localize = useLocalize();
   const unsaved = useUnsaved();
-  return <>{localize(unsaved ? 'com_agents_editor_save_and_chat' : 'com_agents_start_chat')}</>;
+  return (
+    <>
+      <MessageSquarePlus className="size-theme-icon" aria-hidden="true" />
+      {localize(unsaved ? 'com_agents_editor_save_and_chat' : 'com_agents_start_chat')}
+    </>
+  );
 }

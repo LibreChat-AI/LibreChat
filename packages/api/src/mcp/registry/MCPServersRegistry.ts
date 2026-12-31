@@ -289,6 +289,14 @@ interface ReinspectionTarget {
   userId?: string;
 }
 
+/** What everybody who has the server shares, apart from how this person comes to have it. */
+function splitReach({ consumeOnly, conveyedBy, ...config }: t.AddedServer): {
+  config: t.MCPOptions & Pick<t.AddedServer, 'source' | 'pluginId'>;
+  reach: Pick<t.AddedServer, 'consumeOnly' | 'conveyedBy'>;
+} {
+  return { config, reach: consumeOnly ? { consumeOnly, conveyedBy } : {} };
+}
+
 /**
  * Central registry for managing MCP server configurations.
  * Authoritative source of truth for all MCP servers provided by LibreChat.
@@ -361,6 +369,7 @@ export class MCPServersRegistry {
     private readonly sealer?: Sealer | undefined,
     /** Starts the programs of `stdio` servers. Unset where they run in this process. */
     public readonly programs?: t.ProgramStarter | undefined,
+    private readonly findAddedServers?: t.FindAddedServers | undefined,
   ) {
     this.dbConfigsRepo = new ServerConfigsDB(mongoose, sealed);
     this.cacheConfigsRepo = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false, sealer);
@@ -402,6 +411,7 @@ export class MCPServersRegistry {
    * nothing from the caches that are encrypted, and leaves inspecting a server to the web process.
    * @param sealer Encrypts the credentials of a sign-in where inspected servers are shared.
    * @param programs Starts the programs of `stdio` servers somewhere else than in this process.
+   * @param findAddedServers Finds the servers a person has beside the stored ones.
    */
   public static createInstance(
     mongoose: typeof import('mongoose'),
@@ -412,6 +422,7 @@ export class MCPServersRegistry {
     sealed?: boolean,
     sealer?: Sealer,
     programs?: t.ProgramStarter,
+    findAddedServers?: t.FindAddedServers,
   ): MCPServersRegistry {
     if (!mongoose) {
       throw new Error(
@@ -433,6 +444,7 @@ export class MCPServersRegistry {
       sealed,
       sealer,
       programs,
+      findAddedServers,
     );
     return MCPServersRegistry.instance;
   }
@@ -673,7 +685,7 @@ export class MCPServersRegistry {
    * the same name:
    *   1. user-tier base entry wins absolutely over a config-tier candidate
    *   2. process-backed base entries win absolutely over a config-tier candidate
-   *   3. healthy YAML/DB base wins over a failed (inspectionFailed) candidate,
+   *   3. failed candidates follow the fallback rules in overlayCandidate,
    *      unless the candidate takes away a librechat.yaml value; then it stands
    *   4. healthy candidate overlays its fields onto the base, preserving the
    *      base entry's source tag so downstream recovery routes correctly
@@ -730,7 +742,8 @@ export class MCPServersRegistry {
     const cacheKey = this.getReadThroughCacheKey(serverName, userId, role);
     const find = async () =>
       (await this.cacheConfigsRepo.get(serverName)) ??
-      (await this.dbConfigsRepo.get(serverName, userId, role));
+      (await this.dbConfigsRepo.get(serverName, userId, role)) ??
+      (await this.getAddedServers(userId, role, serverName))[serverName];
     if (this.sealed) {
       return this.runReads.read(cacheKey, find);
     }
@@ -758,12 +771,10 @@ export class MCPServersRegistry {
    * Returns the full server config map after merging YAML cache, Config-tier overrides,
    * and User-DB entries.
    *
-   * Precedence (lowest to highest): YAML cache > Config-tier overrides (success only) > User DB.
+   * Precedence (lowest to highest): YAML cache > Config-tier overrides > User DB.
    * Three guards keep the merge safe:
-   *   1. Config-tier entries carrying `inspectionFailed: true` never overlay an existing
-   *      base entry; the healthy base is preserved for the duration of the retry window. A
-   *      failed entry that takes away a librechat.yaml value replaces the base instead, so a
-   *      principal never falls back to what a profile removed (see `overlayCandidate`).
+   *   1. A failed override can leave a healthy base in place only where it would not discard
+   *      tenant policy (see `overlayCandidate`).
    *   2. User-DB entries (`source: 'user'`) are never replaced by Config-tier overlays.
    *   3. Process-backed base entries are never replaced by Config-tier overlays.
    * On a successful overlay the base entry's `source` field is preserved so downstream
@@ -816,10 +827,9 @@ export class MCPServersRegistry {
 
   /**
    * The entry a config-tier candidate leaves for a name that has a base entry. A healthy
-   * candidate overlays the base and takes its source tag. A failed one leaves the healthy base in
-   * place for the retry window, unless it takes away a value librechat.yaml set: the base still
-   * carries what a profile removed, such as a credential header, so the failed candidate stands
-   * as a config-only server's would, and recovery waits for the config tier's retry.
+   * candidate overlays the base and takes its source tag. While the split host is missing a usable
+   * override, keep the server unavailable. In the web process, a failed override may fall back only
+   * if it neither changes the tool filter nor removes a value from librechat.yaml.
    */
   private overlayCandidate(
     serverName: string,
@@ -830,7 +840,13 @@ export class MCPServersRegistry {
       return { ...candidate, source: overlaySource(base, candidate) };
     }
     const yamlOptions = base.source === 'yaml' ? this.yamlServerOptions.get(serverName) : undefined;
-    return yamlOptions && dropsYamlValues(yamlOptions, candidate) ? candidate : base;
+    const changesToolFilter =
+      candidate.toolFilter != null && !deepEqual(candidate.toolFilter, base.toolFilter);
+    return this.sealed ||
+      changesToolFilter ||
+      (yamlOptions && dropsYamlValues(yamlOptions, candidate))
+      ? candidate
+      : base;
   }
 
   /**
@@ -889,17 +905,66 @@ export class MCPServersRegistry {
     role?: string,
     fill?: FillToken,
   ): Promise<Record<string, t.ParsedServerConfig>> {
-    const [dbConfigs, yamlConfigs] = await Promise.all([
+    const [dbConfigs, yamlConfigs, addedConfigs] = await Promise.all([
       this.dbConfigsRepo.getAll(userId, role),
       this.cacheConfigsRepo.getAll(),
+      this.getAddedServers(userId, role),
     ]);
 
     this.warnOnOperatorManagedNameCollisions(yamlConfigs, dbConfigs, 'YAML');
 
-    const result = { ...dbConfigs, ...yamlConfigs };
+    const result = { ...addedConfigs, ...dbConfigs, ...yamlConfigs };
 
     await this.readThroughCacheAll.set(cacheKey, result, fill);
     return result;
+  }
+
+  /**
+   * The servers a person has beside the stored ones, or the one with this name. What the inspection
+   * finds is shared by all who have the same server, and holds nothing of any of them. One that
+   * could not be reached is tried again without holding up the request.
+   */
+  private async getAddedServers(
+    userId?: string,
+    role?: string,
+    only?: string,
+  ): Promise<Record<string, t.ParsedServerConfig>> {
+    if (!userId || !this.findAddedServers) {
+      return {};
+    }
+    const found = Object.entries(await this.findAddedServers({ userId, role, name: only })).filter(
+      ([name]) => only === undefined || name === only,
+    );
+    if (found.length === 0) {
+      return {};
+    }
+    const { allowedDomains, allowedAddresses } = await this.resolveAllowlists({ userId, role });
+    const allowlists = { allowedDomains, allowedAddresses };
+    const servers = await Promise.all(
+      found.map(async ([name, added]): Promise<[string, t.ParsedServerConfig]> => {
+        const { config, reach } = splitReach(added);
+        const inspected = this.ensureSingleConfigServer(
+          name,
+          config,
+          allowlists,
+          undefined,
+          'user',
+        );
+        const known = await this.configCacheRepo.get(this.configCacheKey(name, config, allowlists));
+        if (known) {
+          inspected.catch(() => logger.error('[MCP][added] Unexpected initialization error'));
+          return [name, { ...known, ...reach }];
+        }
+        const parsed = await inspected.catch(() => undefined);
+        return [name, { ...(parsed ?? { ...config, inspectionFailed: true }), ...reach }];
+      }),
+    );
+    return Object.fromEntries(servers);
+  }
+
+  /** Drops the read views of everybody here after the servers of some of them changed. */
+  public async invalidateAddedServers(): Promise<void> {
+    await Promise.all([this.readThroughCache.clear(), this.readThroughCacheAll.invalidateAll()]);
   }
 
   /**
@@ -1116,12 +1181,14 @@ export class MCPServersRegistry {
    * recovered it or a concurrent request did, on this replica or another — so a caller that
    * read the stub connects with what inspection found rather than the stub. Resolves undefined
    * while the server is still unreachable. Config-tier stubs are left to `ensureConfigServers`,
-   * which retries them on its own schedule.
+   * which retries them on its own schedule. A server from a plugin is tried again only where the
+   * person asked for it: a chat has it without having chosen it, and does not wait for it.
    */
   public async recoverServerConfig(
     serverName: string,
     config: t.ParsedServerConfig,
     userId?: string,
+    { isAsked = false, role }: { isAsked?: boolean; role?: string } = {},
   ): Promise<t.ParsedServerConfig | undefined> {
     if (!config.inspectionFailed) {
       return config;
@@ -1131,6 +1198,9 @@ export class MCPServersRegistry {
         '[MCPServersRegistry] Config-source server inspection failed; retry handled by config cache',
       );
       return undefined;
+    }
+    if (config.pluginId) {
+      return this.recoverAddedServer(serverName, isAsked, userId, role);
     }
     const storage = isUserSourced(config) ? 'DB' : 'CACHE';
     try {
@@ -1151,6 +1221,33 @@ export class MCPServersRegistry {
       logger.info('[MCPServersRegistry] Server is still unreachable after reinspection');
       return undefined;
     }
+  }
+
+  /** The inspected config of a server that is no row of the database, once there is one. */
+  private async recoverAddedServer(
+    serverName: string,
+    isAsked: boolean,
+    userId?: string,
+    role?: string,
+  ): Promise<t.ParsedServerConfig | undefined> {
+    const servers = userId
+      ? await this.findAddedServers?.({ userId, role, name: serverName })
+      : undefined;
+    const added = servers?.[serverName];
+    if (!added) {
+      return undefined;
+    }
+    const { config, reach } = splitReach(added);
+    const { allowedDomains, allowedAddresses } = await this.resolveAllowlists({ userId, role });
+    const allowlists = { allowedDomains, allowedAddresses };
+    const found = isAsked
+      ? await this.ensureSingleConfigServer(serverName, config, allowlists, undefined, 'user', 0)
+      : await this.configCacheRepo.get(this.configCacheKey(serverName, config, allowlists));
+    if (!found || found.inspectionFailed) {
+      return undefined;
+    }
+    await this.invalidateAddedServers();
+    return { ...found, ...reach };
   }
 
   /**
@@ -1474,27 +1571,22 @@ export class MCPServersRegistry {
     /** Single snapshot of the YAML cache for the whole pass: in the Redis aggregate-key backend, every per-name get() reads and deserializes the full map, so N concurrent per-server lookups would issue N full-map reads. The snapshot also keeps the unchanged-YAML comparison consistent against one view of YAML across all entries. */
     const yamlSnapshot = await this.cacheConfigsRepo.getAll();
 
-    const settled = await Promise.allSettled(
+    await Promise.all(
       Object.entries(resolvedMcpConfig).map(async ([serverName, rawConfig]) => {
         if (this.isUnmodifiedYamlServer(yamlSnapshot, serverName, rawConfig)) {
           return;
         }
-        const parsed = await this.ensureSingleConfigServer(
-          serverName,
-          this.markStoredProxy(serverName, rawConfig),
-          allowlists,
-          limit,
-        );
-        if (parsed) {
-          result[serverName] = parsed;
+        const config = this.markStoredProxy(serverName, rawConfig);
+        let parsed: t.ParsedServerConfig | undefined;
+        try {
+          parsed = await this.ensureSingleConfigServer(serverName, config, allowlists, limit);
+        } catch {
+          logger.error('[MCPServersRegistry][ensureConfigServers] Unexpected initialization error');
         }
+        // Omitting a failed override would expose the broader YAML server to this request.
+        result[serverName] = parsed ?? { ...config, source: 'config', inspectionFailed: true };
       }),
     );
-    for (const outcome of settled) {
-      if (outcome.status === 'rejected') {
-        logger.error('[MCPServersRegistry][ensureConfigServers] Unexpected initialization error');
-      }
-    }
 
     return result;
   }
@@ -1560,14 +1652,16 @@ export class MCPServersRegistry {
     serverName: string,
     rawConfig: t.MCPOptions,
     allowlists: ResolvedMCPAllowlists,
-    limit: <T>(task: () => Promise<T>) => Promise<T>,
+    limit: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
+    tier: 'config' | 'user' = 'config',
+    retryAfterMs: number = CONFIG_STUB_RETRY_MS,
   ): Promise<t.ParsedServerConfig | undefined> {
     const cacheKey = this.configCacheKey(serverName, rawConfig, allowlists);
 
     const cached = await this.configCacheRepo.get(cacheKey);
     if (cached) {
       const isStaleStub =
-        cached.inspectionFailed && Date.now() - (cached.updatedAt ?? 0) > CONFIG_STUB_RETRY_MS;
+        cached.inspectionFailed && Date.now() - (cached.updatedAt ?? 0) >= retryAfterMs;
       if (!isStaleStub) {
         return cached;
       }
@@ -1580,7 +1674,14 @@ export class MCPServersRegistry {
         return await pending;
       } catch (error) {
         if (error instanceof MCPConfigInitializationCanceledError) {
-          return this.ensureSingleConfigServer(serverName, rawConfig, allowlists, limit);
+          return this.ensureSingleConfigServer(
+            serverName,
+            rawConfig,
+            allowlists,
+            limit,
+            tier,
+            retryAfterMs,
+          );
         }
         throw error;
       }
@@ -1590,7 +1691,7 @@ export class MCPServersRegistry {
     // Joiners await the single-flight promise directly instead of filling every
     // slot while the same inspection runs once.
     const initPromise = limit(() =>
-      this.lazyInitConfigServer(cacheKey, serverName, rawConfig, allowlists),
+      this.lazyInitConfigServer(cacheKey, serverName, rawConfig, allowlists, tier),
     );
     this.pendingConfigInits.set(cacheKey, initPromise);
 
@@ -1610,15 +1711,18 @@ export class MCPServersRegistry {
     serverName: string,
     rawConfig: t.MCPOptions,
     allowlists: ResolvedMCPAllowlists,
+    tier: 'config' | 'user',
   ): Promise<t.ParsedServerConfig | undefined> {
-    const prefix = '[MCP][config]';
+    const prefix = `[MCP][${tier === 'user' ? 'added' : 'config'}]`;
     if (this.sealed) {
       await this.inspectThroughWeb();
-      return this.configCacheRepo.get(cacheKey);
+      return this.configCacheRepo.getCurrent
+        ? this.configCacheRepo.getCurrent(cacheKey)
+        : this.configCacheRepo.get(cacheKey);
     }
-    logger.info(`${prefix} Lazy-initializing config-source server`);
+    logger.info(`${prefix} Lazy-initializing ${tier}-source server`);
 
-    const source = resolveServerSource(rawConfig, 'config');
+    const source = resolveServerSource(rawConfig, tier);
 
     try {
       const configForInspection = { ...rawConfig, source } as t.ParsedServerConfig;
@@ -1685,8 +1789,8 @@ export class MCPServersRegistry {
 
     await Promise.all([
       this.configCacheRepo.reset(),
-      // Only invalidate readThroughCacheAll (merged results that may include stale config servers).
-      // readThroughCache (individual YAML/user lookups) is unaffected by config mutations.
+      /** A lookup by name may hold a server of a plugin as the old lists of addresses had it. */
+      this.readThroughCache.clear(),
       // Operator config changes are global, so the eviction crosses tenants.
       this.readThroughCacheAll.invalidateAllGlobal(),
     ]);

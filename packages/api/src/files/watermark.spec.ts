@@ -3,6 +3,7 @@ import {
   FLUX_TOOL,
   escapeSvgText,
   applyImageWatermark,
+  requestUiLanguage,
   STABLE_DIFFUSION_TOOL,
   buildWatermarkOverlay,
   sanitizeWatermarkText,
@@ -127,7 +128,6 @@ describe('sanitizeWatermarkText and escapeSvgText', () => {
     const longWithEmojiAtBoundary = `${'a'.repeat(63)}\uD83D\uDE00`;
     const clamped = sanitizeWatermarkText(longWithEmojiAtBoundary);
     expect(clamped).toBe('a'.repeat(63));
-    expect(clamped.length).toBeLessThanOrEqual(64);
   });
 
   it('escapes XML special characters for SVG text safety', () => {
@@ -411,6 +411,37 @@ describe('applyImageWatermark', () => {
     expect(automaticDutch.buffer.equals(automaticEnglish.buffer)).toBe(false);
   });
 
+  it('keeps Dutch when Accept-Language starts with a quality value', async () => {
+    const input = await solidImage(512, 512);
+    const text = { en: 'Company', nl: 'Bedrijf' };
+    const options = {
+      enabled: true,
+      text,
+      color: 'whiteTransparent' as const,
+      size: 'large' as const,
+      position: 'bottom-left' as const,
+    };
+    const uiLanguage = requestUiLanguage({
+      headers: { 'accept-language': 'nl;q=0.9,en;q=0.8' },
+    });
+    const automaticDutch = await applyImageWatermark(input, {
+      ...options,
+      language: 'auto',
+      uiLanguage,
+    });
+    const dutch = await applyImageWatermark(input, {
+      ...options,
+      language: 'nl',
+    });
+    const automaticEnglish = await applyImageWatermark(input, {
+      ...options,
+      language: 'auto',
+    });
+    expect(uiLanguage).toBe('nl');
+    expect(automaticDutch.buffer.equals(dutch.buffer)).toBe(true);
+    expect(automaticDutch.buffer.equals(automaticEnglish.buffer)).toBe(false);
+  });
+
   it('normalizes EXIF orientation and preserves plain EXIF metadata on JPEG and PNG', async () => {
     const exif = { IFD0: { ImageDescription: 'plain-exif-marker' } };
     const rotatedJpeg = await sharp({
@@ -455,6 +486,7 @@ describe('applyImageWatermark', () => {
   ])('composites cleanly on %s', async (_label, options) => {
     const input = await solidImage(256, 256, options);
     const result = await applyImageWatermark(input, { enabled: true });
+    expect(result.label).toBe('text');
     expect(result.width).toBe(256);
     expect(result.height).toBe(256);
     expect(result.type).toBe(`image/${options.format}`);

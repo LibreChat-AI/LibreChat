@@ -1,7 +1,10 @@
+import express from 'express';
+import request from 'supertest';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { logger, createModels, createMethods, SystemCapabilities } from '@librechat/data-schemas';
 import {
+  FileSources,
   Permissions,
   ResourceType,
   AccessRoleIds,
@@ -33,6 +36,8 @@ import {
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { createInstructionsPromptAccess } from './instructions/access';
 import { generateCapabilityCheck } from '~/middleware/capabilities';
+import { createAgentManagementReadHandlers } from './reads';
+import { createImageReplacer } from '~/cdn/response';
 import { checkAccess } from '~/middleware/access';
 import { createPromptService } from '~/prompts';
 
@@ -129,6 +134,7 @@ function makeDeps(overrides: Partial<CreateAgentDeps> = {}): CreateAgentDeps {
         sort as Parameters<Methods['getFiles']>[1],
         select as Parameters<Methods['getFiles']>[2],
       ),
+    checkPlugins: async () => null,
     pruneToolResourceFileIds: jest.fn().mockResolvedValue(0),
     replaceSubagentGraphAgentId: (subagents) => subagents,
     classifyAgentReferences: async (agentIds) => {
@@ -843,6 +849,82 @@ describe('Agent Management create handler', () => {
       );
     },
   );
+
+  it('creates a copy without an avatar when an S3 agent read through the management API is posted back', async () => {
+    const sourceId = 'agent_s3_source';
+    await methods.createAgent({
+      id: sourceId,
+      author: new Types.ObjectId(userId),
+      tenantId: 'tenant-a',
+      name: 'S3 Source Agent',
+      provider: 'openAI',
+      model: 'gpt-5',
+      avatar: {
+        filepath: `https://test-bucket.s3.us-east-1.amazonaws.com/avatars/${userId}/${sourceId}-avatar-1.png?X-Amz-Signature=sig`,
+        source: FileSources.s3,
+      },
+    });
+    const getRoleByName = jest.fn().mockResolvedValue({
+      permissions: {
+        [PermissionTypes.AGENTS]: {
+          [Permissions.USE]: true,
+          [Permissions.CREATE]: true,
+        },
+      },
+    } as unknown as IRole);
+    const readHandlers = createAgentManagementReadHandlers({
+      getRoleByName,
+      getAgentWithVersionCount: methods.getAgentWithVersionCount,
+      getAgentManagementListByAccess: methods.getAgentManagementListByAccess,
+      findAccessibleResources: jest.fn(),
+      checkPermission: jest.fn().mockResolvedValue(true),
+      hasCapability: jest.fn().mockResolvedValue(false),
+    });
+    const createHandler = createAgentManagementCreateHandler({
+      getRoleByName,
+      createAgent: (_req, body) => createAgent(body, makeContext()),
+    });
+    const app = express();
+    app.use(express.json());
+    app.set(
+      'json replacer',
+      createImageReplacer({ AWS_BUCKET_NAME: 'test-bucket', AWS_REGION: 'us-east-1' }),
+    );
+    app.use((req, _res, next) => {
+      req.user = user as IUser;
+      next();
+    });
+    app.get('/agents/:id', async (req, res) => {
+      await readHandlers.get(req, res);
+    });
+    app.post('/agents', async (req, res) => {
+      await createHandler(req, res);
+    });
+
+    const read = await request(app).get(`/agents/${sourceId}`);
+    expect(read.status).toBe(200);
+    expect(read.body.avatar).toEqual({
+      filepath: `/images/${userId}/${sourceId}-avatar-1.png`,
+      source: FileSources.s3,
+    });
+
+    const {
+      id: _id,
+      version: _version,
+      createdAt: _createdAt,
+      updatedAt: _updatedAt,
+      ...copyPayload
+    } = read.body;
+    const copied = await request(app).post('/agents').send(copyPayload);
+    expect(copied.status).toBe(201);
+    expect(copied.body.id).not.toBe(sourceId);
+    expect(copied.body.name).toBe('S3 Source Agent');
+    expect(copied.body).not.toHaveProperty('avatar');
+
+    const storedCopy = await mongoose.models.Agent.findOne({ id: copied.body.id }).lean();
+    expect(storedCopy).not.toBeNull();
+    expect(storedCopy).not.toHaveProperty('avatar');
+  });
 });
 
 describe('side-panel create handler', () => {

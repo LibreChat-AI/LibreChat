@@ -14,8 +14,26 @@ export const MOVED = '/moved';
 
 export interface ToolUse {
   name: string;
-  args: Record<string, unknown>;
+  /** What is only known once the model reads it, such as the id of a task, comes from its messages. */
+  args: Record<string, unknown> | ((messages: unknown[]) => Record<string, unknown>);
+  /** For a provider that uses an id again in a later answer. */
+  id?: string;
 }
+
+/** The ids of the tasks that the model has read of, in their order. */
+const tasks = (messages: unknown[]) => [
+  ...new Set(
+    [...JSON.stringify(messages).matchAll(/background_task_id\\*":\\*"([\w-]+)/g)].map(
+      ([, id]) => id,
+    ),
+  ),
+];
+
+/** The model checks on the task that it started as this one of its run. */
+export const check = (index: number, extra: Record<string, unknown> = {}): ToolUse => ({
+  name: 'check_background_task',
+  args: (messages) => ({ background_task_id: tasks(messages)[index] ?? 'none', ...extra }),
+});
 
 /** What the provider does with one request. */
 export interface Turn {
@@ -191,9 +209,14 @@ export class Provider {
     };
     const calls = (turn.tools ?? []).map((tool, index) => ({
       index,
-      id: `call_golden_${serial}_${index + 1}`,
+      id: tool.id ?? `call_golden_${serial}_${index + 1}`,
       type: 'function',
-      function: { name: tool.name, arguments: JSON.stringify(tool.args) },
+      function: {
+        name: tool.name,
+        arguments: JSON.stringify(
+          typeof tool.args === 'function' ? tool.args(attempt.messages) : tool.args,
+        ),
+      },
     }));
     const finish = turn.finish ?? (calls.length > 0 ? 'tool_calls' : 'stop');
 

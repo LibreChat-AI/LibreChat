@@ -14,7 +14,7 @@ import {
 import type { TCustomConfig, TEndpoint } from 'librechat-data-provider';
 import type { ConfigOverrideIssue } from '@librechat/data-schemas';
 import type { ZodIssue } from 'zod';
-import { getPiiRegexProgramSize } from '~/protection/programSize';
+import { measurePiiRegex } from '~/protection/programSize';
 import { serviceRequestBudget } from '~/utils/timeouts';
 import { checkConfigPolicyLinks } from './interface';
 import { expandCustomEndpoint } from './params';
@@ -215,6 +215,25 @@ function reportUngrantableKeyRuns(configPath: string, config: unknown): void {
   );
 }
 
+/** A server signs people in one way. `obo` is used where both are set, and `oauth` never is. */
+function reportUnusedServerOAuth(configPath: string, config: unknown): void {
+  const servers = (config as { mcpServers?: Record<string, unknown> | null } | null)?.mcpServers;
+  const names = Object.entries(servers ?? {})
+    .filter(([, server]) => {
+      const { obo, oauth } = (server ?? {}) as { obo?: unknown; oauth?: unknown };
+      return obo != null && oauth != null;
+    })
+    .map(([name]) => name);
+  if (names.length === 0) {
+    return;
+  }
+  logger.warn(
+    `Ignoring oauth in ${configPath} for MCP servers that also have obo: ${names.join(', ')}. ` +
+      'With obo a server gets a token made from the sign-in to LibreChat, and nobody is asked to ' +
+      'sign in to the server. Remove the one you do not want.',
+  );
+}
+
 /** Every A2A task is a background response, so A2A alone answers 404 to everybody. */
 function reportUnservedA2A(configPath: string, config: unknown): void {
   const root = config as {
@@ -303,12 +322,15 @@ export function createCustomConfigLoader({
   options?: CustomConfigLoadOptions,
 ) => Promise<TCustomConfig | null> {
   let hasLoggedSourceFailure = false;
+  // The app reads again after selecting storage. Only an absent default on both reads is safe.
+  let storageSource: 'absent' | 'loaded' | undefined;
 
   return async function loadCustomConfig(
     printConfig = true,
     options: CustomConfigLoadOptions = {},
   ): Promise<TCustomConfig | null> {
     const mode = options.mode ?? 'startup';
+    const requireSource = options.storageSelection || (mode === 'startup' && storageSource != null);
     const configPath = process.env.CONFIG_PATH || defaultConfigPath;
     const address = describeConfigPath(configPath);
     const previousMaxSubagents = getMaxSubagents();
@@ -322,8 +344,9 @@ export function createCustomConfigLoader({
       const detail = describeSourceError(cause);
       const summary = detail == null ? message : `${message}, ${detail}`;
       if (
-        options.storageSelection &&
+        requireSource &&
         !(
+          storageSource !== 'loaded' &&
           cause instanceof Error &&
           'code' in cause &&
           cause.code === 'ENOENT' &&
@@ -333,6 +356,7 @@ export function createCustomConfigLoader({
         const unavailable = 'Deployment config unavailable for storage selection';
         throw new ConfigReloadError(detail == null ? unavailable : `${unavailable}. ${summary}`);
       }
+      if (options.storageSelection) storageSource = 'absent';
       if (mode === 'reload') {
         logger.error(summary);
         throw new ConfigReloadError(summary);
@@ -385,6 +409,8 @@ export function createCustomConfigLoader({
         }
       }
 
+      if (options.storageSelection) storageSource = 'loaded';
+
       /** The checks below return copies, but `modelSpecs` is assigned onto this object later. */
       if (
         typeof loadedConfig === 'object' &&
@@ -405,12 +431,13 @@ export function createCustomConfigLoader({
       reportPolicyLinkCheck(address, linkCheck.dropped);
       reportRetiredScheduleToolPolicy(address, loadedConfig);
       reportUngrantableKeyRuns(address, loadedConfig);
+      reportUnusedServerOAuth(address, loadedConfig);
       reportUnservedA2A(address, loadedConfig);
 
       setMaxSubagents(getConfiguredMaxSubagents(loadedConfig));
       /* `filters` PII patterns are sized by RE2, which the shared schema cannot carry. Every
          entry point loads config through here, the CLI scripts included, so register it here. */
-      setPiiRegexProgramSizer(getPiiRegexProgramSize);
+      setPiiRegexProgramSizer(measurePiiRegex);
       const result = configSchema.strict().safeParse(loadedConfig);
       if (
         result.error?.issues.some(
@@ -459,12 +486,28 @@ export function createCustomConfigLoader({
           throw new ConfigReloadError('Invalid configuration containing persistence selection');
         }
         if (process.env.CONFIG_BYPASS_VALIDATION === 'true') {
-          logger.warn(
-            'CONFIG_BYPASS_VALIDATION is enabled. Continuing with default configuration despite validation errors.',
-          );
           if (mode === 'reload') {
             throw new ConfigReloadError(message, result.error, result.error.issues);
           }
+          if (requireSource) {
+            if (
+              typeof loadedConfig !== 'object' ||
+              loadedConfig == null ||
+              !Object.keys(loadedConfig).some((key) =>
+                Object.prototype.hasOwnProperty.call(configSchema.shape, key),
+              )
+            ) {
+              throw new ConfigReloadError('Deployment config unavailable for storage selection');
+            }
+            // Bypassing validation must never enable deletion through a discarded configuration.
+            logger.warn(
+              'CONFIG_BYPASS_VALIDATION is enabled. Using defaults with retained file cleanup off.',
+            );
+            return { fileConfig: { retainedFileCleanup: false } } as TCustomConfig;
+          }
+          logger.warn(
+            'CONFIG_BYPASS_VALIDATION is enabled. Continuing with default configuration despite validation errors.',
+          );
           return null;
         }
         if (mode === 'reload') {

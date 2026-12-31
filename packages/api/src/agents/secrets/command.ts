@@ -85,20 +85,6 @@ export async function sealAgentSecrets(
   return { ...answer, sealed: sealCommandSecrets(request, { ...options, secrets: values }) };
 }
 
-/** Gives a copy of an agent its secrets without the values, which the copy's editors add again. */
-export async function copySecretsToAgent(
-  db: Pick<AllMethods, 'copyAgentSecrets'>,
-  fromAgentId: string,
-  toAgentId: string,
-): Promise<void> {
-  try {
-    await db.copyAgentSecrets(fromAgentId, toAgentId);
-  } catch (error) {
-    /** The copy is complete without them, and they can be added by hand. */
-    logger.error('[agentSecrets] The secrets were not copied', getSafeErrorMetadata(error));
-  }
-}
-
 interface CommandSecretsParams {
   agent?: { id?: string | null } | null;
   config?: Pick<AppConfig, 'endpoints'>;

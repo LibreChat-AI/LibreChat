@@ -11,7 +11,6 @@ import {
 import type { ReactNode, RefObject } from 'react';
 import type { SharePointFile } from '~/data-provider/Files/sharepoint';
 import { useSharePointPicker, useLocalize } from '~/hooks';
-import Retry from '~/components/Marketplace/Retry';
 import { useLiveAnnouncer } from '~/Providers';
 import { cn } from '~/utils';
 
@@ -138,7 +137,8 @@ export default function SharePointPickerDialog({
   }, [containerNode, isOpen]);
 
   const ready = status === 'ready';
-  const failed = status === 'error' || status === 'retrying';
+  const forbidden = status === 'forbidden';
+  const failed = status === 'error' || status === 'retrying' || forbidden;
 
   return (
     <OGDialog open={isOpen} onOpenChange={handleOpenChange}>
@@ -186,9 +186,15 @@ export default function SharePointPickerDialog({
               <div className="flex h-full flex-col items-center justify-center pb-24">
                 <RetryableError
                   title={localize('com_files_sharepoint_error')}
-                  detail={localize('com_files_sharepoint_error_detail')}
+                  detail={localize(
+                    forbidden
+                      ? 'com_files_sharepoint_error_permissions'
+                      : 'com_files_sharepoint_error_detail',
+                  )}
                   icon={CircleAlert}
                   autoRetry={false}
+                  onRetry={forbidden ? undefined : retry}
+                  isRetrying={status === 'retrying'}
                   className="h-auto min-h-0"
                   labels={{
                     retry: localize('com_ui_retry'),
@@ -196,10 +202,6 @@ export default function SharePointPickerDialog({
                     countdown: () => '',
                   }}
                 />
-                {/* Up into the message's own bottom padding, a gap's width below the text. */}
-                <div className="-mt-5">
-                  <Retry onClick={retry} working={status === 'retrying'} />
-                </div>
               </div>
             ) : (
               <Loading />

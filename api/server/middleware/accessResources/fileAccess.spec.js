@@ -9,7 +9,7 @@ const { createAgent, createFile } = require('~/models');
 describe('fileAccess middleware', () => {
   let mongoServer;
   let req, res, next;
-  let testUser, otherUser, thirdUser;
+  let testUser, otherUser;
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
@@ -52,13 +52,6 @@ describe('fileAccess middleware', () => {
       role: 'test-role',
     });
 
-    thirdUser = await User.create({
-      email: 'third@example.com',
-      name: 'Third User',
-      username: 'thirduser',
-      role: 'test-role',
-    });
-
     // Setup request/response objects
     req = {
       user: { id: testUser._id.toString(), role: testUser.role },
@@ -69,8 +62,6 @@ describe('fileAccess middleware', () => {
       json: jest.fn(),
     };
     next = jest.fn();
-
-    jest.clearAllMocks();
   });
 
   describe('basic file access', () => {
@@ -89,7 +80,6 @@ describe('fileAccess middleware', () => {
       await fileAccess(req, res, next);
 
       expect(next).toHaveBeenCalled();
-      expect(req.fileAccess).toBeDefined();
       expect(req.fileAccess.file).toBeDefined();
       expect(res.status).not.toHaveBeenCalled();
     });
@@ -414,6 +404,12 @@ describe('fileAccess middleware', () => {
      */
 
     test('should check ALL agents with file, not just first one', async () => {
+      const thirdUser = await User.create({
+        email: 'third@example.com',
+        name: 'Third User',
+        username: 'thirduser',
+        role: 'test-role',
+      });
       // Create a file owned by someone else
       await createFile({
         user: thirdUser._id.toString(),

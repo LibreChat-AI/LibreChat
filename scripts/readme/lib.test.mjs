@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  LANGUAGES,
+  buildRequest,
   cleanOutput,
   definitions,
   describe,
+  describeFailure,
   isSwitcher,
   localizeAnchors,
   needsTranslation,
   punctuate,
+  readCompletion,
   renderSwitcher,
   reusable,
+  serialize,
   splitChunks,
   validate,
 } from './lib.mjs';
@@ -112,18 +117,89 @@ test('validate flags structural changes', () => {
   assert.ok(validate('**Bold** text', 'Жирный текст', 'ru').length > 0);
 });
 
-test('validate protects inline code, link order and non-text HTML attributes', () => {
+test('validate protects inline code values, link order and non-text HTML attributes', () => {
   const code = 'Run `npm install` now to begin.';
   assert.ok(validate(code, 'Запустите `npm установка` сейчас.', 'ru').length > 0);
-  assert.ok(
-    validate('Use `npm` before `node`.', 'Используйте `node` перед `npm`.', 'ru').length > 0,
-  );
   const links = '[API](api.md) then [Setup](setup.md)';
   assert.ok(validate(links, '[API](setup.md) затем [Setup](api.md)', 'ru').length > 0);
   assert.deepEqual(validate(links, '[API](api.md) затем [Setup](setup.md)', 'ru'), []);
   const img = '<img src="logo.svg" width="400" alt="Logo">';
   assert.ok(validate(img, '<img src="logo.svg" width="200" alt="Логотип">', 'ru').length > 0);
   assert.deepEqual(validate(img, "<img src='logo.svg' width='400' alt='Логотип'>", 'ru'), []);
+});
+
+test('validate lets inline code change order within one block', () => {
+  const item =
+    '- **Your own computer (experimental):** Run `lc-code setup` from `@librechat/code`, and it works.';
+  const out =
+    '- **您自己的电脑（实验性）：** 运行 `@librechat/code` 中的 `lc-code setup`，即可使用。';
+  assert.deepEqual(validate(item, out, 'zh'), []);
+  const pairs = [
+    ['Use `a` before `b`.', '在 `b` 之前使用 `a`。'],
+    ['## Use `a` before `b`', '## 在 `b` 之前使用 `a`'],
+    ['| Use `a` before `b` |\n| --- |', '| 在 `b` 之前使用 `a` |\n| --- |'],
+    ['Use **`a`** before **`b`**.', '在 **`b`** 之前使用 **`a`**。'],
+    ['Read [docs](x.md) about `a`.', '关于 `a`，请阅读[文档](x.md)。'],
+    ['<b>New</b><br>Use `a` before `b`.', '<b>新</b><br>在 `b` 之前使用 `a`。'],
+  ];
+  for (const [source, translated] of pairs) {
+    assert.deepEqual(validate(source, translated, 'zh'), [], source);
+  }
+});
+
+test('validate keeps inline code in its own block', () => {
+  const missing = ['inline code missing: `a`'];
+  const swapped = [
+    ['- Run `a` now\n- Stop `b` now', '- 运行 `b`\n- 停止 `a`'],
+    ['- Run `a` now\n  - Stop `b` now', '- 运行 `b`\n  - 停止 `a`'],
+    ['Run `a` now\n\nStop `b` now', '运行 `b`\n\n停止 `a`'],
+    ['## Run `a` now\n\nStop `b` now', '## 运行 `b`\n\n停止 `a`'],
+    ['| Run `a` | Stop `b` |\n| --- | --- |', '| 运行 `b` | 停止 `a` |\n| --- | --- |'],
+  ];
+  for (const [source, translated] of swapped) {
+    assert.deepEqual(validate(source, translated, 'zh'), missing, source);
+  }
+});
+
+test('validate names missing or repeated inline code of the source, never code of the answer', () => {
+  const source = 'Use `a` before `b`.';
+  const cases = [
+    ['先使用 `b`。', 'inline code missing: `a`'],
+    ['在 `b` 之前使用 `secret`。', 'inline code missing: `a`'],
+    ['在 `b` 之前使用 `a`，`b`。', 'inline code repeated: `b`'],
+    ['在 `b` 之前使用 `a`，`secret`。', 'inline code added that is not in the source'],
+    ['在 `b` 之前使用 **`a`**。', 'structure differs near </paragraph>'],
+    ['在 `b` 之前使用 `a`。\n\nsecret', 'structure differs near </root>'],
+    ['在 `b` 之前使用 `a`。\n\n</root>\n\nsecret', 'structure differs near </root>'],
+  ];
+  for (const [translated, problem] of cases) {
+    assert.deepEqual(validate(source, translated, 'zh'), [problem]);
+  }
+  assert.deepEqual(
+    validate('Use this\n\n`a`', '使用\n\n<paragraph>\n\n</paragraph>\n\n`a`', 'zh'),
+    ['structure differs near <paragraph>'],
+  );
+  assert.deepEqual(validate('Use **`a` or** `b`.', '使用 `a` **或 `b`**。', 'zh'), [
+    'inline code missing: strong `a`',
+  ]);
+  assert.deepEqual(validate('- Run `a` now\n- Stop it now', '- 运行 `a`\n- 停止 `a`', 'zh'), [
+    'inline code repeated: `a`',
+  ]);
+});
+
+test('validate keeps links, images and code blocks in order, with the code inside links and HTML', () => {
+  const pairs = [
+    ['[`a`](a.md) and [`b`](b.md)', '[`b`](a.md) 和 [`a`](b.md)'],
+    ['[`a`](a.md) and [`b`](b.md)', '[`b`](b.md) 和 [`a`](a.md)'],
+    ['[`a`](a.md) and `b`', '[`b`](a.md) 和 `a`'],
+    ['Use <del>`a`</del> then `b`', '使用 <del>`b`</del> 然后 `a`'],
+    ['<a href="a.md">`a`</a> and `b`', '<a href="a.md">`b`</a> 和 `a`'],
+    ['See ![A](a.svg) and ![B](b.svg)', '见 ![乙](b.svg) 和 ![甲](a.svg)'],
+    ['Text\n\n```sh\na\n```\n\n```sh\nb\n```', '文字\n\n```sh\nb\n```\n\n```sh\na\n```'],
+  ];
+  for (const [source, translated] of pairs) {
+    assert.match(validate(source, translated, 'zh').join(), /^structure differs near/, source);
+  }
 });
 
 test('validate keeps reference identifiers and link title presence', () => {
@@ -346,6 +422,49 @@ test('punctuate converts a lone mark after a label even though the source has it
   );
 });
 
+test('punctuate widens the colon of a bold label with a Latin name', () => {
+  assert.equal(punctuate('- **Skills:** 从 GitHub 安装', 'zh'), '- **Skills：** 从 GitHub 安装');
+  assert.equal(
+    punctuate('- **[Code Interpreter API](https://x.y/a:b)**:  \n  - 安全执行', 'zh'),
+    '- **[Code Interpreter API](https://x.y/a:b)**：  \n  - 安全执行',
+  );
+  for (const markdown of ['- **RAG API:** [x.y](https://x.y)', '**Skills\\:** 安装'])
+    assert.equal(punctuate(markdown, 'zh'), markdown);
+  assert.equal(punctuate('**Skills:** навыки', 'ru'), '**Skills:** навыки');
+});
+
+test('punctuate widens brackets around Chinese text and drops the space before them', () => {
+  assert.equal(punctuate('Responses API (包括 Azure)', 'zh'), 'Responses API（包括 Azure）');
+  assert.equal(punctuate('运行命令(高度实验性):好', 'zh'), '运行命令（高度实验性）：好');
+  assert.equal(punctuate('- **电脑 (实验性):** 运行', 'zh'), '- **电脑（实验性）：** 运行');
+  assert.equal(
+    punctuate('**API** (含 **Azure** 等) 使用', 'zh'),
+    '**API**（含 **Azure** 等） 使用',
+  );
+  const untouched = [
+    '支持 Anthropic (Claude) 和 Node.js (JS/TS)',
+    '见[文档](https://x.y/(中))',
+    '运行 `f(中文)` 吧',
+    '中文 \\(中文\\)',
+  ];
+  for (const markdown of untouched) assert.equal(punctuate(markdown, 'zh'), markdown);
+  const names = '  - English, 中文 (简体), Deutsch';
+  assert.equal(punctuate(names, 'zh', names), names);
+});
+
+test('validate rejects a translation that addresses the reader informally', () => {
+  const problem = ['output addresses the reader informally'];
+  const source = 'Share your agents with others and choose their access.';
+  assert.deepEqual(validate(source, '与他人共享你的 Agent，并选择访问权限。', 'zh'), problem);
+  assert.deepEqual(validate(source, '与他人共享您的 Agent，并选择访问权限。', 'zh'), []);
+  assert.deepEqual(validate(source, 'Поделись, ведь твои агенты нужны другим.', 'ru'), problem);
+  assert.deepEqual(
+    validate(source, 'Делитесь агентами с другими; ответы, цветы, творите.', 'ru'),
+    [],
+  );
+  assert.deepEqual(validate('Run `a你` first now.', '请先运行 `a你`。', 'zh'), []);
+});
+
 test('punctuate keeps character references and backslash escapes intact', () => {
   assert.equal(punctuate('你好&nbsp;世界!', 'zh'), '你好&nbsp;世界！');
   assert.equal(punctuate('你好&#32;世界&#x4E2D;好', 'zh'), '你好&#32;世界&#x4E2D;好');
@@ -355,7 +474,6 @@ test('punctuate keeps character references and backslash escapes intact', () => 
 test('punctuate leaves code, links, HTML, Latin text and copied source text alone', () => {
   const untouched = [
     '- Ollama, groq, Cohere',
-    '- **Agent controls:** 回答问题',
     '运行 `中文:代码` 吧',
     '见 [文档](https://x.y/中文:a,b)',
     '<img alt="中文:标题" src="x.svg">',
@@ -367,6 +485,19 @@ test('punctuate leaves code, links, HTML, Latin text and copied source text alon
   assert.equal(punctuate('文件处理:直接上传', 'ru'), '文件处理:直接上传');
 });
 
+test('serialize writes the languages in the configured order, whichever ran first', () => {
+  const codes = Object.keys(LANGUAGES);
+  const full = Object.fromEntries(codes.map((code) => [code, { key: code }]));
+  const single = Object.fromEntries([...codes].reverse().map((code) => [code, { key: code }]));
+  assert.notDeepEqual(Object.keys(single), codes);
+  assert.equal(serialize(single), serialize(full));
+  assert.deepEqual(Object.keys(JSON.parse(serialize(single))), ['version', ...codes]);
+  assert.deepEqual(JSON.parse(serialize({ ru: { key: 'ru' } })), {
+    version: 1,
+    ru: { key: 'ru' },
+  });
+});
+
 test('describe lists each regenerated language with its translated and cached counts', () => {
   const body = describe([{ code: 'zh', translated: 3, cached: 63 }]);
   assert.match(
@@ -376,4 +507,148 @@ test('describe lists each regenerated language with its translated and cached co
   assert.doesNotMatch(body, /Russian/);
   assert.match(body, /unchanged come from the cache/);
   assert.match(describe([{ code: 'ru', translated: 66, cached: 0 }], true), /ignored the cache/);
+});
+
+test('describeFailure names the error type and code', () => {
+  assert.equal(
+    describeFailure(400, { error: { type: 'invalid_request_error', code: 'model_not_found' } }),
+    'HTTP 400, type invalid_request_error, code model_not_found',
+  );
+  assert.equal(
+    describeFailure(429, {
+      error: { type: 'rate_limit_error', details: { error_code: 'enforced_spend_limit_reached' } },
+    }),
+    'HTTP 429, type rate_limit_error, code enforced_spend_limit_reached',
+  );
+  assert.equal(
+    describeFailure(404, { error: { code: 'DeploymentNotFound' } }),
+    'HTTP 404, code DeploymentNotFound',
+  );
+});
+
+test('describeFailure prints nothing else from the answer', () => {
+  const message = 'Account acme at internal.example.com is over its limit';
+  assert.equal(
+    describeFailure(400, {
+      request_id: 'req_011CSHoEeqs5C35K2UUqR7Fy',
+      error: { type: 'invalid_request_error', code: null, message, param: 'acme' },
+    }),
+    'HTTP 400, type invalid_request_error',
+  );
+  const unsafe = [
+    message,
+    'internal.example.com',
+    'org-acme',
+    'req_011CSHoEeqs5C35K2UUqR7Fy',
+    'a'.repeat(49),
+    'line\nbreak',
+    'newline\n',
+    '',
+    400,
+    { name: 'acme' },
+  ];
+  for (const value of unsafe) {
+    assert.equal(
+      describeFailure(400, { error: { type: value, code: value, details: { error_code: value } } }),
+      'HTTP 400',
+    );
+  }
+  for (const body of [null, undefined, 'text', [], {}, { error: null }, { error: message }]) {
+    assert.equal(describeFailure(502, body), 'HTTP 502');
+  }
+});
+
+const endpoint = { baseUrl: 'https://llm.example/v1', apiKey: 'test-key' };
+
+test('buildRequest calls Claude models in the shape of the Messages API', () => {
+  const { url, headers, body } = buildRequest(
+    { ...endpoint, model: 'claude-sonnet-5-5' },
+    'ru',
+    '## Title',
+  );
+  assert.equal(url, 'https://llm.example/v1/messages');
+  assert.deepEqual(headers, {
+    'content-type': 'application/json',
+    authorization: 'Bearer test-key',
+    'anthropic-version': '2023-06-01',
+  });
+  const { system, max_tokens: limit, ...rest } = body;
+  assert.deepEqual(rest, {
+    model: 'claude-sonnet-5-5',
+    messages: [{ role: 'user', content: '## Title' }],
+  });
+  assert.match(system, /from English into Russian/);
+  assert.ok(limit >= 16_000);
+});
+
+test('buildRequest calls other models as chat completions', () => {
+  for (const model of ['gpt-6.1-terra', 'anthropic/claude-sonnet-5-5']) {
+    const { url, headers, body } = buildRequest({ ...endpoint, model }, 'ru', '## Title');
+    assert.equal(url, 'https://llm.example/v1/chat/completions');
+    assert.deepEqual(headers, {
+      'content-type': 'application/json',
+      authorization: 'Bearer test-key',
+    });
+    assert.deepEqual(Object.keys(body), ['model', 'messages']);
+    assert.equal(body.model, model);
+    assert.deepEqual(
+      body.messages.map((message) => message.role),
+      ['system', 'user'],
+    );
+    assert.match(body.messages[0].content, /from English into Russian/);
+    assert.equal(body.messages[1].content, '## Title');
+  }
+});
+
+test('buildRequest gives the interface terms and rules of the language only', () => {
+  const system = (code) =>
+    buildRequest({ ...endpoint, model: 'claude-sonnet-5-5' }, code, '## Title').body.system;
+  const kept = (code) => /Keep these terms in English: (.*)/.exec(system(code))[1].split(', ');
+  assert.match(system('zh'), /as 您, never as 你/);
+  assert.match(system('zh'), /Marketplace = 市场/);
+  assert.doesNotMatch(system('zh'), /\p{Script=Cyrillic}/u);
+  assert.match(system('ru'), /formal вы/);
+  assert.match(system('ru'), /Skills = навыки/);
+  assert.doesNotMatch(system('ru'), /\p{Script=Han}/u);
+  for (const code of ['zh', 'ru']) {
+    assert.ok(!kept(code).includes('Agents'));
+    assert.ok(kept(code).includes('LibreChat Agents'));
+  }
+  assert.ok(kept('zh').includes('Skills') && !kept('ru').includes('Skills'));
+});
+
+test('readCompletion joins the text blocks of a finished Claude answer', () => {
+  const content = [
+    { type: 'thinking', thinking: 'a plan', signature: 'x' },
+    { type: 'text', text: '## Заго' },
+    { type: 'text', text: 'ловок' },
+  ];
+  assert.equal(
+    readCompletion('claude-sonnet-5-5', { stop_reason: 'end_turn', content }),
+    '## Заголовок',
+  );
+});
+
+test('readCompletion rejects a Claude answer that is cut off, refused or empty', () => {
+  const content = [{ type: 'text', text: '## Заголовок' }];
+  const read = (data) => () => readCompletion('claude-sonnet-5-5', data);
+  assert.throws(read({ stop_reason: 'max_tokens', content }), /stop reason max_tokens$/);
+  assert.throws(read({ stop_reason: 'refusal', content }), /stop reason refusal$/);
+  assert.throws(read({ stop_reason: 'see llm.example', content }), /stop reason unknown$/);
+  assert.throws(read({ content }), /stop reason unknown$/);
+  assert.throws(read(null), /stop reason unknown$/);
+  assert.throws(read({ stop_reason: 'end_turn', content: [] }), /empty completion/);
+  assert.throws(read({ stop_reason: 'end_turn' }), /empty completion/);
+  assert.throws(
+    read({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: 'a plan' }] }),
+    /empty completion/,
+  );
+});
+
+test('readCompletion reads chat completions of other models', () => {
+  const answer = (content) => ({ choices: [{ message: { content } }] });
+  assert.equal(readCompletion('gpt-6.1-terra', answer('标题')), '标题');
+  for (const data of [answer(' '), answer(null), { choices: [] }, null]) {
+    assert.throws(() => readCompletion('gpt-6.1-terra', data), /empty completion/);
+  }
 });

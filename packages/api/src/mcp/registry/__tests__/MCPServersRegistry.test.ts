@@ -136,6 +136,51 @@ describe('MCPServersRegistry', () => {
       reads.forEach((found) => expect(found).toHaveBeenCalledTimes(2));
     });
 
+    it.each(['ready', 'missing', 'read error', 'initial read error'] as const)(
+      'does not fall back to YAML after a brokered override is %s',
+      async (state) => {
+        const { made } = sealed();
+        const yaml = {
+          source: 'yaml',
+          type: 'streamable-http',
+          url: 'https://notes.example/mcp',
+        } as const;
+        const narrowed = { ...yaml, source: 'config' as const, toolFilter: { include: ['read'] } };
+        await made['cacheConfigsRepo'].add('notes', yaml);
+        const current = jest.fn(async () => {
+          if (state === 'read error') throw new Error('Cache unavailable');
+          return state === 'ready' ? narrowed : undefined;
+        });
+        Object.assign(made['configCacheRepo'], { getCurrent: current });
+        if (state === 'initial read error') {
+          jest
+            .spyOn(made['configCacheRepo'], 'get')
+            .mockRejectedValueOnce(new Error('Cache unavailable'));
+        }
+        const inspect = jest.fn(async () => undefined);
+        const secrets = { servers: { inspect } } as unknown as RunSecrets;
+
+        await withRunTicket(
+          'ticket',
+          async () => {
+            const candidates = await made.ensureConfigServers({ notes: narrowed });
+            const expected = {
+              toolFilter: { include: ['read'] },
+              ...(state !== 'ready' && { inspectionFailed: true }),
+            };
+            const one = await made.getServerConfig('notes', 'user-1', candidates);
+            const all = await made.getAllServerConfigs('user-1', candidates);
+            expect(one).toMatchObject(expected);
+            expect(all.notes).toMatchObject(expected);
+          },
+          { secrets },
+        );
+        const brokers = state === 'initial read error' ? 0 : 1;
+        expect(inspect).toHaveBeenCalledTimes(brokers);
+        expect(current).toHaveBeenCalledTimes(brokers);
+      },
+    );
+
     it('reads them again once the web process inspected one', async () => {
       const { made, reads } = sealed();
       const inspect = jest.fn(async () => undefined);
@@ -2087,7 +2132,7 @@ describe('MCPServersRegistry', () => {
       await Promise.resolve();
       rejectOwner(new MCPConfigInitializationCanceledError());
 
-      await expect(canceled).resolves.toEqual({});
+      await expect(canceled).resolves.toMatchObject({ shared: { inspectionFailed: true } });
       await expect(healthy).resolves.toHaveProperty('shared');
       expect(canceledLimitCalls).toHaveBeenCalledTimes(1);
       expect(healthyLimitCalls).toHaveBeenCalledTimes(1);

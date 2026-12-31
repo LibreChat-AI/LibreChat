@@ -31,6 +31,7 @@ type VersionedAgent = Pick<
   | 'skills_enabled'
   | 'skill_authoring_enabled'
   | 'skills_scope'
+  | 'plugins'
   | 'stateful_code_sessions'
   | 'stateful_code_environment'
   | 'code_environment_id'
@@ -45,6 +46,7 @@ type VersionedAgent = Pick<
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
+  | 'visuals'
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
@@ -112,6 +114,7 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     skills_enabled,
     skill_authoring_enabled,
     skills_scope,
+    plugins,
     stateful_code_sessions,
     stateful_code_environment,
     code_environment_id,
@@ -126,6 +129,7 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     text_only,
     allow_parameter_overrides,
     allow_caller_instructions,
+    visuals,
     subagents,
     memory_scope,
     memory_access,
@@ -152,6 +156,7 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     skills_enabled,
     skill_authoring_enabled,
     skills_scope,
+    plugins,
     stateful_code_sessions,
     stateful_code_environment,
     code_environment_id,
@@ -166,6 +171,7 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     text_only,
     allow_parameter_overrides,
     allow_caller_instructions,
+    visuals,
     subagents,
     memory_scope,
     /** Left out when there is none, so that the identity of every other agent stays what it was. */

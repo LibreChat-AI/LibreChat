@@ -38,7 +38,6 @@ const {
   createServerKeyReader,
   getServerCustomUserVars,
   requiresEphemeralUserConnection,
-  requiresOAuthMachinery,
   containsGraphTokenPlaceholder,
   isOAuthServer,
   isDirectOpenIDBearerRecoveryEnabled,
@@ -46,17 +45,15 @@ const {
   createMCPPermissionDeniedError,
   createMCPStructuredTool,
   buildMCPDomainValidationConfig,
-  OpenIDReauthRequiredError,
-  isMCPToolFailure,
+  toMCPToolCallError,
   logMCPCallEnd,
-  ScheduledMCPBearerError,
   createMCPOAuthCredentialsChanging,
   resolveMCPClientCapabilityProfile,
   getMCPConnectionPoolKey,
   getMCPUserConnectionPoolKey,
   bindRunGrantInvocation,
-  RunGrantPolicyError,
   withMCPConversationId,
+  withStanding,
 } = require('@librechat/api');
 const {
   Time,
@@ -74,6 +71,8 @@ const {
 } = require('~/config');
 const db = require('~/models');
 const { findToken, createToken, updateToken, deleteTokens } = db;
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const { checkPermission, getEffectivePermissions } = require('./PermissionService');
 const { getGraphApiToken } = require('./GraphTokenService');
 const { exchangeOboToken } = require('./OboTokenService');
 const { createOboTrustChecker } = require('./OboPolicyService');
@@ -1201,7 +1200,15 @@ function createToolInstance({
             signal: derivedSignal,
             onprogress: onProgress,
           },
-          question,
+          question: withStanding(question, userId, {
+            findUser: db.findUser,
+            getAgent: db.getAgent,
+            hasCapability,
+            canUseServers: userCanUseMCPServers,
+            checkPermission,
+            getEffectivePermissions,
+          }),
+          keptCalls: flowManager,
           user: effectiveUser,
           requestBody: effectiveRequestBody,
           requestScopedConnections:
@@ -1250,44 +1257,7 @@ function createToolInstance({
         serverName,
       });
 
-      /** Preserve typed failures before applying the OAuth message heuristic. */
-      if (
-        error instanceof ScheduledMCPBearerError ||
-        error instanceof RunGrantPolicyError ||
-        error instanceof OpenIDReauthRequiredError ||
-        isMCPToolFailure(error)
-      ) {
-        throw error;
-      }
-
-      /** OAuth error, provide a helpful message */
-      const isOAuthError =
-        error.message?.includes('401') ||
-        error.message?.includes('OAuth') ||
-        error.message?.includes('authentication') ||
-        error.message?.includes('Non-200 status code (401)');
-      const isOAuthFlowSignal =
-        error.message === 'OAuth flow initiated - return early' ||
-        error.message === 'Pending OAuth flow reused - return early';
-
-      if (isOAuthError) {
-        if (
-          capturedServerConfig &&
-          !requiresOAuthMachinery(capturedServerConfig) &&
-          !isOAuthFlowSignal
-        ) {
-          throw new Error(
-            `[MCP][${serverName}][${toolName}] upstream authentication failed; MCP OAuth is not configured for this server.`,
-          );
-        }
-        throw new Error(
-          `[MCP][${serverName}][${toolName}] OAuth authentication required. Please check the server logs for the authentication URL.`,
-        );
-      }
-
-      throw new Error(
-        `[MCP][${serverName}][${toolName}] tool call failed${error?.message ? `: ${error?.message}` : '.'}`,
-      );
+      throw toMCPToolCallError({ error, toolName, serverName, serverConfig: capturedServerConfig });
     }
   };
 

@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, Suspense } from 'react';
 import { useAtomValue } from 'jotai';
-import { useLocation } from 'react-router-dom';
 import { EModelEndpoint } from 'librechat-data-provider';
+import { useLocation, useParams } from 'react-router-dom';
 import { Button, Sidebar, pxToRem, Skeleton, SectionIcons, TooltipAnchor } from '@librechat/client';
 import type { CSSProperties, MouseEvent } from 'react';
 import type { NavLink } from '~/common';
@@ -10,6 +10,7 @@ import { COLLAPSED_WIDTH, LABELED_WIDTH, TRANSITION_MS, EASING } from './constan
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import { useActivePanel, resolveActivePanel, DEFAULT_PANEL } from '~/Providers';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
+import { useGetStartupConfig, useOtherWaitingCount } from '~/data-provider';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { useRailReadiness } from '~/hooks/Nav/useSidebarReadiness';
@@ -17,13 +18,13 @@ import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
-import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { UpdateButton } from '~/components/Update';
 import Credits from '~/components/Balance/Credits';
 import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 import './navigation.css';
 import { INSIGHTS_PATH, MARKETPLACE_PATH, isPagePath } from '~/components/Workspace/paths';
 import { workspacePanel } from '~/components/Workspace/presentation';
@@ -105,6 +106,7 @@ const NavIconButton = memo(function NavIconButton({
   onNavigate,
   onLeaveInsights,
   showLabels,
+  waitingCount = 0,
 }: {
   link: NavLink;
   /** Its panel is the open one, so a click folds it away. */
@@ -118,6 +120,8 @@ const NavIconButton = memo(function NavIconButton({
   onNavigate?: () => void;
   onLeaveInsights?: () => void;
   showLabels: boolean;
+  /** Other chats waiting for an answer while this entry's list is out of sight. */
+  waitingCount?: number;
 }) {
   const localize = useLocalize();
   const tooltipSide = inlineSide(useDirection(), 'end');
@@ -165,13 +169,24 @@ const NavIconButton = memo(function NavIconButton({
     <Button
       size={showLabels ? 'nav-row' : 'icon'}
       variant="nav"
-      aria-label={localize(link.title)}
+      aria-label={
+        waitingCount > 0
+          ? `${localize(link.title)}, ${localize('com_a11y_chats_waiting_section', { count: waitingCount })}`
+          : localize(link.title)
+      }
       aria-pressed={isCurrent}
+      data-panel-active={isActive}
       disabled={link.disabled}
       data-testid={`nav-panel-${link.id}`}
-      className={showLabels ? 'w-full shrink-0' : 'h-9 w-9 max-w-full shrink-0'}
+      className={cn('relative', showLabels ? 'w-full shrink-0' : 'h-9 w-9 max-w-full shrink-0')}
       onClick={handleClick}
     >
+      {waitingCount > 0 && (
+        <span
+          aria-hidden="true"
+          className="bg-status-warning ring-surface-sidebar absolute start-6 top-1.5 size-2 rounded-full ring-2"
+        />
+      )}
       <SidebarIcon icon={link.icon} className="h-5 w-5 shrink-0" />
       <span data-sidebar-navigation-label="" aria-hidden={!showLabels}>
         {localize(link.title)}
@@ -214,6 +229,8 @@ function ExpandedPanel({
   const localize = useLocalize();
   const tooltipSide = inlineSide(useDirection(), 'end');
   const location = useLocation();
+  const { conversationId } = useParams();
+  const otherWaitingCount = useOtherWaitingCount(conversationId);
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
@@ -256,10 +273,9 @@ function ExpandedPanel({
 
   const routePanel = workspacePanel(location.pathname);
   const selectedPanel = workspace ? routePanel : effectiveActive;
-  /** Artifacts has a page and no panel, so its entry is current there while the panel beside it
-   *  stays open. Without the entry, the open panel's keeps the mark. */
-  const isArtifactsRoute =
-    routePanel === 'artifacts' && visibleLinks.some((link) => link.id === routePanel);
+  /** Mark the page while keeping the open panel's click and shortcut behavior. If the
+   *  page has no visible entry, selection stays with the panel. */
+  const currentPage = visibleLinks.some((link) => link.id === routePanel) ? routePanel : undefined;
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
   const toggleClick = expanded ? onCollapse : onExpand;
   const toggleSidebarHint = useShortcutHint('toggleSidebar', localize(toggleLabel));
@@ -343,7 +359,7 @@ function ExpandedPanel({
                   key={link.id}
                   link={link}
                   isActive={isActive}
-                  isCurrent={isArtifactsRoute ? link.id === routePanel : isActive}
+                  isCurrent={currentPage != null ? link.id === currentPage : isActive}
                   expanded={expanded ?? true}
                   setActive={setActive}
                   onExpand={onExpand}
@@ -351,6 +367,13 @@ function ExpandedPanel({
                   onNavigate={onNavigate}
                   onLeaveInsights={isInsightsRoute ? onLeaveInsights : undefined}
                   showLabels={showLabels}
+                  waitingCount={
+                    link.id === DEFAULT_PANEL &&
+                    currentPage !== DEFAULT_PANEL &&
+                    !(isActive && expanded)
+                      ? otherWaitingCount
+                      : 0
+                  }
                 />
               );
             })}

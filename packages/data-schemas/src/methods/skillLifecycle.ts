@@ -97,6 +97,7 @@ export interface SkillLifecycleMethods {
     writerId: string,
     from: ISkillUploadIntent['state'],
     to: ISkillUploadIntent['state'],
+    recoverFiles?: boolean,
   ) => Promise<boolean>;
   listSkillUploadIntents: (
     skillId: string | Types.ObjectId,
@@ -147,6 +148,46 @@ export interface SkillLifecycleMethods {
     owner: string,
     delayMs: number,
   ) => Promise<boolean>;
+}
+
+/** Every file writer publishes a count from the primary. Mixing deltas with recounts
+ * would count a concurrent insert twice if its parent update arrived last. */
+export async function publishSkillFiles(
+  mongoose: typeof import('mongoose'),
+  skillId: string | Types.ObjectId,
+  version?: number,
+  repairOnly = false,
+): Promise<void> {
+  const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+  const File = mongoose.models.SkillFile as Model<ISkillFileDocument>;
+  let retry = true;
+  for (;;) {
+    let previous: number | undefined;
+    if (version == null || repairOnly) {
+      const parent = await Skill.findById(skillId)
+        .read('primary')
+        .select('version fileCount')
+        .lean();
+      if (!parent) return;
+      version = parent.version;
+      previous = parent.fileCount;
+    }
+    try {
+      const fileCount = await File.countDocuments({ skillId }).read('primary');
+      if (repairOnly && previous === fileCount) return;
+      const updated = await Skill.findOneAndUpdate(
+        { _id: skillId, version: version ?? null },
+        { $set: { fileCount }, $inc: { version: 1 } },
+        { projection: { _id: 1 } },
+      ).lean();
+      if (updated) return;
+    } catch (error) {
+      if (!retry) throw error;
+      retry = false;
+    }
+    // A concurrent edit or a lost reply invalidates the count we just read.
+    version = undefined;
+  }
 }
 
 /** Durable bookkeeping only. Provider effects are owned by the API-layer cleanup worker. */
@@ -405,7 +446,16 @@ export function createSkillLifecycleMethods(
     writerId: string,
     from: ISkillUploadIntent['state'],
     to: ISkillUploadIntent['state'],
+    recoverFiles?: boolean,
   ): Promise<boolean> {
+    if (recoverFiles && from === 'committing' && to === 'committed') {
+      const intent = await intentModel()
+        .findOne({ fileId, writerId, state: from })
+        .read('primary')
+        .select('skillId')
+        .lean();
+      if (intent) await publishSkillFiles(mongoose, intent.skillId);
+    }
     const result = await intentModel().updateOne(
       { fileId, writerId, state: from },
       { $set: { state: to } },
@@ -485,6 +535,7 @@ export function createSkillLifecycleMethods(
       return { status: 'changed' };
     }
     const rowExists = await skillFileExistsForIntent(intent.skillId.toString(), fileId);
+    if (rowExists) await publishSkillFiles(mongoose, intent.skillId);
     const state = rowExists ? 'committed' : 'abandoned';
     const result = await intentModel().updateOne(
       { fileId, writerId: expectedWriterId, state: intent.state },

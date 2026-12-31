@@ -40,6 +40,7 @@ import { createResponsePersistence, loadForegroundResponseHistory } from './fore
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { createResponseContext, convertInputToMessages } from './service';
+import { openSharedText } from '~/protection/private/keys.helper';
 import { createKeyRunRecorder, keyRunContext } from '../keyRuns';
 import { createRemoteAgentExecutor } from '../remote/executor';
 import { createRemoteRunFailure } from '../failures/remote';
@@ -1170,7 +1171,7 @@ describe('background Responses execution handoff', () => {
         signature: 'fixture-signature',
       };
       const privateReplay = () =>
-        createResponseReasoning(owner, agent, [agent], 'a3'.repeat(32), {
+        createResponseReasoning(owner, agent, [agent], openSharedText('a3'.repeat(32)), {
           store: true,
           includeEncrypted: false,
         });

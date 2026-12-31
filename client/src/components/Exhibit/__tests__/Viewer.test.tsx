@@ -172,6 +172,22 @@ describe('Viewer', () => {
     expect(frame()).not.toHaveAttribute('inert');
   });
 
+  it('tells the page around the artifact what its frame is called', () => {
+    render(<Host first={ready('a')} />);
+    const post = jest.fn();
+    const source = frame().contentWindow;
+    if (source) {
+      source.postMessage = post;
+    }
+    const data = { method: 'exhibit/hello' };
+    window.dispatchEvent(new MessageEvent('message', { source, origin: ORIGIN, data }));
+    expect(post).toHaveBeenCalledWith(
+      { method: 'exhibit/connect', title: 'Sales report' },
+      ORIGIN,
+      expect.anything(),
+    );
+  });
+
   it('gives it the theme of the moment it connects', async () => {
     render(<Host first={ready('a')} />);
     document.documentElement.classList.add('dark');
@@ -481,6 +497,26 @@ describe('the focus', () => {
     message.focus();
     rerender(page(true, true));
     expect(message).toHaveFocus();
+  });
+
+  it('goes back to what opened the panel when a click on Close leaves it around the button', () => {
+    const { container, rerender } = render(page(false));
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    rerender(page(true));
+    closed.mockImplementationOnce(() => rerender(page(false)));
+    container.tabIndex = -1;
+    container.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    expect(message).toHaveFocus();
+  });
+
+  it('is not taken by a button that is clicked while the person is in another field', () => {
+    render(page(true));
+    const elsewhere = screen.getByLabelText('Elsewhere');
+    elsewhere.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    expect(elsewhere).toHaveFocus();
   });
 
   it('is not taken back from a person who has gone elsewhere', () => {

@@ -1,0 +1,88 @@
+# Reading uploaded documents
+
+LibreChat reads the text of uploaded documents and renders their previews. The default Docker
+Compose files and the Helm chart start a small service for that, `extraction`. It opens every file in
+a process of its own that ends with the file, and holds none of LibreChat's keys. It reads Word,
+Excel, PowerPoint, OpenDocument and PDF files. OCR, speech and the RAG API work as before.
+
+An installation without the service, for example one started with `npm run backend`, reads documents
+inside LibreChat. Text and previews are the same either way.
+
+## Settings
+
+| Setting                  | Default                                                  | Meaning                                                               |
+| ------------------------ | -------------------------------------------------------- | --------------------------------------------------------------------- |
+| `EXTRACTION_URL`         | `http://extraction:8000`                                 | Leave empty and remove `fileConfig.extractionService` to read locally |
+| `EXTRACTION_TOKEN_FILE`  | `/run/extraction/token`                                  | File with the token that LibreChat sends                              |
+| `EXTRACTION_IMAGE`       | `ghcr.io/librechat-ai/code-interpreter-extraction:1.382` | Image, for example from your own registry                             |
+| `EXTRACTION_CONCURRENCY` | `2`                                                      | Files read at the same time. Further ones wait up to 30 s             |
+| `EXTRACTION_DEADLINE_MS` | `60000`                                                  | Time for one file                                                     |
+
+They are variables in `.env`. The first two can also be set in `librechat.yaml`, which wins:
+
+```yaml
+fileConfig:
+  extractionService:
+    url: http://extraction:8000
+    tokenFile: /run/extraction/token
+    # How long LibreChat waits for one file, including the wait for its turn.
+    deadlineMs: 95000
+```
+
+The Compose files create the token on the first start. LibreChat gets the token, and the service only
+its SHA-256. The service has a network of its own with no way out and publishes no port. The two share
+nothing else. The container gets at most 2 GB of memory.
+
+## Updating an existing installation
+
+Take the new Compose file and start it as usual. An existing `.env` needs no change.
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+The Compose files and the chart name the version of the service that belongs to them, so a newer one
+comes with newer files. To take another one, set `EXTRACTION_IMAGE`, or `extraction.image.tag` in the
+chart.
+
+- **A Compose file of your own, or an older one:** nothing changes. LibreChat reads documents itself
+  unless you set `EXTRACTION_URL` or add `fileConfig.extractionService` to `librechat.yaml`.
+- **Helm:** after the upgrade every LibreChat pod has a second container, `extraction`, that requests
+  256 Mi of memory and may use 2.5 Gi, and with `agentHost.enabled` so does the agent host's pod. Count
+  it in node sizes and quotas. `extraction.enabled: false` turns it off.
+- **The new image cannot be pulled:** `docker compose up` stops before it starts anything. Copy the
+  image to a registry you can reach and set `EXTRACTION_IMAGE`, or go without the service: set
+  `EXTRACTION_URL=` in `.env`. Remove the entire `fileConfig.extractionService` block from
+  `librechat.yaml`, even if it has no `url`. Add this to `docker-compose.override.yml`.
+
+  ```yaml
+  services:
+    extraction: { profiles: ['off'] }
+    extraction-init: { profiles: ['off'] }
+  ```
+
+  Compose does not load that file on its own when you name others, as with `deploy-compose.yml`. Add
+  `-f docker-compose.override.yml` to the command then.
+
+- **`api` runs with `network_mode: host`:** Compose refuses that together with the networks of the new
+  file. The section "HOST NETWORK" of `docker-compose.override.yml.example` shows the way.
+
+## When the service is away
+
+With Compose, LibreChat starts and runs without it and logs a warning. It does not fall back to reading
+documents itself. A file whose text cannot be read is attached without text and the person is told so;
+an upload that needs the text, such as "Upload as Text", is refused with the request to try again.
+
+```sh
+docker compose logs extraction extraction-init
+```
+
+- `The document service did not answer`: the container is not running, or `api` is not in the network
+  `extraction`.
+- `status 401`: the two volumes do not belong together. Remove the containers and the volumes
+  `extraction-token` and `extraction-verifier`; the next start creates new ones.
+
+## Kubernetes
+
+See "Reading uploaded documents" in the [chart's readme](../helm/librechat/readme.md).

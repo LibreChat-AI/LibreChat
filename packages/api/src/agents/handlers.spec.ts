@@ -3473,7 +3473,7 @@ describe('createToolExecuteHandler', () => {
         { id: 'call_gate_on', name: Constants.SKILL_TOOL, args: { skillName: 'brand-guidelines' } },
       ]);
 
-      expect(listSkillFiles).toHaveBeenCalledWith(SKILL_ID);
+      expect(listSkillFiles).toHaveBeenCalledWith(SKILL_ID, 1);
     });
 
     it('returns a raw-free filter error without injecting a blocked bundled file', async () => {
@@ -10791,7 +10791,7 @@ describe('createToolExecuteHandler', () => {
       const { read, getSkillFileByPath } = readFixture('cached', text, undefined, path);
       const result = await read({ max_lines: 1 });
       expect(result.status).toBe('success');
-      expect(getSkillFileByPath).toHaveBeenCalledWith(expect.anything(), relativePath);
+      expect(getSkillFileByPath).toHaveBeenCalledWith(expect.anything(), relativePath, 1);
     });
 
     it.each(sources)('preserves a no-range full read for %s text', async (source) => {

@@ -307,6 +307,24 @@ describe('theme registry', () => {
     expect(resolved.appearance.composerActionRadius).toBe('7px');
   });
 
+  it('keeps the corners of an older theme on the message box, the tool boxes and the menus', () => {
+    const themed = (appearance: Partial<IThemeAppearance>) =>
+      resolveTheme({ version: 1, name: 'older-corners', modes: { light: { appearance } } }, 'light')
+        .appearance;
+
+    expect(themed({ largeSurfaceRadius: '2px', radiusLg: '4px', radiusXl: '5px' })).toMatchObject({
+      composerRadius: '2px',
+      callRadius: '4px',
+      hoverCardRadius: '5px',
+    });
+    expect(themed({ radiusMd: '3px', radiusSm: '1px' })).toMatchObject({
+      comboboxRadius: '3px',
+      comboboxItemRadius: '1px',
+    });
+    expect(themed({ menuRadius: '3px' }).menuPanelRadius).toBe('3px');
+    expect(themed({ menuRadius: '3px', menuPanelRadius: '6px' }).menuPanelRadius).toBe('6px');
+  });
+
   it('derives omitted chart widget colors from the previous panel roles', () => {
     const resolved = resolveTheme(
       {
@@ -1477,9 +1495,9 @@ describe('theme registry', () => {
     });
   });
 
-  it('keeps the menu, tooltip and tab corners on their old literals unless a theme names its own', () => {
+  it('keeps the menu, tooltip and tab corners on their own literals unless a theme names its own', () => {
     expect(defaultAppearance).toMatchObject({
-      menuRadius: '0.7rem',
+      menuRadius: '1rem',
       tooltipRadius: '0.275rem',
       tabRadius: '0.185rem',
     });

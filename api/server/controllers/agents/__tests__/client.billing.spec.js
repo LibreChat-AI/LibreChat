@@ -283,7 +283,7 @@ describe('AgentClient billing through BaseClient and the real runtime', () => {
     expect(db.spendTokens).not.toHaveBeenCalled();
   });
 
-  it('bills reported usage once under abort when Stop follows a completed model call', async () => {
+  it('bills a completed model call once, as a message, when Stop follows it', async () => {
     const { send, requests } = fixture({ multiCall: true, reported: true, stopAfterTool: true });
 
     await send();
@@ -292,8 +292,8 @@ describe('AgentClient billing through BaseClient and the real runtime', () => {
     expect(db.bulkInsertTransactions).toHaveBeenCalledTimes(1);
     expect(db.bulkInsertTransactions).toHaveBeenCalledWith(
       expect.arrayContaining([
-        expect.objectContaining({ context: 'abort', tokenType: 'prompt', rawAmount: -300000 }),
-        expect.objectContaining({ context: 'abort', tokenType: 'completion', rawAmount: -5 }),
+        expect.objectContaining({ context: 'message', tokenType: 'prompt', rawAmount: -300000 }),
+        expect.objectContaining({ context: 'message', tokenType: 'completion', rawAmount: -5 }),
       ]),
     );
     expect(db.spendTokens).not.toHaveBeenCalled();

@@ -934,7 +934,8 @@ export function redactServerSecrets(
   }
 
   if (config.obo) {
-    safe.obo = config.obo;
+    /** The audience is of use to nobody but the deployment. */
+    safe.obo = { scopes: config.obo.scopes ?? '' };
   }
 
   if (!options?.canEdit) {

@@ -6,6 +6,7 @@ import type { StoredMessageContentInput } from './adapters/submissions';
 import type { LocatorTraversalReporter } from './diagnostics';
 import type { ChatSubmissionBody } from './adapters/chat';
 import type { TextContentFragment } from './types';
+import { ContentTraversalLimitError, prependContentTraversalFragments } from './adapters/nested';
 import { hasActiveFilePolicy, resolveCanonicalFileReferences } from './files';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { extractStoredMessageContent } from './adapters/submissions';
@@ -13,14 +14,39 @@ import { ContentFilterError } from '../middleware/contentFilter';
 import { inspectContentWithTraversal } from './runtime';
 import { extractChatContent } from './adapters/chat';
 
+/** Match chat order, including the rendered quote block, before checking stored fields. */
+export function extractMessageWrite(
+  message: StoredMessageContentInput | null | undefined,
+  options?: { playground: boolean },
+): readonly TextContentFragment[] {
+  const text = message?.text;
+  const chat = extractChatContent({
+    text: options?.playground && typeof text === 'string' ? text.trim() : text,
+    quotes: message?.quotes,
+  });
+  try {
+    return chat.concat(extractStoredMessageContent(message));
+  } catch (error) {
+    if (error instanceof ContentTraversalLimitError) {
+      prependContentTraversalFragments(error, chat);
+    }
+    throw error;
+  }
+}
+
 function assertMutationContentAllowed(
   filters: FiltersConfig | undefined,
   extract: () => Iterable<TextContentFragment>,
+  legacyPii?: MessageFilterPiiConfig,
 ): void {
-  if (!hasActivePiiPatterns(filters?.messages?.pii)) {
+  const active = hasActivePiiPatterns(filters?.messages?.pii);
+  if (!active && !hasActivePiiPatterns(legacyPii)) {
     return;
   }
-  const { finding, traversalError } = inspectContentWithTraversal(extract, { filters });
+  const { finding, traversalError } = inspectContentWithTraversal(extract, {
+    filters: active ? filters : undefined,
+    legacyPii,
+  });
   if (finding != null) {
     throw new ContentFilterError(finding);
   }
@@ -33,16 +59,18 @@ function assertMutationContentAllowed(
 export function assertStoredMessageMutationAllowed(
   filters: FiltersConfig | undefined,
   message: StoredMessageContentInput,
+  legacyPii?: MessageFilterPiiConfig,
 ): void {
-  assertMutationContentAllowed(filters, () => extractStoredMessageContent(message));
+  assertMutationContentAllowed(filters, () => extractStoredMessageContent(message), legacyPii);
 }
 
 /** Re-inspect chat fields, including persisted quotes merged into edited user text. */
 export function assertChatMutationAllowed(
   filters: FiltersConfig | undefined,
   chat: Pick<ChatSubmissionBody, 'text' | 'quotes'>,
+  legacyPii?: MessageFilterPiiConfig,
 ): void {
-  assertMutationContentAllowed(filters, () => extractChatContent(chat));
+  assertMutationContentAllowed(filters, () => extractChatContent(chat), legacyPii);
 }
 
 export interface StoredMessageBranchPolicyInput {

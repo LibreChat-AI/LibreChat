@@ -176,7 +176,6 @@ describe('Agent queued-turn HTTP admission receipts', () => {
         tenantId: 'tenant-1',
       } as unknown as IMongoFile,
     ]);
-    const updateFilesUsage = jest.fn(async () => [{ file_id: 'paste-1' }]);
     const getConvo = jest.fn(async () => ({
       agent_id: 'agent_1',
       endpoint: 'agents',
@@ -195,7 +194,6 @@ describe('Agent queued-turn HTTP admission receipts', () => {
     const deps = {
       methods: methods as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo },
       getFiles,
-      updateFilesUsage,
       lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
     } satisfies AgentQueuedTurnHttpDeps;
     const user = { id: USER_ID, tenantId: 'tenant-1' };
@@ -216,10 +214,6 @@ describe('Agent queued-turn HTTP admission receipts', () => {
       {},
       {},
     );
-    expect(updateFilesUsage).toHaveBeenCalledWith([{ file_id: 'paste-1' }], undefined, {
-      user: USER_ID,
-      tenantId: 'tenant-1',
-    });
     expect(methods.enqueueAgentQueuedTurn).toHaveBeenCalledWith(expect.objectContaining({ files }));
     for (const textPreview of [undefined, 'different snippet']) {
       await expect(
@@ -249,6 +243,9 @@ describe('Agent queued-turn HTTP admission receipts', () => {
       ),
     ).resolves.toMatchObject({ status: 200, body: { receipt: { status: 'admitted', files } } });
     await expect(
+      handleAgentQueuedTurnEnqueue(user, { ...body, files: [{ file_id: 'paste-2' }] }, deps),
+    ).resolves.toEqual({ status: 409, body: { code: 'QUEUED_TURN_IDEMPOTENCY_CONFLICT' } });
+    await expect(
       handleAgentQueuedTurnList(user, 'conversation-1', deps, ['client-request-1']),
     ).resolves.toMatchObject({
       status: 200,
@@ -258,9 +255,29 @@ describe('Agent queued-turn HTTP admission receipts', () => {
     expect(methods.enqueueAgentQueuedTurn).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['tenant-1', undefined])('takes files of its own tenant only (%s)', async (tenantId) => {
+    const methods = {
+      getConvo: jest.fn(async () => ({ agent_id: 'agent_1', endpoint: 'agents', tenantId })),
+      getAgentQueuedTurnByClientRequestId: jest.fn(async () => null),
+      enqueueAgentQueuedTurn: jest.fn(),
+    };
+    const file = { file_id: 'file-1', user: USER_ID, tenantId: 'tenant-2' };
+    await expect(
+      handleAgentQueuedTurnEnqueue(
+        { id: USER_ID, tenantId },
+        { ...requestBody(), files: [{ file_id: file.file_id }] },
+        {
+          methods: methods as unknown as AgentQueuedTurnHttpDeps['methods'],
+          getFiles: jest.fn(async () => [file as unknown as IMongoFile]),
+          lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+        },
+      ),
+    ).resolves.toEqual({ status: 400, body: { code: 'INVALID_FILES' } });
+    expect(methods.enqueueAgentQueuedTurn).not.toHaveBeenCalled();
+  });
+
   it('does not resolve file previews before conversation ownership is validated', async () => {
     const getFiles = jest.fn();
-    const updateFilesUsage = jest.fn();
     const getConvo = jest.fn(async () => ({
       agent_id: 'agent_1',
       endpoint: 'agents',
@@ -281,14 +298,33 @@ describe('Agent queued-turn HTTP admission receipts', () => {
         {
           methods: methods as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo },
           getFiles,
-          updateFilesUsage,
           lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
         },
       ),
     ).resolves.toMatchObject({ status: 404, body: { code: 'CONVERSATION_NOT_FOUND' } });
     expect(getFiles).not.toHaveBeenCalled();
-    expect(updateFilesUsage).not.toHaveBeenCalled();
     expect(methods.enqueueAgentQueuedTurn).not.toHaveBeenCalled();
+  });
+
+  it('refuses more files than a queued turn can hold before looking them up', async () => {
+    const getFiles = jest.fn();
+    const methods = {
+      getConvo: jest.fn(async () => ({ agent_id: 'agent_1', endpoint: 'agents' })),
+      getAgentQueuedTurnByClientRequestId: jest.fn(async () => null),
+    };
+    const files = Array.from({ length: 11 }, (_, i) => ({ file_id: `file-${i}` }));
+    await expect(
+      handleAgentQueuedTurnEnqueue(
+        { id: USER_ID },
+        { ...requestBody(), files },
+        {
+          methods: methods as unknown as AgentQueuedTurnHttpDeps['methods'],
+          getFiles,
+          lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+        },
+      ),
+    ).resolves.toEqual({ status: 400, body: { code: 'INVALID_FILES' } });
+    expect(getFiles).not.toHaveBeenCalled();
   });
 
   it('rejects oversized response parents before ownership lookup or persistence', async () => {
@@ -573,6 +609,10 @@ describe('Agent queued-turn HTTP admission receipts', () => {
       body: { receipt: { queuedTurnId: 'queued-turn-1', status: 'cancelled' } },
     });
     expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ queuedTurnId: 'queued-turn-1' }));
+    expect(cancel).toHaveBeenCalledWith(expect.not.objectContaining({ resend: true }));
+
+    await handleAgentQueuedTurnCancel({ id: USER_ID }, 'queued-turn-1', deps, 'true');
+    expect(cancel).toHaveBeenLastCalledWith(expect.objectContaining({ resend: true }));
   });
 
   it('projects an explicit root admission without a timestamp boundary', async () => {

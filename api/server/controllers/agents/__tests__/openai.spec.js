@@ -33,6 +33,10 @@ function resetMockExecution() {
     signal: controller.signal,
     abort: jest.fn((reason) => controller.abort(reason)),
     track: jest.fn((promise) => promise),
+    openAnswer: jest.fn(),
+    announceChat: jest.fn().mockResolvedValue(undefined),
+    endAnswer: jest.fn(),
+    live: { limit: jest.fn(), write: jest.fn() },
     beginProviderExecution: jest.fn(async () => {
       if (controller.signal.aborted) {
         throw Object.assign(new Error('request disconnected'), {
@@ -182,6 +186,7 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  createTextKeyReader: () => jest.fn(),
   createToolValueReader: () => jest.fn(),
   createAgentModelHandlers: (deps) =>
     jest.requireActual('@librechat/api').createAgentModelHandlers(deps),
@@ -464,6 +469,7 @@ jest.mock('~/server/services/MCP', () => ({
 
 jest.mock('~/config', () => ({
   getMCPManager: jest.fn().mockReturnValue({}),
+  getFlowStateManager: jest.fn().mockReturnValue({}),
 }));
 
 jest.mock('~/server/services/Files/permissions', () => ({
@@ -476,6 +482,7 @@ jest.mock('~/server/services/Endpoints/agents/skillDeps', () => ({
   getSkillToolDeps: mockGetSkillToolDeps,
   getSkillDbMethods: jest.fn(() => ({})),
   canAuthorSkillFiles: mockCanAuthorSkillFiles,
+  findPluginSkillIds: jest.fn(async () => []),
   withDeploymentSkillIds: jest.fn((ids = []) => ids),
   buildAgentToolContext: mockBuildAgentToolContext,
   resolveMemoryAvailability: mockResolveMemoryAvailability,
@@ -562,6 +569,18 @@ jest.mock('~/models', () => ({
   readAdmittedConvoCodeEnvironmentDecision: jest.fn().mockResolvedValue(null),
   isSubagentOwnerAdmissible: jest.fn().mockResolvedValue(true),
 }));
+
+/** A run whose only model call reports what it used, after `work`. */
+const mockReportedRun =
+  (work = async () => {}) =>
+  async ({ customHandlers }) => ({
+    processStream: async () => {
+      await work();
+      await customHandlers.on_chat_model_end.handle('on_chat_model_end', {
+        output: { usage_metadata: { input_tokens: 10, output_tokens: 5 } },
+      });
+    },
+  });
 
 describe('OpenAIChatCompletionController', () => {
   let OpenAIChatCompletionController;
@@ -1485,6 +1504,8 @@ describe('OpenAIChatCompletionController', () => {
       endpointTokenConfig: memberTokenConfig,
       agentContextAttachments: [{ file_id: 'member-file' }],
     };
+    let work = async () => {};
+    require('@librechat/api').createRun.mockImplementationOnce(mockReportedRun(() => work()));
     setUpSubagents.mockImplementationOnce(async ({ rootConfigs, agentToolContexts }, host) => {
       const register = () =>
         agentToolContexts.set(
@@ -1507,14 +1528,12 @@ describe('OpenAIChatCompletionController', () => {
             },
           },
         ];
-        require('@librechat/api').createRun.mockResolvedValueOnce({
-          processStream: async () => {
-            expect(mockApplyContextToAgent).not.toHaveBeenCalledWith(
-              expect.objectContaining({ agentId: memberConfig.id }),
-            );
-            await rootConfigs[0].lazySubagentConfigs[0].resolve();
-          },
-        });
+        work = async () => {
+          expect(mockApplyContextToAgent).not.toHaveBeenCalledWith(
+            expect.objectContaining({ agentId: memberConfig.id }),
+          );
+          await rootConfigs[0].lazySubagentConfigs[0].resolve();
+        };
       }
     });
     req.config.endpoints.agents.capabilities = ['subagents'];
@@ -1669,6 +1688,7 @@ describe('OpenAIChatCompletionController', () => {
   );
 
   it('uses collected usage for the non-streaming response', async () => {
+    require('@librechat/api').createRun.mockImplementationOnce(mockReportedRun());
     await OpenAIChatCompletionController(req, res);
 
     const collectedUsage = mockRecordCollectedUsage.mock.calls.at(-1)[1].collectedUsage;
@@ -3143,6 +3163,10 @@ describe('OpenAIChatCompletionController', () => {
   });
 
   describe('token usage recording', () => {
+    beforeEach(() => {
+      require('@librechat/api').createRun.mockImplementationOnce(mockReportedRun());
+    });
+
     it('should call recordCollectedUsage after successful non-streaming completion', async () => {
       await OpenAIChatCompletionController(req, res);
 

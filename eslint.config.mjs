@@ -25,6 +25,9 @@ const compat = new FlatCompat({
   allConfig: js.configs.all,
 });
 
+const pictureMessage =
+  'Decode and change pictures with the steps in packages/api/src/files/pictures instead of sharp.';
+
 /** The agents, tools, skills and subagents of a run are set up by `prepareAgentRun` in packages/api
  *  for every entry point. An agent set up elsewhere would miss what is added or fixed there. */
 const agentSetupMessage =
@@ -796,6 +799,22 @@ export default [
     ignores: ['**/*.spec.{ts,js}', '**/*.test.{ts,js}'],
     rules: {
       'no-restricted-syntax': ['error', ...tenantModelRestrictions, ...deprecatedQueryOptions],
+    },
+  },
+  {
+    // **Pictures — decoded in one place**
+    // `files/pictures` holds every step that decodes or changes a picture. The rest of the server
+    // calls `inspectPicture`, `changePicture` and `verifyPicture`.
+    files: ['packages/api/src/**/*.ts', 'api/**/*.{ts,js}'],
+    ignores: [
+      '**/*.spec.{ts,js}',
+      '**/*.test.{ts,js}',
+      'api/test/**',
+      'packages/api/src/files/pictures/**',
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { paths: [{ name: 'sharp', message: pictureMessage }] }],
+      'no-restricted-modules': ['error', { paths: [{ name: 'sharp', message: pictureMessage }] }],
     },
   },
   {

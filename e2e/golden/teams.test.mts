@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { Turn } from './provider.mts';
 import { ask, over, Remote } from './remote.mts';
 import { Case, setup } from './harness.mts';
+import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
@@ -119,8 +120,41 @@ test('a team does not go on once a member was changed', { timeout }, async () =>
   const team = await build();
   await approved(team, () => team.run.change(team.writer, { instructions: 'Write in French.' }));
   assert.deepEqual(used(), [], 'the tool did not run');
-  assert.match(told('golden-main'), /configuration changed since this execution was paused/);
+  assert.match(told('golden-main'), /Do not call it again in this answer/);
 });
+
+test(
+  'a child still answers and reports its omitted team on each call after an edit',
+  { timeout },
+  async () => {
+    const { run, agent: child, writer } = await build();
+    harness.provider.clear();
+    const parent = await run.agent('parent', {
+      model: 'other',
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
+    });
+    const gate = new Gate();
+    const delegate = {
+      tools: [{ name: 'subagent', args: { description: 'Look', subagent_type: child } }],
+    };
+    run.script('other', { ...delegate, wait: gate }, delegate, { text: ['Done'] });
+    run.script('main', { text: ['First'] }, { text: ['Second'] });
+    harness.timeline.clear();
+    const pending = chat.run(chat.turn(parent, 'Ask twice'));
+    try {
+      await harness.timeline.reached('provider', 'golden-other');
+      await run.change(writer, { description: 'Edited' });
+    } finally {
+      gate.open();
+    }
+    await pending;
+    const results = harness.provider.attempts
+      .filter(({ model }) => model === 'golden-other')
+      .map(({ messages }) => at(messages.at(-1), 'content'));
+    assert.match(String(results[1]), /First\s+A team was left out/);
+    assert.match(String(results[2]), /Second\s+A team was left out/);
+  },
+);
 
 test('background Responses: a team goes on after an approval', { timeout }, async () => {
   const { agent } = await build();

@@ -54,6 +54,7 @@ import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponseStreamFailure } from '../responses/service';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
@@ -64,7 +65,6 @@ import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { resolveCallerParameters } from './parameters';
-import type { TextKey } from '~/protection/private/crypto';
 import type { maybePrewarmCodeSandbox } from '../prewarm';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { PreparedTools, ToolBatch } from '../batch';
@@ -81,6 +81,7 @@ import type { WebHistoryHost } from './webHistory';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
 import type { KeyInput } from '~/apiKeys/grants';
+import type { KeptCallFlows } from '~/mcp/kept';
 import type { checkMCPLoad } from './mcp';
 import type { createRun } from '../run';
 
@@ -229,7 +230,13 @@ export interface RemoteRunDb
 export interface RemoteAgentDeps
   extends Pick<DiscoverConnectedAgentsDeps, 'getAgent'>,
     Pick<RemoteSubagentsDeps<RemoteToolContext>, 'getVersionedAgent' | 'getAppConfig'>,
-    Pick<SkillAccessDeps<SkillId>, 'findAccessibleResources' | 'withDeploymentSkillIds'>,
+    Pick<
+      SkillAccessDeps<SkillId>,
+      | 'findAccessibleResources'
+      | 'findPluginSkillIds'
+      | 'findPluginServers'
+      | 'withDeploymentSkillIds'
+    >,
     Pick<FileInputHost, 'getStrategyFunctions'>,
     GetRemoteAgentPermissionsDeps {
   db: RemoteRunDb;
@@ -238,6 +245,8 @@ export interface RemoteAgentDeps
   getSkillMethods(): SkillMethods;
   /** What the skill tools use when the model calls one. */
   getSkillToolDeps(): SkillHost & Partial<ToolExecuteOptions>;
+  /** Where the processes meet about an MCP call that one of them keeps open for an answer. */
+  getKeptCalls(): KeptCallFlows;
   buildAgentToolContext(params: { agent: Agent; config: InitializedAgent }): RemoteToolContext;
   /** Whether the deployment, the caller's role and the caller's own setting allow memories. */
   resolveMemoryAvailability(params: {
@@ -250,7 +259,7 @@ export interface RemoteAgentDeps
   getTokenConfigStore(): TokenConfigStore | undefined;
   getMCPManager(): OpenAIRunContextParams['mcpManager'];
   /** The key for the private text a run stores encrypted. */
-  getTextKey(): TextKey | undefined;
+  getOwnerText: OwnerTextFactory;
   /** The key that hides who used an item in the usage records. */
   getUsageKey(): string | Buffer | undefined;
   agentLogHandler: EventHandler;
@@ -315,6 +324,7 @@ export interface RemoteAgentServices
       | 'resolvedSkills'
       | 'agentId'
       | 'accessibleSkillIds'
+      | 'scopes'
       | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
@@ -399,6 +409,8 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
 type ResponseTransport = ResponseStageInput['transport'];
 
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
+  /** The sender's text on a channel run, undefined for ordinary API calls. */
+  channelMessage?: () => Promise<string | undefined>;
   /** Answers a run that failed with `message`, through `fail` once its stream is open. A run that
    *  is `spent` has used its model, so it must not be repeated. */
   executionError(

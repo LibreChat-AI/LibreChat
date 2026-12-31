@@ -25,7 +25,7 @@ const partialText: Agents.MessageContentComplex = { type: ContentTypes.TEXT, tex
 /** The abort result's `finalEvent` is `unknown` to the interface; the fields
  *  these tests read are the ones the abort FINAL always carries. */
 type AbortFinalEvent = {
-  responseMessage?: { unfinished?: boolean; error?: boolean } | null;
+  responseMessage?: { unfinished?: boolean; error?: boolean; finish_reason?: string } | null;
   earlyAbort?: boolean;
 };
 
@@ -143,6 +143,29 @@ describe('abortJob compaction identity', () => {
     expect(result.content).toEqual([partialText]);
     expect(result.content[0]).not.toHaveProperty('initiatedBy');
 
+    await manager.destroy();
+  });
+});
+
+describe('abortJob and who ended the reply', () => {
+  beforeEach(() => {
+    jest.resetModules();
+  });
+
+  it.each([
+    ['marks the reply a person stopped', { stopped: true }, 'cancelled'],
+    ['leaves the mark out for any other end', {}, undefined],
+  ])('%s', async (_label, options, reason) => {
+    const { manager, jobStore } = await configureManager();
+    const streamId = 'abort-reason';
+    const job = await manager.createJob(streamId, 'user-1', 'conversation-1');
+    jobStore.setContentParts(streamId, [partialText], job.createdAt);
+
+    const { finalEvent } = await manager.abortJob(streamId, options);
+    const { responseMessage } = finalEvent as AbortFinalEvent;
+
+    expect(responseMessage?.unfinished).toBe(true);
+    expect(responseMessage?.finish_reason).toBe(reason);
     await manager.destroy();
   });
 });

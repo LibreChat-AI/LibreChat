@@ -12,23 +12,27 @@ import type { CommandSecretName, SealAnswer } from '../secrets/types';
 import type { Admitted, RunAnswers, RunAsker } from './question';
 import type { WorkerStatusReader } from '~/code/capabilities';
 import type { AgentSecretReader } from '../credentials/store';
+import type { TextPurpose } from '~/protection/private/keys';
 import type { ServerKeyReader } from '../credentials/server';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { ToolValueReader } from '~/tools/value';
 import type { createRunGrantReader } from './grant';
 import type { Lent, RunSecrets } from './context';
+import type { TextKeyReader } from './keys';
 import { AgentCredentialError, agentCredentialErrorCodes } from '../credentials/errors';
 import { listCommandSecrets, sealAgentSecrets } from '../secrets/command';
 import { agentSecretValuesSchema } from '../credentials/store';
 import { digestServerTarget } from '../credentials/server';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
 import { decryptActionMetadata } from '~/actions/tokens';
+import { textPurposes } from '~/protection/private/keys';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { checkProjectAccess } from '~/projects/access';
 import { ToolValueNotFoundError } from '~/tools/value';
 import { RunRefusal, runQuestion } from './question';
 import { createRunAutomation } from './automation';
+import { allowsSecrets } from '../secrets/refusal';
 import { signCodeApiToken } from '~/auth/codeapi';
 import { createRunApprovals } from './approvals';
 import { createRunBinding } from './binding';
@@ -68,6 +72,7 @@ const secretRequest = runQuestion.extend({
       field: z.string().min(1),
       plugin: z.string().min(1).optional(),
     }),
+    z.object({ kind: z.literal('textKey'), purpose: z.enum(textPurposes) }),
     /** A kind of its own: a web process that does not know it refuses the question, where one
      *  that dropped an unknown field of `value` would answer with the person's value. */
     z.object({
@@ -112,6 +117,7 @@ const secretRequest = runQuestion.extend({
 type Want = z.infer<typeof secretRequest>['want'];
 
 const valueSchema = z.object({ value: z.string().nullable() });
+const textKeySchema = z.object({ value: z.base64().length(44).nullable() });
 const agentValuesSchema = z.object({ values: agentSecretValuesSchema.nullable() });
 const serverValuesSchema = z.union([
   z.object({ values: agentSecretValuesSchema }),
@@ -144,6 +150,7 @@ const sealSchema: z.ZodType<SealAnswer> = z.object({
 /** The run process's side, for one run: a signature is used again for as long as it may be. */
 export function createRunSecrets(ask: RunAsker): RunSecrets {
   const lent = new Map<string, { token: Promise<string>; until: number }>();
+  const textKeys = new Map<TextPurpose, Promise<Buffer | undefined>>();
   let settings: Promise<Map<string, string>> | undefined;
   const want = (question: Want, signal?: AbortSignal) =>
     ask(RUN_SECRET_PATH, { want: question }, signal);
@@ -163,7 +170,22 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
     return entry.token;
   }
 
+  /** One key serves the whole run. That there is none, or no answer, is asked again. */
+  function textKey(purpose: TextPurpose): Promise<Buffer | undefined> {
+    const known = textKeys.get(purpose);
+    if (known) return known;
+    const asked = want({ kind: 'textKey', purpose }).then((answer) => {
+      const { value } = textKeySchema.parse(answer);
+      return value == null ? undefined : Buffer.from(value, 'base64');
+    });
+    textKeys.set(purpose, asked);
+    const forget = () => void textKeys.delete(purpose);
+    asked.then((key) => key ?? forget(), forget);
+    return asked;
+  }
+
   return {
+    textKey,
     key: async (question) => {
       const { value } = valueSchema.parse(await want({ kind: 'key', ...question }));
       if (value == null) throw new Error(NO_USER_KEY);
@@ -215,6 +237,7 @@ export interface RunSecretDependencies {
     | 'findCodingSecrets'
   >;
   readValue: ToolValueReader;
+  findTextKey: TextKeyReader;
   readAgentSecret: AgentSecretReader;
   readServerKey: ServerKeyReader;
   /** The MCP servers of a person, by name. */
@@ -279,6 +302,14 @@ export function addRunSecretCalls(
     throw new RunRefusal('agent_not_allowed', admitted.run.runId);
   }
 
+  async function requireAgentSecrets(admitted: Admitted, agentId: string): Promise<void> {
+    const [config] = await Promise.all([
+      deps.getConfig(admitted.user),
+      requireAgent(admitted, agentId),
+    ]);
+    if (!allowsSecrets(config)) throw new RunRefusal('secrets_disabled', admitted.run.runId);
+  }
+
   /** Whether `memberId` added a file to a project that this user may open. */
   async function sharesFiles(user: IUser, memberId: string, projectId: string): Promise<boolean> {
     const access = await checkProjectAccess(user, projectId, 'content', db);
@@ -318,6 +349,10 @@ export function addRunSecretCalls(
           throw error;
         }
       }
+      case 'textKey': {
+        const key = await deps.findTextKey(userId, want.purpose);
+        return { value: key?.toString('base64') ?? null };
+      }
       case 'value': {
         const { field, plugin } = want;
         try {
@@ -329,14 +364,14 @@ export function addRunSecretCalls(
       }
       case 'agentValues': {
         const { agentId, tool } = want;
-        await requireAgent(admitted, agentId);
+        await requireAgentSecrets(admitted, agentId);
         return { values: await deps.readAgentSecret({ agentId, tool }) };
       }
       case 'serverValues': {
         const { agentId, server: serverName, target } = want;
         const [servers] = await Promise.all([
           deps.resolveServers(userId, user),
-          requireAgent(admitted, agentId),
+          requireAgentSecrets(admitted, agentId),
         ]);
         const { [serverName]: server } = servers;
         if (!server) throw new RunRefusal('server_not_allowed', runId);
@@ -393,7 +428,7 @@ export function addRunSecretCalls(
         return { status: await deps.readWorker(want, environments) };
       }
       case 'commandSecrets': {
-        await requireAgent(admitted, want.agentId);
+        await requireAgentSecrets(admitted, want.agentId);
         return { names: await listCommandSecrets(db, want.agentId) };
       }
       case 'sealSecrets': {

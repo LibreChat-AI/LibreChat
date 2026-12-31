@@ -1,12 +1,20 @@
-import { useRef, useId, useState, useEffect, useCallback } from 'react';
+import { useRef, useId, useMemo, useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { EmptyState, FilterInput, SectionIcons } from '@librechat/client';
 import { PermissionBits, PermissionTypes, Permissions, SystemRoles } from 'librechat-data-provider';
-import { useOnline, useDebounce, useLocalize, useHasAccess, useAuthContext } from '~/hooks';
+import {
+  useOnline,
+  useDebounce,
+  useLocalize,
+  useHasAccess,
+  useAuthContext,
+  useClockFormat,
+  useWeekStart,
+} from '~/hooks';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
+import { ClockContext, WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentAdminSettings from '~/components/SidePanel/Agents/AdminSettings';
 import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
-import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
@@ -31,7 +39,14 @@ function Editor({ agentId, onAdopt }: { agentId: string; onAdopt: (id: string) =
       setParams({ agent: selected }, { replace: true });
     }
   }, [agent_id, agentId, onAdopt, setParams]);
-  return <AgentPanel />;
+  const hour12 = useClockFormat();
+  const weekStartsOn = useWeekStart();
+  const clock = useMemo(() => ({ hour12, weekStartsOn }), [hour12, weekStartsOn]);
+  return (
+    <ClockContext.Provider value={clock}>
+      <AgentPanel />
+    </ClockContext.Provider>
+  );
 }
 
 export default function Agents() {
@@ -82,6 +97,7 @@ export default function Agents() {
   /* An empty list whose refresh failed says so too, rather than that there are none. */
   const lost = failure ?? (rows.length === 0 ? stale : null);
   const kept = rows.length > 0 ? (stale ?? failure) : null;
+  const empty = !agents.isLoading && !agents.isError && !lost && !offline && rows.length === 0;
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label={localize('com_ui_agents')}>
       {/* The editor has nothing to search, so its bar leads back to the list instead. */}
@@ -158,14 +174,14 @@ export default function Agents() {
                   retryDelaysMs={delays}
                 />
               )}
-              {!agents.isLoading && !agents.isError && rows.length === 0 && query !== '' && (
+              {empty && query !== '' && (
                 <EmptyState
                   icon={SectionIcons.agents}
                   title={localize('com_ui_no_results_found')}
                   description={localize('com_agents_search_no_results', { query })}
                 />
               )}
-              {!agents.isLoading && !agents.isError && rows.length === 0 && query === '' && (
+              {empty && query === '' && (
                 <EmptyState
                   icon={SectionIcons.agents}
                   title={localize('com_agents_none_title')}

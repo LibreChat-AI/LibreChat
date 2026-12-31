@@ -59,7 +59,7 @@ export type StuckSearchUploads = {
 };
 
 type DeletionRun<T> = {
-  file: StorageIdentity & { updatedAt?: Date | string; expiredAt?: Date | string | null };
+  file: StorageIdentity & Pick<FileStorageDeleteClaim, 'updatedAt' | 'expiredAt' | 'purgeClaim'>;
   userId: string;
   storage: FileDeleteStorage;
   unverifiedCodeRef?: true;
@@ -81,6 +81,8 @@ type DeletionEntry = {
   phase: 'acquire' | 'operation' | 'release';
   active: boolean;
   retainDeletion: boolean;
+  intactAt?: Date;
+  restoreIntactAt?: Date;
   resumed: boolean;
   primaryConfirmed: boolean;
   updatedAt?: Date;
@@ -355,6 +357,10 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
       !(await storage.releaseFileDeletion({
         ...entry.claim,
         retainDeletion: entry.retainDeletion,
+        ...(entry.restoreIntactAt && {
+          restoreIntact: true,
+          restoreIntactAt: entry.restoreIntactAt,
+        }),
         ...(entry.hasResult && { finished: true }),
         ...(entry.complete && { complete: true }),
       }))
@@ -416,6 +422,7 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
         ...scope,
         updatedAt: file.updatedAt,
         expiredAt: file.expiredAt,
+        ...(file.purgeClaim && { purgeClaim: file.purgeClaim }),
         ...(searchSettledBefore && { searchSettledBefore }),
         ...(options.unverifiedCodeRef && { unverifiedCodeRef: true }),
         token: randomUUID(),
@@ -462,6 +469,7 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
       }
       entry.resumed = acquired.resumed;
       entry.retainDeletion = acquired.resumed;
+      entry.intactAt = acquired.intactAt;
       entry.phase = 'operation';
       let value: T;
       try {
@@ -481,13 +489,15 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
         );
       } catch (error) {
         if (
-          entry.retainDeletion &&
           !entry.resumed &&
           !entry.primaryConfirmed &&
           !entry.uncertain &&
           isDefinitiveFileStorageFailure(error)
         ) {
           entry.retainDeletion = false;
+          if (entry.intactAt && error instanceof FileCleanupRefusedError) {
+            entry.restoreIntactAt = entry.intactAt;
+          }
         }
         entry.phase = 'release';
         try {

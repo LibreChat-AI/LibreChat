@@ -213,7 +213,7 @@ export default function UsagePopover({
             scheduleHide();
           }
         }}
-        className="border-border-medium bg-surface-secondary text-text-primary rounded-theme-menu-panel z-[200] max-h-[calc(100dvh-1rem)] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain border p-3 shadow-lg focus:outline-hidden"
+        className="border-border-medium bg-surface-secondary text-text-primary rounded-theme-hover-card z-[200] max-h-[calc(100dvh-1rem)] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain border p-3 shadow-lg focus:outline-hidden"
       >
         <div className={cn(CARD, wide ? CARD_WIDE : CARD_NARROW)}>{children}</div>
       </Ariakit.Popover>

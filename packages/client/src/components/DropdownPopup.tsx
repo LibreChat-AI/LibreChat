@@ -12,6 +12,7 @@ import './Dropdown.css';
 export const dropdownItemSpacing = 'gap-2 px-3 py-3.5 md:px-2.5 md:py-2';
 /** A row of a dropdown, for a menu that has to build its rows itself. */
 export const dropdownRowClasses: string = `group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden ${dropdownItemSpacing}`;
+const dropdownDisabledClasses = `aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${disabledInkClasses}`;
 export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
@@ -24,6 +25,8 @@ interface DropdownProps {
   isOpen: boolean;
   setIsOpen: (isOpen: boolean) => void;
   className?: string;
+  /** `tray` for a menu that opens over a card or a tray in the same fill: a clearer edge. */
+  variant?: 'default' | 'tray';
   iconClassName?: string;
   itemClassName?: string;
   sameWidth?: boolean;
@@ -102,6 +105,7 @@ const Menu: React.FC<MenuProps> = ({
   menuId,
   keyPrefix,
   className,
+  variant,
   iconClassName,
   itemClassName,
   modal,
@@ -176,6 +180,7 @@ const Menu: React.FC<MenuProps> = ({
           item={item}
           subItems={subItems}
           menuId={`${parent}-${index}`}
+          variant={variant}
           hideAll={hideAll ?? (() => menu?.hide())}
           iconClassName={iconClassName}
           itemClassName={itemClassName}
@@ -187,8 +192,15 @@ const Menu: React.FC<MenuProps> = ({
       <Ariakit.MenuItem
         key={itemKey(item, index)}
         id={item.id}
-        className={cn(dropdownRowClasses, disabledInkClasses, itemClassName, item.className)}
+        className={cn(
+          dropdownRowClasses,
+          dropdownDisabledClasses,
+          item.description != null && 'items-start aria-disabled:opacity-100',
+          itemClassName,
+          item.className,
+        )}
         disabled={item.disabled}
+        accessibleWhenDisabled={item.description != null || undefined}
         render={
           item.render ??
           (item.hideOnClick === false && item.ref != null ? <button type="button" /> : undefined)
@@ -217,13 +229,24 @@ const Menu: React.FC<MenuProps> = ({
       >
         {item.icon != null && (
           <span
-            className={cn('size-theme-icon me-2 shrink-0 [&>svg]:size-full', iconClassName)}
+            className={cn(
+              'size-theme-icon me-2 shrink-0 [&>svg]:size-full',
+              item.description != null && 'group-aria-disabled:text-text-disabled mt-0.5',
+              iconClassName,
+            )}
             aria-hidden="true"
           >
             {item.icon}
           </span>
         )}
-        {item.label}
+        {item.description == null ? (
+          item.label
+        ) : (
+          <span className="flex min-w-0 flex-col">
+            <span className="group-aria-disabled:text-text-disabled">{item.label}</span>
+            <span className="text-text-secondary text-xs wrap-anywhere">{item.description}</span>
+          </span>
+        )}
         {item.kbd != null && (
           <kbd className="text-text-tertiary ms-auto hidden font-sans text-xs group-hover:inline group-focus:inline">
             ⌘{item.kbd}
@@ -267,6 +290,7 @@ const Menu: React.FC<MenuProps> = ({
          `pointer-events: none` on body and re-enable it only on their own
          content. Without `pointer-events-auto` the menu inherits `none` and its
          items become hit-transparent (danny-avila/LibreChat#14487). */
+      data-variant={variant}
       className={cn(dropdownPanelClasses, className)}
       {...props}
     >
@@ -297,10 +321,11 @@ const SubMenuItem: React.FC<{
   item: t.MenuItemProps;
   subItems: t.MenuItemProps[];
   menuId: string;
+  variant?: DropdownProps['variant'];
   hideAll: () => void;
   iconClassName?: string;
   itemClassName?: string;
-}> = ({ item, subItems, menuId, hideAll, iconClassName, itemClassName, iconMotion }) => {
+}> = ({ item, subItems, menuId, variant, hideAll, iconClassName, itemClassName, iconMotion }) => {
   const store = Ariakit.useMenuStore();
   /** Ariakit takes the gutter in pixels while the parent menu's padding is in rem: scaling it keeps
    *  the submenu clear of the parent menu at every UI scale. */
@@ -317,10 +342,11 @@ const SubMenuItem: React.FC<{
           MenuButton it is not part of the parent menu's arrow-key order. */}
       <Ariakit.MenuItem
         className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-between rounded-lg text-sm outline-hidden',
-          dropdownItemSpacing,
-          disabledInkClasses,
+          dropdownRowClasses,
+          'justify-between',
+          dropdownDisabledClasses,
           itemClassName,
+          item.className,
         )}
         disabled={item.disabled}
         id={item.id}
@@ -344,6 +370,7 @@ const SubMenuItem: React.FC<{
         data-icon-motion={iconMotion}
         items={subItems}
         menuId={menuId}
+        variant={variant}
         gutter={(item.subMenuGutter ?? 14) * remScale}
         portal={true}
         hideAll={hideSubmenuAndParents}

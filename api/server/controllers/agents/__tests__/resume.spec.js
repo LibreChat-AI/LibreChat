@@ -4354,6 +4354,20 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
     });
 
+    it('tells the rebuilt run which question is answered', async () => {
+      const job = makeToolApprovalJob();
+      mockGenerationJobManager.getJob.mockResolvedValue(job);
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      const client = await mockInitializeClient.mock.results[0].value.then((r) => r.client);
+      const [{ pause }] = client.resumeCompletion.mock.calls[0];
+      expect(pause).toMatchObject({ type: 'tool_approval' });
+      expect(pause).toEqual(job.metadata.pendingAction.payload);
+    });
+
     it('passes persisted run steps into the rebuilt run for tool-result correlation', async () => {
       const runSteps = [
         {

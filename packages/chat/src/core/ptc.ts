@@ -18,6 +18,8 @@ export interface PtcTraceEntry {
   args?: string;
   /** Truncated failure message on a failed call. */
   error?: string;
+  /** The rules refused the call, so its tool never ran. */
+  refused?: true;
   durationMs?: number;
 }
 

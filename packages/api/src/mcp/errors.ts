@@ -17,6 +17,7 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { OboTokenResolutionError } from './oauth/obo';
 import { isMCPQuestion } from './questions';
+import { BackgroundSignInUnavailableError } from '~/auth/background/errors';
 import { isOwnedAbortError } from '~/utils/errors';
 
 /** These outcomes must reach the owning run instead of hiding a tool during discovery. */
@@ -27,7 +28,8 @@ export function isMCPInitializationError(error: unknown, signal?: AbortSignal): 
     error instanceof MCPAuthenticationRejectedError ||
     error instanceof MCPAuthenticationRefreshError ||
     error instanceof OboTokenResolutionError ||
-    error instanceof OpenIDReauthRequiredError
+    error instanceof OpenIDReauthRequiredError ||
+    error instanceof BackgroundSignInUnavailableError
   );
 }
 
@@ -59,6 +61,8 @@ export const MCPErrorCodes = {
   API_KEY_REENTRY_REQUIRED: 'MCP_API_KEY_REENTRY_REQUIRED',
   AUTHENTICATION_REJECTED: 'MCP_AUTHENTICATION_REJECTED',
   AUTHENTICATION_REFRESH_FAILED: 'MCP_AUTHENTICATION_REFRESH_FAILED',
+  /** The sign-in works, but an administrator has to correct what it is used for. */
+  SETUP_REQUIRED: 'MCP_SETUP_REQUIRED',
 } as const;
 
 export type MCPErrorCode = (typeof MCPErrorCodes)[keyof typeof MCPErrorCodes];
@@ -186,7 +190,13 @@ export function toMCPError(error: unknown): unknown {
   }
   if (error.code === SdkErrorCode.EraNegotiationFailed) {
     const { cause } = error;
-    const isAnswer = cause instanceof SdkError || cause instanceof SyntaxError;
+    // Undici may end a silent discovery request before the SDK's probe timer fires.
+    const timedOut =
+      cause instanceof TypeError &&
+      cause.cause instanceof Error &&
+      'code' in cause.cause &&
+      cause.cause.code === 'UND_ERR_HEADERS_TIMEOUT';
+    const isAnswer = cause instanceof SdkError || cause instanceof SyntaxError || timedOut;
     return cause instanceof Error && !isAnswer ? cause : error;
   }
   return error;

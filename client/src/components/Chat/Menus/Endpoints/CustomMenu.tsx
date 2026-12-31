@@ -16,6 +16,8 @@ export interface CustomMenuProps extends Ariakit.MenuButtonProps<'div'> {
    *  submenu is a `tree`; Ariakit gives the rows and the search field the matching roles. */
   listRole?: 'listbox' | 'tree';
   trigger?: Ariakit.MenuButtonProps['render'];
+  /** The trigger brings its whole look, so the root menu adds none of its own to it. */
+  styledTrigger?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Extra classes for the popover panel. Given on the root menu, it reaches the
@@ -37,6 +39,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     comboboxLabel,
     listRole = 'listbox',
     trigger,
+    styledTrigger = false,
     defaultOpen,
     onOpenChange,
     popoverClassName,
@@ -44,6 +47,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
   },
   ref,
 ) {
+  const listRef = React.useRef<HTMLDivElement>(null);
   const parent = Ariakit.useMenuContext();
   const inheritedPopoverClass = React.useContext(PopoverClassContext);
   const popoverClass = popoverClassName ?? inheritedPopoverClass;
@@ -92,8 +96,10 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
         {...props}
         className={cn(
           !parent &&
+            !styledTrigger &&
             'border-border-light text-text-primary rounded-theme-control flex h-9 w-full items-center justify-center gap-2 border px-3 py-2 text-sm',
-          parent ? nestedMenuStateClass : rootMenuStateClass,
+          parent && nestedMenuStateClass,
+          !parent && !styledTrigger && rootMenuStateClass,
           props.className,
         )}
         render={parent ? <CustomMenuItem render={trigger} /> : trigger}
@@ -110,11 +116,12 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
         className={cn(
           parent ? 'animate-popover-left ms-3' : 'animate-popover',
           'z-40 flex max-h-[min(28.125rem,var(--popover-available-height))] w-full outline-hidden!',
-          'border-border-menu rounded-theme-menu-panel w-[var(--menu-width,auto)] min-w-[min(18.75rem,90vw)] flex-col overflow-auto border',
+          'border-border-menu rounded-theme-menu-panel w-[var(--menu-width,auto)] min-w-[min(18.75rem,90vw)] flex-col border',
           'bg-surface-menu text-text-primary text-sm shadow-lg',
-          parent ? 'px-0.5 py-0.5' : 'px-3 py-2',
           'max-w-[calc(100vw-4rem)] sm:max-h-[calc(65vh)] sm:max-w-[25rem]',
-          searchable && 'p-0',
+          searchable
+            ? 'overflow-clip p-0'
+            : '[scrollbar-gutter:stable_both-edges] overflow-y-auto p-1.75',
           popoverClass,
         )}
       >
@@ -123,26 +130,33 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
             {searchable ? (
               <>
                 <ClearSearch onSearch={onSearch} />
-                <div className="sticky top-0 z-10 bg-inherit p-1">
-                  <div className="relative">
-                    <Ariakit.Combobox
-                      autoSelect
-                      render={combobox}
-                      onKeyDownCapture={handleCloseKey}
-                      className={cn(
-                        'peer flex h-10 w-full items-center justify-center rounded-lg border-none bg-transparent px-2 text-base',
-                        'sm:h-8 sm:text-sm',
-                        'focus-visible:ring-focus-control focus:ring-0 focus:outline-hidden focus-visible:ring-2',
-                      )}
-                    />
-                    {comboboxLabel && (
-                      <Ariakit.ComboboxLabel className="text-text-secondary peer-[:not(:placeholder-shown)]:bg-surface-menu dir-rtl:origin-top-right duration-theme-fast dir-rtl:peer-[:not(:placeholder-shown)]:translate-x-1 pointer-events-none absolute inset-s-2.5 top-2.5 origin-top-left text-sm transition-transform ease-out peer-[:not(:placeholder-shown)]:-translate-x-1 peer-[:not(:placeholder-shown)]:-translate-y-4 peer-[:not(:placeholder-shown)]:scale-[0.857] motion-reduce:transition-none sm:top-1.5 sm:peer-[:not(:placeholder-shown)]:-translate-y-3">
-                        {comboboxLabel}
-                      </Ariakit.ComboboxLabel>
+                <div className="shrink-0 [scrollbar-gutter:stable_both-edges] overflow-hidden p-1.75 pb-1">
+                  <Ariakit.Combobox
+                    autoSelect
+                    /** Mounting a new window while dragging the scrollbar must not select
+                     * its first item and scroll the menu back to the start of that group. */
+                    getAutoSelectId={() => (listRef.current?.scrollTop ? null : undefined)}
+                    onChangeCapture={() => {
+                      if (listRef.current) {
+                        listRef.current.scrollTop = 0;
+                      }
+                    }}
+                    render={combobox}
+                    aria-label={comboboxLabel}
+                    placeholder={comboboxLabel}
+                    onKeyDownCapture={handleCloseKey}
+                    className={cn(
+                      'placeholder:text-text-secondary flex h-10 w-full items-center justify-center rounded-lg border-none bg-transparent px-2 text-base',
+                      'sm:h-8 sm:text-sm',
+                      'focus-visible:ring-focus-control focus:ring-0 focus:outline-hidden focus-visible:ring-2',
                     )}
-                  </div>
+                  />
                 </div>
-                <Ariakit.ComboboxList role={listRole} className="p-0.5 pt-0">
+                <Ariakit.ComboboxList
+                  ref={listRef}
+                  role={listRole}
+                  className="relative min-h-0 [scrollbar-gutter:stable_both-edges] overflow-y-auto p-1.75 pt-0"
+                >
                   {children}
                 </Ariakit.ComboboxList>
               </>
@@ -220,7 +234,7 @@ export const CustomMenuItem = React.forwardRef<HTMLDivElement, CustomMenuItemPro
          *  bg-presentation, which resolves to the same value as
          *  surface-secondary in dark and within 3/255 of it in light, so an
          *  active item styled that way cannot render against its own popover. */
-        'relative flex w-full min-w-0 cursor-default scroll-m-1 scroll-mt-[calc(var(--combobox-height,0px)+var(--label-height,0.25rem))] items-center gap-2 rounded-lg px-2 py-1 outline-hidden! hover:bg-surface-hover aria-disabled:opacity-25 aria-selected:bg-surface-hover data-[active-item]:bg-surface-hover data-[active-item]:text-text-primary sm:text-sm before:absolute before:bottom-1 before:inset-s-0 before:top-1 before:w-0.5 before:rounded-full before:bg-transparent data-[active-item]:before:bg-text-primary',
+        'relative flex w-full min-w-0 cursor-default scroll-m-1 scroll-mt-[var(--label-height,0.25rem)] items-center gap-2 rounded-lg px-2 py-1 outline-hidden! hover:bg-surface-hover aria-disabled:opacity-25 aria-selected:bg-surface-hover data-[active-item]:bg-surface-hover data-[active-item]:text-text-primary sm:text-sm before:absolute before:bottom-1 before:inset-s-0 before:top-1 before:w-0.5 before:rounded-full before:bg-transparent data-[active-item]:before:bg-text-primary',
         props.className,
       ),
     };

@@ -1,9 +1,10 @@
 import React, { createRef } from 'react';
 import { getDefaultStore } from 'jotai';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { RecoilRoot } from 'recoil';
 import { DndProvider } from 'react-dnd';
+import { QueryKeys } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { CellMeasurerCache, List } from 'react-virtualized';
@@ -17,6 +18,8 @@ import store from '~/store';
  * tree needs a client even though the data hooks themselves are mocked. */
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 let mockActiveJobIds: string[] = [];
+let mockWaitingJobIds: string[] | undefined = undefined;
+let mockAnswering: Record<string, string[]> | undefined;
 let mockRunningRows: TConversation[] = [];
 const mockRunningConversationsQuery = jest.fn((ids: readonly string[]) =>
   mockRunningRows.filter((row) => ids.includes(row.conversationId ?? '')),
@@ -80,28 +83,27 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
-  /* The section headers compose through the shared variant recipe. */
-  buttonVariants: () => '',
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
-  Alert: jest.requireActual('@librechat/client').Alert,
-  EmptyState: jest.requireActual('@librechat/client').EmptyState,
-  Shimmer: jest.requireActual('@librechat/client').Shimmer,
-  Spinner: () => <div data-testid="spinner" />,
+  ...jest.requireActual('@librechat/client'),
   useMediaQuery: () => false,
   useToastContext: () => ({ showToast: jest.fn() }),
   useRemScale: () => 1,
 }));
 
 jest.mock('~/data-provider', () => ({
-  useActiveJobs: () => ({ data: { activeJobIds: mockActiveJobIds } }),
+  useActiveJobs: () => ({
+    data: {
+      activeJobIds: mockActiveJobIds,
+      ...(mockWaitingJobIds !== undefined && { waitingJobIds: mockWaitingJobIds }),
+      answering: mockAnswering,
+    },
+  }),
   useRunningConversationsQuery: (ids: readonly string[]) => mockRunningConversationsQuery(ids),
   useAssignConversationToProjectMutation: () => ({ mutate: jest.fn() }),
   usePinConversationMutation: () => ({ mutate: jest.fn() }),
 }));
 
 jest.mock('~/utils', () => ({
+  findConvoInAllQueries: jest.requireActual('~/utils/convos').findConvoInAllQueries,
   groupConversations: jest.fn(jest.requireActual('~/utils/convos').groupConversations),
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
 }));
@@ -111,9 +113,11 @@ jest.mock('../Convo', () => ({
   default: ({
     conversation,
     showProjectBadge,
+    isWaiting,
   }: {
     conversation: TConversation;
     showProjectBadge?: boolean;
+    isWaiting?: boolean;
   }) => {
     /* Stands in for the row's local state (an open delete dialog, a rename field):
      * captured on mount, so it shows which chat the mounted row was created for. */
@@ -123,6 +127,7 @@ jest.mock('../Convo', () => ({
         data-testid="convo"
         data-opened-for={openedFor}
         data-project-badge={String(showProjectBadge === true)}
+        data-waiting={String(isWaiting === true)}
       >
         {conversation.title}
       </div>
@@ -598,7 +603,26 @@ describe('Conversations: Running lists chats outside the Chats list', () => {
 
   afterEach(() => {
     mockActiveJobIds = [];
+    mockWaitingJobIds = undefined;
     mockRunningRows = [];
+  });
+
+  it('shows a waiting project chat in Needs you ahead of Running', () => {
+    mockActiveJobIds = ['project-chat', 'idle'];
+    mockWaitingJobIds = ['project-chat'];
+    renderList();
+
+    expect(
+      screen.getByRole('heading', { name: 'com_a11y_chats_waiting_section' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'com_a11y_chats_running_section' }),
+    ).toBeInTheDocument();
+    const rows = screen.getAllByTestId('convo');
+    expect(rows.map((row) => [row.textContent, row.getAttribute('data-waiting')])).toEqual([
+      ['Project chat', 'true'],
+      ['Idle chat', 'false'],
+    ]);
   });
 
   it('shows a running project chat in Running with its project badge', () => {
@@ -613,6 +637,31 @@ describe('Conversations: Running lists chats outside the Chats list', () => {
     /* Project chats list under Chats too, so every row may badge; the row draws it only
        for a chat that is filed in a project. */
     expect(rows.map((row) => row.getAttribute('data-project-badge'))).toEqual(['true', 'true']);
+  });
+
+  it('takes the row of an API run from the loaded lists, and asks for none', () => {
+    mockActiveJobIds = [];
+    mockAnswering = { 'project-chat': ['resp_1'] };
+    try {
+      renderList();
+      expect(screen.queryByRole('heading', { name: 'com_a11y_chats_running_section' })).toBeNull();
+
+      const key = [QueryKeys.allConversations, { isArchived: false, replyDiscovery: true }];
+      const pages = [{ conversations: [projectChat], nextCursor: null }];
+      act(() => void queryClient.setQueryData(key, { pages, pageParams: [undefined] }));
+
+      expect(
+        screen.getByRole('heading', { name: 'com_a11y_chats_running_section' }),
+      ).toBeInTheDocument();
+      expect(screen.getAllByTestId('convo').map((row) => row.textContent)).toEqual([
+        'Project chat',
+        'Idle chat',
+      ]);
+      expect(mockRunningConversationsQuery).toHaveBeenLastCalledWith([]);
+    } finally {
+      mockAnswering = undefined;
+      queryClient.clear();
+    }
   });
 
   it('fetches nothing under a sort that has no Running group', () => {

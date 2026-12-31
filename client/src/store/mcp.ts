@@ -43,6 +43,9 @@ export type MCPFailure =
   | 'rejected'
   | 'sign_in'
   | 'refused'
+  | 'unconfirmed'
+  | 'declined'
+  | 'cancelled'
   | 'timeout'
   | 'connect';
 

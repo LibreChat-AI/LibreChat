@@ -11,3 +11,4 @@ export * from './load';
 export * from './once';
 export * from './runtime';
 export * from './deployment';
+export * from './library';

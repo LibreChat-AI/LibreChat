@@ -162,7 +162,7 @@ it('uses the live token at OBO exchange time and stops after sign-out', async ()
     access_token: 'delegated-' + assertion,
   });
   const call = () =>
-    resolveOboToken(user as IUser, { scopes: 'api://mcp/.default' }, exchange, provide);
+    resolveOboToken(user as IUser, { target: 'api://mcp/.default' }, exchange, provide);
   await expect(call()).resolves.toMatchObject({ access_token: 'delegated-rotated' });
   save(store);
   await expect(call()).rejects.toMatchObject({ reason: 'session_refresh_failed' });
@@ -198,7 +198,7 @@ it('keeps a session store timeout retryable and reads the session on the next at
     callback(Object.assign(new Error('Store read failed'), { code: 'ETIMEDOUT' }));
   });
   await expect(
-    resolveOboToken(user as IUser, { scopes: 'read' }, jest.fn(), provide),
+    resolveOboToken(user as IUser, { target: 'read' }, jest.fn(), provide),
   ).rejects.toMatchObject({ reason: 'session_refresh_failed', retryable: true });
   await expect(provide()).resolves.toMatchObject({ access_token: tokens.accessToken });
 });

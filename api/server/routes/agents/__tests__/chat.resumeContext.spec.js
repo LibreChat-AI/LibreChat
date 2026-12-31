@@ -5,6 +5,7 @@ const mockFollowingMiddleware = jest.fn((_req, _res, next) => next());
 const mockResume = jest.fn(async (req, res) => res.json(req.body));
 const mockPass = (_req, _res, next) => next();
 jest.mock('@librechat/api', () => ({
+  createOwnerTextFactory: () => () => undefined,
   createImageAreaGate: jest.requireActual('@librechat/api').createImageAreaGate,
   bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
   rejectClientOrigin: jest.requireActual('@librechat/api').rejectClientOrigin,
@@ -25,6 +26,7 @@ jest.mock('@librechat/api', () => ({
   createOpenIDTokenRefresh: () => mockPass,
   createQueuedSessionMiddleware: () => mockPass,
 }));
+jest.mock('~/server/services/Files/strategies', () => ({ getStrategyFunctions: jest.fn() }));
 jest.mock('~/server/services/Agents/host', () => ({ runSignIn: { client: jest.fn() } }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),

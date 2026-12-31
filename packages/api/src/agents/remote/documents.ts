@@ -1,5 +1,5 @@
-import { logger } from '@librechat/data-schemas';
 import { randomUUID, createHash } from 'node:crypto';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
   paramEndpoints,
@@ -13,7 +13,7 @@ import type { Providers } from '@librechat/agents';
 import type { DocumentInputFile, DocumentRecipient } from '~/files/encode/document';
 import type { InternalContentPart, InternalMessage } from '../responses/service';
 import type { DocumentBlock, ServerRequest, StrategyFunctions } from '~/types';
-import type { ResponseFileCipherFactory } from './fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { InputItem } from '../responses/types';
 import {
   encodeAndFormatDocuments,
@@ -56,7 +56,7 @@ export type AdmittedFileSize = { bytes: number; type?: string };
 export interface FileInputHost {
   req: ServerRequest;
   signal?: AbortSignal;
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   documentDigests?: Map<object, string>;
   /** Receives the files of function results that this request leaves out. */
   leftOut?: Set<object>;
@@ -437,7 +437,11 @@ async function admitFiles(
   const files = submitted.map((value) => {
     if (typeof value !== 'string') return value;
     const file = byId.get(value);
-    if (!file || (file.expiredAt && new Date(file.expiredAt).getTime() <= Date.now()))
+    if (
+      !file ||
+      isFileDeleting(file) ||
+      (file.expiredAt && new Date(file.expiredAt).getTime() <= Date.now())
+    )
       throw new FileInputError('File not found.', 404);
     if (!Number.isSafeInteger(file.bytes) || file.bytes <= 0) {
       throw new FileInputError('Stored file has no valid size.');

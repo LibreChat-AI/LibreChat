@@ -1,6 +1,6 @@
 {
   "name": "LibreChat",
-  "version": "v0.9.0-rc1",
+  "version": "v0.9.0",
   "description": "",
   "packageManager": "npm@11.13.0",
   "scarfSettings": {
@@ -39,6 +39,7 @@
     "list-users": "node config/list-users.js",
     "reset-password": "node config/reset-password.js",
     "ban-user": "node config/ban-user.js",
+    "disable-2fa": "node config/disable-2fa.js",
     "delete-user": "node config/delete-user.js",
     "recover-skill-upload": "npm run recover-skill-upload --workspace api --",
     "recover-file-embeddings": "npm run recover-file-embeddings --workspace api --",
@@ -166,6 +167,7 @@
     "migrate:mcp-reservations:dry-run": "node config/migrate-mcp-reservations.js --dry-run",
     "migrate:slack-workspaces": "node config/migrate-slack-workspaces.js",
     "migrate:slack-workspaces:dry-run": "node config/migrate-slack-workspaces.js --dry-run",
+    "migrate:indexes": "node config/build-missing-indexes.js",
     "migrate:tenant-indexes": "node config/migrate-tenant-indexes.js",
     "migrate:tenant-indexes:dry-run": "node config/migrate-tenant-indexes.js --dry-run",
     "migrate:terms-timestamp": "node config/migrate-terms-timestamp.js",
@@ -312,7 +314,7 @@
     "test-exclude": {
       ".": "^8.0.0",
       "glob": "^14.0.6",
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "@jest/reporters@30": {
       "glob": "^14.0.6"
@@ -330,26 +332,26 @@
       "glob": "^14.0.6"
     },
     "eslint-plugin-sonarjs": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "@typescript-eslint/typescript-estree@8": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "nodemon": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "@stryker-mutator/core": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.25"
     },
     "typed-rest-client": {
       "qs": "^6.16.1"
     },
-    "js-yaml": "^4.3.2",
-    "ws": "^8.23.0",
+    "js-yaml": "^4.3.3",
+    "ws": "^8.23.4",
     "@opentelemetry/core": "^2.9.0",
     "@opentelemetry/propagator-jaeger": "^2.10.0",
     "protobufjs": "^7.6.6",
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.6",
     "gaxios": {
       "uuid": "^11.1.1"
     }

@@ -1,4 +1,3 @@
-import sharp from 'sharp';
 import { ImageEditErrorCode } from 'librechat-data-provider';
 import type { TImageEdit } from 'librechat-data-provider';
 import type { ImageAreaConfig } from './capability';
@@ -6,9 +5,11 @@ import { MAX_AREA_SOURCE_BYTES, getImageArea, getImageAreaTools } from './turn';
 import { ToolInputError, formatToolError } from '~/tools/format';
 import { imageAreaTools, resolveToolArea } from './capability';
 import { IMAGE_EDIT_OAI_TOOL } from '~/tools/toolkits/mapping';
-import { drawArea, drawMask, readAreaImage } from './render';
+import { areaStorageError, readImageStream } from './stream';
+import { drawMask, drawTint } from '../pictures/draw';
 import { attachEditSource } from './artifact';
-import { readImageStream } from './stream';
+import { changePicture } from '../pictures';
+import { readAreaImage } from './render';
 
 /** Sent with a marked copy, after the prompt the model wrote. */
 export const MARKED_AREA_NOTE =
@@ -124,21 +125,12 @@ async function drawMarkedCopy(
   width: number,
   height: number,
 ): Promise<Buffer> {
-  const raw = { width, height, channels: 1 as const };
-  const alpha = await sharp(await drawArea(shapes, width, height), { raw })
-    .linear(0.5, 0)
-    .toColourspace('b-w')
-    .raw()
-    .toBuffer();
-  const tint = await sharp({ create: { width, height, channels: 3, background: '#ff0000' } })
-    .joinChannel(alpha, { raw })
-    .raw()
-    .toBuffer();
-  return sharp(image)
-    .composite([{ input: tint, raw: { width, height, channels: 4 } }])
-    .flatten({ background: '#ffffff' })
-    .jpeg({ quality: 92 })
-    .toBuffer();
+  const { buffer } = await changePicture(
+    image,
+    [{ overlay: { left: 0, top: 0 }, opaque: true, format: 'jpeg', quality: 92 }],
+    await drawTint(shapes, width, height),
+  );
+  return buffer;
 }
 
 /** A file whose header reads but whose pixels do not is as unsupported as any other. */
@@ -173,14 +165,14 @@ export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise
   const png =
     read.image.normalize === false
       ? buffer
-      : await sharp(buffer)
-          .toColourspace('srgb')
-          .ensureAlpha()
-          .png({ palette: false })
-          .toBuffer()
-          .catch(unreadable);
+      : await changePicture(buffer, [{ rgba: true, format: 'png' }]).then(
+          (picture) => picture.buffer,
+          unreadable,
+        );
   if (png.length > MAX_AREA_SOURCE_BYTES) {
-    throw new ToolInputError('The image is too large to edit by area.');
+    throw new ToolInputError(
+      `The image is too large to edit by area (${ImageEditErrorCode.imageTooLarge}).`,
+    );
   }
   return {
     images: [{ buffer: png, type: 'image/png', filename: 'image.png' }],
@@ -214,19 +206,20 @@ function attachArea({ edit }: AreaCall, image: Buffer): AttachArea {
  */
 export async function appendAreaParts(
   form: AreaForm,
-  stream: AsyncIterable<Buffer | string>,
+  open: () => Promise<AsyncIterable<Buffer | string>>,
   call: AreaCall,
+  storage: string,
 ): Promise<{ note: string; attach: AttachArea }> {
   let source: Buffer;
   try {
-    source = await readImageStream(stream, MAX_AREA_SOURCE_BYTES);
+    source = await readImageStream(await open(), MAX_AREA_SOURCE_BYTES);
   } catch (error) {
-    if ((error as { code?: string } | null)?.code === 'ENOENT') {
-      throw new ToolInputError(
-        `The image cannot be edited by area (${ImageEditErrorCode.sourceNotFound}).`,
-      );
+    if (error instanceof ToolInputError) {
+      throw error;
     }
-    throw error;
+    throw new ToolInputError(
+      `The image cannot be edited by area (${areaStorageError(error, storage)}).`,
+    );
   }
   const { images, mask, note } = await prepareAreaInputs(source, call);
   for (const { buffer, filename, type } of images) {

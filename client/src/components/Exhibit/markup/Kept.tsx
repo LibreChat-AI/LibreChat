@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { atom, useAtom } from 'jotai';
 import { createPortal } from 'react-dom';
 import { Highlighter, Trash2, X } from 'lucide-react';
-import { Button, IconButton, OGDialog, OGDialogTemplate } from '@librechat/client';
+import { Button, OGDialog, IconButton, useToastContext, OGDialogTemplate } from '@librechat/client';
 import type { TArtifactMark, TArtifactNote } from 'librechat-data-provider';
 import type { KeyboardEvent } from 'react';
 import type { Mark, Point, Size } from './model';
@@ -144,7 +144,7 @@ export interface KeptProps {
   /** Begins a drawing. */
   onMark?: () => void;
   /** Shows the version that a note is on. */
-  onVersion: (version: number) => void;
+  onVersion: (version: number, select: () => void) => void;
   onClose: () => void;
 }
 
@@ -168,6 +168,8 @@ export default function Kept({
   const save = useSaveArtifactMarkupMutation(artifactId);
   const [chosen, setChosen] = useAtom(chosenAtom);
   const [asked, setAsked] = useState<Numbered | null>(null);
+  const isRemoving = useRef(false);
+  const { showToast } = useToastContext();
   const [isLooking, setLooking] = useState(false);
   const { page, last, now, moved, isStill, isReady } = usePage(link);
   const room = useRoom(link.stage);
@@ -213,10 +215,14 @@ export default function Kept({
       reveal(mark);
       return;
     }
-    isFound.current = null;
-    setChosen(note.noteId);
+    const select = () => {
+      isFound.current = null;
+      setChosen(note.noteId);
+    };
     if (note.version !== version) {
-      onVersion(note.version);
+      onVersion(note.version, select);
+    } else {
+      select();
     }
   };
 
@@ -262,6 +268,16 @@ export default function Kept({
     );
   };
 
+  const removeNote = ({ note, number }: Numbered) => {
+    isRemoving.current = true;
+    deletion.mutate(note.noteId, {
+      onSuccess: () =>
+        showToast({
+          status: 'success',
+          message: localize('com_ui_exhibit_notes_deleted', { 0: String(number) }),
+        }),
+    });
+  };
   const statusOf = () => {
     if (deletion.isError) {
       return localize('com_ui_exhibit_notes_delete_failed');
@@ -309,6 +325,14 @@ export default function Kept({
         <OGDialogTemplate
           title={localize('com_ui_exhibit_notes_delete', { 0: String(asked?.number) })}
           className="max-w-[450px]"
+          onCloseAutoFocus={(event) => {
+            /** The button that asked goes away with its note. */
+            if (isRemoving.current) {
+              isRemoving.current = false;
+              event.preventDefault();
+              dock.current?.focus();
+            }
+          }}
           main={
             <p className="text-text-primary text-sm break-words">
               {asked?.note.note ?? localize('com_ui_exhibit_mark_no_note')}
@@ -320,7 +344,7 @@ export default function Kept({
               variant="destructive"
               onClick={() => {
                 if (asked) {
-                  deletion.mutate(asked.note.noteId);
+                  removeNote(asked);
                 }
                 setAsked(null);
               }}

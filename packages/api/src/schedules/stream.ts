@@ -3,6 +3,7 @@ import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { ResumeSubscription, ResumeState } from '~/types/stream';
 import type { FixedPauseTarget, FixedStopTarget } from './reference';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ServerSentEvent } from '~/types/events';
 import type { ServerRequest } from '~/types/http';
 import { TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream/GenerationJobManager';
@@ -14,6 +15,7 @@ import { createFixedPauseReferences } from './reference';
 import { startSseKeepalive } from '~/stream/keepalive';
 import { loadFixedStopTarget } from './occurrence';
 import { FIXED_APPROVAL_HEADER } from './resume';
+import { getReplacer } from '~/cdn/response';
 
 export const FIXED_STREAM_HEADER = 'x-librechat-fixed-stream-token' as const;
 
@@ -91,7 +93,7 @@ function projectSync(state: ResumeState | null, conversationId: string): object 
 }
 
 export function createFixedStreamHandler(deps: {
-  getKey: () => string | undefined;
+  getOwnerText: OwnerTextFactory;
   reattach?: {
     find: ScheduleMethods['findFixedScheduleOccurrence'];
     canAccess: (target: FixedStopTarget) => Promise<boolean>;
@@ -109,7 +111,7 @@ export function createFixedStreamHandler(deps: {
     const { runId } = req.params;
     const user = request.user;
     const reattach = deps.reattach;
-    const key = reattach ? undefined : deps.getKey();
+    const text = reattach || !user?.id ? undefined : deps.getOwnerText(user.id);
     const schedules = request.config?.interfaceConfig?.schedules;
     if (
       !user?.id ||
@@ -119,7 +121,7 @@ export function createFixedStreamHandler(deps: {
           schedules?.use === false ||
           schedules?.fixed !== true ||
           schedules?.fixedDispatch !== true
-        : typeof reference !== 'string' || !key)
+        : typeof reference !== 'string' || !text)
     )
       return notFound(res);
 
@@ -151,13 +153,13 @@ export function createFixedStreamHandler(deps: {
         }
         const { conversationId } = req.params;
         if (
-          !key ||
+          !text ||
           typeof conversationId !== 'string' ||
           !conversationId ||
           isPrivateScheduleStream(conversationId)
         )
           return null;
-        const refs = createFixedPauseReferences({ key, registry: deps.registry, store });
+        const refs = createFixedPauseReferences({ text, registry: deps.registry, store });
         const resolved = await refs.resolve('stream', { ...owner, conversationId }, reference);
         if (!resolved || !(await deps.canAccess(resolved.target))) return null;
         return {
@@ -186,7 +188,7 @@ export function createFixedStreamHandler(deps: {
       const write = (event: object, name = 'message', final = false, replay = false) => {
         if (!active || res.writableEnded || abort.signal.aborted) return;
         if (backlog.closeIfFull()) return;
-        const frame = `event: ${name}\ndata: ${JSON.stringify(event)}\n\n`;
+        const frame = `event: ${name}\ndata: ${JSON.stringify(event, getReplacer(res))}\n\n`;
         res.write(frame);
         if (!replay) backlog.add(frame);
         sse.recordWrite(frame, { final });

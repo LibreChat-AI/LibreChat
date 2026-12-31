@@ -21,6 +21,7 @@ import {
   applyBackgroundToolCalls,
   synthesizeBackgroundToolOptions,
   registerBackgroundTaskTool,
+  letFirstAgentCollect,
   buildBackgroundCapacityContent,
   buildBackgroundHandleContent,
   runCheckBackgroundTask,
@@ -498,6 +499,34 @@ describe('registerBackgroundTaskTool', () => {
       /** OpenAI-compatible validators reject longer tool descriptions. */
       expect(description.length).toBeLessThan(1024);
     }
+  });
+});
+
+describe('letFirstAgentCollect', () => {
+  const starter = { backgroundToolNames: ['bash_tool'] };
+
+  it('gives the poll tool to a first agent whose handoffs alone start background tasks', () => {
+    const first = {
+      toolDefinitions: [{ name: 'mine' }] as LCTool[],
+      toolRegistry: new Map() as LCToolRegistry,
+      backgroundToolNames: undefined as string[] | undefined,
+    };
+    expect(letFirstAgentCollect(first, [{}, starter])).toBe(true);
+    expect(first.toolDefinitions.map(({ name }) => name)).toEqual([
+      'mine',
+      CHECK_BACKGROUND_TASK_NAME,
+    ]);
+    expect(first.toolRegistry.has(CHECK_BACKGROUND_TASK_NAME)).toBe(true);
+    expect(first.backgroundToolNames).toEqual([CHECK_BACKGROUND_TASK_NAME]);
+  });
+
+  it('leaves alone a first agent that has it, and a run that starts none', () => {
+    const own = { ...starter };
+    expect(letFirstAgentCollect(own, [starter])).toBe(false);
+    expect(own).toEqual(starter);
+    const plain = {};
+    expect(letFirstAgentCollect(plain, [{}])).toBe(false);
+    expect(plain).toEqual({});
   });
 });
 
@@ -2163,6 +2192,40 @@ describe('BackgroundTaskRegistryClass', () => {
     expect(registry.get('u-empty-harvest', 'c-empty', empty.task.id)?.harvestPending).toBe(false);
   });
 
+  it('hands over the files and the error text of a task that failed', () => {
+    const registry = new BackgroundTaskRegistryClass();
+    const start = (toolCallId: string) => {
+      const created = registry.create({
+        userId: 'user',
+        conversationId: 'convo',
+        toolCallId,
+        toolName: 'execute_code',
+      });
+      if ('atCapacity' in created) throw new Error('unexpected capacity');
+      return created.task.id;
+    };
+    const failure = { content: 'exit code 1', status: 'error' as const };
+
+    const delivered = start('delivered');
+    const artifact = { session_id: 'exec' };
+    registry.complete('user', 'convo', delivered, { ...failure, artifact });
+    const task = registry.get('user', 'convo', delivered);
+    expect(task).toMatchObject({ status: 'error', error: 'exit code 1' });
+    expect(task?.result).toBeUndefined();
+    expect(registry.claimArtifact('user', 'convo', delivered)).toMatchObject({
+      artifact,
+      content: 'exit code 1',
+    });
+
+    const blocked = start('blocked');
+    registry.complete('user', 'convo', blocked, failure);
+    registry.blockArtifact('user', 'convo', blocked, 'save failed', { keepResult: true });
+    expect(registry.get('user', 'convo', blocked)).toMatchObject({
+      error: 'save failed',
+      result: 'exit code 1',
+    });
+  });
+
   it('scopes tasks by user and conversation', () => {
     const registry = new BackgroundTaskRegistryClass();
     const created = registry.create({
@@ -2229,6 +2292,27 @@ describe('getBackgroundCodeDelivery (singleton)', () => {
         args,
       })?.attachments,
     ).toEqual([{ file_id: 'f1' }]);
+  });
+
+  it('delivers a failed task once its files are collected', () => {
+    const scope = { userId: 'failed_user', conversationId: 'failed_convo' };
+    const created = backgroundTaskRegistry.create({
+      ...scope,
+      toolCallId: 'call_failed',
+      toolName: 'execute_code',
+    });
+    if ('atCapacity' in created) throw new Error('unexpected capacity');
+    const { id } = created.task;
+    const read = () => getBackgroundCodeDelivery({ ...scope, args: { background_task_id: id } });
+    backgroundTaskRegistry.complete(scope.userId, scope.conversationId, id, {
+      content: 'exit code 1',
+      artifact: { session_id: 'exec' },
+      status: 'error',
+      harvestStarted: true,
+    });
+    expect(read()).toBeUndefined();
+    backgroundTaskRegistry.finishHarvest(scope.userId, scope.conversationId, id);
+    expect(read()).toMatchObject({ status: 'error', error: 'exit code 1' });
   });
 
   it('returns undefined for tasks without a harvest (non-code tools)', () => {
@@ -2342,6 +2426,43 @@ describe('runCheckBackgroundTask (singleton)', () => {
       background_task_id: created.task.id,
     });
     expect(claimBackgroundToolResult).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the model of a run that ends its tasks cancel only those of this run', async () => {
+    const owner = { userId: 'run-bound-user', conversationId: 'run-bound-conversation' };
+    const requestCancellation = jest.fn();
+    const start = (messageId: string) => {
+      const created = backgroundTaskRegistry.create({
+        ...owner,
+        toolCallId: `${messageId}-call`,
+        toolName: 'bash_tool',
+        messageId,
+        requestCancellation,
+      });
+      if ('atCapacity' in created) {
+        throw new Error('unexpected capacity');
+      }
+      return created.task.id;
+    };
+    const cancel = async (id: string) =>
+      JSON.parse(
+        await runCheckBackgroundTask({
+          ...owner,
+          args: { background_task_id: id, action: 'cancel' },
+          generationId: 'this-response',
+          endsWithRun: true,
+        }),
+      );
+
+    expect(await cancel(start('an-earlier-turn'))).toMatchObject({
+      status: 'invalid',
+      message: 'Cancellation is not enabled for ordinary background tools.',
+    });
+    expect(requestCancellation).not.toHaveBeenCalled();
+    expect(await cancel(start('this-response'))).toMatchObject({
+      status: 'cancellation_requested',
+    });
+    expect(requestCancellation).toHaveBeenCalledTimes(1);
   });
 
   it('rejects an oversized task id before local or cross-replica lookup', async () => {

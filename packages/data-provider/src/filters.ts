@@ -51,10 +51,16 @@ export const MAX_PII_CUSTOM_REGEX_INSTRUCTIONS = 8_192;
 export const MAX_PII_CUSTOM_PATTERNS_TOTAL = 256;
 
 const MAX_PII_REGEX_SIZE_CACHE_ENTRIES = 512;
-const PII_REGEX_PROGRAM_SIZE_CACHE = new Map<string, number | null>();
+
+export interface PiiRegexMetrics {
+  readonly programSize: number;
+  readonly matchesEmpty: boolean;
+}
+
+const PII_REGEX_METRICS_CACHE = new Map<string, PiiRegexMetrics | null>();
 
 /** Measures a pattern in the runtime engine's instructions, or returns null when it cannot compile. */
-export type PiiRegexProgramSizer = (pattern: string) => number | null;
+export type PiiRegexProgramSizer = (pattern: string) => number | PiiRegexMetrics | null;
 
 /**
  * The runtime engine (RE2) lives with the server, which registers it at startup: importing it
@@ -66,21 +72,35 @@ let piiRegexProgramSizer: PiiRegexProgramSizer = () => null;
 
 export function setPiiRegexProgramSizer(sizer: PiiRegexProgramSizer): void {
   piiRegexProgramSizer = sizer;
-  PII_REGEX_PROGRAM_SIZE_CACHE.clear();
+  PII_REGEX_METRICS_CACHE.clear();
+}
+
+function readPiiRegexMetrics(pattern: string): PiiRegexMetrics | null {
+  if (PII_REGEX_METRICS_CACHE.has(pattern)) {
+    return PII_REGEX_METRICS_CACHE.get(pattern) ?? null;
+  }
+  const candidate = piiRegexProgramSizer(pattern);
+  const size = typeof candidate === 'number' ? candidate : candidate?.programSize;
+  const metrics =
+    size != null &&
+    Number.isSafeInteger(size) &&
+    size > 0 &&
+    (typeof candidate === 'number' || typeof candidate?.matchesEmpty === 'boolean')
+      ? { programSize: size, matchesEmpty: typeof candidate !== 'number' && candidate.matchesEmpty }
+      : null;
+  if (PII_REGEX_METRICS_CACHE.size >= MAX_PII_REGEX_SIZE_CACHE_ENTRIES) {
+    PII_REGEX_METRICS_CACHE.clear();
+  }
+  PII_REGEX_METRICS_CACHE.set(pattern, metrics);
+  return metrics;
 }
 
 export function getPiiRegexProgramSize(pattern: string): number | null {
-  if (PII_REGEX_PROGRAM_SIZE_CACHE.has(pattern)) {
-    return PII_REGEX_PROGRAM_SIZE_CACHE.get(pattern) ?? null;
-  }
-  const candidate = piiRegexProgramSizer(pattern);
-  const programSize =
-    candidate != null && Number.isSafeInteger(candidate) && candidate > 0 ? candidate : null;
-  if (PII_REGEX_PROGRAM_SIZE_CACHE.size >= MAX_PII_REGEX_SIZE_CACHE_ENTRIES) {
-    PII_REGEX_PROGRAM_SIZE_CACHE.clear();
-  }
-  PII_REGEX_PROGRAM_SIZE_CACHE.set(pattern, programSize);
-  return programSize;
+  return readPiiRegexMetrics(pattern)?.programSize ?? null;
+}
+
+export function canPiiRegexMatchEmpty(pattern: string): boolean {
+  return readPiiRegexMetrics(pattern)?.matchesEmpty === true;
 }
 
 export const MESSAGE_FILTER_FIELDS = [
@@ -439,11 +459,21 @@ export const filtersConfigSchema = z
     let customPatterns = 0;
     let regexCharacters = 0;
     let regexInstructions = 0;
-    for (const source of Object.values(filters)) {
-      for (const pattern of source?.pii?.customPatterns ?? []) {
+    for (const [sourceName, source] of Object.entries(filters)) {
+      const pii = source?.pii;
+      const patterns = pii?.customPatterns ?? [];
+      for (let index = 0; index < patterns.length; index++) {
+        const pattern = patterns[index];
         customPatterns++;
         regexCharacters += pattern.regex.length;
         regexInstructions += getPiiRegexProgramSize(pattern.regex) ?? 0;
+        if (pii?.action === 'redact' && canPiiRegexMatchEmpty(pattern.regex)) {
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [sourceName, 'pii', 'customPatterns', index, 'regex'],
+            message: 'Regex must not match an empty string when action is redact',
+          });
+        }
       }
     }
     if (customPatterns > MAX_PII_CUSTOM_PATTERNS_TOTAL) {

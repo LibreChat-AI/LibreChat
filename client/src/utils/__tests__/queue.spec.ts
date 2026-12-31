@@ -68,22 +68,12 @@ describe('enqueue', () => {
     });
     const after = enqueue(key, async () => {
       ran.push('after');
+      return 'value';
     });
 
     await expect(failing).rejects.toThrow('nope');
-    await after;
+    await expect(after).resolves.toBe('value');
     expect(ran).toEqual(['failing', 'after']);
-  });
-
-  it('rejects only for the caller whose task failed', async () => {
-    const key = freshKey();
-    const failing = enqueue(key, async () => {
-      throw new Error('mine');
-    });
-    const ok = enqueue(key, async () => 'value');
-
-    await expect(failing).rejects.toThrow('mine');
-    await expect(ok).resolves.toBe('value');
   });
 
   it('releases a key once its queue drains', async () => {

@@ -12,10 +12,6 @@ const mockRecordCollectedUsage = jest
   .fn()
   .mockResolvedValue({ input_tokens: 100, output_tokens: 50 });
 
-const mockGetMultiplier = jest.fn().mockReturnValue(1);
-const mockGetCacheMultiplier = jest.fn().mockReturnValue(null);
-const mockGetTransactionsConfig = jest.fn().mockReturnValue({ enabled: false });
-
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
     debug: jest.fn(),
@@ -30,7 +26,6 @@ jest.mock('@librechat/api', () => ({
    *  readable-reply gate themselves, so mocking them would assert the mock rather than the
    *  behavior. */
   isAbortError: jest.requireActual('@librechat/api').isAbortError,
-  hasPersistableAbortContent: jest.requireActual('@librechat/api').hasPersistableAbortContent,
   announceReply: jest.requireActual('@librechat/api').announceReply,
   abortOwnedGeneration: jest.requireActual('@librechat/api').abortOwnedGeneration,
   omitProviderItemsFromEvent: jest.requireActual('@librechat/api').omitProviderItemsFromEvent,
@@ -41,18 +36,10 @@ jest.mock('@librechat/api', () => ({
     abortJob: jest.fn(),
   },
   recordCollectedUsage: mockRecordCollectedUsage,
-  getTransactionsConfig: (...args) => mockGetTransactionsConfig(...args),
   sanitizeMessageForTransmit: jest.fn((msg) => msg),
   buildAbortedResponseMetadata: jest.fn().mockReturnValue(null),
   /** The app's error handler, which answers a stop that failed. */
   ErrorController: jest.requireActual('@librechat/api').ErrorController,
-}));
-
-jest.mock('librechat-data-provider', () => ({
-  /** Keep the module real: `@librechat/api` is partially un-mocked above and
-   *  reads constants (`CacheKeys`, ...) from it at import time. */
-  ...jest.requireActual('librechat-data-provider'),
-  ErrorTypes: { INVALID_REQUEST: 'INVALID_REQUEST', NO_SYSTEM_MESSAGES: 'NO_SYSTEM_MESSAGES' },
 }));
 
 jest.mock('~/app/clients/prompts', () => ({
@@ -64,18 +51,12 @@ jest.mock('~/server/middleware/error', () => ({
   sendError: jest.fn(),
 }));
 
-const mockUpdateBalance = jest.fn().mockResolvedValue({});
-const mockBulkInsertTransactions = jest.fn().mockResolvedValue(undefined);
 jest.mock('~/models', () => ({
   saveMessage: jest.fn().mockResolvedValue(),
   stampConvoLastResponse: jest.fn().mockResolvedValue(),
   getConvo: jest.fn().mockResolvedValue({ title: 'Test Chat' }),
-  updateBalance: mockUpdateBalance,
-  bulkInsertTransactions: mockBulkInsertTransactions,
   spendTokens: (...args) => mockSpendTokens(...args),
   spendStructuredTokens: (...args) => mockSpendStructuredTokens(...args),
-  getMultiplier: mockGetMultiplier,
-  getCacheMultiplier: mockGetCacheMultiplier,
 }));
 
 const express = require('express');
@@ -157,12 +138,6 @@ describe('abortMiddleware - handleAbortError', () => {
   });
 });
 
-/**
- * The transactions config is resolved from the request's app config and must reach
- * every write path in this file. `createTransaction` reads `transactions` from the
- * caller-supplied data, so an omitted value is indistinguishable from enabled and
- * the write proceeds even when `transactions.enabled` is false.
- */
 describe('abortMiddleware - handleAbort billing', () => {
   const buildJobData = () => ({
     model: 'gpt-4',
@@ -193,7 +168,6 @@ describe('abortMiddleware - handleAbort billing', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetTransactionsConfig.mockReturnValue({ enabled: false });
     mockRecordCollectedUsage.mockResolvedValue({ input_tokens: 100, output_tokens: 50 });
     db.getConvo.mockResolvedValue({ title: 'Test Chat' });
     GenerationJobManager.getJob.mockResolvedValue({

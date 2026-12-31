@@ -66,6 +66,7 @@ export * from './types/schedules';
 export * from './cadence';
 export * from './types/skills';
 export * from './types/exhibits';
+export * from './types/plugins';
 export * from './types/runs';
 export * from './types/web';
 export * from './types/graph';
@@ -169,6 +170,7 @@ export * from './codeSetup';
 
 export * from './agents/references';
 export * from './agents/callers';
+export * from './agents/version';
 
 export * from './compactionHistory';
 export * from './playground';

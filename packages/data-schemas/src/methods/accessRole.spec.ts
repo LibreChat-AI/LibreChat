@@ -7,13 +7,14 @@ import accessRoleSchema from '~/schema/accessRole';
 import { RoleBits } from '~/common';
 
 let mongoServer: MongoMemoryServer;
-let AccessRole: mongoose.Model<t.IAccessRole>;
 let methods: ReturnType<typeof createAccessRoleMethods>;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   const mongoUri = mongoServer.getUri();
-  AccessRole = mongoose.models.AccessRole || mongoose.model('AccessRole', accessRoleSchema);
+  if (!mongoose.models.AccessRole) {
+    mongoose.model('AccessRole', accessRoleSchema);
+  }
   methods = createAccessRoleMethods(mongoose);
   await mongoose.connect(mongoUri);
 });
@@ -40,7 +41,6 @@ describe('AccessRole Model Tests', () => {
     test('should create a new role', async () => {
       const role = await methods.createRole(sampleRole);
 
-      expect(role).toBeDefined();
       expect(role.accessRoleId).toBe(sampleRole.accessRoleId);
       expect(role.name).toBe(sampleRole.name);
       expect(role.permBits).toBe(sampleRole.permBits);
@@ -61,7 +61,6 @@ describe('AccessRole Model Tests', () => {
       await methods.createRole(sampleRole);
       const foundRole = await methods.findRoleByIdentifier(sampleRole.accessRoleId);
 
-      expect(foundRole).toBeDefined();
       expect(foundRole?.accessRoleId).toBe(sampleRole.accessRoleId);
       expect(foundRole?.name).toBe(sampleRole.name);
     });
@@ -76,7 +75,6 @@ describe('AccessRole Model Tests', () => {
 
       const updatedRole = await methods.updateRole(sampleRole.accessRoleId, updatedData);
 
-      expect(updatedRole).toBeDefined();
       expect(updatedRole?.name).toBe(updatedData.name);
       expect(updatedRole?.description).toBe(updatedData.description);
       // Check that other fields remain unchanged
@@ -97,8 +95,6 @@ describe('AccessRole Model Tests', () => {
 
   describe('Resource and Permission Queries', () => {
     beforeEach(async () => {
-      await AccessRole.deleteMany({});
-
       // Create sample roles for testing
       await Promise.all([
         methods.createRole({
@@ -148,10 +144,6 @@ describe('AccessRole Model Tests', () => {
   });
 
   describe('seedDefaultRoles', () => {
-    beforeEach(async () => {
-      await AccessRole.deleteMany({});
-    });
-
     test('should offer the right to comment for artifacts only', async () => {
       const roles = Object.values(await methods.seedDefaultRoles());
       const commenting = roles.filter(({ permBits }) => (permBits & PermissionBits.COMMENT) !== 0);
@@ -182,6 +174,9 @@ describe('AccessRole Model Tests', () => {
           AccessRoleIds.PROJECT_EDITOR,
           AccessRoleIds.PROJECT_OWNER,
           AccessRoleIds.PROJECT_VIEWER,
+          AccessRoleIds.PLUGIN_EDITOR,
+          AccessRoleIds.PLUGIN_OWNER,
+          AccessRoleIds.PLUGIN_VIEWER,
           AccessRoleIds.LISTING_EDITOR,
           AccessRoleIds.LISTING_OWNER,
           AccessRoleIds.LISTING_VIEWER,
@@ -205,15 +200,12 @@ describe('AccessRole Model Tests', () => {
 
       // Verify each role exists in the database
       const agentViewerRole = await methods.findRoleByIdentifier(AccessRoleIds.AGENT_VIEWER);
-      expect(agentViewerRole).toBeDefined();
       expect(agentViewerRole?.permBits).toBe(RoleBits.VIEWER);
 
       const agentEditorRole = await methods.findRoleByIdentifier(AccessRoleIds.AGENT_EDITOR);
-      expect(agentEditorRole).toBeDefined();
       expect(agentEditorRole?.permBits).toBe(RoleBits.EDITOR);
 
       const agentOwnerRole = await methods.findRoleByIdentifier(AccessRoleIds.AGENT_OWNER);
-      expect(agentOwnerRole).toBeDefined();
       expect(agentOwnerRole?.permBits).toBe(RoleBits.OWNER);
 
       const commenter = await methods.findRoleByIdentifier(AccessRoleIds.ARTIFACT_COMMENTER);

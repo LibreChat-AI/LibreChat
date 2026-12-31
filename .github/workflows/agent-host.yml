@@ -5,11 +5,19 @@ on:
     paths: &paths
       - 'docker-compose.yml'
       - 'docker-compose.agent-host.yml'
+      - 'docker-compose.langfuse-fanout.yml'
+      - 'docker-compose.override.yml.example'
+      - 'deploy-compose.yml'
+      - 'deploy-compose.langfuse-fanout.yml'
       - 'agent-host.env.example'
       - 'docs/agent-host.md'
+      - 'docs/document-extraction.md'
+      - '.env.example'
       - 'Dockerfile'
       - 'packages/api/src/agents/host/secrets.ts'
       - '.github/scripts/test-agent-host-compose.mjs'
+      - '.github/scripts/test-extraction-compose.mjs'
+      - '.github/scripts/*-extraction.mjs'
       - '.github/workflows/agent-host.yml'
       - 'helm/librechat/**'
       - 'helm/librechat-rag-api/**'
@@ -40,10 +48,44 @@ jobs:
           ln -s "$RUNNER_TEMP/yaml/node_modules" node_modules
       - uses: azure/setup-helm@v5
       - name: Render the chart
-        run: node helm/librechat/tests/agent_host_render_test.mjs
-      - name: Render upgrades with reused values
         run: |
+          node helm/librechat/tests/agent_host_render_test.mjs
+          node helm/librechat/tests/extraction_render_test.mjs
+          node helm/librechat/tests/mcp_programs_render_test.mjs
+      - name: Run the shell tests of the charts
+        run: |
+          # reuse_values_render_test.sh upgrades from the chart of this release.
           git fetch --depth=1 origin tag v0.8.9
-          bash helm/librechat/tests/reuse_values_render_test.sh
+          failed=0
+          for test in helm/*/tests/*_test.sh; do
+            echo "::group::$test"
+            bash "$test" || { failed=1; echo "::error file=$test::failed"; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
       - name: Render the Compose files
-        run: node .github/scripts/test-agent-host-compose.mjs
+        run: |
+          node .github/scripts/test-agent-host-compose.mjs
+          node .github/scripts/test-extraction-compose.mjs
+
+  documents:
+    name: Document service in containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+      - name: Install the YAML parser of the tests
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/js-yaml'].version")
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --prefix "$RUNNER_TEMP/yaml" "js-yaml@$version"
+          ln -s "$RUNNER_TEMP/yaml/node_modules" node_modules
+      - uses: azure/setup-helm@v5
+      - name: Read a document with each Compose file
+        run: node .github/scripts/run-extraction.mjs compose
+      - name: Read a document in the chart's pod
+        run: |
+          kind create cluster --wait 120s
+          node .github/scripts/run-extraction.mjs chart

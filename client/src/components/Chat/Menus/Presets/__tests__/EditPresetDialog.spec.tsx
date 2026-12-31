@@ -86,17 +86,6 @@ async function switchEndpoint(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('option', { name: 'Anthropic' }));
 }
 
-beforeEach(() => {
-  jest
-    .spyOn(dataService, 'getModels')
-    .mockImplementation(
-      async (endpoint): Promise<TModelsConfig> =>
-        endpoint === EModelEndpoint.openAI
-          ? { openAI: ['gpt-selected'] }
-          : { anthropic: ['claude-first', 'claude-picked'] },
-    );
-});
-
 it('observes scoped model arrivals and saves the destination model after switching endpoints', async () => {
   let resolve!: (data: { anthropic: string[] }) => void;
   jest.spyOn(dataService, 'getModels').mockImplementation((endpoint) =>

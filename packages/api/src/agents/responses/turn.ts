@@ -1,5 +1,5 @@
 import type { ResponseStageInput, ResponsePersistenceDependencies } from './foreground';
-import type { AgentExecutionEnrollment } from '../remote/lifecycle';
+import type { QuestionExecution } from '../remote/question';
 import type { ResponseExecutionRuntime } from './runtime';
 import type { ResponseFileWrites } from './files';
 import type { Response } from './types';
@@ -8,7 +8,7 @@ import {
   createResponsePersistence,
   stageResponseResult,
 } from './foreground';
-import { getSafeErrorMetadata } from '~/utils/errors';
+import { createEarlyQuestion } from '../remote/question';
 import { savedResponseFiles } from './files';
 
 type TurnSaved = Awaited<ReturnType<ReturnType<typeof createResponsePersistence>['saveOutput']>>;
@@ -44,13 +44,8 @@ export interface ResponseTurn {
     },
     deps: ResponsePersistenceDependencies,
   ): void;
-  /** Stores what was asked, once, so that it is kept even if this server dies, and then tells open
-   *  pages that its answer is on the way. Call when the model is about to answer. Does not throw:
-   *  what fails here is stored when the run ends. */
-  ask(
-    execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'announceChat'>,
-    deps: ResponsePersistenceDependencies,
-  ): void;
+  /** Stores what was asked. See `EarlyQuestion.store`. */
+  ask(execution: QuestionExecution, deps: ResponsePersistenceDependencies): void;
   stage(
     input: Omit<Parameters<typeof stageResponseTurn>[0], 'runtime' | 'terminal'>,
     deps: ResponsePersistenceDependencies,
@@ -69,15 +64,15 @@ export function createResponseTurn({
     completion: runtime.completion,
   });
   let opened: { input: OpenInput; onUnanswered?: () => void } | undefined;
-  let question: Promise<boolean> | undefined;
-  const asked = () => question;
+  const question = createEarlyQuestion({ logger: options.logger, logPrefix: '[Responses API]' });
+  const asked = question.stored;
   return {
     hooks: {
       ...runtime.hooks,
       beforeSettle: terminal.beforeSettle,
       async afterSettle(execution, error) {
         const { terminalOutcome: outcome } = execution;
-        if (question && (error != null || outcome === 'error' || outcome === 'aborted'))
+        if (asked() && (error != null || outcome === 'error' || outcome === 'aborted'))
           opened?.onUnanswered?.();
         return terminal.afterSettle(execution, error);
       },
@@ -116,28 +111,17 @@ export function createResponseTurn({
     ask(execution, deps) {
       const stores = options.requestedStore === true || runtime.completion != null;
       /** A resumed run stored it when it paused. */
-      if (question || !opened || !stores || runtime.hooks.resume || execution.signal.aborted)
-        return;
+      if (!opened || !stores || runtime.hooks.resume) return;
       const { agents, ...turn } = opened.input;
-      const store = async () => {
+      question.store(execution, async () => {
         const persistence = createResponsePersistence(
           { ...turn, mcpIdentityRoots: turn.mcpIdentityRoots ?? agents },
           deps,
         );
         await persistence.saveConversation();
         await persistence.saveInput();
-        return true;
-      };
-      const logged = (message: string) => (error: unknown) => {
-        options.logger.error(`[Responses API] ${message}`, getSafeErrorMetadata(error));
-        return false;
-      };
-      question = store().catch(logged('Error storing the question early'));
-      execution.track(
-        question
-          .then((stored) => (stored ? execution.announceChat() : undefined))
-          .catch(logged('Error announcing the question')),
-      );
+        return turn.messages.length > 0 ? turn.parentMessageId : undefined;
+      });
     },
     stage(
       input: Omit<Parameters<typeof stageResponseTurn>[0], 'runtime' | 'terminal'>,

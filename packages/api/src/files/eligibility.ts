@@ -1,7 +1,7 @@
 import { getSettledSearchUploads } from '@librechat/data-schemas';
 import { FileSources, getCodeEnvRefs } from 'librechat-data-provider';
 import type { CodeEnvReferenceSet, TFileConfig } from 'librechat-data-provider';
-import type { FileClaims } from '@librechat/data-schemas';
+import type { AppConfig, FileClaims } from '@librechat/data-schemas';
 import { getSearchSettledBefore } from './locks';
 
 type VectorOwnership = {
@@ -10,6 +10,73 @@ type VectorOwnership = {
   unrecordedUpload?: true;
   metadata?: { embeddedEntities?: string[] };
 };
+
+export type CleanupFile = VectorOwnership &
+  Pick<FileClaims, 'storageOperations'> & { source?: string; embedded?: boolean };
+
+const CLEANUP_GRACE_DAY_MS = 86_400_000;
+const MAX_CLEANUP_GRACE_DAYS = 30;
+
+export function getCleanupGraceDays(days?: number): number {
+  return typeof days === 'number' && Number.isFinite(days) && days >= 1
+    ? Math.min(Math.floor(days), MAX_CLEANUP_GRACE_DAYS)
+    : MAX_CLEANUP_GRACE_DAYS;
+}
+
+export function getCleanupGraceDeadline(
+  file: CleanupFile,
+  config: Pick<AppConfig, 'fileConfig' | 'fileTrashRetentionDays'> | undefined,
+  ragEnabled: boolean | undefined,
+  now: number,
+): Date | null {
+  const retained =
+    file.source !== FileSources.text &&
+    (file.embedded === true ||
+      getCodeEnvRefs(file.metadata as CodeEnvReferenceSet | undefined).length > 0);
+  if (!retained || getCleanupRefusal(file, config?.fileConfig, ragEnabled) != null) return null;
+  return new Date(now + getCleanupGraceDays(config?.fileTrashRetentionDays) * CLEANUP_GRACE_DAY_MS);
+}
+
+export function formatCleanupGraceWarning(
+  count: number,
+  earliestAt: Date,
+  kind: 'postponed' | 'waiting',
+  latestAt: Date = earliestAt,
+): string {
+  const first = earliestAt.toISOString();
+  const last = latestAt.toISOString();
+  const span = first === last ? `until ${first}` : `from ${first} to ${last}`;
+  const lead =
+    kind === 'postponed'
+      ? `Postponed ${count} overdue file(s) ${span}`
+      : `${count} overdue file(s) are kept ${span}`;
+  const off =
+    kind === 'postponed'
+      ? ' Set fileConfig.retainedFileCleanup to false to switch cleanup off.'
+      : '';
+  return `[files/cleanup] ${lead}; afterwards they are deleted if fileConfig.retainedFileCleanup is on then.${off}`;
+}
+
+export function createCleanupGraceLog(warn: (message: string) => void): {
+  record: (until: Date) => void;
+  flush: () => void;
+} {
+  let count = 0;
+  let earliest: Date | undefined;
+  let latest: Date | undefined;
+  return {
+    record(until: Date) {
+      count++;
+      if (!earliest || until < earliest) earliest = until;
+      if (!latest || until > latest) latest = until;
+    },
+    flush() {
+      if (count > 0 && earliest && latest) {
+        warn(formatCleanupGraceWarning(count, earliest, 'postponed', latest));
+      }
+    },
+  };
+}
 
 /** A check that refused a deletion before any request left for storage. */
 export class FileCleanupRefusedError extends Error {
@@ -22,11 +89,11 @@ export class FileCleanupRefusedError extends Error {
 export function assertRetainedFileCleanup(
   embedded: boolean | undefined,
   hasCodeEnvRef: boolean,
-  enabled: boolean | undefined,
+  enabled = true,
 ): void {
   if ((embedded === true || hasCodeEnvRef) && enabled !== true) {
     throw new FileCleanupRefusedError(
-      'File cleanup is off: once every server and rollback target runs v0.8.9 or newer, set fileConfig.retainedFileCleanup to true (see UPGRADING.md)',
+      'File cleanup is off because fileConfig.retainedFileCleanup is false. Remove that setting to restore the default after checking rollback compatibility (see UPGRADING.md).',
     );
   }
 }

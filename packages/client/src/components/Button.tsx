@@ -3,6 +3,7 @@ import { Slot } from '@radix-ui/react-slot';
 import { ClassProp } from 'class-variance-authority/types';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { disabledFillClasses, revealOnRowHoverClasses } from '~/utils/theme';
+import { AlertTone } from './Alert';
 import { cn } from '~/utils';
 
 type ButtonVariantOptions =
@@ -77,6 +78,7 @@ type ButtonVariantOptions =
         | 'icon-theme'
         | 'xs'
         | 'sm'
+        | 'sm-touch'
         | 'lg'
         | 'auth'
         | 'auth-action'
@@ -401,6 +403,8 @@ const buttonVariantRecipe = cva(
          */
         xs: 'h-theme-button-xs rounded-md px-2.5 text-xs',
         sm: 'h-theme-button-sm rounded-lg px-3',
+        /** A small filter button with the full touch target on touch screens. */
+        'sm-touch': 'h-theme-button-sm touch:min-h-theme-control-touch rounded-lg px-3',
         lg: 'h-theme-button-lg rounded-lg px-8',
         /** The height of a sign-in form's submit button, the `authButtonHeight` role. */
         auth: 'h-theme-auth-button px-theme-button-x',
@@ -582,16 +586,38 @@ export interface ButtonProps
   asChild?: boolean;
 }
 
+const alertFills = {
+  error: 'bg-status-error/15 hover:bg-status-error/21 hover:active:bg-status-error/25',
+  warning: 'bg-status-warning/15 hover:bg-status-warning/21 hover:active:bg-status-warning/25',
+  info: 'bg-status-info/15 hover:bg-status-info/21 hover:active:bg-status-info/25',
+  success: 'bg-status-success/15 hover:bg-status-success/21 hover:active:bg-status-success/25',
+};
+
 const Button: React.ForwardRefExoticComponent<
   ButtonProps & React.RefAttributes<HTMLButtonElement>
 > = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant, size, shape, asChild = false, type = 'button', ...props }, ref) => {
+    const tone = React.useContext(AlertTone);
+    const soft =
+      tone &&
+      tone !== 'neutral' &&
+      tone !== 'error-quiet' &&
+      (variant === 'outline' ||
+        variant === 'secondary' ||
+        variant === 'alert-action' ||
+        (variant === 'ghost' && (size === 'xs' || size === 'sm')));
     const Comp = asChild ? Slot : 'button';
     return (
       <Comp
         type={asChild ? undefined : type}
         data-activity-card={variant === 'activity-card' || undefined}
-        className={cn(buttonVariants({ variant, size, shape, className }))}
+        className={cn(
+          buttonVariants({ variant: soft ? null : variant, size: soft ? 'sm-touch' : size, shape }),
+          soft && alertFills[tone],
+          soft &&
+            'text-[color:color-mix(in_srgb,currentColor_62%,rgb(var(--text-primary)))] forced-colors:border',
+          className,
+        )}
         ref={ref}
         {...props}
       />

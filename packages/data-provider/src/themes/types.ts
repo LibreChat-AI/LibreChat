@@ -651,15 +651,22 @@ export interface IThemeAppearance {
   roundControlRadius: string;
   surfaceRadius: string;
   largeSurfaceRadius: string;
+  /** The corners of the chat's message field, and of the box a tool call opens. */
+  composerRadius: string;
+  callRadius: string;
   /** The corners of a menu panel (`.popover-ui`), a tooltip and a tab trigger, apart from the
-   *  control and surface radii; their defaults are the literals those primitives drew. */
+   *  control and surface radii. */
   menuRadius: string;
   /** The corners of the composer's popovers (attach, palette, reasoning), the model selector's
-   *  panel, and the composer's send and mic buttons; their defaults are the literals those
-   *  surfaces drew, so a theme can bring them in line with `menuRadius` without touching the
+   *  panel, and the composer's send and mic buttons, so a theme can bring them in line with `menuRadius` without touching the
    *  control or surface radii. */
   popoverRadius: string;
   menuPanelRadius: string;
+  /** The corners of a hover card, which is read and not chosen from. */
+  hoverCardRadius: string;
+  /** The corners of the list a text field opens, and of a row in it. */
+  comboboxRadius: string;
+  comboboxItemRadius: string;
   /** The corners of the date range picker panel, which drew `rounded-lg`. */
   compactPanelRadius: string;
   composerActionRadius: string;

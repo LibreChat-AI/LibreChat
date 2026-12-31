@@ -51,7 +51,7 @@ export default function Collapse({
       >
         <div
           className={cn(
-            'transition-opacity duration-200 ease-out motion-reduce:transition-none',
+            'transition-opacity duration-(--resize-dur) ease-(--resize-ease) motion-reduce:transition-none',
             open ? 'opacity-100' : 'opacity-0',
             className,
           )}

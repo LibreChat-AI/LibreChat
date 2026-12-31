@@ -1,4 +1,11 @@
-import { onAppRevision, parseAppRevision, reportAppRevision } from './revision';
+import {
+  onAppRevision,
+  parseAppRevision,
+  reportAppRevision,
+  parseRumWithholdHeader,
+  onRumWithholdMessageBodies,
+  reportRumWithholdMessageBodies,
+} from './revision';
 
 describe('parseAppRevision', () => {
   it('reads the app files and, where present, the settings', () => {
@@ -25,6 +32,28 @@ describe('onAppRevision', () => {
     expect(listener.mock.calls).toEqual([
       [{ app: 'aa', settings: 'bb' }],
       [{ app: 'aa', settings: 'bb', applied: true }],
+    ]);
+  });
+});
+
+describe('onRumWithholdMessageBodies', () => {
+  it('parses only 0 and 1 and notifies listeners until unsubscribed', () => {
+    expect(parseRumWithholdHeader('1')).toBe(true);
+    expect(parseRumWithholdHeader('0')).toBe(false);
+    for (const value of [undefined, null, '', 'true', 1]) {
+      expect(parseRumWithholdHeader(value)).toBeNull();
+    }
+
+    const listener = jest.fn();
+    const stop = onRumWithholdMessageBodies(listener);
+    reportRumWithholdMessageBodies('1', 'rev1');
+    reportRumWithholdMessageBodies('0');
+    reportRumWithholdMessageBodies('invalid');
+    stop();
+    reportRumWithholdMessageBodies('1');
+    expect(listener.mock.calls).toEqual([
+      [true, 'rev1'],
+      [false, undefined],
     ]);
   });
 });

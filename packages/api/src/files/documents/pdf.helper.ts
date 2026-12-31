@@ -1,6 +1,8 @@
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
+import type { PdfGaps } from 'librechat-data-provider';
+import { createMappedPdf } from './__tests__/maps.helper';
 import { parseDocument } from './crud';
 
 export interface PdfExtractionResult {
@@ -8,6 +10,7 @@ export interface PdfExtractionResult {
   pages: number;
   text?: string;
   bytes?: number;
+  pdfGaps?: PdfGaps;
   error?: string;
 }
 
@@ -22,7 +25,8 @@ function createPdf(name: string, pages: number, depth = 0): Buffer {
   const kids: string[] = [];
   for (let page = 1; page <= pages; page++) {
     const index = objects.length;
-    const text = name === 'blank' ? '' : `Document ${name} page ${page}`;
+    const text =
+      name === 'blank' || (name === 'mixed' && page === 2) ? '' : `Document ${name} page ${page}`;
     const content = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
     kids.push(`${index} 0 R`);
     objects.push(
@@ -80,7 +84,8 @@ async function main(): Promise<void> {
             mimetype: 'application/pdf',
           } as Express.Multer.File,
         });
-        return { name: file.name, pages: file.pages, text: result.text, bytes: result.bytes };
+        const { text, bytes, pdfGaps } = result;
+        return { name: file.name, pages: file.pages, text, bytes, pdfGaps };
       } catch (error) {
         return {
           name: file.name,
@@ -112,6 +117,12 @@ async function main(): Promise<void> {
           });
         }
       }
+    } else if (process.argv[2] === 'mapped') {
+      const file = { name: 'mapped', pages: 4, path: path.join(directory, 'mapped.pdf') };
+      await fs.writeFile(file.path, createMappedPdf());
+      results.push(await extract(file));
+      await fs.writeFile(file.path, createPdf('mixed', 3));
+      results.push(await extract({ ...file, name: 'mixed', pages: 3 }));
     } else if (process.argv[2] === 'serial') {
       for (const file of files) results.push(await extract(file));
     } else {

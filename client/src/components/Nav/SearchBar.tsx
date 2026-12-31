@@ -2,8 +2,8 @@ import React, { forwardRef, useState, useCallback, useMemo, useEffect, useRef } 
 import { useStore } from 'jotai';
 import { X } from 'lucide-react';
 import debounce from 'lodash/debounce';
-import { useRecoilState } from 'recoil';
 import { useQueryClient } from '@tanstack/react-query';
+import { useRecoilState, useRecoilCallback } from 'recoil';
 import { isSubmittingFamily } from '@librechat/chat/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Constants, QueryKeys } from 'librechat-data-provider';
@@ -16,6 +16,10 @@ import store from '~/store';
 
 type SearchBarProps = {
   isSmallScreen?: boolean;
+  /** A second field on the same page, such as the one on the results page of a phone, takes an
+   *  id of its own. */
+  testId?: string;
+  className?: string;
 };
 
 const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivElement>) => {
@@ -23,7 +27,7 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
   const location = useLocation();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { isSmallScreen } = props;
+  const { isSmallScreen, testId = 'nav-search-input', className } = props;
 
   const jotaiStore = useStore();
   const getConversation = useGetConversation(0);
@@ -72,21 +76,23 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
     [newConvo, navigate, queryClient, jotaiStore, getConversation],
   );
 
-  const sendRequest = useCallback(
-    (value: string) => {
-      if (!value) {
-        return;
-      }
-      queryClient.invalidateQueries([QueryKeys.messages]);
-    },
-    [queryClient],
-  );
-
+  /** A field can leave before it renders an edit made in the other field. Read the
+   *  current query at flush time, before touching either state or the message cache. */
   const commitQuery = useRef<(value: string) => void>(() => undefined);
-  commitQuery.current = (value: string) => {
-    setSearchState((prev) => ({ ...prev, debouncedQuery: value, isTyping: false }));
-    sendRequest(value);
-  };
+  commitQuery.current = useRecoilCallback(
+    ({ snapshot }) =>
+      (value: string) => {
+        const current = snapshot.getLoadable(store.search).valueOrThrow();
+        if (current.enabled === false || current.query !== value) {
+          return;
+        }
+        setSearchState((prev) => ({ ...prev, debouncedQuery: value, isTyping: false }));
+        if (value) {
+          queryClient.invalidateQueries([QueryKeys.messages]);
+        }
+      },
+    [setSearchState, queryClient],
+  );
 
   /**
    * One instance for the lifetime of the field, reading the current handlers
@@ -100,15 +106,20 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
     [],
   );
 
-  /**
-   * The commit writes to shared state, so a timer left running outlives the
-   * field that scheduled it. This one publishes instead of discarding, because
-   * the field can leave with work pending and no successor to inherit it: the
-   * bottom bar drops the search entirely when you switch panels, and abandoning
-   * the commit there would strand `isTyping` with results the box no longer
-   * matches. Flushing is synchronous with the unmount, so it lands before any
-   * edit a replacement field might make and cannot overwrite one.
-   */
+  /** Both fields are mounted on a phone. An edit in the other one supersedes this timer,
+   *  including when this field is about to flush on unmount. */
+  useEffect(() => {
+    const query = search.query ?? '';
+    if (search.enabled === false || inputRef.current?.value !== query) {
+      debouncedSetDebouncedQuery.cancel();
+    }
+    if (document.activeElement !== inputRef.current) {
+      setText(query);
+      setShowClearIcon(query.length > 0);
+    }
+  }, [search.query, search.enabled, debouncedSetDebouncedQuery]);
+
+  /** A breakpoint or panel switch may remove the only field with a pending edit. */
   useEffect(() => () => debouncedSetDebouncedQuery.flush(), [debouncedSetDebouncedQuery]);
 
   const clearText = useCallback(
@@ -168,7 +179,7 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
     }));
     debouncedSetDebouncedQuery(value);
     if (value.length > 0 && location.pathname !== '/search') {
-      navigate('/search', { replace: true });
+      navigate('/search', { replace: !isSmallScreen });
     }
   };
 
@@ -191,14 +202,17 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
        *
        *  No edge on focus, by request. What marks the focused field is its caret and
        *  the chord appearing in the trailing slot. */
-      className="group bg-surface-search text-text-primary theme-field-fill:border theme-field-fill:border-border-control flex h-9 min-w-0 flex-1 cursor-text items-center gap-2 rounded-lg ps-2.5 pe-1"
+      className={cn(
+        'group bg-surface-search text-text-primary theme-field-fill:border theme-field-fill:border-border-control flex h-9 min-w-0 flex-1 cursor-text items-center gap-2 rounded-lg ps-2.5 pe-1',
+        className,
+      )}
     >
       <span className="text-text-secondary flex shrink-0" aria-hidden="true">
         <SidebarIcon icon={SectionIcons.search} className="size-4" />
       </span>
       <input
         type="text"
-        data-testid="nav-search-input"
+        data-testid={testId}
         ref={inputRef}
         className="placeholder-text-secondary m-0 min-w-0 flex-1 border-none bg-transparent p-0 text-sm leading-tight focus-visible:outline-hidden"
         value={text}

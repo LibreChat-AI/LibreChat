@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 export interface Shard {
@@ -23,6 +23,7 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'api.test.mts': 65,
   'redis.test.mts': 60,
   'chat.test.mts': 55,
+  'commands.test.mts': 90,
   'host.test.mts': 50,
   'lost.test.mts': 50,
   'unstarted.test.mts': 95,
@@ -39,6 +40,7 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'scope.test.mts': 20,
   'rebuilt.test.mts': 20,
   'program.test.mts': 20,
+  'service.test.mts': 25,
   'schedules.test.mts': 18,
   'renewal.test.mts': 18,
   'exhibit.test.mts': 15,
@@ -49,10 +51,13 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'guards.test.mts': 8,
   'portable.test.mts': 25,
   'rare.test.mts': 15,
+  'placeholder.test.mts': 8,
   'retry.test.mts': 15,
   'sessions.test.mts': 15,
   'a2a.test.mts': 12,
   'asked.test.mts': 12,
+  'followed.test.mts': 12,
+  'capped.test.mts': 12,
   'expiry.test.mts': 12,
   'hooks.test.mts': 10,
   'teams.test.mts': 10,
@@ -79,6 +84,7 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'known.test.mts': 1,
   'metered.test.mts': 8,
   'approved.test.mts': 6,
+  'automations.test.mts': 22,
   'rule.test.mts': 1,
   'seats.test.mts': 1,
   'shard.test.mts': 1,
@@ -211,6 +217,7 @@ function main(): void {
     [
       '--test',
       '--test-isolation=process',
+      `--import=${pathToFileURL(path.join(import.meta.dirname, 'ending.mts'))}`,
       `--test-concurrency=${concurrency}`,
       ...targets,
       ...args,

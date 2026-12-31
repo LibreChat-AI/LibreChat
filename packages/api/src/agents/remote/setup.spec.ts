@@ -20,6 +20,7 @@ function createRun({
   prepareGrant,
   input = 'Hi',
   fileConfig,
+  visuals,
   ...params
 }: {
   capabilities?: string[];
@@ -27,6 +28,7 @@ function createRun({
   prepareGrant?: RemoteAgentServices['prepareGrant'];
   input?: ResponsesRunEnvelope['payload']['input'];
   fileConfig?: object;
+  visuals?: boolean;
 } & Pick<Partial<RemoteSetupParams>, 'job'> = {}) {
   const steps: string[] = [];
   const step = <T>(name: string, value: T) =>
@@ -64,6 +66,7 @@ function createRun({
     resolveMemoryAvailability: step('memory', true),
     getLinkedInstructionsResolver: () => async () => '',
     findAccessibleResources: step('skills', []),
+    findPluginSkillIds: async () => [],
     withDeploymentSkillIds: (ids: string[]) => ids,
     getTokenConfigStore: () => undefined,
   } as unknown as RemoteAgentDeps;
@@ -81,7 +84,7 @@ function createRun({
         requestId: 'request-1',
         receivedAt: 1,
         principal,
-        payload: { model: 'agent-1', input },
+        payload: { model: 'agent-1', input, visuals },
       },
       executionContext: createRemoteExecutionContext({
         principal,
@@ -137,11 +140,28 @@ describe('setUpRemoteAgentRun', () => {
     );
   });
 
-  it('offers no tools in the background, though the deployment allows it', async () => {
+  it('offers tools in the background that end with the run', async () => {
     const { run, initialize } = createRun({ capabilities: ['run_in_background', 'tool_intents'] });
     await run;
     expect(initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ backgroundToolsAvailable: false, toolIntentsAvailable: true }),
+      expect.objectContaining({
+        backgroundToolsAvailable: true,
+        backgroundEndsWithRun: true,
+        toolIntentsAvailable: true,
+      }),
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    [undefined, false],
+    [false, false],
+    [true, true],
+  ])('offers visuals only to a caller that says it draws them: %p', async (visuals, offered) => {
+    const { run, initialize } = createRun({ capabilities: ['visuals'], visuals });
+    await run;
+    expect(initialize).toHaveBeenCalledWith(
+      expect.objectContaining({ visualsAvailable: offered }),
       expect.anything(),
     );
   });

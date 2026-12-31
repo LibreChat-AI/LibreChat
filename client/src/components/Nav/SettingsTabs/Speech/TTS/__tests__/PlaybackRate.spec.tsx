@@ -8,7 +8,9 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-const Stored = () => <output>{String(useRecoilValue(store.playbackRate))}</output>;
+const Stored = () => (
+  <output aria-label="Stored value">{String(useRecoilValue(store.playbackRate))}</output>
+);
 
 describe('PlaybackRate', () => {
   beforeEach(() => localStorage.clear());
@@ -25,10 +27,10 @@ describe('PlaybackRate', () => {
     await userEvent.tripleClick(field);
     await userEvent.keyboard('1.5');
 
-    expect(screen.getByRole('status')).toHaveTextContent('1.5');
+    expect(screen.getByRole('status', { name: 'Stored value' })).toHaveTextContent('1.5');
 
     await userEvent.clear(field);
 
-    expect(screen.getByRole('status')).toHaveTextContent('1.5');
+    expect(screen.getByRole('status', { name: 'Stored value' })).toHaveTextContent('1.5');
   });
 });

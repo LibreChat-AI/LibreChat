@@ -157,9 +157,9 @@ const cacheConfig: {
   FORCED_IN_MEMORY_CACHE_NAMESPACES,
   USE_REDIS,
   USE_REDIS_STREAMS,
-  REDIS_URI: process.env.REDIS_URI,
-  REDIS_USERNAME: process.env.REDIS_USERNAME,
-  REDIS_PASSWORD: process.env.REDIS_PASSWORD,
+  REDIS_URI: process.env.REDIS_URI || undefined,
+  REDIS_USERNAME: process.env.REDIS_USERNAME || undefined,
+  REDIS_PASSWORD: process.env.REDIS_PASSWORD || undefined,
   REDIS_CA: getRedisCA(),
   REDIS_KEY_PREFIX: process.env[REDIS_KEY_PREFIX_VAR ?? ''] || REDIS_KEY_PREFIX || '',
   GLOBAL_PREFIX_SEPARATOR: '::',
@@ -199,22 +199,8 @@ const cacheConfig: {
   BAN_DURATION: math(process.env.BAN_DURATION, 7200000), // 2 hours
   VIOLATION_SCORE_TTL,
 
-  /**
-   * Number of keys to delete in each batch during Redis DEL operations.
-   * In cluster mode, keys are deleted individually in parallel chunks to avoid CROSSSLOT errors.
-   * In single-node mode, keys are deleted in batches using DEL with arrays.
-   * Lower values reduce memory usage but increase number of Redis calls.
-   * @default 1000
-   */
   REDIS_DELETE_CHUNK_SIZE: math(process.env.REDIS_DELETE_CHUNK_SIZE, 1000),
 
-  /**
-   * COUNT hint for Redis SCAN operations when scanning keys by pattern.
-   * This is a hint to Redis about how many keys to scan in each iteration.
-   * Higher values can reduce round trips but increase memory usage and latency per call.
-   * Note: Redis may return more or fewer keys than this count depending on internal heuristics.
-   * @default 1000
-   */
   REDIS_SCAN_COUNT: math(process.env.REDIS_SCAN_COUNT, 1000),
 
   /**

@@ -1,15 +1,14 @@
 import { z } from 'zod';
 import JSZip from 'jszip';
-import yauzl from 'yauzl';
 import { isAxiosError } from 'axios';
 import { SKILL_NAME_MAX_LENGTH } from 'librechat-data-provider';
 import type { GitHubSkillChoices } from 'librechat-data-provider';
 import type { AxiosInstance } from 'axios';
 import type { ImportLimits } from './limits';
+import { inspectZip, readZipEntry } from './archive';
 import { createSSRFSafeAgents } from '~/auth/agent';
 import { gitHubRateLimit } from '~/pulls/github';
 import { parseSkillMarkdown } from './parse';
-import { readZipEntry } from './archive';
 
 const request = z.object({
   source: z.string().max(2048),
@@ -83,46 +82,35 @@ export function createSkillRepoDownload(client: Pick<AxiosInstance, 'get'>): Ski
   };
 }
 
-// Git writes the commit to the ZIP comment. Bound the directory before JSZip
-// materializes it, allowing one directory entry per file in addition to files.
-function inspect(buffer: Buffer, maxFiles: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    yauzl.fromBuffer(buffer, { lazyEntries: true, strictFileNames: true }, (error, zip) => {
-      if (error) {
-        return reject(error);
-      }
-      const commit = String(zip.comment);
-      if (zip.entryCount > 2 * maxFiles || !/^[a-f0-9]{40}$/.test(commit)) {
-        zip.close();
-        return reject(new Error('Invalid repository archive'));
-      }
-      let files = 0;
-      const paths = new Set<string>();
-      zip.on('error', reject);
-      zip.on('end', () => resolve(commit));
-      zip.on('entry', (entry: yauzl.Entry) => {
-        const path = entry.fileName;
-        if (
-          (!path.endsWith('/') && ++files > maxFiles) ||
-          paths.has(path) ||
-          path.split('/').includes('.') ||
-          path.includes('//')
-        ) {
-          zip.close();
-          reject(new Error('Invalid repository entry'));
-          return;
-        }
-        paths.add(path);
-        zip.readEntry();
-      });
-      zip.readEntry();
-    });
-  });
+/** The commit of a repository archive, once its directory was checked. */
+async function inspect(buffer: Buffer, maxFiles: number): Promise<string> {
+  const commit = await inspectZip(buffer, maxFiles);
+  if (!/^[a-f0-9]{40}$/.test(commit)) {
+    throw new Error('Invalid repository archive');
+  }
+  return commit;
 }
 
-type Failure = { error: string; status: number; retryAt?: number };
+export type DownloadFailure = { error: string; status: number; retryAt?: number };
 
-async function downloadFailure(error: unknown): Promise<Failure> {
+// The shared rate limiter can choose a default backoff. Only show times supplied by GitHub.
+function retryTime(headers: Headers): number | undefined {
+  const now = Date.now();
+  const after = headers.get('retry-after') ?? '';
+  const seconds = /^\d+$/.test(after);
+  const retry = seconds ? new Date(now + Number(after) * 1000) : new Date(after);
+  if (retry.getTime() > now && (seconds || retry.toUTCString() === after)) {
+    return retry.getTime();
+  }
+  const reset = headers.get('x-ratelimit-reset') ?? '';
+  if (headers.get('x-ratelimit-remaining') === '0' && /^\d+$/.test(reset)) {
+    const time = new Date(Number(reset) * 1000).getTime();
+    return time > now ? time : undefined;
+  }
+  return undefined;
+}
+
+export async function downloadFailure(error: unknown): Promise<DownloadFailure> {
   const unavailable = { status: 502, error: 'github_unavailable' };
   if (!isAxiosError<Buffer>(error)) {
     return unavailable;
@@ -151,14 +139,11 @@ async function downloadFailure(error: unknown): Promise<Failure> {
     const body = response.data?.toString('utf8', 0, 2000);
     const limit = await gitHubRateLimit(new Response(body, { status, headers }));
     if (limit) {
-      // The shared parser also suggests a default backoff for secondary limits.
-      // Show a clock time only when GitHub actually supplied one.
-      const hinted = headers.has('retry-after') || headers.has('x-ratelimit-reset');
-      const retryAt = Date.now() + (limit.waitMs ?? 0);
+      const retryAt = retryTime(headers);
       return {
         status: 429,
         error: 'github_rate_limited',
-        ...(hinted && limit.waitMs && Number.isFinite(new Date(retryAt).getTime()) && { retryAt }),
+        ...(retryAt != null && { retryAt }),
       };
     }
   }
@@ -168,7 +153,7 @@ async function downloadFailure(error: unknown): Promise<Failure> {
   return unavailable;
 }
 
-type Result = Failure | GitHubSkillChoices | { zip: JSZip; originalname: string };
+type Result = DownloadFailure | GitHubSkillChoices | { zip: JSZip; originalname: string };
 
 export async function resolveGitHubSkill(
   body: unknown,

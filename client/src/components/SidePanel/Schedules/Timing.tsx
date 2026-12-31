@@ -11,12 +11,23 @@ import {
   TooltipAnchor,
 } from '@librechat/client';
 import type { ScheduleFrequency } from 'librechat-data-provider';
+import type { ComponentProps } from 'react';
 import type { ScheduleForm } from './form';
+import type { BoundField } from './Bounds';
 import { formatRunInstant, formatScheduleDay, formatScheduleDayNarrow } from './cadence';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
 import { DEFAULT_CRON } from './values';
 import { useLocalize } from '~/hooks';
 import DateField from './DateField';
+import Bounds from './Bounds';
+
+function BoundRow({ children, ...head }: ComponentProps<BoundField>) {
+  return (
+    <RowHead {...head}>
+      <div className="w-44 shrink-0">{children}</div>
+    </RowHead>
+  );
+}
 
 /** How often the schedule runs, as one section: the frequency, the few controls it needs,
  *  and a line saying what they add up to. Every row is a title and one control, so none of
@@ -134,7 +145,7 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
                           render={
                             <Button
                               type="button"
-                              variant={selected ? 'secondary' : 'outline'}
+                              variant="outline-toggle"
                               size="sm"
                               aria-pressed={selected}
                               aria-label={label}
@@ -241,23 +252,13 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
               />
             </div>
           </RowHead>
-          {cadence.canEnd && (
-            <RowHead
-              id="schedule-end-label"
-              label={localize('com_ui_schedule_ends')}
-              info={localize('com_ui_schedule_ends_hint')}
-            >
-              <div className="w-44 shrink-0">
-                <DateField
-                  f={f}
-                  id="schedule-end"
-                  name="endDate"
-                  labelledBy="schedule-end-label"
-                  describedBy={cadence.endError ? 'schedule-cadence-message' : undefined}
-                />
-              </div>
-            </RowHead>
-          )}
+          <Bounds
+            f={f}
+            prefix="schedule"
+            messageId="schedule-cadence-message"
+            portal={portal}
+            Field={BoundRow}
+          />
         </Rows>
       </div>
       <div className="border-border-light mt-1 flex flex-col gap-1 border-t pt-3 text-sm">

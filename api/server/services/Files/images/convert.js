@@ -1,9 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { logger } = require('@librechat/data-schemas');
-const { getStorageMetadata, convertImageBuffer } = require('@librechat/api');
+const { getStorageMetadata, prepareImageUpload } = require('@librechat/api');
 const { getStrategyFunctions } = require('../strategies');
-const { resizeImageBuffer } = require('./resize');
 
 /**
  * Converts an image file or buffer to target output type with specified resolution.
@@ -20,7 +19,6 @@ async function convertImage(req, file, resolution = 'high', basename = '') {
     const appConfig = req.config;
     let inputBuffer;
 
-    // Check if the input is a buffer or a file path
     if (Buffer.isBuffer(file)) {
       inputBuffer = file;
     } else if (file && file.path) {
@@ -30,21 +28,15 @@ async function convertImage(req, file, resolution = 'high', basename = '') {
       throw new Error('Invalid input: file must be a buffer or contain a valid path.');
     }
 
-    // Resize the image buffer
-    const {
-      buffer: resizedBuffer,
-      width,
-      height,
-      type,
-    } = await resizeImageBuffer(inputBuffer, resolution);
-
     const {
       buffer: outputBuffer,
       fileName: newFileName,
+      width,
+      height,
       sha256,
-    } = await convertImageBuffer({
-      buffer: resizedBuffer,
-      type,
+    } = await prepareImageUpload({
+      buffer: inputBuffer,
+      resolution,
       fileName: path.basename(file.path ?? basename),
       outputType: appConfig.imageOutputType,
     });

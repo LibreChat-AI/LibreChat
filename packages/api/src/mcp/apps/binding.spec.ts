@@ -120,3 +120,67 @@ describe('the identity of a server', () => {
     expect(codec.identify(subject(change))).not.toEqual(codec.identify(subject()));
   });
 });
+
+describe('where an App was opened', () => {
+  const origin = { agentId: 'agent_1', conversationId: 'chat-1' };
+  const scope = { agentId: 'agent_1', resourceUri: 'ui://app', tools: ['search'] };
+  const both = createMCPAppBindingCodec('new', 'secret');
+
+  it.each([
+    ['without a limit', undefined],
+    ['beside a limit', scope],
+  ])('is read back %s', (_what, limit) => {
+    const binding = codec.create(subject(), limit, origin);
+    expect(codec.verify(binding, subject())).toBe(true);
+    expect(codec.readOrigin(binding, 'viewer')).toEqual(origin);
+    expect(both.verify(binding, subject())).toBe(true);
+    expect(both.readOrigin(binding, 'viewer')).toEqual(origin);
+    expect(codec.readScope(binding)?.hasTool('search')).toBe(limit && true);
+    expect(codec.readScope(binding)?.hasTool('drop')).toBe(limit && false);
+  });
+
+  it('is the same binding for the same chat, and hides both ids', () => {
+    const binding = codec.create(subject(), undefined, origin);
+    expect(codec.create(subject(), undefined, origin)).toBe(binding);
+    const other = { ...origin, conversationId: 'chat-2' };
+    expect(codec.create(subject(), undefined, other)).not.toBe(binding);
+    const text = Buffer.from(binding.split('.')[1], 'base64url').toString('latin1');
+    expect(`${binding} ${text}`).not.toMatch(/agent_1|chat-1/);
+  });
+
+  it('is told to nobody else, and not with another secret', () => {
+    const binding = codec.create(subject(), undefined, origin);
+    expect(codec.readOrigin(binding, 'other')).toBeUndefined();
+    expect(createMCPAppBindingCodec('else').readOrigin(binding, 'viewer')).toBeUndefined();
+  });
+
+  it('cannot be taken out of a binding or put into another one', () => {
+    const [version, own, digest] = codec.create(subject(), undefined, origin).split('.');
+    const [, plain] = codec.create(subject()).split('.');
+    const [, other] = codec
+      .create(subject(), undefined, { ...origin, conversationId: 'chat-2' })
+      .split('.');
+    for (const forged of [
+      `v1.${digest}`,
+      `${version}.${digest}`,
+      `${version}.${own}.${plain}`,
+      `${version}.${other}.${digest}`,
+      `${version}.${own}.x.${digest}`,
+      `v2.${own}.${digest}`,
+    ]) {
+      expect(codec.verify(forged, subject())).toBe(false);
+    }
+  });
+
+  it('leaves a binding without one as it was', () => {
+    for (const binding of [codec.create(subject()), codec.create(subject(), scope)]) {
+      expect(codec.readOrigin(binding, 'viewer')).toBeUndefined();
+      expect(codec.verify(binding, subject())).toBe(true);
+    }
+    expect(codec.create(subject(), undefined, {})).toBe(codec.create(subject()));
+    for (const broken of ['v3.', 'v3', 'v3..', 'v3.AAAA.x', '']) {
+      expect(codec.readOrigin(broken, 'viewer')).toBeUndefined();
+      expect(codec.verify(broken, subject())).toBe(false);
+    }
+  });
+});

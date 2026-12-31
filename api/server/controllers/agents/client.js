@@ -26,6 +26,7 @@ const {
   usageDeps,
   recordCollectedUsage,
   collectedUsageParams,
+  createTurnCharger,
   detachedUsageDeps,
   detachedUsageParams,
   recordTurnFallbackUsage,
@@ -33,7 +34,6 @@ const {
   countSeededParts,
   createSubagentUsageEmitter,
   turnUsage,
-  resolveRunUsageContext,
   grantExecution,
   scheduleExecution,
   asksEveryUse,
@@ -108,7 +108,8 @@ const {
   LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY,
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
-  attachAskUserQuestionArgs,
+  stampPausedCalls,
+  locateToolInputs,
   prepareRetainedAnswers,
   withRetainedAnswerTokenCounter,
   applyRetainedAnswers,
@@ -178,6 +179,8 @@ const {
   collectFileIds,
   dedupeDocumentNames,
   limitRequestPages,
+  collectPdfImageLimitNote,
+  resolvePdfImageLimitNote,
   processTextWithTokenLimit,
   logAgentMemorySnapshot,
   createAgentMemoryCallback,
@@ -1049,8 +1052,6 @@ class AgentClient extends BaseClient {
       balance: getBalanceConfig(appConfig),
       transactions: getTransactionsConfig(appConfig),
       messageId: this.responseMessageId,
-      /** Billed, but NOT the response's stream usage — see the parameter. */
-      updateStreamUsage: false,
     }).catch((err) => {
       logger.error(
         '[api/server/controllers/agents/client.js #recordActivityLabelUsage] Error recording usage',
@@ -1407,8 +1408,9 @@ class AgentClient extends BaseClient {
    * @param {string | undefined} streamId
    * @param {AbortSignal} abortSignal
    * @param {import('@librechat/api').ReviewedDecisions} [decisions] - On a resumed run.
+   * @param {import('@librechat/agents').RunStep[]} [steps] - Steps retained at the pause.
    */
-  buildActivityLabelWiring(streamId, abortSignal, decisions) {
+  buildActivityLabelWiring(streamId, abortSignal, decisions, steps) {
     if (!canLabelTurn(this.options, streamId)) {
       return undefined;
     }
@@ -1518,6 +1520,7 @@ class AgentClient extends BaseClient {
       prompt: activityConfig.prompt,
       abortSignal: labelScope.abort.signal,
       decisions,
+      steps,
       isClosed: () => labelScope.closed,
       getContentParts: () => this.contentParts,
       bumpIndexOffset: () => {
@@ -1587,7 +1590,7 @@ class AgentClient extends BaseClient {
   }
 
   /** Builds the independently opt-in parent activity-phase collector. */
-  buildActivityPhaseWiring(streamId, abortSignal, initialSnapshot, decisions) {
+  buildActivityPhaseWiring(streamId, abortSignal, initialSnapshot, decisions, steps) {
     if (
       !canLabelTurn(this.options, streamId) ||
       typeof Run?.prototype?.generateActivityPhaseLabel !== 'function'
@@ -1645,6 +1648,7 @@ class AgentClient extends BaseClient {
       prompt: phaseConfig.prompt,
       initialSnapshot,
       decisions,
+      steps,
       abortSignal: scope.abort.signal,
       isClosed: () => scope.closed,
       getContentParts: () => this.contentParts,
@@ -2459,6 +2463,8 @@ class AgentClient extends BaseClient {
       userName: this.options?.name,
       assistantName: this.options?.modelLabel,
       isVisionModel: this.isVisionModel,
+      excludedFiles: this.options.excludedFiles,
+      resendFiles: this.options.resendFiles,
     });
 
     const formattedMessages = orderedMessages.map((message, i) => {
@@ -2614,6 +2620,11 @@ class AgentClient extends BaseClient {
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
     limitRequestPages(payload, agentsById.values());
+    this.pdfImageLimitMetadata = collectPdfImageLimitNote(
+      payload,
+      orderedMessages,
+      this.responseMessageId,
+    );
     const memoryPayload = history.memory(payload);
     if (memoryPayload != null) {
       /** The memory copy feeds `processMemory` through the same
@@ -3198,6 +3209,7 @@ class AgentClient extends BaseClient {
      *   usage?: import('librechat-data-provider').TResponseUsage,
      *   promptCacheReset?: string[],
      *   mcpRefused?: string[],
+     *   pdfImageLimit?: import('@librechat/api').PdfImageLimitFile[],
      * }} */
     const metadata = {};
     const signatures = this.collectedThoughtSignatures;
@@ -3216,36 +3228,27 @@ class AgentClient extends BaseClient {
         stoppedAtToolLimit: this.stepLimitReached === true,
       }),
     );
-    Object.assign(metadata, this.turnContextMetadata, getMCPNote(this.options?.req));
+    Object.assign(
+      metadata,
+      this.turnContextMetadata,
+      getMCPNote(this.options?.req),
+      resolvePdfImageLimitNote(
+        this.pdfImageLimitMetadata,
+        this.pendingApproval,
+        this.abortController?.signal,
+      ),
+    );
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }
 
   /**
-   * Charges collected usage; see `CollectedCharge` in `@librechat/api` for the parameters.
-   * @param {import('@librechat/api').CollectedCharge & {
-   *   collectedUsage?: UsageMetadata[];
-   *   updateStreamUsage?: boolean;
-   * }} params
+   * Charges usage beside the answer's own, such as labels and the title; see `CollectedCharge` in
+   * `@librechat/api` for the parameters. The calls of the answer go through `createTurnCharger`,
+   * which alone decides what `getStreamUsage()` returns.
+   * @param {import('@librechat/api').CollectedCharge} charge
    */
-  async recordCollectedUsage({
-    collectedUsage = this.collectedUsage,
-    /**
-     * Whether this recording owns `getStreamUsage()`. Only the PRIMARY
-     * generation does. Secondary usage (activity labels) must still be
-     * billed, but writing it here would hand `BaseClient` the label's token
-     * counts as the assistant response's authoritative total — and because
-     * the primary call returns early when it collected nothing, the wrong
-     * value would never be replaced, suppressing the text-based token
-     * fallback and leaving the real generation unbilled.
-     */
-    updateStreamUsage = true,
-    ...charge
-  }) {
-    const params = collectedUsageParams(turnUsage(this), { ...charge, collectedUsage });
-    const result = await recordCollectedUsage(usageDeps(db), params);
-    if (result && updateStreamUsage) {
-      this.usage = result;
-    }
+  async recordCollectedUsage(charge) {
+    await recordCollectedUsage(usageDeps(db), collectedUsageParams(turnUsage(this), charge));
   }
 
   /**
@@ -3674,23 +3677,7 @@ class AgentClient extends BaseClient {
     if (resumeModelParameters) {
       resumeContext.model_parameters = resumeModelParameters;
     }
-    // Persist the question onto the paused ask tool_call's args NOW: an
-    // abandoned/expired/stopped pause never reaches the answer-resume stamp,
-    // and the streamed args were dropped (name-less chunks) — without this the
-    // unfinished turn saves an empty ask part the record card can't render.
-    if (interrupt.payload?.type === 'ask_user_question' && Array.isArray(this.contentParts)) {
-      const stamped = attachAskUserQuestionArgs(
-        this.contentParts,
-        Array.isArray(interrupt.payload.questions)
-          ? { questions: interrupt.payload.questions }
-          : interrupt.payload.question,
-        interrupt.payload.tool_call_id,
-      );
-      if (stamped !== this.contentParts) {
-        this.contentParts.length = 0;
-        this.contentParts.push(...stamped);
-      }
-    }
+    stampPausedCalls(this, interrupt.payload);
     const reachableAgents = collectReachableAgents([
       this.options.agent,
       ...(this.agentConfigs?.values() ?? []),
@@ -3720,7 +3707,11 @@ class AgentClient extends BaseClient {
               asksEveryUse: asksEveryUse(this.options.req),
             },
           )
-        : interrupt.payload;
+        : locateToolInputs(
+            interrupt.payload,
+            this.contentParts,
+            this.subagentAggregatorsByToolCallId,
+          );
     const pendingAction = captureRunPendingAction({
       run,
       payload: interruptPayload,
@@ -3834,10 +3825,16 @@ class AgentClient extends BaseClient {
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
     let completionContent;
+    let charger;
     try {
       if (!abortController) {
         abortController = new AbortController();
       }
+      charger = createTurnCharger(db, this, {
+        signal: abortController.signal,
+        balance: balanceConfig,
+        transactions: transactionsConfig,
+      });
 
       /** Scheduled approvals are unattended by definition. Their pending action,
        * replay context, and resolution fence must be shared across workers; their
@@ -4390,7 +4387,9 @@ class AgentClient extends BaseClient {
           signal: abortController.signal,
           /** The phase wrapper stays outermost: it claims and offsets the
            *  parent slot before the text step reaches the normal handlers. */
-          customHandlers: reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
+          customHandlers: charger.handlers(
+            reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
+          ),
           requestBody: config.configurable.requestBody,
           promptClock: this.options.req,
           codeApprovalMode,
@@ -4413,10 +4412,12 @@ class AgentClient extends BaseClient {
            *  The sink also streams each as an `on_token_usage` event so the
            *  gauge's session cost/totals include billed subagent usage (the
            *  `subagent` tag keeps it out of the live context meter). */
-          subagentUsageSink: createSubagentUsageSink(
-            this.collectedUsage,
-            this.buildSubagentUsageEmitter(appConfig),
-            this.buildDetachedSubagentUsageRecorder(balanceConfig, transactionsConfig),
+          subagentUsageSink: charger.sink(
+            createSubagentUsageSink(
+              this.collectedUsage,
+              this.buildSubagentUsageEmitter(appConfig),
+              this.buildDetachedSubagentUsageRecorder(balanceConfig, transactionsConfig),
+            ),
           ),
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
@@ -4685,11 +4686,7 @@ class AgentClient extends BaseClient {
         /** The run owns its usage even when stopped: `/api/agents/chat/abort`
          *  only signals the abort, so nothing else records what was consumed.
          *  A stopped turn is labelled as such on its transactions. */
-        await this.recordCollectedUsage({
-          context: resolveRunUsageContext(abortController?.signal?.aborted === true),
-          balance: balanceConfig,
-          transactions: transactionsConfig,
-        });
+        await charger?.settle();
       } catch (err) {
         logger.error(
           '[api/server/controllers/agents/client.js #chatCompletion] Error in cleanup phase',
@@ -4740,6 +4737,7 @@ class AgentClient extends BaseClient {
    * @param {Agents.ToolApprovalDecisionMap | { answer: string }} params.resumeValue
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
+   * @param {Agents.HumanInterruptPayload} [params.pause] - the question this resume answers
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
    * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
@@ -4754,6 +4752,7 @@ class AgentClient extends BaseClient {
     sessionSendApproval,
     seedContent = [],
     runSteps = [],
+    pause,
     storedMessages = [],
     abortController = null,
     commandOptions,
@@ -4791,12 +4790,18 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
+    let charger;
     /** Leading content parts from before the pause, which the paused run was charged for. */
     this.seededParts = 0;
     try {
       if (!abortController) {
         abortController = new AbortController();
       }
+      charger = createTurnCharger(db, this, {
+        signal: abortController.signal,
+        balance: balanceConfig,
+        transactions: transactionsConfig,
+      });
 
       /** @type {AppConfig['endpoints']['agents']} */
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
@@ -5073,12 +5078,14 @@ class AgentClient extends BaseClient {
         streamId,
         abortController.signal,
         reviewedToolApprovals?.decisions,
+        runSteps,
       );
       const activityPhase = this.buildActivityPhaseWiring(
         streamId,
         abortController.signal,
         activityPhaseSnapshot,
         reviewedToolApprovals?.decisions,
+        runSteps,
       );
       const reasoningLabel = this.buildReasoningLabelWiring(streamId, abortController.signal, true);
       const offsetHandlers = createSteerIndexOffsetHandlers(
@@ -5098,7 +5105,7 @@ class AgentClient extends BaseClient {
         ...createA2ARunOptions(this.options, {
           onContext: () => void this.publishRunContextMeta({ live: true }),
         }),
-        sdkResumeState: { content: seedContent, steps: runSteps },
+        sdkResumeState: { content: seedContent, steps: runSteps, pause },
         grantExecution: grantExecution(getMCPRequestContext(this.options.req)),
         recordGrantDenial: createScheduledMCPPolicyRecorder(
           scheduleExecution(getMCPRequestContext(this.options.req)),
@@ -5177,7 +5184,9 @@ class AgentClient extends BaseClient {
         // type mismatch, is silently dropped against) the pre-pause content. The
         // steer wrapper composes on top: resumed indices shift by seed + any
         // steer parts spliced in while the resumed segment streams.
-        customHandlers: reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
+        customHandlers: charger.handlers(
+          reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
+        ),
         requestBody: config.configurable.requestBody,
         promptClock: this.options.req,
         codeApprovalMode: this.options.req.body.codeApprovalMode,
@@ -5192,10 +5201,12 @@ class AgentClient extends BaseClient {
         summarizationConfig: appConfig?.summarization,
         appConfig,
         tokenCounter,
-        subagentUsageSink: createSubagentUsageSink(
-          this.collectedUsage,
-          this.buildSubagentUsageEmitter(appConfig),
-          this.buildDetachedSubagentUsageRecorder(balanceConfig, transactionsConfig),
+        subagentUsageSink: charger.sink(
+          createSubagentUsageSink(
+            this.collectedUsage,
+            this.buildSubagentUsageEmitter(appConfig),
+            this.buildDetachedSubagentUsageRecorder(balanceConfig, transactionsConfig),
+          ),
         ),
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
@@ -5354,11 +5365,7 @@ class AgentClient extends BaseClient {
       }
 
       try {
-        await this.recordCollectedUsage({
-          context: resolveRunUsageContext(abortController?.signal?.aborted === true),
-          balance: balanceConfig,
-          transactions: transactionsConfig,
-        });
+        await charger?.settle();
         await recordResumedFallbackUsage(db, turnUsage(this), {
           seeded: this.seededParts,
           unbilled: this.isUnbilled(),

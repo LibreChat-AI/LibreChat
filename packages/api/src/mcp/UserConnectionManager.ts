@@ -17,19 +17,22 @@ import {
   requiresOAuthMachinery,
 } from './utils';
 import {
+  hasApps,
+  canAnswer,
+  getMCPConnectionPoolKey,
+  MCP_CAPABILITY_PROFILES,
+  parseMCPConnectionPoolKey,
+  getMCPUserConnectionPoolKey,
+  isMCPUserConnectionPoolKeyOf,
+  STANDARD_MCP_CAPABILITY_PROFILE,
+} from './capabilities';
+import {
   cancelMCPToolsChanged,
   getMCPAppToolsPublicationGeneration,
   getMCPToolsChangedGeneration,
   notifyMCPToolsChanged,
   renewMCPToolsChangedGeneration,
 } from '~/mcp/toolsChanged';
-import {
-  getMCPConnectionPoolKey,
-  parseMCPConnectionPoolKey,
-  getMCPUserConnectionPoolKey,
-  MCP_APPS_CAPABILITY_PROFILE,
-  STANDARD_MCP_CAPABILITY_PROFILE,
-} from './capabilities';
 import {
   resolveScheduledMCPBearerConfig,
   requiresScheduledMCPBearerConnection,
@@ -139,32 +142,12 @@ class ConnectionCreationCancelledError extends Error {
 /** Bounds re-establishment so back-to-back teardowns cannot spin a caller forever. */
 const MAX_TEARDOWN_RESTARTS = 3;
 
-const MCP_CAPABILITY_PROFILES: readonly MCPClientCapabilityProfile[] = [
-  STANDARD_MCP_CAPABILITY_PROFILE,
-  MCP_APPS_CAPABILITY_PROFILE,
-];
-
 function getUserConnectionKey(
   userId: string,
   serverName: string,
   capabilityProfile: MCPClientCapabilityProfile,
 ): string {
   return getMCPUserConnectionPoolKey(userId, serverName, capabilityProfile);
-}
-
-function isUserConnectionKeyForUser(key: string, userId: string): boolean {
-  try {
-    const parsed = JSON.parse(key) as unknown;
-    return (
-      Array.isArray(parsed) &&
-      parsed.length === 3 &&
-      parsed[0] === userId &&
-      typeof parsed[1] === 'string' &&
-      (parsed[2] === STANDARD_MCP_CAPABILITY_PROFILE || parsed[2] === MCP_APPS_CAPABILITY_PROFILE)
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -950,7 +933,8 @@ export abstract class UserConnectionManager {
     if (
       connectionTarget.connectionOwner === 'operator' &&
       canUseAppConnection(connectionTarget.serverConfig) &&
-      capabilityProfile !== MCP_APPS_CAPABILITY_PROFILE
+      !hasApps(capabilityProfile) &&
+      !canAnswer(capabilityProfile)
     ) {
       throw new McpError(
         ErrorCode.InvalidRequest,
@@ -1170,7 +1154,7 @@ export abstract class UserConnectionManager {
         cycles: this.cycles.for(userId, serverName),
         ...(registry.programs && { programs: registry.programs }),
         capabilityProfile,
-        ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
+        ...(hasApps(capabilityProfile) && {
           operationLimits: mcpApps.operationLimits,
         }),
       };
@@ -1278,24 +1262,28 @@ export abstract class UserConnectionManager {
         this.toolConfigGenerations.set(connection, configGeneration);
       }
 
-      connection.on('toolsChanged', (tools: t.MCPTool[], publicationRevision?: string) => {
-        void notifyMCPToolsChanged({
-          tools,
-          userId,
-          serverName,
-          serverConfig: declaredConfig,
-          ...(effectiveGeneration && { publicationGeneration: effectiveGeneration }),
-          ...(publicationRevision && { publicationRevision }),
-          capabilityProfile,
+      /** The session for calls that may ask lists no tools: the other one does that for both.
+       *  Keyed agent connections stay request-scoped and never publish into the user's shared cache queue. */
+      const listsTools = !canAnswer(capabilityProfile);
+      if (listsTools && !declaredConfig.agentKey)
+        connection.on('toolsChanged', (tools: t.MCPTool[], publicationRevision?: string) => {
+          void notifyMCPToolsChanged({
+            tools,
+            userId,
+            serverName,
+            serverConfig: declaredConfig,
+            ...(effectiveGeneration && { publicationGeneration: effectiveGeneration }),
+            ...(publicationRevision && { publicationRevision }),
+            capabilityProfile,
+          });
         });
-      });
 
       if (!(await connection?.isConnected())) {
         throw new Error('Failed to establish connection after initialization attempt.');
       }
 
       const directBearerRecovery = usesDirectOpenIDBearerRecovery(config);
-      if (!ephemeralConnection || directBearerRecovery) {
+      if ((!ephemeralConnection && listsTools) || directBearerRecovery) {
         const toolListSnapshot = await connection.refreshToolList(signal);
         signal?.throwIfAborted();
         const toolListAuthenticationError = toolListSnapshot?.authenticationError;
@@ -1912,13 +1900,13 @@ export abstract class UserConnectionManager {
     { preservedCreation, reason = 'mutation' }: ConnectionTeardownOptions = {},
   ): Promise<void> {
     for (const key of this.activeConnectionCreations.keys()) {
-      if (isUserConnectionKeyForUser(key, userId)) {
+      if (isMCPUserConnectionPoolKeyOf(key, userId)) {
         this.cancelConnectionCreations(key, reason, preservedCreation);
       }
     }
     if (preservedCreation == null) {
       for (const key of this.pendingConnections.keys()) {
-        if (isUserConnectionKeyForUser(key, userId)) {
+        if (isMCPUserConnectionPoolKeyOf(key, userId)) {
           this.pendingConnections.delete(key);
         }
       }

@@ -161,6 +161,10 @@ function resetMockExecution() {
       writes.push(promise);
       return promise;
     }),
+    openAnswer: jest.fn(),
+    announceChat: jest.fn().mockResolvedValue(undefined),
+    endAnswer: jest.fn(),
+    live: { limit: jest.fn(), write: jest.fn() },
     beginProviderExecution: jest.fn(async () => {
       if (controller.signal.aborted) {
         throw Object.assign(new Error('request disconnected'), {
@@ -213,6 +217,7 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  createTextKeyReader: () => jest.fn(),
   createToolValueReader: () => jest.fn(),
   createAgentModelHandlers: (deps) =>
     jest.requireActual('@librechat/api').createAgentModelHandlers(deps),
@@ -233,8 +238,8 @@ jest.mock('@librechat/api', () => ({
       .createRemoteUsageSettlement(...args, require('@librechat/api')),
   setUpRemoteAgentRun: (...args) =>
     jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, require('@librechat/api')),
-  createPrivateTextCipher: (...args) =>
-    jest.requireActual('@librechat/api').createPrivateTextCipher(...args),
+  createOwnerTextFactory: (...args) =>
+    jest.requireActual('@librechat/api').createOwnerTextFactory(...args),
   discoverRemoteHandoffs: (...args) =>
     jest.requireActual('@librechat/api').discoverRemoteHandoffs(...args, require('@librechat/api')),
   resolveRemoteSubagents: (...args) =>
@@ -640,6 +645,7 @@ jest.mock('~/server/services/MCP', () => ({
 
 jest.mock('~/config', () => ({
   getMCPManager: jest.fn().mockReturnValue({}),
+  getFlowStateManager: jest.fn().mockReturnValue({}),
 }));
 
 jest.mock('~/server/services/Files/permissions', () => ({
@@ -652,6 +658,7 @@ jest.mock('~/server/services/Endpoints/agents/skillDeps', () => ({
   getSkillToolDeps: mockGetSkillToolDeps,
   getSkillDbMethods: jest.fn(() => ({})),
   canAuthorSkillFiles: mockCanAuthorSkillFiles,
+  findPluginSkillIds: jest.fn(async () => []),
   withDeploymentSkillIds: jest.fn((ids = []) => ids),
   buildAgentToolContext: mockBuildAgentToolContext,
   resolveMemoryAvailability: mockResolveMemoryAvailability,
@@ -723,6 +730,18 @@ jest.mock('~/models', () => ({
 }));
 
 let mockGlobalDiscoveredAgentConfigs = null;
+
+/** A run whose only model call reports what it used, after `work`. */
+const mockReportedRun =
+  (work = async () => {}) =>
+  async ({ customHandlers }) => ({
+    processStream: async () => {
+      await work();
+      await customHandlers.on_chat_model_end.handle('on_chat_model_end', {
+        output: { usage_metadata: { input_tokens: 10, output_tokens: 5 } },
+      });
+    },
+  });
 
 describe('createResponse controller', () => {
   let createResponse;
@@ -1238,6 +1257,8 @@ describe('createResponse controller', () => {
       endpointTokenConfig: { 'custom-model': { prompt: 7 } },
       agentContextAttachments: [{ file_id: 'member-file' }],
     };
+    let work = async () => {};
+    require('@librechat/api').createRun.mockImplementationOnce(mockReportedRun(() => work()));
     setUpSubagents.mockImplementationOnce(async ({ rootConfigs, agentToolContexts }, host) => {
       const register = () =>
         agentToolContexts.set(
@@ -1260,14 +1281,12 @@ describe('createResponse controller', () => {
             },
           },
         ];
-        require('@librechat/api').createRun.mockResolvedValueOnce({
-          processStream: async () => {
-            expect(mockApplyContextToAgent).not.toHaveBeenCalledWith(
-              expect.objectContaining({ agentId: memberConfig.id }),
-            );
-            await rootConfigs[0].lazySubagentConfigs[0].resolve();
-          },
-        });
+        work = async () => {
+          expect(mockApplyContextToAgent).not.toHaveBeenCalledWith(
+            expect.objectContaining({ agentId: memberConfig.id }),
+          );
+          await rootConfigs[0].lazySubagentConfigs[0].resolve();
+        };
       }
     });
     req.config.endpoints.agents.capabilities = ['subagents'];
@@ -3920,6 +3939,10 @@ describe('createResponse controller', () => {
   });
 
   describe('token usage recording - non-streaming', () => {
+    beforeEach(() => {
+      require('@librechat/api').createRun.mockImplementationOnce(mockReportedRun());
+    });
+
     it('should call recordCollectedUsage after successful non-streaming completion', async () => {
       await createResponse(req, res);
 
@@ -4068,6 +4091,7 @@ describe('createResponse controller', () => {
       api.validateResponseRequest.mockReturnValue({
         request: { model: 'agent-123', input: 'Hello', stream: true },
       });
+      require('@librechat/api').createRun.mockImplementationOnce(mockReportedRun());
     });
 
     it('should call recordCollectedUsage after successful streaming completion', async () => {

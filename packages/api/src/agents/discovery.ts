@@ -89,6 +89,8 @@ export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = Ser
    * allowlist (or the full accessible set when scoping is disabled).
    */
   computeAccessibleSkillIds?: (agent: Agent) => InitializeAgentParams['accessibleSkillIds'];
+  /** The servers of the person's plugins that a sub-agent gets, see `pluginServers` there. */
+  computePluginServers?: (agent: Agent) => InitializeAgentParams['pluginServers'];
   /** Optional per-sub-agent skill authoring gate, paired with the scoped skill IDs. */
   computeSkillAuthoringAvailable?: (
     agent: Agent,
@@ -150,12 +152,16 @@ export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = Ser
    * behaves when run as the primary.
    */
   backgroundToolsAvailable?: InitializeAgentParams['backgroundToolsAvailable'];
+  /** Forwarded like the gate above. */
+  backgroundEndsWithRun?: InitializeAgentParams['backgroundEndsWithRun'];
   /**
    * Run-level `tool_intents` capability gate. Forwarded verbatim so a
    * handoff/connected agent's opted-in tools get the injected `intent` param,
    * matching how the same agent behaves when run as the primary.
    */
   toolIntentsAvailable?: InitializeAgentParams['toolIntentsAvailable'];
+  /** Forwarded like the gate above. */
+  visualsAvailable?: InitializeAgentParams['visualsAvailable'];
 }
 
 export interface DiscoverConnectedAgentsDeps {
@@ -193,6 +199,7 @@ export interface DiscoverConnectedAgentsResult {
 }
 
 export type GraphSubagentHostConfig = InitializedAgent & {
+  skippedEditedTeam?: boolean;
   subagentAgentConfigs?: GraphSubagentHostConfig[];
   lazySubagentConfigs?: LazySubagentAgent[];
   subagentGraphConfigs?: Array<{
@@ -327,6 +334,7 @@ export async function initializeLoadedAgent(
         useChatProjectContext: params.useChatProjectContext,
         useProjectInstructions: callerMay(params.primaryConfig, 'instructions'),
         accessibleSkillIds: scopedSkillIds,
+        pluginServers: params.computePluginServers?.(agent),
         skillAuthoringAvailable: params.computeSkillAuthoringAvailable?.(agent, scopedSkillIds),
         skillStates: params.skillStates,
         defaultActiveOnShare: params.defaultActiveOnShare,
@@ -336,7 +344,9 @@ export async function initializeLoadedAgent(
         resolveLinkedInstructions: params.resolveLinkedInstructions,
         recordLinkedPromptUsage: params.recordLinkedPromptUsage,
         backgroundToolsAvailable: params.backgroundToolsAvailable,
+        backgroundEndsWithRun: params.backgroundEndsWithRun,
         toolIntentsAvailable: params.toolIntentsAvailable,
+        visualsAvailable: params.visualsAvailable,
         statefulSessionsAvailable: params.statefulSessionsAvailable,
         allowedStatefulCodeEnvironments: params.allowedStatefulCodeEnvironments,
         memoryAvailable: params.memoryAvailable,

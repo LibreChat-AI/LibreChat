@@ -119,6 +119,7 @@ function makeDeps(overrides: Partial<UpdateAgentDeps> = {}): UpdateAgentDeps {
         sort as Parameters<Methods['getFiles']>[1],
         select as Parameters<Methods['getFiles']>[2],
       ),
+    checkPlugins: async () => null,
     pruneToolResourceFileIds: jest.fn().mockResolvedValue(0),
     replaceSubagentGraphAgentId: (subagents) => subagents,
     classifyAgentReferences: async (agentIds) => {
@@ -496,6 +497,25 @@ describe('restoring a version of an agent with attached files', () => {
 });
 
 describe('updateAgent service', () => {
+  it('clears a step override only on explicit null and restores the inherited limit from history', async () => {
+    const { id } = await saveAgent({ recursion_limit: 27 });
+    const write = async (data: Record<string, unknown>) => {
+      const result = await updateAgent(await authorize(id), data, makeContext());
+      expect(result.ok).toBe(true);
+      return mongoose.models.Agent.collection.findOne({ id });
+    };
+
+    expect(await write({ name: 'Renamed' })).toHaveProperty('recursion_limit', 27);
+    const cleared = await write({ recursion_limit: null });
+    expect(cleared).not.toHaveProperty('recursion_limit');
+    expect(cleared?.versions.at(-1)).not.toHaveProperty('recursion_limit');
+    await write({ recursion_limit: 1 });
+    await methods.revertAgentVersion({ id }, 2);
+    expect(await mongoose.models.Agent.collection.findOne({ id })).not.toHaveProperty(
+      'recursion_limit',
+    );
+  });
+
   it('saves the update on the authorized agent with one agent read', async () => {
     const saved = await saveAgent();
     const getAgentSpy = jest.spyOn(methods, 'getAgent');
@@ -526,6 +546,55 @@ describe('updateAgent service', () => {
     getAgentWithVersionCountSpy.mockRestore();
   });
 
+  it('asks about new plugins only, with the author of the agent', async () => {
+    const author = new Types.ObjectId();
+    const kept = { id: 'kept', version: 1 };
+    const saved = await saveAgent({ author, plugins: [kept] });
+    const checkPlugins = jest.fn(async () => null);
+    const editor = { userId: ownerId, role: owner.role, idOnTheSource: undefined };
+    const save = async (plugins: { id: string; version: number }[], config = {}) =>
+      updateAgent(
+        await authorize(saved.id),
+        { name: 'Renamed', plugins },
+        makeContext(makeDeps({ checkPlugins }), config),
+      );
+
+    expect(await save([kept])).toMatchObject({ ok: true });
+    expect(checkPlugins).not.toHaveBeenCalled();
+    const next = [
+      { ...kept, version: 2 },
+      { id: 'added', version: 1 },
+    ];
+    expect(await save([kept, next[1]])).toMatchObject({ ok: true });
+    expect(checkPlugins).toHaveBeenLastCalledWith([next[1]], editor, author.toString());
+    expect(await save(next)).toMatchObject({ ok: true, value: { plugins: next } });
+    expect(checkPlugins).toHaveBeenLastCalledWith([next[0]], editor, author.toString());
+
+    const few = { config: { agentPlugins: { library: { maxPerUser: 2 } } } };
+    const third = { id: 'third', version: 1 };
+    expect(expectRefusal(await save([...next, third], few)).response.status).toBe(400);
+    expect(expectRefusal(await save([kept, kept])).error.code).toBe('invalid_request');
+    expect(await save([])).toMatchObject({ ok: true, value: { plugins: [] } });
+  });
+
+  it.each([
+    ['plugin_not_found', 404],
+    ['plugin_version_conflict', 409],
+    ['plugin_author_access', 400],
+  ] as const)('refuses a plugin with %s', async (code, status) => {
+    const saved = await saveAgent();
+    const { error, response } = expectRefusal(
+      await updateAgent(
+        await authorize(saved.id),
+        { name: 'Renamed', plugins: [{ id: 'one', version: 1 }] },
+        makeContext(makeDeps({ checkPlugins: async () => code })),
+      ),
+    );
+    expect(error.code).toBe(code);
+    expect(response).toMatchObject({ status, body: { code } });
+    await expect(storedName(saved.id)).resolves.toBe('Saved Agent');
+  });
+
   it('hides the author from an editor who does not own the agent', async () => {
     const saved = await saveAgent({ author: new Types.ObjectId() });
     const result = await updateAgent(
@@ -550,6 +619,30 @@ describe('updateAgent service', () => {
     if (!result.ok) return;
     expect(deps.updateAgent).not.toHaveBeenCalled();
     expect(result.value).toMatchObject({ id: saved.id, name: 'Saved Agent', version: 1 });
+  });
+
+  it('records files changed between saves only when no version holds the current state', async () => {
+    const files = (id: string) => ({ context: { file_ids: [id] } });
+    const { id } = await saveAgent({ tools: ['context'] });
+    const save = async () => {
+      const result = await updateAgent(
+        await authorize(id),
+        {},
+        { ...makeContext(), editorSave: true },
+      );
+      return result.ok && result.value.version;
+    };
+    expect(await save()).toBe(1);
+    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('spring') });
+    expect(await save()).toBe(2);
+    expect(await save()).toBe(2);
+    const agent = await methods.getAgent({ id }, {});
+    expect(agent?.versions?.[0].tool_resources).toBeUndefined();
+    expect(agent?.versions?.[1]).toMatchObject({ tool_resources: files('spring') });
+    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('summer') });
+    expect(await save()).toBe(3);
+    await mongoose.models.Agent.updateOne({ id }, { tool_resources: files('spring') });
+    expect(await save()).toBe(3);
   });
 
   it('reports a version count without the history when the loader returns the history', async () => {

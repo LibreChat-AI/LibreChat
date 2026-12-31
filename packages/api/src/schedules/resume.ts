@@ -14,8 +14,8 @@ import type {
 } from './contracts';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { TurnFailure } from '~/agents/authority/settle';
-import type { TextKey } from '~/protection/private/crypto';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
 import type { ConversationClaim } from './claim';
@@ -53,26 +53,26 @@ export function readFixedApproval(req: object): Target | undefined {
 }
 
 export function createFixedApprovalResolver(deps: {
-  getKey: () => TextKey | undefined;
+  getOwnerText: OwnerTextFactory;
   canAccess: (target: Target) => Promise<boolean>;
   registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
   jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'getJob'>;
-}): (req: Request, res: Response) => Promise<GenerationJob | null> {
+}): (req: Request, res?: Response) => Promise<GenerationJob | null> {
   return async (req, res) => {
     const { conversationId, actionId, generationCreatedAt } = req.body ?? {};
     const user = (req as ServerRequest).user;
     const reference = req.headers[FIXED_APPROVAL_HEADER];
-    const key = deps.getKey();
+    const text = user?.id ? deps.getOwnerText(user.id) : undefined;
     if (
       typeof reference === 'string' &&
-      key &&
+      text &&
       user?.id &&
       typeof conversationId === 'string' &&
       typeof actionId === 'string' &&
       Number.isSafeInteger(generationCreatedAt)
     ) {
       const references = createFixedPauseReferences({
-        key,
+        text,
         registry: deps.registry,
         store: deps.jobs.getJobStore(),
       });
@@ -94,7 +94,7 @@ export function createFixedApprovalResolver(deps: {
         }
       }
     }
-    res.status(409).json({ code: 'FIXED_RESUME_TARGET_CHANGED' });
+    res?.status(409).json({ code: 'FIXED_RESUME_TARGET_CHANGED' });
     return null;
   };
 }

@@ -50,6 +50,7 @@ const {
   injectBrand,
   injectColorModeHandoff,
   createAppRevision,
+  createRumWithholdHeader,
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
@@ -80,11 +81,11 @@ const {
   getAgentCheckpointer,
   configureProxyTrust,
   publicPageHeaders,
-  createAzureReplacer,
+  createImageReplacer,
   handleUncaughtErrors,
   createRunQueueRouter,
   createAutomationCaller,
-  createHostPrograms,
+  placePrograms,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -94,6 +95,7 @@ const {
   markRoleMigration,
   getPartitionRole,
   getRoleByName,
+  pingDatabase,
   seedDatabase,
   initializeFavorites,
   closeFavorites,
@@ -117,6 +119,7 @@ const {
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
   expediteCompletionWakeups,
+  fillEventPlace,
 } = require('./services/Agents/triggers');
 const {
   initializeBackgroundResponses,
@@ -147,6 +150,7 @@ const createSpaFallback = require('./utils/fallback');
 const {
   attachAuditPolicy,
   getAppConfig,
+  getCurrentBaseConfig,
   rederiveEndpoints,
   loadCustomConfig,
 } = require('./services/Config');
@@ -213,7 +217,7 @@ const startServer = async () => {
 
   app.disable('x-powered-by');
   configureProxyTrust(app, { trustProxy: TRUST_PROXY, logger });
-  app.set('json replacer', createAzureReplacer(process.env));
+  app.set('json replacer', createImageReplacer(process.env));
 
   /* Registered ahead of every route so health checks carry the headers too. */
   const securityHeaders = createSecurityHeaders();
@@ -251,18 +255,19 @@ const startServer = async () => {
   const appConfig = await getAppConfig({ baseOnly: true });
   /** Merges the stored base config once, which reports the stored addresses that are refused. */
   void getAppConfig().catch(() => undefined);
-  const { checks: readinessChecks, openIdReadiness } = createServerReadinessSettings(
-    appConfig?.config,
-    {
-      socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
-      clientId: process.env.OPENID_CLIENT_ID,
-      clientSecret: process.env.OPENID_CLIENT_SECRET,
-      issuer: process.env.OPENID_ISSUER,
-      scope: process.env.OPENID_SCOPE,
-      sessionSecret: process.env.OPENID_SESSION_SECRET,
-      usePkce: isEnabled(process.env.OPENID_USE_PKCE),
-    },
-  );
+  const {
+    checks: readinessChecks,
+    silentMs,
+    openIdReadiness,
+  } = createServerReadinessSettings(appConfig?.config, {
+    socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
+    clientId: process.env.OPENID_CLIENT_ID,
+    clientSecret: process.env.OPENID_CLIENT_SECRET,
+    issuer: process.env.OPENID_ISSUER,
+    scope: process.env.OPENID_SCOPE,
+    sessionSecret: process.env.OPENID_SESSION_SECRET,
+    usePkce: isEnabled(process.env.OPENID_USE_PKCE),
+  });
   registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
   await mountArtifactOrigin(app, appConfig);
   await mountProtectedSearch(
@@ -339,14 +344,17 @@ const startServer = async () => {
 
   const indexPath = path.join(appConfig.paths.dist, 'index.html');
   let indexHTML = fs.readFileSync(indexPath, 'utf8');
+  const startupPayload = routes.config.buildStartupPayload(appConfig);
   const appRevision = createAppRevision({
     html: indexHTML,
     secret: process.env.JWT_SECRET,
-    startup: routes.config.buildStartupPayload(appConfig),
+    startup: startupPayload,
     env: process.env,
     enabled: appConfig?.interfaceConfig?.updateNotice !== false,
   });
   app.locals.appRevision = appRevision;
+  const rumWithhold = createRumWithholdHeader(getCurrentBaseConfig);
+  app.locals.rumWithhold = rumWithhold;
   indexHTML = appRevision.tag(indexHTML);
 
   // In order to provide support to serving the application in a sub-directory
@@ -410,7 +418,7 @@ const startServer = async () => {
     res.send(updatedIndexHtml);
   };
 
-  app.use(['/health', '/api'], appRevision.mark);
+  app.use(['/health', '/api'], appRevision.mark, rumWithhold.mark);
   app.get('/health', (_req, res) => res.status(200).send('OK'));
   app.get('/livez', (_req, res) => res.status(200).send('OK'));
   app.get(
@@ -426,6 +434,8 @@ const startServer = async () => {
         checks: readinessChecks,
         isOpenIdReady: openIdReadiness.isReady,
         isDraining: isShutdownInProgress,
+        pingDatabase,
+        silentMs,
       },
     ),
   );
@@ -445,7 +455,11 @@ const startServer = async () => {
     createRunQueueRouter({
       signingSecret,
       settings: () => readHostSettings(appConfig),
-      service: { enqueue: enqueueAgentTrigger, expediteCompletionWakeups },
+      service: {
+        enqueue: enqueueAgentTrigger,
+        expediteCompletionWakeups,
+        fillPlace: fillEventPlace,
+      },
       signIn: require('./services/Agents/signin'),
       secrets: require('./services/Agents/secrets'),
       approvals: require('./services/Agents/secrets'),
@@ -541,6 +555,7 @@ const startServer = async () => {
   app.use('/api/admin/grants', routes.adminGrants);
   app.use('/api/admin/groups', routes.adminGroups);
   app.use('/api/admin/roles', routes.adminRoles);
+  app.use('/api/admin/projects', routes.adminProjects);
   app.use('/api/admin/skills', routes.adminSkills);
   app.use('/api/admin/users', routes.adminUsers);
   app.use('/api/admin/audit-log', routes.adminAuditLog);
@@ -562,6 +577,7 @@ const startServer = async () => {
   app.use('/api/prompts', routes.prompts);
   app.use('/api/skills', routes.skills);
   app.use('/api/artifacts', routes.exhibits);
+  app.use('/api/agent-plugins', routes.agentPlugins);
   app.use('/api/categories', routes.categories);
   app.use('/api/endpoints', routes.endpoints);
   app.use('/api/balance', routes.balance);
@@ -659,7 +675,9 @@ const startServer = async () => {
      */
     try {
       await runAsSystem(async () => {
-        await initializeMCPs({ programs: createHostPrograms(readHostSettings(appConfig)) });
+        await initializeMCPs({
+          programs: placePrograms(appConfig?.mcpSettings?.programs, readHostSettings(appConfig)),
+        });
         await initializeOAuthReconnectManager();
       });
       /** Logs only, so readiness never waits on reading every config document. */

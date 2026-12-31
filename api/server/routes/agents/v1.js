@@ -138,8 +138,7 @@ router.get(
  * @param {AgentUpdateParams} req.body - The agent update parameters.
  * @returns {Agent} 200 - Success response - application/json
  */
-router.patch(
-  '/:id',
+const editAgent = [
   checkAgentCreate,
   strictConfigMiddleware,
   canAccessAgentResource({
@@ -148,8 +147,10 @@ router.patch(
     includeVersionCount: true,
   }),
   strictConfigMiddleware,
-  v1.updateAgent,
-);
+];
+router.patch('/:id', ...editAgent, v1.updateAgent);
+avatar.post('/save', checkAgentCreate, strictConfigMiddleware, v1.createWithAvatar);
+avatar.post('/:id/save', ...editAgent, v1.updateWithAvatar);
 
 /**
  * Duplicates an agent.

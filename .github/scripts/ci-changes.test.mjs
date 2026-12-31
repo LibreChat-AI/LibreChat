@@ -435,7 +435,9 @@ test('fail-open triggers on shared, root, config, workflow, e2e, scripts, unknow
     ['.github/scripts/ci-changes.mjs'],
     ['.github/guard-specs.json'],
     ['config/jest.swc.cjs'],
-    ['e2e/golden/run.mts'],
+    ['e2e/setup/start-server.js'],
+    ['e2e/golden/run.mts', 'e2e/setup/mongo.js'],
+    ['packages/api/src/app/theme.spec.ts', 'package-lock.json'],
     ['scripts/typecheck.mts'],
     ['formal/authz/vectors/cases.json'],
     ['vendor/code/bridge.js'],
@@ -452,6 +454,47 @@ test('fail-open triggers on shared, root, config, workflow, e2e, scripts, unknow
       JSON.stringify(files),
     );
   }
+});
+
+test('a unit test selects its own suite, and the recorded runs select the golden job', () => {
+  const graph = loadWorkspaceGraph(repoRoot);
+  const guardSpecs = loadGuardSpecs(repoRoot);
+  const selected = (...files) => {
+    const { full, ...flags } = flagsOf(classifyFiles(files, graph, guardSpecs));
+    assert.equal(full, false, files.join());
+    return Object.keys(flags).filter((flag) => flags[flag]);
+  };
+  const core = 'packages/api/src/user/erasure.spec.ts';
+  const chat = 'packages/chat/src/components/errors/registry.spec.ts';
+  assert.deepEqual(selected('client/src/__tests__/hosts.test.tsx'), ['client']);
+  /** Suites whose guard specs read these trees run as well; the golden runs do not. */
+  assert.deepEqual(selected(chat), ['chat', 'client']);
+  assert.deepEqual(selected(core), ['api', 'data_schemas', 'packages_api']);
+  assert.deepEqual(selected('api/server/index.spec.js'), ['api', 'data_schemas', 'packages_api']);
+  assert.deepEqual(selected('packages/data-schemas/src/methods/token.spec.ts'), [
+    'data_schemas',
+    'packages_api',
+  ]);
+  /** The checks jobs always run these two packages' tests; what is selected are guard readers. */
+  assert.deepEqual(selected('packages/data-provider/src/config.spec.ts'), ['api']);
+  assert.deepEqual(selected('packages/client/src/theme/tailwind.spec.js'), ['client']);
+
+  assert.deepEqual(selected('e2e/golden/ending.mts', 'e2e/golden/recordings/a.json'), ['golden']);
+  assert.deepEqual(selected('e2e/golden/code.mts', 'e2e/discord/cluster.cjs', core), [
+    'api',
+    'data_schemas',
+    'packages_api',
+    'golden',
+  ]);
+  /** Next to a source file, the dependents of that file's workspace run as always. */
+  assert.deepEqual(selected(chat, 'packages/data-schemas/src/methods/token.ts'), [
+    'api',
+    'data_schemas',
+    'packages_api',
+    'golden',
+    'chat',
+    'client',
+  ]);
 });
 
 test('non-PR events and --full always fail open to all true', () => {
@@ -597,9 +640,45 @@ test('resolveChangedFiles works on a fetch-depth=2 sparse pull_request merge che
     full: false,
   });
 
-  // Wrong expected base fails open rather than risking a wrong diff.
+  // The base branch moves on, and the pull request is merged onto its newer commit.
+  write(origin, 'packages/api/index.ts', 'export {};\n');
+  git(origin, ['add', '.']);
+  git(origin, ['commit', '-q', '-m', 'landed in between']);
+  git(origin, ['checkout', '-q', '--detach', 'dev']);
+  git(origin, ['merge', '-q', '--no-ff', '-m', 'Merge PR again', 'feature']);
+  const laterSha = git(origin, ['rev-parse', 'HEAD']);
+  const later = `+${laterSha}:refs/remotes/pull/1/merge`;
+  git(checkout, ['fetch', '-q', '--depth=2', '--filter=blob:none', 'origin', later]);
+  git(checkout, ['checkout', '-q', '--force', 'refs/remotes/pull/1/merge']);
+
+  // The event still names the older base commit, which can be read.
+  git(checkout, ['cat-file', '-e', `${baseSha}^{commit}`]);
+  assert.deepEqual(resolveChangedFiles({ cwd: checkout, baseSha }), ['api/index.js']);
+  assert.deepEqual(resolveChangedFiles({ cwd: checkout }), ['api/index.js']);
+
+  // Without the parent of the merge commit there is nothing to compare with: every suite runs.
+  const cut = join(root, 'cut');
+  git(root, ['init', '-q', cut]);
+  git(cut, ['fetch', '-q', '--depth=1', `file://${origin}`, laterSha]);
+  git(cut, ['checkout', '-q', 'FETCH_HEAD']);
+  const unread = detectChanges({ repoRoot: cut, eventName: 'pull_request', baseSha });
+  assert.deepEqual(flagsOf(unread), ALL_TRUE);
+  assert.match(unread.reason, /first parent/);
+
+  // A commit that is no merge is compared with the named base, or with its parent without one.
+  git(origin, ['checkout', '-q', 'feature']);
+  write(origin, 'client/index.js', '');
+  git(origin, ['add', '.']);
+  git(origin, ['commit', '-q', '-m', 'second change']);
+  assert.deepEqual(resolveChangedFiles({ cwd: origin, baseSha }), [
+    'api/index.js',
+    'client/index.js',
+  ]);
+  assert.deepEqual(resolveChangedFiles({ cwd: origin }), ['client/index.js']);
+
+  // There, a named base that is neither readable nor the parent fails open.
   const mismatched = detectChanges({
-    repoRoot: checkout,
+    repoRoot: origin,
     eventName: 'pull_request',
     baseSha: '0'.repeat(40),
   });

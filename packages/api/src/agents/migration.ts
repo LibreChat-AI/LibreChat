@@ -1,8 +1,8 @@
 import { logger } from '@librechat/data-schemas';
 import { AccessRoleIds, ResourceType, PrincipalType } from 'librechat-data-provider';
-import { ensureRequiredCollectionsExist } from '../db/utils';
 import type { AccessRoleMethods, IAgent } from '@librechat/data-schemas';
 import type { Model, Mongoose } from 'mongoose';
+import { ensureRequiredCollectionsExist } from '../db/utils';
 
 const GLOBAL_PROJECT_NAME = 'instance';
 
@@ -50,7 +50,7 @@ export async function checkAgentPermissionsMigration({
   try {
     const db = mongoose.connection.db;
     if (db) {
-      await ensureRequiredCollectionsExist(db);
+      await ensureRequiredCollectionsExist(db, 'check');
     }
 
     const ownerRole = await methods.findRoleByIdentifier(AccessRoleIds.AGENT_OWNER);
@@ -80,7 +80,8 @@ export async function checkAgentPermissionsMigration({
     const AclEntry = mongoose.model('AclEntry');
     const migratedAgentIds = await AclEntry.distinct('resourceId', {
       resourceType: ResourceType.AGENT,
-      principalType: PrincipalType.USER,
+      // Any entry means it was migrated. Naming every type keeps the index in use.
+      principalType: { $in: Object.values(PrincipalType) },
     });
 
     const agentsToMigrate = (await AgentModel.find({

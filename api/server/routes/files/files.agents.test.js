@@ -259,6 +259,35 @@ describe('File Routes - Agent Files Endpoint', () => {
       expect(response.body.map((f) => f.file_id)).toContain(fileId3);
     });
 
+    it('returns only the name and ID of the editor’s own Trash entry beside active files', async () => {
+      const agent = await createAgent({
+        id: agentId,
+        name: 'Guide',
+        provider: 'openai',
+        model: 'gpt-4',
+        author: authorId,
+        tool_resources: { file_search: { file_ids: [fileId1, fileId2, fileId3] } },
+      });
+      const { grantPermission } = require('~/server/services/PermissionService');
+      await grantPermission({
+        principalType: PrincipalType.USER,
+        principalId: otherUserId,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        accessRoleId: AccessRoleIds.AGENT_EDITOR,
+        grantedBy: authorId,
+      });
+      await File.updateMany(
+        { file_id: { $in: [fileId1, fileId3] } },
+        { trashedAt: new Date(), purgeAfter: new Date(Date.now() + 60_000) },
+      );
+
+      const { body } = await request(app).get(`/files/agent/${agentId}`).expect(200);
+      expect(body).toHaveLength(2);
+      expect(body).toContainEqual({ file_id: fileId3, filename: 'file3.txt', trashed: true });
+      expect(body).toContainEqual(expect.objectContaining({ file_id: fileId2 }));
+    });
+
     it('should serve an agent stored without an author to users with EDIT permission only', async () => {
       /** The schema requires `author`, so a record without one only comes from outside it. */
       const { insertedId } = await Agent.collection.insertOne({
@@ -516,7 +545,7 @@ describe('File Routes - Agent Files Endpoint', () => {
           otherUserId,
           SystemRoles.USER,
           { fileConfig: { endpoints: { bedrock: { legacyFileUploadUX: true } } } },
-          { originalname: 'plot.json', mimetype: 'application/json' },
+          { originalname: 'plot.zip', mimetype: 'application/zip' },
         );
         const response = await request(testApp).post('/files').set('Accept', accept).send({
           endpoint: 'bedrock',

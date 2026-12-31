@@ -91,6 +91,7 @@ const {
   readEventBinding,
   readChatTurnState,
   announceTurn,
+  getRunTicketId,
   updateChatTurnState,
   bindViolationReporter,
   restoreImageArea,
@@ -1527,6 +1528,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         {
           preemptCapable: isSteerPreemptSupported(),
           steerQuotesCapable: true,
+          runTicketId: getRunTicketId(),
           providerExecutionId,
           providerDrained: true,
           ...(resolvedAskUserQuestion && { resolvedAskUserQuestions }),
@@ -1920,6 +1922,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           },
           seedContent,
           runSteps: resumeState?.runSteps ?? [],
+          pause: pendingAction.payload,
           storedMessages,
           abortController: job.abortController,
           // Carry the user's MCP auth so approved MCP tools run with their credentials.

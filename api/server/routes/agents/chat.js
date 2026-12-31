@@ -8,7 +8,6 @@ const {
   generateCheckAccess,
   skipAgentCheck,
   createChatResumeContext,
-  createFixedApprovalResolver,
   GenerationJobManager,
   getSafeErrorMetadata,
   validateChatMessageIds,
@@ -18,8 +17,8 @@ const {
   createQueuedSessionMiddleware,
   createKeyRunResume,
   createImageAreaGate,
-  readTextKey,
 } = require('@librechat/api');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
   moderateText,
@@ -44,7 +43,6 @@ const {
   getMessages,
   getRoleByName,
   getAgentWithVersionCount,
-  getFixedScheduleJob,
   getQueuedOpenIDSession,
 } = require('~/models');
 
@@ -62,12 +60,7 @@ const checkAgentResourceAccess = canAccessAgentFromBody({
 
 const restoreResumeContext = createChatResumeContext({
   jobs: GenerationJobManager,
-  resolveFixed: createFixedApprovalResolver({
-    getKey: readTextKey,
-    registry: { getFixedScheduleJob },
-    canAccess: require('~/server/services/Schedules/pause'),
-    jobs: GenerationJobManager,
-  }),
+  resolveFixed: require('~/server/services/Schedules/approval'),
   onError: (error) =>
     logger.warn('[agents/chat] Failed to restore resume context', getSafeErrorMetadata(error)),
 });
@@ -109,7 +102,7 @@ router.use(
   }),
 );
 
-const checkImageArea = createImageAreaGate({ getFiles, getMessages });
+const checkImageArea = createImageAreaGate({ getFiles, getMessages, getStrategyFunctions });
 
 const controller = async (req, res, next) => {
   await AgentController(req, res, next, initializeClient, addTitle.generateTitle);

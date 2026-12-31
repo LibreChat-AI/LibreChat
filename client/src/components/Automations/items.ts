@@ -14,7 +14,7 @@ import {
   grantLabels,
   runsAsApproved,
 } from '~/components/SidePanel/Agents/Events/labels';
-import { describeSchedule } from '~/components/SidePanel/Schedules/cadence';
+import { describeSchedule, startsLater } from '~/components/SidePanel/Schedules/cadence';
 import { scheduleRowState } from '~/components/SidePanel/Schedules/state';
 import { getMessageTimestamp } from '~/utils';
 import { resultWords } from './results';
@@ -23,6 +23,9 @@ export type AutomationKind = 'schedule' | 'event';
 
 /** The longest before tool access ends that its owner is told: time to come back and renew it. */
 const ENDS_SOON_MS = 24 * 3_600_000;
+
+/** From how far ahead a start names its year: about half of one. */
+const NAMES_YEAR_MS = 180 * 24 * 3_600_000;
 
 export interface AttentionState {
   /** `success` for what works again and only has its run left to make up for. */
@@ -42,7 +45,7 @@ export interface AutomationItem {
   /** No run is left. Only a new time turns it on again, so nothing offers to do that alone. */
   finished?: boolean;
   attention?: AttentionState;
-  /** What a narrow row says under the name instead of a badge, which would squeeze the name out. */
+  /** What the list says under the name instead of a badge, which would squeeze the name out. */
   note?: string;
   /** The server a schedule's run missed or waits for; see `useMissingServers`. */
   missing?: MissingServer;
@@ -164,8 +167,22 @@ export function scheduleItem(
   if (access != null) attention = { tone: 'warning', label: access, detail: access };
 
   let next: string | undefined;
+  const start =
+    schedule.enabled && !schedule.waiting && startsLater(schedule.startsAt)
+      ? new Date(schedule.startsAt)
+      : undefined;
   if (schedule.waiting) {
     next = localize(resultWords.waiting);
+  } else if (start != null) {
+    next = localize('com_ui_schedule_starts_on', {
+      date: start.toLocaleDateString(locale, {
+        month: 'short',
+        day: 'numeric',
+        // Where the day alone could be taken for one much sooner.
+        ...(start.getTime() - Date.now() > NAMES_YEAR_MS && { year: 'numeric' }),
+        timeZone: schedule.timezone,
+      }),
+    });
   } else if (schedule.enabled && schedule.nextRunAt != null) {
     next = getMessageTimestamp(schedule.nextRunAt, locale, hour12)?.relative;
   }
@@ -176,7 +193,14 @@ export function scheduleItem(
     name: schedule.name,
     agentId: schedule.agent_id,
     note: note ?? access,
-    when: describeSchedule(schedule, localize, locale, hour12, weekStartsOn),
+    when: describeSchedule(
+      // The first day is named once, where the next run otherwise is.
+      start != null && attention == null ? { ...schedule, startsAt: undefined } : schedule,
+      localize,
+      locale,
+      hour12,
+      weekStartsOn,
+    ),
     enabled: schedule.enabled,
     finished: schedule.finishedAt != null,
     attention,
@@ -252,6 +276,11 @@ export function eventItem(
     codeWorkspaces: connection?.shape?.codeWorkspaces === true,
     subscription,
   };
+}
+
+/** Whether the line under the name asks for something, and is not only telling how it stands. */
+export function noteWarns({ note, attention, missing }: AutomationItem): boolean {
+  return note != null && attention != null && missing?.back !== true;
 }
 
 export function groupItems(items: readonly AutomationItem[]): GroupedAutomations {

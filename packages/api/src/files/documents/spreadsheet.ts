@@ -5,8 +5,9 @@ import { spreadsheetParsingSchema } from 'librechat-data-provider';
 import type { SpreadsheetParsing } from 'librechat-data-provider';
 import type { ChildProcess } from 'node:child_process';
 import type { SpreadsheetReply } from './spreadsheet-worker';
+import { DocumentReadError, SpreadsheetBusyError } from '../upload/errors';
 import { SPREADSHEET_LIMITS, SpreadsheetLimitError } from './workbook';
-import { SpreadsheetBusyError } from '../upload/errors';
+import { childEnv } from '../../utils/childEnv';
 
 /** No queue or in-process fallback: read() shares neither the API heap nor its event loop. */
 export function createSpreadsheetParser(
@@ -32,7 +33,7 @@ export function createSpreadsheetParser(
             '--max-semi-space-size=8',
             '--stack-size=1024',
           ],
-          env: {},
+          env: childEnv('worker'),
           serialization: 'advanced',
           stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         });
@@ -67,11 +68,15 @@ export function createSpreadsheetParser(
           if (performance.now() >= deadline) {
             void finish(new SpreadsheetLimitError());
           } else if (!reply.ok) {
-            void finish(
-              reply.limited
-                ? new SpreadsheetLimitError()
-                : new Error('Spreadsheet processing failed.'),
-            );
+            let failure: Error;
+            if (reply.limited) {
+              failure = new SpreadsheetLimitError();
+            } else if (reply.unreadable) {
+              failure = new DocumentReadError(reply.unreadable);
+            } else {
+              failure = new Error('Spreadsheet processing failed.');
+            }
+            void finish(failure);
           } else if (
             typeof reply.text !== 'string' ||
             reply.text.length > SPREADSHEET_LIMITS.outputBytes ||

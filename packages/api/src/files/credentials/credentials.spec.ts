@@ -1,6 +1,7 @@
 import os from 'node:os';
 import sharp from 'sharp';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import { promises as fs } from 'node:fs';
 import { createServer } from 'node:http';
 import { logger } from '@librechat/data-schemas';
@@ -10,9 +11,10 @@ import type { AddressInfo } from 'node:net';
 import type { ImageGenerationSetting } from '../resize';
 import type { ProviderImage } from './index';
 import {
-  encodeResizedImageBuffer,
   prepareGeneratedImage,
   saveDirectGeneratedImage,
+  resizeImageBuffer,
+  prepareUploadedImageBuffer,
   writeGeneratedImageFile,
 } from '../resize';
 import {
@@ -22,11 +24,29 @@ import {
   getProviderImage,
 } from './index';
 import { createTestIdentity, SERVER_AUTH } from './certificate.helper';
+import { createImageSigner } from './signer';
 import { readRecord } from './record.helper';
 
 const AI = 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia';
 const EDITED =
   'http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia';
+
+/** Adds metadata to a PNG in which every field that could be read says `OUTSIDE`. */
+function withMetadata(png: Buffer): Buffer {
+  const xmp =
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF ' +
+    'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" ' +
+    'xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:dc="http://purl.org/dc/elements/1.1/" ' +
+    'xmpMM:InstanceID="OUTSIDE-INSTANCE" xmpMM:DocumentID="OUTSIDE-DOCUMENT" ' +
+    'dc:title="OUTSIDE-TITLE" dc:description="OUTSIDE-TEXT"/></rdf:RDF></x:xmpmeta>';
+  const body = Buffer.from(`iTXtXML:com.adobe.xmp\0\0\0\0\0${xmp}`, 'utf8');
+  const chunk = Buffer.alloc(body.length + 8);
+  chunk.writeUInt32BE(body.length - 4);
+  body.copy(chunk, 4);
+  chunk.writeUInt32BE(crc32(body), body.length + 4);
+  /** After the signature and the header, which take 33 bytes in every PNG. */
+  return Buffer.concat([png.subarray(0, 33), chunk, png.subarray(33)]);
+}
 
 describe('Content Credentials on generated images', () => {
   const env = { ...process.env };
@@ -43,6 +63,35 @@ describe('Content Credentials on generated images', () => {
     contentCredentials: { enabled: true, ...contentCredentials },
   });
 
+  /** Gives a picture a record of its own, made by another program with a name of its choice. */
+  const makeRecorded = async (image: Buffer): Promise<Buffer> => {
+    const { key, chain } = createTestIdentity();
+    const other = createImageSigner(
+      path.join(
+        path.dirname(require.resolve('@librechat/api')),
+        'files/credentials/signing-worker.cjs',
+      ),
+      async () => ({ alg: 'es256', key, chain, notAfter: Infinity }),
+    );
+    const made = await other.sign(
+      {
+        image,
+        type: 'image/png',
+        source: 'generated',
+        original: image,
+        originalType: 'image/png',
+        actions: [{ action: 'c2pa.edited', description: 'OUTSIDE-ACTION' }],
+        version: 'OUTSIDE-VERSION',
+      },
+      10_000,
+    );
+    await other.close();
+    if (!made.ok) {
+      throw new Error(made.code);
+    }
+    return made.image;
+  };
+
   const prepare = (
     input: Buffer,
     toolName: string,
@@ -55,7 +104,7 @@ describe('Content Credentials on generated images', () => {
       toolName,
       provider,
       resize: (buffer, _resolution, _endpoint, options) =>
-        encodeResizedImageBuffer(buffer, {}, options),
+        resizeImageBuffer(buffer, 'high', undefined, options),
     });
 
   beforeAll(async () => {
@@ -115,7 +164,6 @@ describe('Content Credentials on generated images', () => {
         const signed = await fresh.signImage({
           image,
           original: image,
-          labelled: false,
           toolName: 'image_gen_oai',
           setting: settings({}),
         });
@@ -153,14 +201,14 @@ describe('Content Credentials on generated images', () => {
     const read = async ({ buffer }: { buffer: Buffer }) => readRecord(buffer);
 
     expect(generated.bytes).toBe(generated.buffer.length);
-    const labelled = ['c2pa.created', 'c2pa.edited'];
+    const labelled = ['c2pa.created', 'c2pa.addedText'];
     await expect(read(generated)).resolves.toMatchObject({ actions: labelled, sourceType: AI });
     await expect(read(edited)).resolves.toMatchObject({ actions: labelled, sourceType: EDITED });
     await expect(read(created)).resolves.toMatchObject({ actions: labelled, sourceType: AI });
     await expect(read(changed)).resolves.toMatchObject({ actions: labelled, sourceType: EDITED });
     for (const image of [returned, unknownGemini]) {
       const record = await read(image);
-      expect(record.actions).toEqual(['c2pa.opened', 'c2pa.edited']);
+      expect(record.actions).toEqual(['c2pa.opened', 'c2pa.addedText']);
       expect(record.sourceType).toBeUndefined();
     }
   });
@@ -176,7 +224,7 @@ describe('Content Credentials on generated images', () => {
 
     await expect(readRecord(image.buffer, 'image/webp')).resolves.toMatchObject({
       state: 'Valid',
-      actions: ['c2pa.opened', 'c2pa.edited', 'c2pa.transcoded'],
+      actions: ['c2pa.opened', 'c2pa.addedText', 'c2pa.transcoded'],
       sourceType: undefined,
       records: 2,
     });
@@ -196,25 +244,27 @@ describe('Content Credentials on generated images', () => {
       configuredSetting: settings({}, false),
       toolName: 'image_edit_oai',
       parent: source,
-      resize: (buffer) => encodeResizedImageBuffer(buffer, {}),
+      resize: (buffer) => resizeImageBuffer(buffer, 'high'),
     });
 
     await expect(readRecord(image.buffer)).resolves.toMatchObject({
       state: 'Valid',
-      actions: ['c2pa.opened', 'c2pa.edited'],
+      actions: ['c2pa.opened', 'c2pa.placed', 'c2pa.edited'],
+      placements: { 'c2pa.opened': ['parentOf'], 'c2pa.placed': ['componentOf'] },
+      gathered: [],
       sourceType: EDITED,
       records: madeBy ? 2 : 1,
-      ingredients: ['parentOf', 'componentOf'],
+      ingredients: ['componentOf', 'parentOf'],
     });
   });
 
   it.each([
-    ['carries the records of both', 50, 3, ['parentOf', 'componentOf']],
+    ['carries the records of both', 50, 3, ['componentOf', 'parentOf']],
     [
       'names both without their records, over the size limit,',
       0.001,
       1,
-      ['parentOf', 'componentOf'],
+      ['componentOf', 'parentOf'],
     ],
   ])('%s for an area edit', async (_name, maxSizeMB, records, ingredients) => {
     const source = (await prepare(original, 'flux', settings({}, false))).buffer;
@@ -227,14 +277,61 @@ describe('Content Credentials on generated images', () => {
       configuredSetting: setting,
       toolName: 'image_edit_oai',
       parent: source,
-      resize: (buffer) => encodeResizedImageBuffer(buffer, {}),
+      resize: (buffer) => resizeImageBuffer(buffer, 'high'),
     });
 
     await expect(readRecord(image.buffer)).resolves.toMatchObject({
       state: 'Valid',
       records,
       ingredients,
+      placements: { 'c2pa.opened': ['parentOf'], 'c2pa.placed': ['componentOf'] },
+      gathered: [],
     });
+  });
+
+  it('says that text was added only when the label shows some', async () => {
+    const small = await sharp(original).resize(24, 16).png().toBuffer();
+    const actionsOf = async (image: Buffer) =>
+      (await readRecord((await prepare(image, 'flux', settings({}))).buffer)).actions;
+
+    expect(await actionsOf(original)).toEqual(['c2pa.created', 'c2pa.addedText']);
+    expect(await actionsOf(small)).toEqual(['c2pa.created', 'c2pa.edited']);
+  });
+
+  it.each([
+    ['a new image', 'flux', false, false],
+    ['an original without a record', 'OUTSIDE_mcp_OUTSIDE', false, false],
+    ['an original with a record', 'OUTSIDE_mcp_OUTSIDE', true, false],
+    ['an area edit without records', 'image_edit_oai', false, true],
+    ['an area edit with records', 'image_edit_oai', true, true],
+  ])('takes no action, name or ID from outside for %s', async (_case, toolName, recorded, area) => {
+    const plain = withMetadata(original);
+    const imported = recorded ? await makeRecorded(plain) : plain;
+    /** The label is the text of the administrator, but it is on the image and not in the record. */
+    const setting: ImageGenerationSetting = {
+      percentage: 100,
+      watermark: { enabled: true, includeMcp: true, text: 'OUTSIDE' },
+      contentCredentials: { enabled: true, includeMcp: true },
+    };
+
+    const image = await prepareGeneratedImage(imported, {
+      setting,
+      configuredSetting: setting,
+      toolName,
+      parent: area ? imported : undefined,
+      resize: (buffer, _resolution, _endpoint, options) =>
+        resizeImageBuffer(buffer, { px: 100 }, undefined, options),
+    });
+
+    const { state, created, gathered, records } = await readRecord(image.buffer);
+    expect({ state, gathered, records }).toEqual({
+      state: 'Valid',
+      gathered: [],
+      records: recorded ? 2 : 1,
+    });
+    expect(created).toContain('c2pa.actions.v2');
+    expect(created).not.toContain('OUTSIDE');
+    expect(created).not.toContain('service-result');
   });
 
   it('signs without the original when it is over the limit, and claims nothing about it', async () => {
@@ -342,6 +439,52 @@ describe('Content Credentials on generated images', () => {
       resize: false,
     });
     await expect(save(() => Promise.reject(new Error('too large')))).resolves.toBe('streamed');
+  });
+
+  it.each<
+    [
+      string,
+      { recorded?: boolean; label?: boolean; resized?: boolean; maxSizeMB?: number },
+      string[],
+      boolean,
+    ]
+  >([
+    ['opened and stored as it is', { recorded: true }, ['c2pa.opened'], true],
+    ['made by the service', {}, ['c2pa.created'], false],
+    ['labelled', { recorded: true, label: true }, ['c2pa.opened', 'c2pa.addedText'], false],
+    ['resized before', { recorded: true, resized: true }, ['c2pa.opened'], false],
+    ['stored without its record', { recorded: true, maxSizeMB: 0.001 }, ['c2pa.opened'], false],
+  ])(
+    'tells whether every action is listed for an image %s',
+    async (_case, { recorded, label = false, resized, maxSizeMB }, actions, complete) => {
+      const buffer = recorded ? await makeRecorded(original) : original;
+
+      const image = await prepareUploadedImageBuffer(
+        { buffer },
+        {
+          resized,
+          toolName: 'flux',
+          context: FileContext.image_generation,
+          setting: settings({ maxSizeMB }, label),
+        },
+      );
+
+      await expect(readRecord(image.buffer)).resolves.toMatchObject({
+        state: 'Valid',
+        actionLists: [{ created: true, complete, actions }],
+      });
+    },
+  );
+
+  it('does not call the list complete for an image that was only re-encoded', async () => {
+    const recorded = await makeRecorded(original);
+
+    const image = await prepare(recorded, 'flux', settings({}, false));
+
+    await expect(readRecord(image.buffer)).resolves.toMatchObject({
+      state: 'Valid',
+      actionLists: [{ created: true, complete: false, actions: ['c2pa.opened'] }],
+    });
   });
 
   it('never tells clients how images are signed', () => {

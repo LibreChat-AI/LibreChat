@@ -86,8 +86,8 @@ export class ReplayServer {
     }
     if (route === `POST ${chat}/agents`) {
       this.onPhase('send');
-      const { text, parentMessageId } = await request.json();
-      return json(this.generation(this.begin(text, parentMessageId)));
+      const { text, parentMessageId, messageId } = await request.json();
+      return json(this.generation(this.begin(text, parentMessageId, messageId)));
     }
     if (route === `POST ${chat}/abort`) {
       this.stop();
@@ -120,15 +120,17 @@ export class ReplayServer {
     return () => void run.attached.delete(reader);
   }
 
-  private begin(text: string, parentMessageId: string | null): Run {
+  /** The prompt is saved under the id it was sent with, as LibreChat does. */
+  private begin(text: string, parentMessageId: string | null, sent?: string): Run {
     const { id, reply, attachments } = this.scenario;
     const [prompt, answer] = converse(`${id}-live-${this.turns++}`, [
       { prompt: text, reply, attachments },
     ]);
+    const messageId = sent ?? prompt.messageId;
     const run: Run = {
       created: 3000 + this.turns,
-      prompt: { ...prompt, conversationId: id, parentMessageId },
-      reply: { ...answer, conversationId: id },
+      prompt: { ...prompt, messageId, conversationId: id, parentMessageId },
+      reply: { ...answer, conversationId: id, parentMessageId: messageId },
       beats: [],
       at: 0,
       played: 0,

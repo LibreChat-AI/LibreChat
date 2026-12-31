@@ -14,7 +14,11 @@ import {
   resolveAppRequestContext,
   resolveEffectiveAppServerConfig,
 } from '../apps';
-import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '../errors';
+import {
+  MCPToolRateLimitError,
+  MCPAuthenticationRefreshError,
+  MCPAuthenticationRejectedError,
+} from '../errors';
 import { createMCPAppBindingCodec, projectMCPAppRuntimeTarget } from '../apps/binding';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { OboTokenResolutionError } from '../oauth/obo';
@@ -32,6 +36,19 @@ const tool = (visibility?: unknown): ToolWithMeta =>
     name: 'do_thing',
     ...(visibility === undefined ? {} : { _meta: { ui: { visibility } } }),
   }) as ToolWithMeta;
+
+it('passes the server wait through the app proxy', () => {
+  const error = new MCPToolRateLimitError('45');
+  expect(isDeniedAppRequest(error)).toBe(true);
+  expect(buildAppProxyErrorResponse(error, 'Failed to execute tool')).toEqual({
+    status: 429,
+    body: {
+      error: 'rate_limit_exceeded',
+      message:
+        'MCP server rate limit reached (HTTP 429). The server requested a wait of 45 seconds.',
+    },
+  });
+});
 
 describe('MCP App server bindings', () => {
   const connectionTarget = {
@@ -430,6 +447,7 @@ describe('app proxy input validation', () => {
     listResources: jest.fn(),
     listResourceTemplates: jest.fn(),
     validateAppBinding: jest.fn(),
+    getAppOrigin: jest.fn(),
     appToolCall: jest.fn(),
   } as jest.Mocked<MCPAppsProxyManager>;
   const context = { serverName: 'srv' } as MCPAppRequestContext;

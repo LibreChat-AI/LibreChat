@@ -93,6 +93,7 @@ export function buildHITLRunWiring(
   const withNormalizedEdits =
     (hook: HookCallback<'PreToolUse'>): HookCallback<'PreToolUse'> =>
     async (input, signal) => {
+      if (input.toolInput == null) input = { ...input, toolInput: {} };
       if (
         input.toolName !== EDIT_FILE_TOOL_NAME ||
         input.executingAgentId == null ||

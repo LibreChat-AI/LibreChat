@@ -1,10 +1,10 @@
 import { useContext, useMemo, useRef } from 'react';
 import { useAtomValue, useStore } from 'jotai';
-import { Constants } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useResumeSubmit as resumeWithHost } from '@librechat/chat/components';
 import { activeGenerationCreatedAtByConvoId, liveApprovalModeFamily } from '@librechat/chat/react';
-import type { ApprovalResumeHost } from '@librechat/chat/react';
+import type { ApprovalResumeCallbacks, ApprovalResumeHost } from '@librechat/chat/react';
 import {
   useSubmitAskAnswerMutation,
   useSubmitToolInputsMutation,
@@ -12,7 +12,9 @@ import {
 } from '~/data-provider';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { readPendingApproval } from '~/utils/draftApproval';
+import { getCardDraftId, setDraft } from '~/utils/drafts';
 import { ChatContext } from '~/Providers/ChatContext';
+import { clearWaitingJob } from '~/hooks/SSE/cache';
 
 export {
   ApprovalProvider as default,
@@ -21,6 +23,41 @@ export {
   useAskSubmitStatus,
 } from '@librechat/chat/components';
 export type { ResumeSubmitTransport, ToolApprovalDecisionDraft } from '@librechat/chat/components';
+
+function isStalePauseError(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') {
+    return false;
+  }
+  const status =
+    (error as { status?: number; response?: { status?: number } }).response?.status ??
+    (error as { status?: number }).status;
+  return status === 404 || status === 409 || status === 410;
+}
+
+/** A decision may wait for minutes. Its outcome counts although the chat was left meanwhile, which
+ *  the callbacks of `mutate` do not hear. */
+const settle = (
+  sent: Promise<unknown>,
+  { onSuccess, onError }: ApprovalResumeCallbacks,
+  queryClient: ReturnType<typeof useQueryClient>,
+  conversationId: string,
+  actionId?: string,
+): void => {
+  void sent.then(
+    () => {
+      void queryClient.cancelQueries([QueryKeys.activeJobs]);
+      clearWaitingJob(queryClient, conversationId);
+      if (actionId) setDraft({ id: getCardDraftId(conversationId, actionId), value: '' });
+      onSuccess();
+    },
+    (error) => {
+      if (isStalePauseError(error)) {
+        void queryClient.invalidateQueries([QueryKeys.activeJobs]);
+      }
+      onError(error);
+    },
+  );
+};
 
 /**
  * The app's resume adapter: conversation fields, ephemeral agent settings, and the
@@ -95,13 +132,30 @@ export function useChatApprovalHost(): ApprovalResumeHost {
         };
       },
       submitToolApproval: (body, callbacks) => {
-        latest.current.approvalMutation.mutate(body, callbacks);
+        settle(
+          latest.current.approvalMutation.mutateAsync(body),
+          callbacks,
+          queryClient,
+          body.conversationId,
+          body.actionId,
+        );
       },
       submitAskAnswer: (body, callbacks) => {
-        latest.current.askMutation.mutate(body, callbacks);
+        settle(
+          latest.current.askMutation.mutateAsync(body),
+          callbacks,
+          queryClient,
+          body.conversationId,
+          body.actionId,
+        );
       },
       submitToolInputs: (body, callbacks) => {
-        latest.current.inputMutation.mutate(body, callbacks);
+        settle(
+          latest.current.inputMutation.mutateAsync(body),
+          callbacks,
+          queryClient,
+          body.conversationId,
+        );
       },
       readMessages: () => {
         const chat = latest.current.chatContext;

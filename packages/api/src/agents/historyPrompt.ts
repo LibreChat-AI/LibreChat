@@ -18,9 +18,11 @@ import {
 } from './client';
 import { dropUnresolvedToolCallParts, stripUnresolvedToolCallParts } from './truncation';
 import { createHistoryContextNote } from './contextUpdates';
+import { partitionRequestAttachments } from './attachments';
 import { dropUnusableSummaryParts } from './compaction';
 import { filterPluginNotes } from './hooks/submission';
 import { isStableContextEnabled } from './promptCache';
+import { describeToolFiles } from '~/files/context';
 import { sentFileIds } from '~/files/encode/utils';
 import { readTextPolicy } from './policy';
 
@@ -53,7 +55,11 @@ function withoutSentPlaceholders(row: HistoryRow): HistoryRow {
 /** Adds what the model reads with a message's text: its files, quotes, event and plugin notes. */
 export function addMessageExtras(
   message: PromptRow,
-  row: Pick<HistoryRow, 'fileContext' | 'quotes' | 'pluginContext'> & { trigger?: EventTrigger },
+  row: Pick<HistoryRow, 'fileContext' | 'quotes' | 'pluginContext'> & {
+    trigger?: EventTrigger;
+    /** Names the message's files that only tools open. */
+    toolFiles?: string;
+  },
   files: TMessage['files'],
   policy: TextPolicy,
   config: NoteFilters | undefined,
@@ -62,6 +68,7 @@ export function addMessageExtras(
   if (Array.isArray(row.quotes) && row.quotes.length > 0) prependQuotes(message, row.quotes);
   const event = appendEvent(message, row.trigger, policy);
   applyAttachmentOnlyText(message, files);
+  prependContextText(message, row.toolFiles);
   const notes = appendPluginNotes(message, filterPluginNotes(row.pluginContext, config));
   return {
     recount: event.recount || notes.recount,
@@ -143,9 +150,12 @@ export function createHistoryPrompt({
   userName,
   assistantName,
   isVisionModel,
+  excludedFiles,
+  resendFiles,
 }: Omit<HistoryContextInput, 'messages' | 'req'> & {
   req: HistoryContextInput['req'] & {
     config?: NoteFilters & Parameters<typeof readTextPolicy>[0];
+    body?: { files?: readonly { file_id?: string }[] };
   };
   messages: readonly HistoryRow[];
   encoding: Parameters<typeof countFormattedMessageTokens>[1];
@@ -153,6 +163,10 @@ export function createHistoryPrompt({
   userName?: string;
   assistantName?: string;
   isVisionModel?: boolean;
+  /** Files that the chat leaves out. */
+  excludedFiles?: readonly string[];
+  /** `false`: earlier messages go without their files. */
+  resendFiles?: boolean;
 }): {
   format: (
     row: HistoryRow,
@@ -191,6 +205,21 @@ export function createHistoryPrompt({
     return message;
   }
 
+  /**
+   * The current message has no files of its own yet. Its turn also passes files of earlier
+   * messages, for the tools, so only those that the request names belong to it.
+   */
+  function readToolFiles(
+    row: HistoryRow,
+    index: number,
+    files: TMessage['files'],
+  ): string | undefined {
+    const earlier = index < messages.length - 1;
+    if (row.isCreatedByUser !== true || (earlier && resendFiles === false)) return undefined;
+    const own = row.files ?? partitionRequestAttachments(files ?? [], req?.body?.files ?? []).named;
+    return describeToolFiles(own.filter((file) => !excludedFiles?.includes(file?.file_id ?? '')));
+  }
+
   function canonical(row: HistoryRow, files: TMessage['files']): PromptRow {
     const message = base(row);
     if (Array.isArray(row.quotes) && row.quotes.length > 0) prependQuotes(message, row.quotes);
@@ -201,9 +230,10 @@ export function createHistoryPrompt({
   return {
     format(row, i, files) {
       const message = base(row);
-      const hasFile = Boolean(row.fileContext);
+      const toolFiles = readToolFiles(row, i, files);
+      const hasFile = Boolean(row.fileContext || toolFiles);
       const hasQuotes = Array.isArray(row.quotes) && row.quotes.length > 0;
-      const event = addMessageExtras(message, row, files, policy, req?.config);
+      const event = addMessageExtras(message, { ...row, toolFiles }, files, policy, req?.config);
 
       const isDeferred = deferAll ? row.isCreatedByUser === true : i === deferred;
       if (isDeferred) {

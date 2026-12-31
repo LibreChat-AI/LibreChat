@@ -222,14 +222,7 @@ const changed = (
     : request.acknowledgeWarnings === true || prepared.projection.requirePreview === true;
 
 const previewOf = (
-  prepared: {
-    hash: string;
-    card: TListingCard;
-    projection: { payload: Record<string, unknown> };
-    capabilities: ListingCapability[];
-    files: Array<{ path: string; size: number }>;
-    scan: { warnings: TListingScanFinding[] };
-  },
+  prepared: Prepared,
   changelog: string | undefined,
   published: boolean,
 ): TPublishPreview => ({

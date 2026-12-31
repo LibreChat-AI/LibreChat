@@ -19,12 +19,14 @@ import {
   getLegacyCredentialNames,
 } from '~/credentials';
 import { checkFilterActions, checkMessageFilterNames } from '~/protection/startup';
+import { checkDocumentService } from '~/files/documents/service';
 import { configureImageCredentials } from '~/files/credentials';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
 import { checkRangeSettings } from '../middleware/range';
 import { isEnabled, checkEmailConfig } from '~/utils';
 import { configureHashPool } from '~/auth/hashing';
 import { handleRateLimits } from './limits';
+import { isRagEnabled } from '~/files/rag';
 
 interface CredentialMetadata {
   _id: string;
@@ -280,20 +282,24 @@ export async function checkCredentialDatabase(): Promise<void> {
 }
 
 /**
- * Checks the health of auxiliary API's by attempting a fetch request to their respective `/health` endpoints.
- * Logs information or warning based on the API's availability and response.
+ * Probes the RAG health endpoint when configured.
  */
 export async function checkHealth(): Promise<void> {
+  const url = process.env.RAG_API_URL;
+  if (!isRagEnabled(url)) {
+    return;
+  }
+
   try {
-    const response = await fetch(`${process.env.RAG_API_URL}/health`, {
+    const response = await fetch(`${url}/health`, {
       signal: AbortSignal.timeout(SERVICE_REQUEST_TIMEOUT_MS),
     });
     if (response?.ok && response?.status === 200) {
-      logger.info(`RAG API is running and reachable at ${process.env.RAG_API_URL}.`);
+      logger.info(`RAG API is running and reachable at ${url}.`);
     }
   } catch {
     logger.warn(
-      `RAG API is either not running or not reachable at ${process.env.RAG_API_URL}, you may experience errors with file uploads.`,
+      `RAG API is either not running or not reachable at ${url}, you may experience errors with file uploads.`,
     );
   }
 }
@@ -394,6 +400,8 @@ export async function performStartupChecks(appConfig?: AppConfig): Promise<void>
   checkRangeSettings(process.env);
   configureHashPool(appConfig?.config?.passwordHashing);
   await configureImageCredentials(appConfig?.fileConfig?.imageGeneration?.contentCredentials);
+  /* Not awaited: the service may start after LibreChat, which works without it. */
+  void checkDocumentService();
   await checkHealth();
 }
 

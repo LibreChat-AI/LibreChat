@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { logger, FixedScheduleConflict } from '@librechat/data-schemas';
+import { logger, heldUntil, FixedScheduleConflict } from '@librechat/data-schemas';
 import { isCronCadence, isOnceCadence, ONCE_MAX_DAYS } from 'librechat-data-provider';
 import type {
   TCreateSchedule,
@@ -18,9 +18,9 @@ import type { ServerRequest } from '~/types';
 import {
   hasEnd,
   onceAt,
+  nextRunOf,
   storeCadence,
   isValidTimezone,
-  computeNextRunAt,
   isValidCronExpression,
   cadenceIntervalMinutes,
 } from './cadence';
@@ -58,7 +58,7 @@ export interface ScheduleWriteDeps {
   /** Whether this user's account deletion has begun. Fail-closed (unknown == true). */
   isUserDeleting: (userId: string) => Promise<boolean>;
   /** Whether this owner's runs need a stored sign-in they do not have, as each fire checks. */
-  isSignInRequired?: (userId: string) => Promise<boolean>;
+  isSignInRequired?: (userId: string, needed: boolean) => Promise<boolean>;
 }
 
 /** Why a write was refused, for a caller that has to tell the reasons apart. */
@@ -70,6 +70,8 @@ export type RefusalCode =
   | 'invalid_cron'
   | 'interval_too_short'
   | 'time_passed'
+  | 'start_after_end'
+  | 'max_runs_used'
   | 'too_far_ahead'
   | 'agent_not_accessible'
   | 'files_not_found'
@@ -124,6 +126,15 @@ export const FILES_NOT_KEPT: Refusal = refuse(500, 'unavailable', {
 export const TIME_PASSED: Refusal = refuse(400, 'time_passed', {
   error: 'The schedule has no run left: its time has passed',
   code: 'time_passed',
+});
+export const START_AFTER_END: Refusal = refuse(400, 'start_after_end', {
+  error: 'The schedule starts after it ends',
+  code: 'start_after_end',
+});
+/** Every run the schedule may have has started, so it needs more of them to go on. */
+export const MAX_RUNS_USED: Refusal = refuse(400, 'max_runs_used', {
+  error: 'The schedule has already had that many runs',
+  code: 'max_runs_used',
 });
 const TOO_FAR_AHEAD = refuse(400, 'too_far_ahead', {
   error: `A schedule that runs once can be at most ${ONCE_MAX_DAYS} days ahead`,
@@ -199,9 +210,29 @@ async function compensateLateCreate(
   return marked != null;
 }
 
-/** The end a schedule is stored with. One that runs once ends with its run. */
-export function readEnd(cadence: StoredCadence, endsAt?: string | null): Date | undefined {
-  return endsAt == null || onceAt(cadence) != null ? undefined : new Date(endsAt);
+type Bounds = Pick<ISchedule, 'startsAt' | 'endsAt' | 'maxRuns'>;
+
+/** The start, end and number of runs a schedule is stored with. One that runs once has none. */
+export function readBounds(
+  cadence: StoredCadence,
+  { startsAt, endsAt, maxRuns }: Pick<TUpdateSchedule, 'startsAt' | 'endsAt' | 'maxRuns'>,
+  kept: Bounds = {},
+): Bounds {
+  if (onceAt(cadence) != null) return {};
+  const read = (value: string | null | undefined, stored?: Date) => {
+    if (value === undefined) return stored;
+    return value === null ? undefined : new Date(value);
+  };
+  return {
+    startsAt: read(startsAt, kept.startsAt),
+    endsAt: read(endsAt, kept.endsAt),
+    maxRuns: maxRuns === undefined ? kept.maxRuns : (maxRuns ?? undefined),
+  };
+}
+
+/** Whether the start leaves no time before the end. */
+export function startsTooLate({ startsAt, endsAt }: Bounds): boolean {
+  return startsAt != null && endsAt != null && startsAt >= endsAt;
 }
 
 /** Bounded attempts to extend the upload hold on a schedule's attachments. */
@@ -242,6 +273,8 @@ export function computeCreateDigest(payload: TCreateSchedule): string {
     cadence: digestCadence(payload.cadence),
     file_ids: payload.file_ids ?? null,
     ...(payload.endsAt !== undefined && { endsAt: payload.endsAt }),
+    ...(payload.startsAt !== undefined && { startsAt: payload.startsAt }),
+    ...(payload.maxRuns !== undefined && { maxRuns: payload.maxRuns }),
     // `!== undefined`, NOT `!= null`: an OMITTED field still digests byte-identically
     // to a payload from before project scope existed, so an in-flight create retried
     // across the upgrade matches its own row — but an explicit `null` is a different
@@ -413,11 +446,12 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
    * with a reason has its own way out, and an unanswered lookup keeps the servers' own.
    */
   async function needsSignIn({ outcomes }: PreflightError, userId: string): Promise<boolean> {
-    const signedOut = outcomes.some(
+    const refused = outcomes.some(
       ({ status, reason }) => status === 'mcp_reauth_required' && reason == null,
     );
-    if (!signedOut || !deps.isSignInRequired) return false;
-    return deps.isSignInRequired(userId).catch(() => false);
+    if (!refused || !deps.isSignInRequired) return false;
+    const needed = outcomes.some(({ signedOut }) => signedOut === true);
+    return deps.isSignInRequired(userId, needed).catch(() => false);
   }
 
   async function checkMCP(
@@ -485,7 +519,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
       return refuse(400, 'invalid_timezone', { error: 'Invalid IANA timezone' });
     }
     const timezone = payload.timezone ?? storedTimezone;
-    // Rejected here rather than left to `computeNextRunAt` returning null, which the
+    // Rejected here rather than left to `nextRunOf` returning null, which the
     // engine reads as an unreadable cadence and disables, giving the user a saved
     // schedule that never fires.
     if (
@@ -636,12 +670,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
       }
       if (await deps.isUserDeleting(user.id)) return ACCOUNT_DELETING;
       if (existing.enabled && existing.nextRunAt == null) {
-        const next = computeNextRunAt({
-          cadence: existing.cadence,
-          timezone: existing.timezone,
-          scheduleId: existing.id,
-          endsAt: existing.endsAt,
-        });
+        const next = nextRunOf(existing);
         if (next != null) {
           try {
             await deps.methods.armSchedule(existing.id, next);
@@ -757,15 +786,11 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
     const untimely = checkTiming(payload.cadence, payload.timezone, limits);
     if (untimely) return { ok: false, error: untimely };
     const cadence = storeCadence(payload.cadence, payload.timezone);
-    const endsAt = readEnd(cadence, payload.endsAt);
-    const next = computeNextRunAt({
-      cadence,
-      timezone: payload.timezone,
-      scheduleId: id,
-      endsAt,
-    });
+    const bounds = readBounds(cadence, payload);
+    if (startsTooLate(bounds)) return { ok: false, error: START_AFTER_END };
+    const next = nextRunOf({ id, cadence, timezone: payload.timezone, ...bounds });
     // Also for one created turned off: with its time gone it could never be turned on.
-    if (next == null && hasEnd({ cadence, endsAt })) return { ok: false, error: TIME_PASSED };
+    if (next == null && hasEnd({ cadence, ...bounds })) return { ok: false, error: TIME_PASSED };
     const nextRunAt = payload.enabled ? next : undefined;
     // Retain attachments BEFORE creating, so a persisted (claimable) schedule never
     // references uploads still eligible for TTL expiry: that leaves no create-then-
@@ -794,7 +819,10 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
           ...fields,
           ...consent,
           cadence,
-          endsAt,
+          startsAt: bounds.startsAt,
+          endsAt: bounds.endsAt,
+          maxRuns: bounds.maxRuns,
+          retryAt: heldUntil(bounds),
           ...(source && { origin: { conversationId: source.conversationId } }),
           chatProjectId: project.value,
           id,

@@ -8,6 +8,7 @@ import {
   SKILL_BODY_MAX_LENGTH,
   SKILL_NAME_PATTERN as SKILL_NAME_PATTERN_SHARED,
   skillLearningModes,
+  skillFrontmatterOpening,
 } from 'librechat-data-provider';
 import type { CodeEnvRef, SkillLearningMode } from 'librechat-data-provider';
 import type { Model, Types, QueryFilter } from 'mongoose';
@@ -20,7 +21,7 @@ import type {
 } from '~/types/skill';
 import type { ISkillUploadIntentDocument } from '~/types/skillDeletion';
 import type { IAgent } from '~/types/agent';
-import { createSkillLifecycleMethods } from './skillLifecycle';
+import { createSkillLifecycleMethods, publishSkillFiles } from './skillLifecycle';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createSkillRevisionMethods } from './skillRevision';
 import { isValidObjectIdString } from '~/utils/objectId';
@@ -85,9 +86,6 @@ const SKILL_LEARNING_TARGET_PROJECTION = {
 
 type SkillFileUpsertResult = {
   value: (ISkillFile & { _id: Types.ObjectId }) | null;
-  lastErrorObject?: {
-    updatedExisting?: boolean;
-  };
 };
 
 /** Partition an issue list into blocking errors and non-blocking warnings. */
@@ -995,7 +993,7 @@ function extractFlagFromBody(
     return { status: 'absent' };
   }
   const trimmed = body.trim();
-  if (!/^---(?:[ \t]+#[^\r\n]*)?[ \t]*\r?\n/.test(trimmed)) {
+  if (!skillFrontmatterOpening(trimmed)) {
     return { status: 'absent' };
   }
   const after = trimmed.slice(3);
@@ -1213,6 +1211,7 @@ export function createSkillMethods(
     skillId: Types.ObjectId | string,
   ) => Promise<Array<ISkillFile & { _id: Types.ObjectId }>>;
   upsertSkillFile: (row: UpsertSkillFileInput) => Promise<ISkillFile & { _id: Types.ObjectId }>;
+  reconcileSkillFiles: (skillId: Types.ObjectId | string) => Promise<void>;
   deleteSkillFile: (
     skillId: Types.ObjectId | string,
     relativePath: string,
@@ -2141,39 +2140,6 @@ export function createSkillMethods(
     return rows as unknown as Array<ISkill & { _id: Types.ObjectId }>;
   }
 
-  /**
-   * Atomically bumps `Skill.version` and adjusts `fileCount` by `delta`.
-   * `delta` is `+1` when a new file is inserted, `-1` when one is deleted, and
-   * `0` when an existing file is replaced in place.
-   *
-   * NOTE on consistency: this runs as a **separate** MongoDB operation from
-   * the `upsertSkillFile` / `deleteSkillFile` that triggers it. MongoDB only
-   * provides multi-document ACID via transactions (which require a replica
-   * set), and LibreChat does not currently require that deployment shape. In
-   * the rare case where a SkillFile write succeeds but the subsequent
-   * `findByIdAndUpdate` here fails (connection drop, primary failover mid-
-   * request), the `fileCount` on the parent Skill will drift from the true
-   * row count until the next successful upsert/delete corrects it. Options if
-   * this ever shows up in practice:
-   *   - wrap both ops in a transaction (requires a replica set)
-   *   - periodic reconciliation: `fileCount = count(skill_files where skillId = ?)`
-   *   - treat `fileCount` as advisory and recompute on read when accuracy
-   *     matters
-   * For phase 1, skill files are stubbed at the upload boundary, so the risk
-   * window doesn't open in practice.
-   */
-  async function bumpSkillVersionAndAdjustFileCount(
-    skillId: Types.ObjectId | string,
-    delta: number,
-  ): Promise<void> {
-    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
-    const updateOps: Record<string, Record<string, number>> = { $inc: { version: 1 } };
-    if (delta !== 0) {
-      updateOps.$inc.fileCount = delta;
-    }
-    await Skill.findByIdAndUpdate(skillId, updateOps);
-  }
-
   async function listSkillFiles(
     skillId: Types.ObjectId | string,
   ): Promise<Array<ISkillFile & { _id: Types.ObjectId }>> {
@@ -2193,7 +2159,8 @@ export function createSkillMethods(
       _id: row.skillId,
       deletingAt: { $exists: false },
     })
-      .select('_id')
+      .select('version')
+      .read('primary')
       .lean();
     if (!parent) {
       throw Object.assign(new Error('Skill is being deleted'), { code: 'SKILL_DELETING' });
@@ -2310,7 +2277,7 @@ export function createSkillMethods(
         }
         throw error;
       }
-      await bumpSkillVersionAndAdjustFileCount(row.skillId, 1);
+      await publishSkillFiles(mongoose, row.skillId, parent.version);
       return created.toObject() as unknown as ISkillFile & { _id: Types.ObjectId };
     }
     const result = (await SkillFile.findOneAndUpdate(
@@ -2336,9 +2303,12 @@ export function createSkillMethods(
       (error as Error & { code?: string }).code = 'SKILL_FILE_UPSERT_NOT_FOUND';
       throw error;
     }
-    const delta = result.lastErrorObject?.updatedExisting === false ? 1 : 0;
-    await bumpSkillVersionAndAdjustFileCount(row.skillId, delta);
+    await publishSkillFiles(mongoose, row.skillId, parent.version);
     return current;
+  }
+
+  async function reconcileSkillFiles(skillId: Types.ObjectId | string): Promise<void> {
+    await publishSkillFiles(mongoose, skillId, undefined, true);
   }
 
   async function deleteSkillFile(
@@ -2351,7 +2321,8 @@ export function createSkillMethods(
       _id: skillId,
       deletingAt: { $exists: false },
     })
-      .select('_id')
+      .select('version')
+      .read('primary')
       .lean();
     if (!parent) {
       throw Object.assign(new Error('Skill is being deleted'), { code: 'SKILL_DELETING' });
@@ -2363,9 +2334,10 @@ export function createSkillMethods(
       ...(expectedFileId != null ? { file_id: expectedFileId } : {}),
     });
     if (!res.deletedCount) {
+      await reconcileSkillFiles(skillId);
       return { deleted: false };
     }
-    await bumpSkillVersionAndAdjustFileCount(skillId, -1);
+    await publishSkillFiles(mongoose, skillId, parent.version);
     return { deleted: true };
   }
 
@@ -2451,6 +2423,7 @@ export function createSkillMethods(
     listSkillsBySource,
     listSkillFiles,
     upsertSkillFile,
+    reconcileSkillFiles,
     deleteSkillFile,
     getSkillFileByPath,
     updateSkillFileContent,

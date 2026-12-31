@@ -2,6 +2,7 @@ import type { Case, Seen } from './harness.mts';
 import type { Turn } from './provider.mts';
 import { golden as record, setup } from './harness.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -56,7 +57,7 @@ async function approved(run: Case, way: 'due' | 'now', tools: string[]): Promise
     name: 'Golden schedule',
     prompt: 'What is new?',
     agent_id: agent,
-    cadence: { frequency: 'daily', hour: 8, minute: 0 },
+    cadence: DAILY,
     timezone: 'America/New_York',
     target: 'new',
     enabled: true,

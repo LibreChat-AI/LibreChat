@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import {
   CREDENTIAL_RETIREMENT_INCOMPLETE_CODE,
+  TWO_FACTOR_SIGN_IN_EXPIRED_CODE,
   TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE,
 } from 'librechat-data-provider';
 import type { AuthMethod, TwoFactorEnrollmentUpdate } from '@librechat/data-schemas';
@@ -11,8 +12,10 @@ import type {
   TwoFactorEnrollmentRequest,
   TwoFactorEnrollmentDependencies,
   StoredTwoFactorAccount,
+  TwoFactorTokenCredential,
 } from './twoFactor';
 import type { UserDocumentId } from '~/auth/verification';
+import type { ExternalSignInService } from './external';
 import type { SignInListener } from './renewal';
 import {
   TOKEN_RETIREMENT_FIELDS,
@@ -72,6 +75,24 @@ export function clearEnrollmentNonces<T extends TwoFactorEnrollmentUpdate>(
     twoFactorFinalizationNonceHash: null,
   };
 }
+
+export type TwoFactorDisableUpdate = {
+  totpSecret: null;
+  backupCodes: never[];
+  twoFactorEnabled: false;
+  pendingTotpSecret: null;
+  pendingBackupCodes: never[];
+} & ClearedEnrollmentNonces;
+
+/** Turns two-factor off: the secret, the backup codes and whatever a setup had staged. */
+export const createTwoFactorDisableUpdate = (): TwoFactorDisableUpdate =>
+  clearEnrollmentNonces({
+    totpSecret: null,
+    backupCodes: [],
+    twoFactorEnabled: false,
+    pendingTotpSecret: null,
+    pendingBackupCodes: [],
+  });
 
 type SetupWrite = {
   pendingTotpSecret: string;
@@ -136,6 +157,8 @@ export interface EnrollmentControllerDependencies
   extends Omit<TwoFactorEnrollmentDependencies, 'getUserById' | 'getTOTPSecret'> {
   endpoint?: string;
   onSignIn?: SignInListener;
+  /** Finishes sign-ins through an outside provider that wait for this code. */
+  externalSignIn?: Pick<ExternalSignInService, 'isWaiting' | 'finish' | 'withdraw'>;
   getAppConfig?: TwoFactorConfigReader;
   updateUser: EnrollmentUserWrite;
   /** Resolves once no cached auth document from before the enrollment can be served. */
@@ -216,6 +239,16 @@ const RETIREMENT_INCOMPLETE_BODY = {
   message: 'Two-factor authentication is on, but other sessions may stay signed in. Sign in again.',
 };
 
+const CHALLENGE_EXPIRED_BODY = {
+  code: TWO_FACTOR_SIGN_IN_EXPIRED_CODE,
+  message: 'Invalid or expired temporary token',
+};
+
+const SIGN_IN_EXPIRED_BODY = {
+  code: TWO_FACTOR_SIGN_IN_EXPIRED_CODE,
+  message: 'This sign-in is over. Sign in again.',
+};
+
 export function createEnrollmentControllers(
   deps: EnrollmentControllerDependencies,
 ): EnrollmentControllers {
@@ -224,6 +257,39 @@ export function createEnrollmentControllers(
     user: StoredTwoFactorAccount,
     userId: string,
   ): Promise<void> => withdrawMintedSession(res, user, userId, deps);
+
+  /** Goes on where the provider's callback stopped; the browser loads the page it would have got. */
+  const finishExternal = async (
+    req: ChallengeRequest,
+    res: Response,
+    credential: TwoFactorTokenCredential,
+    user: StoredTwoFactorAccount,
+  ): Promise<Response> => {
+    const finished = await deps.externalSignIn?.finish(req, res, credential);
+    if (!finished) {
+      return res.status(401).json(SIGN_IN_EXPIRED_BODY);
+    }
+    const withdraw = async () => {
+      deps.externalSignIn?.withdraw(req, res, finished.user);
+      await revokeMintedSession(res, user, credential.userId);
+    };
+    const retirement = await recheckMintedCredential(
+      () => deps.getUserById(credential.userId, TOKEN_RETIREMENT_FIELDS),
+      withdraw,
+    );
+    if (!retirement || isTokenRetired(credential, retirement)) {
+      logger.warn(
+        `[verify2FAWithTempToken] The account changed while a sign-in finished: userId=${credential.userId}`,
+      );
+      await withdraw();
+      return res.status(401).json(SIGN_IN_EXPIRED_BODY);
+    }
+    res.status(200).json({ redirectTo: finished.redirectTo });
+    if (!finished.admin) {
+      deps.onSignIn?.(finished.user);
+    }
+    return res;
+  };
 
   const verify2FAWithTempToken = async (
     req: ChallengeRequest,
@@ -237,7 +303,13 @@ export function createEnrollmentControllers(
 
       const credential = verifyTwoFactorLoginChallengeToken(tempToken, process.env.JWT_SECRET);
       if (!credential) {
-        return res.status(401).json({ message: 'Invalid or expired temporary token' });
+        return res.status(401).json(CHALLENGE_EXPIRED_BODY);
+      }
+
+      /** Asked before the code, so a sign-in that is over spends no backup code. */
+      const external = credential.signIn != null;
+      if (external && !(await deps.externalSignIn?.isWaiting(req, credential))) {
+        return res.status(401).json(SIGN_IN_EXPIRED_BODY);
       }
 
       const user = await deps.getUserById(credential.userId, '+totpSecret +backupCodes');
@@ -245,7 +317,7 @@ export function createEnrollmentControllers(
         return res.status(400).json({ message: '2FA is not enabled for this user' });
       }
 
-      if (isCredentialLoginBlockedByTwoFactorPolicy(user)) {
+      if (!external && isCredentialLoginBlockedByTwoFactorPolicy(user)) {
         logger.warn(
           `[verify2FAWithTempToken] Refused a password challenge for a federated record under required 2FA [provider: ${user.provider}]`,
         );
@@ -259,7 +331,7 @@ export function createEnrollmentControllers(
         logger.warn(
           `[verify2FAWithTempToken] Challenge predates enrollment or password reset: userId=${credential.userId}`,
         );
-        return res.status(401).json({ message: 'Invalid or expired temporary token' });
+        return res.status(401).json(CHALLENGE_EXPIRED_BODY);
       }
 
       const secret = await deps.getTOTPSecret(user.totpSecret);
@@ -279,6 +351,10 @@ export function createEnrollmentControllers(
         return res.status(401).json({ message: 'Invalid 2FA code or backup code' });
       }
 
+      if (external) {
+        return await finishExternal(req, res, credential, user);
+      }
+
       const userData = sanitizeUser(user, deps.endpoint);
       const authToken = await deps.setAuthTokens(user._id, res, null, req, {
         authMethod: credential.authMethod,
@@ -292,7 +368,7 @@ export function createEnrollmentControllers(
           `[verify2FAWithTempToken] Password was reset while the challenge was being verified: userId=${credential.userId}`,
         );
         await revokeMintedSession(res, user, credential.userId);
-        return res.status(401).json({ message: 'Invalid or expired temporary token' });
+        return res.status(401).json(CHALLENGE_EXPIRED_BODY);
       }
 
       res.status(200).json({ token: authToken, user: userData });

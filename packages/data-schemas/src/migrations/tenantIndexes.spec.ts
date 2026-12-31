@@ -119,6 +119,7 @@ describe('dropSupersededTenantIndexes', () => {
           { idOnTheSource: 1, source: 1 },
           { unique: true, name: 'idOnTheSource_1_source_1' },
         );
+      await db.collection('groups').createIndex({ name: 1 }, { unique: true, name: 'name_1' });
 
       await db.createCollection('skillsyncstatuses');
       await db
@@ -378,6 +379,25 @@ describe('operator migration', () => {
     expect(rerun.errors).toEqual([]);
     expect(rerun.dropped).toEqual([]);
     expect(await roles.indexes()).toEqual(indexes);
+  });
+
+  it('drops a legacy unique groups.name_1 index so migration finishes and tenants can share group names', async () => {
+    const groups = instance.connection.db!.collection('groups');
+    await groups.createIndex({ name: 1 }, { unique: true });
+    await groups.insertOne({ name: 'Engineering', source: 'local', tenantId: 'tenant-a' });
+    await expect(
+      groups.insertOne({ name: 'Engineering', source: 'local', tenantId: 'tenant-b' }),
+    ).rejects.toThrow(/E11000|duplicate key/);
+
+    const result = await migrateTenantIndexes(instance.connection);
+    expect(result.errors).toEqual([]);
+    expect(result.dropped).toEqual(['groups.name_1']);
+    expect(
+      (await groups.indexes()).find((index) => index.name === 'name_1')?.unique,
+    ).toBeUndefined();
+
+    await groups.insertOne({ name: 'Engineering', source: 'local', tenantId: 'tenant-b' });
+    expect(await groups.countDocuments({ name: 'Engineering' })).toBe(2);
   });
 
   it('retains legacy constraints when replacement creation fails', async () => {

@@ -250,6 +250,11 @@ export function golden(
       : provider.attempts;
     const conversations = await store.fresh('conversations');
     const messages = await store.fresh('messages');
+    // Check the storage-only marker separately from the recorded turn.
+    for (const message of messages) {
+      assert.equal(message.trashAware, true);
+      delete message.trashAware;
+    }
     const recorded = current.names.apply({
       caller: seen,
       provider: attempts,

@@ -6,8 +6,6 @@ jest.mock('form-data', () => {
     getHeaders: jest
       .fn()
       .mockReturnValue({ 'content-type': 'multipart/form-data; boundary=---boundary' }),
-    getBuffer: jest.fn().mockReturnValue(Buffer.from('mock-form-data')),
-    getLength: jest.fn().mockReturnValue(100),
   }));
 });
 jest.mock('https-proxy-agent', () => ({
@@ -25,15 +23,7 @@ jest.mock('axios', () => {
   const mockAxiosInstance = {
     get: jest.fn().mockResolvedValue({ data: {} }),
     post: jest.fn().mockResolvedValue({ data: {} }),
-    put: jest.fn().mockResolvedValue({ data: {} }),
     delete: jest.fn().mockResolvedValue({ data: {} }),
-    interceptors: {
-      request: { use: jest.fn(), eject: jest.fn(), clear: jest.fn() },
-      response: { use: jest.fn(), eject: jest.fn(), clear: jest.fn() },
-    },
-    defaults: {
-      proxy: null,
-    },
   };
 
   return {
@@ -71,7 +61,6 @@ jest.mock('~/utils/key', () => ({
 import * as fs from 'fs';
 import axios from 'axios';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import type { Readable } from 'stream';
 import type {
   MistralFileUploadResponse,
   MistralSignedUrlResponse,
@@ -81,6 +70,7 @@ import type {
 import { logger as mockLogger } from '@librechat/data-schemas';
 import { EmptyExtractedTextError } from '~/files/upload/errors';
 import { decryptConfigSecret, isEncryptedSecretPayload } from '~/admin/secrets';
+import { ClientDisconnectedError } from '~/utils/streams';
 import { logAxiosError } from '~/utils/axios';
 import { readFileAsBuffer } from '~/utils/files';
 import { loadServiceKey } from '~/utils/key';
@@ -96,22 +86,8 @@ import {
   performOCR,
 } from './crud';
 
-interface MockReadStream extends Partial<Readable> {
-  on: jest.Mock;
-  pipe: jest.Mock;
-  pause: jest.Mock;
-  resume: jest.Mock;
-  emit: jest.Mock;
-  once: jest.Mock;
-  destroy: jest.Mock;
-  path?: string;
-  fd?: number;
-  flags?: string;
-  mode?: number;
-  autoClose?: boolean;
-  bytesRead?: number;
-  closed?: boolean;
-  pending?: boolean;
+function mockUploadStream() {
+  (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue({ destroy: jest.fn() });
 }
 
 const mockAxios = jest.mocked(axios);
@@ -160,40 +136,7 @@ describe('MistralOCR Service', () => {
   });
 
   describe('uploadDocumentToMistral', () => {
-    beforeEach(() => {
-      // Create a more complete mock for file streams that FormData can work with
-      const mockReadStream: MockReadStream = {
-        on: jest.fn().mockImplementation(function (
-          this: MockReadStream,
-          event: string,
-          handler: () => void,
-        ) {
-          // Simulate immediate 'end' event to make FormData complete processing
-          if (event === 'end') {
-            handler();
-          }
-          return this;
-        }),
-        pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-          return this;
-        }),
-        pause: jest.fn(),
-        resume: jest.fn(),
-        emit: jest.fn(),
-        once: jest.fn(),
-        destroy: jest.fn(),
-        path: '/path/to/test.pdf',
-        fd: 1,
-        flags: 'r',
-        mode: 0o666,
-        autoClose: true,
-        bytesRead: 0,
-        closed: false,
-        pending: false,
-      };
-
-      (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
-    });
+    beforeEach(mockUploadStream);
 
     it('destroys the upload stream when the request fails (async SSRF block)', async () => {
       const err = Object.assign(new Error('SSRF protection'), { code: 'ESSRF' });
@@ -220,36 +163,31 @@ describe('MistralOCR Service', () => {
       };
       mockAxios.post!.mockResolvedValueOnce(mockResponse);
 
-      try {
-        const result = await uploadDocumentToMistral({
-          filePath: '/path/to/test.pdf',
-          fileName: 'test.pdf',
-          apiKey: 'test-api-key',
-        });
+      const result = await uploadDocumentToMistral({
+        filePath: '/path/to/test.pdf',
+        fileName: 'test.pdf',
+        apiKey: 'test-api-key',
+      });
 
-        // Check that createReadStream was called with the correct file path
-        expect(jest.mocked(fs).createReadStream).toHaveBeenCalledWith('/path/to/test.pdf');
+      // Check that createReadStream was called with the correct file path
+      expect(jest.mocked(fs).createReadStream).toHaveBeenCalledWith('/path/to/test.pdf');
 
-        // Since we're mocking FormData, we'll just check that axios was called correctly
-        expect(mockAxios.post).toHaveBeenCalledWith(
-          'https://api.mistral.ai/v1/files',
-          expect.anything(),
-          expect.objectContaining({
-            headers: expect.objectContaining({
-              Authorization: 'Bearer test-api-key',
-            }),
-            maxBodyLength: Infinity,
-            maxContentLength: 128 * 1024,
-            maxRedirects: 0,
-            httpAgent: expect.anything(),
-            httpsAgent: expect.anything(),
+      // Since we're mocking FormData, we'll just check that axios was called correctly
+      expect(mockAxios.post).toHaveBeenCalledWith(
+        'https://api.mistral.ai/v1/files',
+        expect.anything(),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-api-key',
           }),
-        );
-        expect(result).toEqual(mockResponse.data);
-      } catch (error) {
-        console.error('Test error:', error);
-        throw error;
-      }
+          maxBodyLength: Infinity,
+          maxContentLength: 128 * 1024,
+          maxRedirects: 0,
+          httpAgent: expect.anything(),
+          httpsAgent: expect.anything(),
+        }),
+      );
+      expect(result).toEqual(mockResponse.data);
     });
 
     it('should handle errors during document upload', async () => {
@@ -307,7 +245,9 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow();
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error fetching signed URL:', errorMessage);
+      expect(mockLogger.error).toHaveBeenCalledWith('Error fetching signed URL.', {
+        type: 'Error',
+      });
     });
 
     it('omits provider error content when protected logging is active', async () => {
@@ -321,10 +261,14 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow('Error fetching signed URL.');
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error fetching signed URL.', {
-        type: 'Error',
-        status: 502,
-      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error fetching signed URL. (status=502, reason=Bad Gateway)',
+        {
+          type: 'Error',
+          status: 502,
+          reason: 'Bad Gateway',
+        },
+      );
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
   });
@@ -381,10 +325,9 @@ describe('MistralOCR Service', () => {
         }),
       ).resolves.not.toThrow();
 
-      expect(mockLogger.error).toHaveBeenCalledWith(
-        'Error deleting Mistral file file-789:',
-        expect.any(Error),
-      );
+      expect(mockLogger.error).toHaveBeenCalledWith('Error deleting Mistral file file-789.', {
+        type: 'Error',
+      });
     });
 
     it('omits provider response data when protected cleanup logging is active', async () => {
@@ -398,10 +341,14 @@ describe('MistralOCR Service', () => {
         }),
       ).resolves.not.toThrow();
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error deleting Mistral file file-789.', {
-        type: 'Error',
-        status: 502,
-      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error deleting Mistral file file-789. (status=502, reason=Bad Gateway)',
+        {
+          type: 'Error',
+          status: 502,
+          reason: 'Bad Gateway',
+        },
+      );
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
   });
@@ -525,7 +472,48 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow();
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR:', errorMessage);
+      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
+        type: 'Error',
+      });
+    });
+
+    it('logs status, error code, and short reason for OCR failures without filters', async () => {
+      mockAxios.post!.mockRejectedValueOnce(
+        Object.assign(new Error('Request failed with status code 400'), {
+          isAxiosError: true,
+          code: 'ERR_BAD_REQUEST',
+          response: {
+            status: 400,
+            data: { detail: 'verbose response payload', extra: 'unused' },
+          },
+        }),
+      );
+
+      await expect(
+        performOCR({
+          apiKey: 'test-api-key',
+          url: 'https://document-url.com',
+        }),
+      ).rejects.toThrow('Error performing OCR.');
+
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error performing OCR. (status=400, error_code=ERR_BAD_REQUEST, reason=Bad Request)',
+        {
+          type: 'Error',
+          status: 400,
+          code: 'ERR_BAD_REQUEST',
+          reason: 'Bad Request',
+        },
+      );
+      const { redactMessage } =
+        jest.requireActual<typeof import('@librechat/data-schemas')>('@librechat/data-schemas');
+      const [loggedMessage] = jest.mocked(mockLogger.error).mock.calls[0];
+      expect(redactMessage(String(loggedMessage))).toBe(
+        'Error performing OCR. (status=400, error_code=ERR_BAD_REQUEST, reason=Bad Request)',
+      );
+      expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain(
+        'verbose response payload',
+      );
     });
 
     it('omits provider response data when protected OCR logging is active', async () => {
@@ -539,10 +527,14 @@ describe('MistralOCR Service', () => {
         }),
       ).rejects.toThrow('Error performing OCR.');
 
-      expect(mockLogger.error).toHaveBeenCalledWith('Error performing OCR.', {
-        type: 'Error',
-        status: 502,
-      });
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error performing OCR. (status=502, reason=Bad Gateway)',
+        {
+          type: 'Error',
+          status: 502,
+          reason: 'Bad Gateway',
+        },
+      );
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
 
@@ -564,42 +556,31 @@ describe('MistralOCR Service', () => {
 
       expect(mockLogger.warn).toHaveBeenCalledWith(`Error performing OCR. ${timeoutErrorMessage}`);
     });
+
+    it('logs client disconnects at debug level without error metadata', async () => {
+      const controller = new AbortController();
+      controller.abort(new ClientDisconnectedError());
+      mockAxios.post!.mockRejectedValueOnce({
+        code: 'ERR_CANCELED',
+        message: 'canceled',
+        config: { signal: controller.signal },
+      });
+
+      await expect(
+        performOCR({
+          apiKey: 'test-api-key',
+          url: 'https://document-url.com',
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow('Error performing OCR.');
+
+      expect(mockLogger.debug).toHaveBeenCalledWith('Error performing OCR. Client disconnected');
+      expect(mockLogger.error).not.toHaveBeenCalled();
+    });
   });
 
   describe('uploadMistralOCR', () => {
-    beforeEach(() => {
-      const mockReadStream: MockReadStream = {
-        on: jest.fn().mockImplementation(function (
-          this: MockReadStream,
-          event: string,
-          handler: () => void,
-        ) {
-          // Simulate immediate 'end' event to make FormData complete processing
-          if (event === 'end') {
-            handler();
-          }
-          return this;
-        }),
-        pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-          return this;
-        }),
-        pause: jest.fn(),
-        resume: jest.fn(),
-        emit: jest.fn(),
-        once: jest.fn(),
-        destroy: jest.fn(),
-        path: '/tmp/upload/file.pdf',
-        fd: 1,
-        flags: 'r',
-        mode: 0o666,
-        autoClose: true,
-        bytesRead: 0,
-        closed: false,
-        pending: false,
-      };
-
-      (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
-    });
+    beforeEach(mockUploadStream);
 
     it('should process OCR for a file with standard configuration', async () => {
       // Setup mocks
@@ -1163,10 +1144,6 @@ describe('MistralOCR Service', () => {
     it('should use literal values in configuration when provided directly', async () => {
       // We'll still mock this but it should not be used for literal values
       mockLoadAuthValues.mockResolvedValue({});
-
-      // Clear all previous mocks
-      mockAxios.post!.mockClear();
-      mockAxios.get!.mockClear();
 
       // 1. First mock: File upload response
       mockAxios.post!.mockImplementationOnce(() =>
@@ -1766,37 +1743,6 @@ describe('MistralOCR Service', () => {
       beforeEach(() => {
         // Clean up any PROXY env var from previous tests
         delete process.env.PROXY;
-        const mockReadStream: MockReadStream = {
-          on: jest.fn().mockImplementation(function (
-            this: MockReadStream,
-            event: string,
-            handler: () => void,
-          ) {
-            // Simulate immediate 'end' event to make FormData complete processing
-            if (event === 'end') {
-              handler();
-            }
-            return this;
-          }),
-          pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-            return this;
-          }),
-          pause: jest.fn(),
-          resume: jest.fn(),
-          emit: jest.fn(),
-          once: jest.fn(),
-          destroy: jest.fn(),
-          path: '/tmp/upload/file.pdf',
-          fd: 1,
-          flags: 'r',
-          mode: 0o666,
-          autoClose: true,
-          bytesRead: 0,
-          closed: false,
-          pending: false,
-        };
-
-        (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
       });
 
       it('should preserve hardcoded baseURL when only apiKey is an env var', async () => {
@@ -1966,41 +1912,6 @@ describe('MistralOCR Service', () => {
     });
 
     describe('File cleanup', () => {
-      beforeEach(() => {
-        const mockReadStream: MockReadStream = {
-          on: jest.fn().mockImplementation(function (
-            this: MockReadStream,
-            event: string,
-            handler: () => void,
-          ) {
-            if (event === 'end') {
-              handler();
-            }
-            return this;
-          }),
-          pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-            return this;
-          }),
-          pause: jest.fn(),
-          resume: jest.fn(),
-          emit: jest.fn(),
-          once: jest.fn(),
-          destroy: jest.fn(),
-          path: '/tmp/upload/file.pdf',
-          fd: 1,
-          flags: 'r',
-          mode: 0o666,
-          autoClose: true,
-          bytesRead: 0,
-          closed: false,
-          pending: false,
-        };
-
-        (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
-        // Clear all mocks before each test
-        mockAxios.delete!.mockClear();
-      });
-
       it('should delete the uploaded file after successful OCR processing', async () => {
         mockLoadAuthValues.mockResolvedValue({
           OCR_API_KEY: 'test-api-key',
@@ -2247,8 +2158,8 @@ describe('MistralOCR Service', () => {
 
         // Verify error was logged
         expect(mockLogger.error).toHaveBeenCalledWith(
-          'Error deleting Mistral file file-cleanup-789:',
-          expect.any(Error),
+          'Error deleting Mistral file file-cleanup-789.',
+          { type: 'Error' },
         );
       });
 
@@ -2304,10 +2215,6 @@ describe('MistralOCR Service', () => {
       delete process.env.HTTP_PROXY;
       delete process.env.HTTPS_PROXY;
       delete process.env.NO_PROXY;
-      // Clear any previous axios mock calls
-      mockAxios.post!.mockClear();
-      mockAxios.get!.mockClear();
-      mockAxios.delete!.mockClear();
     });
 
     afterEach(() => {
@@ -2331,45 +2238,10 @@ describe('MistralOCR Service', () => {
       } else {
         delete process.env.NO_PROXY;
       }
-      // Clear mocks after each test to prevent leaking
-      mockAxios.post!.mockClear();
-      mockAxios.get!.mockClear();
-      mockAxios.delete!.mockClear();
     });
 
     describe('uploadDocumentToMistral with proxy', () => {
-      beforeEach(() => {
-        const mockReadStream: MockReadStream = {
-          on: jest.fn().mockImplementation(function (
-            this: MockReadStream,
-            event: string,
-            handler: () => void,
-          ) {
-            if (event === 'end') {
-              handler();
-            }
-            return this;
-          }),
-          pipe: jest.fn().mockImplementation(function (this: MockReadStream) {
-            return this;
-          }),
-          pause: jest.fn(),
-          resume: jest.fn(),
-          emit: jest.fn(),
-          once: jest.fn(),
-          destroy: jest.fn(),
-          path: '/path/to/test.pdf',
-          fd: 1,
-          flags: 'r',
-          mode: 0o666,
-          autoClose: true,
-          bytesRead: 0,
-          closed: false,
-          pending: false,
-        };
-
-        (jest.mocked(fs).createReadStream as jest.Mock).mockReturnValue(mockReadStream);
-      });
+      beforeEach(mockUploadStream);
 
       it('should use proxy configuration when PROXY env var is set', async () => {
         process.env.PROXY = 'http://proxy.example.com:8080';
@@ -2744,6 +2616,69 @@ describe('MistralOCR Service', () => {
       expect(mockedLogAxiosError).not.toHaveBeenCalled();
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
     });
+
+    it('logs Vertex OCR failures with status, error code, and short reason without filters', async () => {
+      mockAxios.post!.mockReset();
+      jest.mocked(loadServiceKey).mockResolvedValueOnce({
+        client_email: 'service-account@example.com',
+        private_key: 'mock-private-key',
+        project_id: 'project-123',
+      });
+      (readFileAsBuffer as jest.Mock).mockResolvedValueOnce({
+        content: Buffer.from('sample bytes'),
+        bytes: 12,
+      });
+      mockAxios
+        .post!.mockResolvedValueOnce({ data: { access_token: 'vertex-access-token' } })
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Request failed with status code 429'), {
+            isAxiosError: true,
+            code: 'ERR_BAD_REQUEST',
+            response: {
+              status: 429,
+              data: { error: { message: 'raw provider response body' } },
+            },
+          }),
+        );
+
+      const req = {
+        user: { id: 'user123' },
+        config: {
+          ocr: { mistralModel: 'mistral-ocr-2505' },
+        },
+      } as unknown as ServerRequest;
+      const file = {
+        path: '/tmp/upload/sample.pdf',
+        originalname: 'sample.pdf',
+        mimetype: 'application/pdf',
+      } as Express.Multer.File;
+
+      await expect(
+        uploadGoogleVertexMistralOCR({ req, file, loadOCRAuthValues: mockLoadOCRAuthValues }),
+      ).rejects.toThrow('Error uploading document to Google Vertex AI Mistral OCR:');
+
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error calling Google Vertex AI Mistral OCR. (status=429, error_code=ERR_BAD_REQUEST, reason=Too Many Requests)',
+        {
+          type: 'Error',
+          status: 429,
+          code: 'ERR_BAD_REQUEST',
+          reason: 'Too Many Requests',
+        },
+      );
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error uploading document to Google Vertex AI Mistral OCR: (status=429, error_code=ERR_BAD_REQUEST, reason=Too Many Requests)',
+        {
+          type: 'Error',
+          status: 429,
+          code: 'ERR_BAD_REQUEST',
+          reason: 'Too Many Requests',
+        },
+      );
+      expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain(
+        'raw provider response body',
+      );
+    });
   });
 
   describe('uploadAzureMistralOCR', () => {
@@ -2885,6 +2820,59 @@ describe('MistralOCR Service', () => {
       );
       expect(mockedLogAxiosError).not.toHaveBeenCalled();
       expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain('PRIVATE');
+    });
+
+    it('logs Azure OCR failures with status, error code, and short reason without filters', async () => {
+      mockAxios.post!.mockRejectedValueOnce(
+        Object.assign(new Error('Request failed with status code 503'), {
+          isAxiosError: true,
+          code: 'ERR_BAD_RESPONSE',
+          response: {
+            status: 503,
+            data: { detail: 'raw azure response body' },
+          },
+        }),
+      );
+      const req = {
+        user: { id: 'user123' },
+        config: {
+          ocr: {
+            apiKey: 'azure-api-key',
+            baseURL: 'https://azure.mistral.ai/v1',
+          },
+        },
+      } as unknown as ServerRequest;
+      const file = {
+        path: '/tmp/upload/sample.pdf',
+        originalname: 'sample.pdf',
+        mimetype: 'application/pdf',
+      } as Express.Multer.File;
+
+      await expect(
+        uploadAzureMistralOCR({ req, file, loadOCRAuthValues: mockLoadOCRAuthValues }),
+      ).rejects.toThrow('Error uploading document to Azure Mistral OCR API:');
+
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error performing OCR. (status=503, error_code=ERR_BAD_RESPONSE, reason=Service Unavailable)',
+        {
+          type: 'Error',
+          status: 503,
+          code: 'ERR_BAD_RESPONSE',
+          reason: 'Service Unavailable',
+        },
+      );
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Error uploading document to Azure Mistral OCR API: (status=503, error_code=ERR_BAD_RESPONSE, reason=Service Unavailable)',
+        {
+          type: 'Error',
+          status: 503,
+          code: 'ERR_BAD_RESPONSE',
+          reason: 'Service Unavailable',
+        },
+      );
+      expect(JSON.stringify(jest.mocked(mockLogger.error).mock.calls)).not.toContain(
+        'raw azure response body',
+      );
     });
 
     describe('Mixed env var and hardcoded configuration', () => {

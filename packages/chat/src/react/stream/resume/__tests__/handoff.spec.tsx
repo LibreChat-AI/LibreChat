@@ -424,6 +424,12 @@ describe('new-chat replacement generation handoff', () => {
     await waitFor(() => expect(ctx.connections).toHaveLength(2));
     expect(ctx.connections[1].url).toContain('resume=true');
     expect(ctx.connections[1].url).toContain('generationCreatedAt=2000');
+    /** The first run streamed no text, so its final frame alone holds the answer. */
+    const rows = () => ctx.getMessages().map(({ messageId, text }) => [messageId, text]);
+    expect(rows()).toEqual([
+      ['u-1', 'Write a long essay'],
+      ['r-1', 'Long essay body.'],
+    ]);
 
     ctx.fetchStatus.mockResolvedValueOnce({
       active: false,
@@ -467,7 +473,12 @@ describe('new-chat replacement generation handoff', () => {
 
     await waitFor(() => expect(ctx.hook.result.current.isSubmitting).toBe(false));
     expect(ctx.hook.result.current.showStopButton).toBe(false);
-    expect(ctx.getMessages().filter((m) => m.messageId === 'r-2')).toHaveLength(1);
+    expect(rows()).toEqual([
+      ['u-1', 'Write a long essay'],
+      ['r-1', 'Long essay body.'],
+      ['u-2', 'Summarize that in three sentences.'],
+      ['r-2', 'Three sentence summary.'],
+    ]);
     expect(ctx.finalHandler).toHaveBeenCalledTimes(1);
   });
 

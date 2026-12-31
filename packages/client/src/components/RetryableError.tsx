@@ -1,10 +1,11 @@
 import { useId, useState } from 'react';
 import { JSX } from 'react/jsx-runtime';
-import { RotateCw } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import useAutoRetry from '~/hooks/useAutoRetry';
 import { LoadingDots } from './LoadingDots';
+import { RetryAction } from './ErrorCard';
+import { AlertTone } from './Alert';
 import { Button } from './Button';
 import { cn } from '~/utils';
 
@@ -128,26 +129,16 @@ export function RetryableError({
       </div>
 
       {onRetry && (
-        <div className="flex flex-col items-center">
-          <Button
-            onClick={() => {
-              if (!isRetrying) {
-                retryManually();
-              }
-            }}
-            variant="outline"
-            size="sm"
-            aria-disabled={isRetrying || undefined}
-            aria-busy={isRetrying}
-            className={cn('min-w-[8rem]', isRetrying && 'opacity-50')}
-            aria-describedby={detail ? detailId : undefined}
-          >
-            <RotateCw
-              className={cn('size-4', isRetrying && 'animate-spin motion-reduce:animate-none')}
-              aria-hidden={true}
+        <div className={cn('flex flex-col items-center', tone === 'error' && 'text-status-error')}>
+          <AlertTone.Provider value={tone}>
+            <RetryAction
+              label={labels.retry}
+              retrying={labels.retrying}
+              onClick={retryManually}
+              aria-busy={isRetrying}
+              aria-describedby={detail ? detailId : undefined}
             />
-            {isRetrying ? labels.retrying : labels.retry}
-          </Button>
+          </AlertTone.Provider>
 
           <Reveal open={showReload}>
             <div className="pt-2">

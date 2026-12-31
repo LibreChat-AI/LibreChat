@@ -84,9 +84,13 @@ const file: Schema<IMongoFile> = new Schema(
     },
     trashedAt: Date,
     trashUploadExpiry: Date,
+    trashUsage: Number,
+    trashUsageAt: Date,
     purgeAfter: Date,
     purgeStartedAt: Date,
     purgeRetryable: Boolean,
+    purgeIntact: Boolean,
+    purgeIntactAt: Date,
     storageKey: {
       type: String,
     },
@@ -138,6 +142,10 @@ const file: Schema<IMongoFile> = new Schema(
     },
     text: {
       type: String,
+    },
+    pdfGaps: {
+      type: new Schema({ total: Number, missing: Number, ranges: [[Number]] }, { _id: false }),
+      default: undefined,
     },
     textFormat: {
       /* 'html' when the backend produced a sanitized HTML preview
@@ -303,6 +311,11 @@ const file: Schema<IMongoFile> = new Schema(
        * for different content can be delayed but not stranded. */
       type: Date,
     },
+    cleanupRefusedAt: { type: Date, select: false },
+    cleanupGraceUntil: { type: Date, select: false },
+    // Only the matching provisional upload hold can be cleared on acceptance.
+    queuedUses: { type: [String], select: false, default: undefined },
+    queuedUploadHold: { type: Date, select: false },
     retentionHold: {
       /* Set while a permanent holder keeps a file that retention would
        * otherwise have expired: the file has no `expiredAt`, and this is
@@ -348,6 +361,12 @@ file.index({ createdAt: 1, updatedAt: 1 });
 file.index(
   { user: 1, filepath: 1 },
   { partialFilterExpression: { source: FileSources.azure_blob } },
+);
+/** The image route finds an owner's S3 record by storage key or legacy stored URL. */
+file.index({ user: 1, storageKey: 1 }, { partialFilterExpression: { source: FileSources.s3 } });
+file.index(
+  { user: 1, source: 1, filepath: 1 },
+  { partialFilterExpression: { source: FileSources.s3 } },
 );
 file.index(
   { filename: 1, conversationId: 1, context: 1, tenantId: 1 },

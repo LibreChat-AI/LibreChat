@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { logger, decryptV2, encryptV2, tenantStorage } from '@librechat/data-schemas';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { BackgroundSignInRun } from 'librechat-data-provider';
+import type { BackgroundSignInRun, TBackgroundSignInConfig } from 'librechat-data-provider';
 import type { TokenMethods } from '@librechat/data-schemas';
 import type { OpenIDRefreshFlightService } from '~/auth/openid/flight';
 import type { BackgroundSignInRequiredReason } from './errors';
@@ -80,8 +80,10 @@ export interface BackgroundSignInSettings {
   enabled: boolean;
   maxAgeMs: number;
   idleMs: number;
-  /** The runs that need a stored sign-in. */
+  /** The runs that carry a stored sign-in. */
   runs: readonly BackgroundSignInRun[];
+  /** Whether each of these runs needs it, or only one that asks for the token. */
+  require: TBackgroundSignInConfig['require'];
 }
 
 export interface BackgroundSignInDependencies {
@@ -156,6 +158,8 @@ export interface BackgroundSignIn {
   complete(flow: string, callback: URL): Promise<void>;
   resolve(user: BackgroundSignInPrincipal, signal?: AbortSignal): Promise<BackgroundSignInTokens>;
   isEnabled(): Promise<boolean>;
+  /** Whether a run is refused for want of a sign-in before anything asks for it. */
+  isRequired(): Promise<boolean>;
   /**
    * A source a run can ask again while it works, or null when it needs no stored sign-in.
    * `issued` is the token an earlier source gave the same run, so this one goes on from there.
@@ -845,6 +849,7 @@ export function createBackgroundSignIn({
     },
     source,
     isEnabled: async () => (await getSettings()).enabled,
+    isRequired: async () => (await getSettings()).require !== 'whenNeeded',
     provide: async (run, user, use) => (await (await source(run, user, use))?.()) ?? null,
   };
 }

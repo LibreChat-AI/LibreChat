@@ -110,11 +110,11 @@ export default function useFavoritesData(): FavoritesData {
     })),
   });
 
-  const staleAgentIdsKey = useMemo(() => {
+  const staleAgentIds = useMemo(() => {
     // Only persist cleanup once the global map has loaded. A revoked AGENTS.USE role
     // makes every getAgentById return a global 403, which must not delete favorites.
     if (agentsMapContext === undefined) {
-      return '';
+      return [];
     }
     const ids: string[] = [];
     for (let i = 0; i < agentIdsToFetch.length; i++) {
@@ -123,47 +123,46 @@ export default function useFavoritesData(): FavoritesData {
         ids.push(agentIdsToFetch[i]);
       }
     }
-    return ids.sort().join(',');
+    return ids.sort();
   }, [agentIdsToFetch, agentQueries, agentsMapContext]);
 
-  const cleanupAttemptedRef = useRef('');
-
-  useEffect(() => {
-    if (!staleAgentIdsKey || cleanupAttemptedRef.current === staleAgentIdsKey) {
-      return;
-    }
-    const staleSet = new Set(staleAgentIdsKey.split(','));
-    const cleaned = safeFavorites.filter((f) => !f.agentId || !staleSet.has(f.agentId));
-    if (cleaned.length < safeFavorites.length) {
-      cleanupAttemptedRef.current = staleAgentIdsKey;
-      reorderFavorites(cleaned, true);
-    }
-  }, [staleAgentIdsKey, safeFavorites, reorderFavorites]);
-
-  const staleSpecNamesKey = useMemo(() => {
+  const staleSpecNames = useMemo(() => {
     if (startupConfig === undefined) {
-      return '';
+      return [];
     }
     return safeFavorites
       .filter((f) => f.spec && !specsMap[f.spec])
       .map((f) => f.spec as string)
-      .sort()
-      .join(',');
+      .sort();
   }, [safeFavorites, specsMap, startupConfig]);
 
-  const specCleanupAttemptedRef = useRef('');
+  const attempted = useRef({ agents: '', specs: '' });
 
   useEffect(() => {
-    if (!staleSpecNamesKey || specCleanupAttemptedRef.current === staleSpecNamesKey) {
+    if (!staleAgentIds.length && !staleSpecNames.length) {
       return;
     }
-    const staleSet = new Set(staleSpecNamesKey.split(','));
-    const cleaned = safeFavorites.filter((f) => !f.spec || !staleSet.has(f.spec));
+    // A rollback can restore both kinds while only one lookup has settled again.
+    const agentKey = staleAgentIds.length
+      ? JSON.stringify(staleAgentIds)
+      : attempted.current.agents;
+    const specKey = staleSpecNames.length
+      ? JSON.stringify(staleSpecNames)
+      : attempted.current.specs;
+    if (attempted.current.agents === agentKey && attempted.current.specs === specKey) {
+      return;
+    }
+    // Both lookups can settle together. Persist one list so neither cleanup undoes the other.
+    const agents = new Set(staleAgentIds);
+    const specs = new Set(staleSpecNames);
+    const cleaned = safeFavorites.filter(
+      (f) => (!f.agentId || !agents.has(f.agentId)) && (!f.spec || !specs.has(f.spec)),
+    );
     if (cleaned.length < safeFavorites.length) {
-      specCleanupAttemptedRef.current = staleSpecNamesKey;
+      attempted.current = { agents: agentKey, specs: specKey };
       reorderFavorites(cleaned, true);
     }
-  }, [staleSpecNamesKey, safeFavorites, reorderFavorites]);
+  }, [staleAgentIds, staleSpecNames, safeFavorites, reorderFavorites]);
 
   const combinedAgentsMap = useMemo(() => {
     const combined: Record<string, Agent> = {};

@@ -1,5 +1,5 @@
-import type { Document, Types } from 'mongoose';
 import { PrincipalType, PrincipalModel, ResourceType } from 'librechat-data-provider';
+import type { Document, Types } from 'mongoose';
 
 export type AclEntry = {
   /** The type of principal (PrincipalType.USER, PrincipalType.GROUP, PrincipalType.PUBLIC) */
@@ -24,6 +24,8 @@ export type AclEntry = {
   grantedAt?: Date;
   /** Optional expiration date for permissions tied to expiring resources */
   expiredAt?: Date;
+  /** Moves with every change of the grant. */
+  updatedAt?: Date;
   tenantId?: string;
 };
 

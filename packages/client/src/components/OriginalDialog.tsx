@@ -180,6 +180,14 @@ const escapeBelongsToPopup = (ownerDocument: Document): boolean => {
   return false;
 };
 
+/** Keep an outer layer open for the popup that will dismiss itself on Escape. */
+export function holdPopupEscape(event: KeyboardEvent, ownerDocument: Document = document): boolean {
+  if (!escapeBelongsToPopup(ownerDocument)) return false;
+  event.preventDefault();
+  heldEscapes.add(event);
+  return true;
+}
+
 /** Escapes a dialog marked handled only so that it stays open for the popup that owns focus. */
 const heldEscapes = new WeakSet<Event>();
 
@@ -351,9 +359,7 @@ export function useDialogEscape<T extends HTMLElement = HTMLDivElement>({
       }
       const content = contentRef.current;
       const ownerDocument = content?.ownerDocument ?? document;
-      if (escapeBelongsToPopup(ownerDocument)) {
-        event.preventDefault();
-        heldEscapes.add(event);
+      if (holdPopupEscape(event, ownerDocument)) {
         return;
       }
 
@@ -486,6 +492,8 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
 type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean;
+  /** A full-screen sheet on phones, retaining the usual dialog frame from md up. */
+  fullScreenOnMobile?: boolean;
   disableScroll?: boolean;
   overlayClassName?: string;
   /**
@@ -514,6 +522,7 @@ export const DIALOG_SURFACE_CLASSES: string = cn(
 const DialogContent: React.ForwardRefExoticComponent<
   Omit<DialogPrimitive.DialogContentProps & React.RefAttributes<HTMLDivElement>, 'ref'> & {
     showCloseButton?: boolean;
+    fullScreenOnMobile?: boolean;
     disableScroll?: boolean;
     overlayClassName?: string;
     bare?: boolean;
@@ -526,6 +535,7 @@ const DialogContent: React.ForwardRefExoticComponent<
       className,
       overlayClassName,
       showCloseButton = true,
+      fullScreenOnMobile = false,
       bare = false,
       forceMount,
       focusOutline,
@@ -540,6 +550,7 @@ const DialogContent: React.ForwardRefExoticComponent<
     const contentZIndex = dialogZIndex(level).content;
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
     const [host, setHost] = React.useState<HTMLDivElement | null>(null);
+    const opener = React.useRef<HTMLElement | null>(null);
     /**
      * What `takeEscape` runs for this dialog when it is the one in front. Closing
      * goes through a hidden `Dialog.Close`, which drives Radix's own close path
@@ -564,10 +575,44 @@ const DialogContent: React.ForwardRefExoticComponent<
           className={cn(
             'text-text-primary fixed',
             !bare && DIALOG_SURFACE_CLASSES,
+            fullScreenOnMobile &&
+              'max-md:h-dvh max-md:max-h-dvh max-md:w-full max-md:max-w-none max-md:rounded-none',
             focusOutlineVariants({ focusOutline }),
             className,
           )}
           {...props}
+          onSubmit={(event) => {
+            // React bubbles submits through portals to the form that opened the dialog.
+            event.stopPropagation();
+            props.onSubmit?.(event);
+          }}
+          onOpenAutoFocus={(event) => {
+            const active = contentRef.current?.ownerDocument.activeElement;
+            opener.current = active instanceof HTMLElement ? active : null;
+            props.onOpenAutoFocus?.(event);
+          }}
+          onCloseAutoFocus={(event) => {
+            props.onCloseAutoFocus?.(event);
+            const target = opener.current;
+            if (event.defaultPrevented || !target || target === target.ownerDocument.body) {
+              return;
+            }
+            /** Radix restores its own trigger first. A state-opened dialog may have none. */
+            queueMicrotask(() => {
+              const doc = target.ownerDocument;
+              if (
+                doc.activeElement !== doc.body ||
+                !target.isConnected ||
+                target.closest('[inert], [hidden], [aria-hidden="true"], [aria-disabled="true"]')
+              ) {
+                return;
+              }
+              const dialog = frontmostDialog(doc);
+              if (!dialog || dialog.contains(target)) {
+                target.focus({ preventScroll: true });
+              }
+            });
+          }}
         >
           {/* Absolute, so it takes no row or gap from the content's layout. First, so the spacing
               between the children that follow is unchanged. */}

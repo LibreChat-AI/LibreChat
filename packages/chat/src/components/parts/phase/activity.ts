@@ -8,8 +8,8 @@ import {
 } from 'librechat-data-provider';
 import type { Agents, TAttachment, PartMetadata, StoredContentPart } from 'librechat-data-provider';
 import type { TOptions } from 'i18next';
+import type { FindToolLabel, ToolFriendlyNameKey } from '../../../core/parts/toolLabels';
 import type { SpanOutcome, SpanSummary } from '../../../core/parts/outcome';
-import type { ToolFriendlyNameKey } from '../../../core/parts/toolLabels';
 import type { ArtifactLineKey } from '../../../core/parts/exhibit';
 import {
   getBatchActivityLabelPart,
@@ -121,7 +121,7 @@ export function needsReader(part: StoredContentPart | undefined): boolean {
     return false;
   }
   if (toolCall.name === ASK_USER_QUESTION) {
-    return (toolCall.output?.length ?? 0) === 0 && getSubmittedAskAnswer(toolCall.id) === undefined;
+    return (toolCall.output?.length ?? 0) === 0 && getSubmittedAskAnswer(part) === undefined;
   }
   /** A subagent's own calls can wait on the reader too, and the collapsed row
    *  unmounts the card that leads to them. */
@@ -143,13 +143,16 @@ function toolCallLine(
   localize: Localize,
   serverNames: readonly string[],
   span: SpanSummary,
+  findLabel?: FindToolLabel,
 ): ToolLine {
   const intent = getToolCallIntent(toolCall.args);
   /** The verdict comes from the resolver the group header uses, so a collapsed
    *  row can never read as a success while the card it hides shows a failure
    *  or a stop — whichever channel reported it. */
   const meta = span.metaOf(part);
-  const label = meta?.label ?? getToolDisplayLabel(toolCall.name ?? '', localize, serverNames);
+  const words = meta?.label == null ? findLabel?.(toolCall.name ?? '') : undefined;
+  const label =
+    meta?.label ?? words?.name ?? getToolDisplayLabel(toolCall.name ?? '', localize, serverNames);
   if (meta?.cancelled === true) {
     return { text: localize('com_ui_cancelled'), generic: false };
   }
@@ -211,6 +214,9 @@ function toolCallLine(
   }
   if (meta?.unreported === true) {
     return { text: label, generic: true };
+  }
+  if (words) {
+    return { text: meta?.hasOutput === true ? words.completed : words.running, generic: true };
   }
   return {
     text: localize(meta?.hasOutput === true ? 'com_ui_completed_function' : 'com_ui_running_var', {
@@ -394,6 +400,7 @@ function newestLine(
   serverNames: readonly string[],
   span: SpanSummary,
   preferLabels: boolean,
+  findLabel?: FindToolLabel,
 ): Pick<
   LiveActivity,
   'text' | 'source' | 'toolCallId' | 'pendingToolCallId' | 'comboCount' | 'isBackgroundTaskCheck'
@@ -460,7 +467,7 @@ function newestLine(
       continue;
     }
     if (toolCall != null) {
-      const line = toolCallLine(part, toolCall, localize, serverNames, span);
+      const line = toolCallLine(part, toolCall, localize, serverNames, span, findLabel);
       return {
         text: line.text,
         /** Provider ids repeat across batches, so the position is part of the
@@ -507,10 +514,12 @@ export function getLiveActivity(
    *  of those is the text of a row. For a header whose rows are on screen,
    *  where quoting any of them back is repetition. */
   preferLabels = false,
+  /** The host's words for a tool, said instead of its server's name. */
+  findLabel?: FindToolLabel,
 ): LiveActivity {
   const span = summarizeSpan(parts, attachmentsById);
   return {
-    ...newestLine(parts, localize, serverNames, span, preferLabels),
+    ...newestLine(parts, localize, serverNames, span, preferLabels, findLabel),
     outcome: { failed: span.failed, cancelled: span.cancelled },
     total: span.total,
     iconNames: getSpanIconNames(parts),

@@ -1,9 +1,12 @@
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import type { PdfExtractionResult } from './pdf.helper';
+import { mappedPages } from './__tests__/maps.helper';
 
 /** Native Node preserves pdf.js's ESM import without changing the workspace's CJS Jest setup. */
-function extractPdfs(mode: 'serial' | 'concurrent' | 'errors'): Promise<PdfExtractionResult[]> {
+function extractPdfs(
+  mode: 'serial' | 'concurrent' | 'errors' | 'mapped',
+): Promise<PdfExtractionResult[]> {
   return new Promise((resolve, reject) => {
     const child = fork(path.join(__dirname, 'pdf.helper.ts'), [mode], {
       execArgv: ['-r', 'ts-node/register/transpile-only'],
@@ -60,11 +63,20 @@ describe('real PDF document extraction', () => {
     expectComplete(results);
   });
 
+  it('reports blank pages and reads Chinese, Japanese, Korean and vertical text with named maps', async () => {
+    const [result, mixed] = await extractPdfs('mapped');
+    expect(mixed.text).toBe('Document mixed page 1\n\nDocument mixed page 3\n');
+    expect(mixed.pdfGaps).toEqual({ total: 3, missing: 1, ranges: [[2, 2]] });
+    expect(result.pdfGaps).toBeUndefined();
+    expect(result.error).toBeUndefined();
+    expect(result.text).toBe(mappedPages.map((page) => `${page}\n`).join(''));
+  });
+
   it('rejects invalid, textless and oversized PDFs instead of reporting success', async () => {
     const results = await extractPdfs('errors');
     expect(results).toEqual([
-      { name: 'blank', pages: 1, error: 'No text found in document' },
-      { name: 'invalid', pages: 1, error: expect.stringMatching(/Invalid PDF/) },
+      { name: 'blank', pages: 1, error: 'com_error_files_no_readable_text' },
+      { name: 'invalid', pages: 1, error: 'com_error_files_document_unreadable' },
       { name: 'oversized', pages: 1, error: expect.stringMatching(/exceeds the 15MB/) },
     ]);
   });

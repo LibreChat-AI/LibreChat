@@ -64,6 +64,13 @@ beforeEach(async () => {
   });
 });
 
+function conversationMethods() {
+  return createConversationMethods(mongoose, {
+    getMessages: jest.fn(async () => []),
+    deleteMessages: jest.fn(async () => ({ acknowledged: true, deletedCount: 0 })),
+  });
+}
+
 it('creates correctness indexes with autoIndex disabled and deduplicates concurrent requests', () =>
   scoped(async () => {
     const results = await Promise.all(
@@ -87,6 +94,49 @@ it('tells how far a response is to its owner only', () =>
     expect(await storage.readState({ ...owner, userId: 'other' }, 'resp_one')).toBeNull();
     expect(await storage.readState(owner, 'resp_two')).toBeNull();
   }));
+
+it('looks up a response and its scope at once for a reader who knows the conversation', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const reader = { ...owner, conversationId: 'conversation-one' };
+    const scopes = jest.spyOn(mongoose.models.ResponseScope, 'exists');
+    const { StoredResponse } = mongoose.models;
+    const find = StoredResponse.findOne.bind(StoredResponse);
+    let checked = 0;
+    const found = jest.spyOn(StoredResponse, 'findOne').mockImplementation((...args) => {
+      const query = find(...args);
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        const row = await exec();
+        checked = scopes.mock.calls.length;
+        return row;
+      };
+      return query;
+    });
+    try {
+      expect(await storage.read(reader, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      expect(checked).toBe(1);
+      expect(scopes).toHaveBeenCalledTimes(1);
+      expect(await storage.read(owner, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      expect(checked).toBe(1);
+      expect(scopes).toHaveBeenCalledTimes(2);
+    } finally {
+      found.mockRestore();
+      scopes.mockRestore();
+    }
+  }));
+
+it.each(['conversation-one', 'conversation-other'])(
+  'hides a response of a closed conversation from a reader who names %s',
+  (conversationId) =>
+    scoped(async () => {
+      await storage.reserve(reservation());
+      const reader = { ...owner, conversationId };
+      expect(await storage.read(reader, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      await closeResponseScopes(mongoose, owner, ['conversation-one']);
+      expect(await storage.read(reader, 'resp_one')).toBeNull();
+    }),
+);
 
 it('expires private reads and mutations immediately while retaining only cleanup identity', () =>
   scoped(async () => {
@@ -123,10 +173,7 @@ it('propagates conversation retention before parent persistence and never length
   scoped(async () => {
     createModels(mongoose);
     await storage.reserve(reservation());
-    const methods = createConversationMethods(mongoose, {
-      getMessages: jest.fn(async () => []),
-      deleteMessages: jest.fn(async () => ({ acknowledged: true, deletedCount: 0 })),
-    });
+    const methods = conversationMethods();
     const deadline = new Date(Date.now() + 60_000);
     await methods.saveConvo(
       { userId: owner.userId, expiredAt: deadline },
@@ -1311,6 +1358,58 @@ it.each(['owner_deleted', 'conversation_deleted', 'expired'] as const)(
     }),
 );
 
+it('creates no scope for the conversation a repeated request would have started', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const scopes = () => mongoose.models.ResponseScope.distinct('_id');
+    const before = await scopes();
+    expect(
+      await storage.reserve(reservation({ conversationId: 'fresh-conversation' })),
+    ).toMatchObject({ ok: true, replayed: true, record: { conversationId: 'conversation-one' } });
+    expect(await scopes()).toEqual(before);
+  }));
+
+it('explains a row that is erased after its scope was read', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const retained = await storage.readCleanupIdentity(owner, 'resp_one');
+    const { StoredResponse, ResponseScope } = mongoose.models;
+    const findScopes = ResponseScope.find.bind(ResponseScope);
+    let scopesRead: Promise<unknown> = Promise.resolve();
+    const scopeSpy = jest.spyOn(ResponseScope, 'find').mockImplementationOnce((filter) => {
+      const query = findScopes(filter);
+      const exec = query.exec.bind(query);
+      query.exec = () => {
+        const rows = exec();
+        scopesRead = rows;
+        return rows;
+      };
+      return query;
+    });
+    const findRow = StoredResponse.findOne.bind(StoredResponse);
+    const rowSpy = jest.spyOn(StoredResponse, 'findOne').mockImplementationOnce((filter) => {
+      const query = findRow(filter);
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        await scopesRead;
+        await closeResponseScopes(mongoose, owner, ['conversation-one']);
+        await StoredResponse.deleteOne({ responseId: 'resp_one' });
+        return exec();
+      };
+      return query;
+    });
+    try {
+      expect(await storage.readCleanupIdentity(owner, 'resp_one', retained!)).toMatchObject({
+        responseId: 'resp_one',
+        retirement: 'conversation_deleted',
+      });
+    } finally {
+      scopeSpy.mockRestore();
+      rowSpy.mockRestore();
+    }
+  }));
+
 it('requires checkpoint cleanup for an initial staged terminal without a review or retained identity', () =>
   scoped(async () => {
     await storage.reserve(reservation());
@@ -1417,10 +1516,7 @@ it('recovers and erases all legacy partitions inside an ordinary tenant request'
       }),
     );
   });
-  const methods = createConversationMethods(mongoose, {
-    getMessages: jest.fn(async () => []),
-    deleteMessages: jest.fn(async () => ({ acknowledged: true, deletedCount: 0 })),
-  });
+  const methods = conversationMethods();
   await scoped(async () => {
     await methods.deleteConvos(owner.userId, { conversationId: 'conversation-one' });
     await methods.deleteConvos(
@@ -1498,10 +1594,7 @@ it('propagates cleanup lookup outages instead of treating retained metadata as a
 it('keeps response-bound conversation identity immutable without cancelling its work', () =>
   scoped(async () => {
     createModels(mongoose);
-    const methods = createConversationMethods(mongoose, {
-      getMessages: jest.fn(async () => []),
-      deleteMessages: jest.fn(async () => ({ acknowledged: true, deletedCount: 0 })),
-    });
+    const methods = conversationMethods();
     await methods.saveConvo(
       { userId: owner.userId },
       { conversationId: 'immutable-source', endpoint: 'agents' },
@@ -1544,10 +1637,7 @@ it('keeps response-bound conversation identity immutable without cancelling its 
 it('fences an empty old identity and propagates retention to its replacement before admitting work', () =>
   scoped(async () => {
     createModels(mongoose);
-    const methods = createConversationMethods(mongoose, {
-      getMessages: jest.fn(async () => []),
-      deleteMessages: jest.fn(async () => ({ acknowledged: true, deletedCount: 0 })),
-    });
+    const methods = conversationMethods();
     const expiredAt = new Date(Date.now() + 60_000);
     expect(
       await methods.saveConvo(
@@ -1574,10 +1664,7 @@ it('fences an empty old identity and propagates retention to its replacement bef
 it('refuses a reservation whose conversation ID is replaced while it inserts', () =>
   scoped(async () => {
     createModels(mongoose);
-    const methods = createConversationMethods(mongoose, {
-      getMessages: jest.fn(async () => []),
-      deleteMessages: jest.fn(async () => ({ acknowledged: true, deletedCount: 0 })),
-    });
+    const methods = conversationMethods();
     let entered!: () => void;
     let release!: () => void;
     const started = new Promise<void>((resolve) => {
@@ -1635,10 +1722,7 @@ it('never renames a source conversation inserted after initial assignment checke
       }
       return found;
     });
-    const methods = createConversationMethods(mongoose, {
-      getMessages: jest.fn(async () => []),
-      deleteMessages: jest.fn(async () => ({ acknowledged: true, deletedCount: 0 })),
-    });
+    const methods = conversationMethods();
     expect(
       await methods.saveConvo(
         { userId: owner.userId },
@@ -1657,10 +1741,7 @@ it('never renames a source conversation inserted after initial assignment checke
 it('retries a failed initial ID assignment without reopening its unused source scope', () =>
   scoped(async () => {
     createModels(mongoose);
-    const methods = createConversationMethods(mongoose, {
-      getMessages: jest.fn(async () => []),
-      deleteMessages: jest.fn(async () => ({ acknowledged: true, deletedCount: 0 })),
-    });
+    const methods = conversationMethods();
     jest
       .spyOn(mongoose.models.Conversation.collection, 'findOneAndUpdate')
       .mockRejectedValueOnce(new Error('parent write unavailable'));
@@ -1686,38 +1767,22 @@ it('retries a failed initial ID assignment without reopening its unused source s
 
 it('stages one exact execution receipt independently of repeated projection revisions', () =>
   scoped(async () => {
-    await storage.reserve(reservation({ sourceKeyId: 'original-key' }));
-    const running = await storage.publish(owner, 'resp_one', 0, {
-      status: 'in_progress',
-      generationCreatedAt: 10,
-      responseJSON: '{}',
-    });
-    if (!running.ok) throw new Error('Publication failed');
-    for (let i = 0; i < 30; i++) {
-      const current = (await storage.read(owner, 'resp_one'))!;
-      expect(
-        (
-          await storage.publish(owner, 'resp_one', current.revision, {
-            status: 'in_progress',
-            responseJSON: JSON.stringify({ progress: i }),
-          })
-        ).ok,
-      ).toBe(true);
-    }
+    const running = await runningForReview();
+    await publishProgress();
     const attempts = await Promise.all(
       Array.from({ length: 12 }, () =>
-        storage.stageTerminal(owner, 'resp_one', { execution: running.record }, outcome),
+        storage.stageTerminal(owner, 'resp_one', { execution: running }, outcome),
       ),
     );
     expect(attempts.every((result) => result.ok)).toBe(true);
     const staged = (await storage.read(owner, 'resp_one'))!;
     expect(staged.pendingTerminal).toEqual(outcome);
-    expect(staged.revision).toBe(running.record.revision + 31);
+    expect(staged.revision).toBe(running.revision + 31);
     expect(
       await storage.stageTerminal(
         owner,
         'resp_one',
-        { execution: running.record },
+        { execution: running },
         {
           ...outcome,
           ownerId: 'another-worker',
@@ -1733,15 +1798,9 @@ it.each(['agentId', 'conversationId', 'sourceKeyId', 'generationCreatedAt'] as c
   'does not stage a retained execution with a mismatched %s',
   (field) =>
     scoped(async () => {
-      await storage.reserve(reservation({ sourceKeyId: 'original-key' }));
-      const running = await storage.publish(owner, 'resp_one', 0, {
-        status: 'in_progress',
-        generationCreatedAt: 10,
-        responseJSON: '{}',
-      });
-      if (!running.ok) throw new Error('Publication failed');
+      const running = await runningForReview();
       const execution = {
-        ...running.record,
+        ...running,
         [field]: field === 'generationCreatedAt' ? 11 : 'other',
       };
       expect(await storage.stageTerminal(owner, 'resp_one', { execution }, outcome)).toEqual({
@@ -1779,6 +1838,20 @@ it('matches the complete reviewed and resumed execution binding rather than its 
     ).toBe(true);
   }));
 
+async function publishProgress() {
+  for (let i = 0; i < 30; i++) {
+    const current = (await storage.read(owner, 'resp_one'))!;
+    expect(
+      (
+        await storage.publish(owner, 'resp_one', current.revision, {
+          status: 'in_progress',
+          responseJSON: JSON.stringify({ progress: i }),
+        })
+      ).ok,
+    ).toBe(true);
+  }
+}
+
 async function runningForReview() {
   await storage.reserve(reservation({ sourceKeyId: 'original-key' }));
   const running = await storage.publish(owner, 'resp_one', 0, {
@@ -1797,17 +1870,7 @@ it('publishes one immutable pause independently of polling before and after publ
       projectionJSON: JSON.stringify({ rounds: [['item', 'call', 'round']] }),
     };
     const running = await runningForReview();
-    for (let i = 0; i < 30; i++) {
-      const current = (await storage.read(owner, 'resp_one'))!;
-      expect(
-        (
-          await storage.publish(owner, 'resp_one', current.revision, {
-            status: 'in_progress',
-            responseJSON: JSON.stringify({ progress: i }),
-          })
-        ).ok,
-      ).toBe(true);
-    }
+    await publishProgress();
     const attempts = await Promise.all(
       Array.from({ length: 12 }, () =>
         storage.publishReview(owner, 'resp_one', { execution: running }, 10, checkpoint, '{}'),

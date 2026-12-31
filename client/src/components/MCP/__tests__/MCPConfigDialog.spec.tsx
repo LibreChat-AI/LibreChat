@@ -73,7 +73,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function open(serverName = 'docs') {
+function open(serverName = 'docs', saveAgent?: () => void) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -82,7 +82,9 @@ function open(serverName = 'docs') {
     <RecoilRoot>
       <Provider>
         <QueryClientProvider client={client}>
-          <MCPConfigDialog serverName={name} isOpen={isOpen} onOpenChange={jest.fn()} />
+          <form onSubmit={saveAgent}>
+            <MCPConfigDialog serverName={name} isOpen={isOpen} onOpenChange={jest.fn()} />
+          </form>
         </QueryClientProvider>
       </Provider>
     </RecoilRoot>
@@ -153,17 +155,19 @@ describe('MCPConfigDialog', () => {
     await userEvent.click(await button('Cancel'));
     expect(mockCancel).toHaveBeenCalledWith('other', expect.anything());
 
-    await userEvent.click(await button('Connect'));
+    await userEvent.click(await button('Show sign-in link'));
     expect(mockConnect).toHaveBeenCalledWith('other');
   });
 
-  it('saves the typed values and connects with one press', async () => {
-    open();
+  it('saves the typed values and connects without submitting the enclosing agent draft', async () => {
+    const saveAgent = jest.fn();
+    open('docs', saveAgent);
     await userEvent.type(await screen.findByLabelText('API key'), 'secret-1');
     await userEvent.click(await button('Connect'));
 
     expect(await button('Reconnect')).toBeEnabled();
     expect(changes()).toEqual([{ KEY: 'secret-1' }]);
+    expect(saveAgent).not.toHaveBeenCalled();
     expect(screen.getByRole('status')).toHaveTextContent('Connected');
     expect(screen.queryByDisplayValue('secret-1')).not.toBeInTheDocument();
     expect(mockShowToast).not.toHaveBeenCalled();
@@ -260,14 +264,21 @@ describe('MCPConfigDialog', () => {
     live.docs.connectionState = 'connected';
     saved = { ...saved, authValueFlags: { KEY: true } };
     open();
+    expect(await screen.findByText(/Saved\. Type a new value/)).toBeInTheDocument();
+    await userEvent.type(await screen.findByRole('textbox', { name: /^Team/ }), 'draft');
     await userEvent.click(await button('Disconnect'));
     const dialog = await screen.findByRole('alertdialog', { name: 'Disconnect Team Docs?' });
     expect(dialog).toHaveTextContent('Your saved values are removed.');
     expect(mockSave).not.toHaveBeenCalled();
 
-    const confirm = screen.getAllByRole('button', { name: 'Disconnect' }).pop();
-    await userEvent.click(confirm!);
+    mockSave.mockRejectedValueOnce(new Error('offline'));
+    await userEvent.click(screen.getAllByRole('button', { name: 'Disconnect' }).pop()!);
+    expect(await screen.findByText(/Couldn't disconnect/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue('draft')).toBeInTheDocument();
+    await userEvent.click(await button('Disconnect'));
+    await userEvent.click(screen.getAllByRole('button', { name: 'Disconnect' }).pop()!);
     expect(await button('Connect')).toBeEnabled();
+    expect(screen.queryByText(/Saved\. Type a new value/)).not.toBeInTheDocument();
     expect(mockSave).toHaveBeenCalledWith({
       auth: {},
       action: 'uninstall',
@@ -293,6 +304,10 @@ describe('MCPConfigDialog', () => {
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveFocus();
     expect(screen.getByRole('status')).toHaveTextContent('Waiting for sign-in');
+    mockCancel.mockImplementationOnce((_name, { onSuccess }) => onSuccess());
+    await userEvent.click(await button('Cancel'));
+    expect(await screen.findByText(/Sign-in cancelled/)).toBeInTheDocument();
+    expect(await button('Connect')).toBeEnabled();
     expect(mockSave).not.toHaveBeenCalled();
   });
 
@@ -308,11 +323,19 @@ describe('MCPConfigDialog', () => {
   });
 
   it('only saves for a server that connects when it is used', async () => {
-    live.docs = { ...live.docs, requestScoped: true, configurationState: 'configured' };
+    live.docs = {
+      ...live.docs,
+      requestScoped: true,
+      configurationState: 'configured',
+      authorizationState: 'not_required',
+    };
     saved = { ...saved, authValueFlags: { KEY: true } };
     open();
     expect(await button('Save')).toBeDisabled();
     expect(screen.getByRole('status')).toHaveTextContent('Connects when used');
+    await userEvent.type(await screen.findByLabelText('API key'), '   ');
+    expect(await button('Save')).toBeDisabled();
+    await userEvent.clear(await screen.findByLabelText('API key'));
 
     await userEvent.type(await screen.findByLabelText('API key'), 'secret-2');
     await userEvent.click(await button('Save'));

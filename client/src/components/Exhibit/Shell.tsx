@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { Button } from '@librechat/client';
 import type { TArtifactKind } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { focusPressed, hasLostFocus } from './focus';
 import useLocalize from '~/hooks/useLocalize';
 import { KINDS } from './kinds';
 import { cn } from '~/utils';
@@ -46,8 +47,7 @@ export default function Shell({
     }
     return () => {
       /** Only the focus that went away with the panel. A person who is elsewhere stays there. */
-      const isLost = document.activeElement === null || document.activeElement === document.body;
-      if (isLost && opener instanceof HTMLElement && opener.isConnected) {
+      if (hasLostFocus() && opener instanceof HTMLElement && opener.isConnected) {
         opener.focus();
       }
     };
@@ -56,6 +56,7 @@ export default function Shell({
   return (
     <Section
       aria-labelledby={headingId}
+      onClickCapture={focusPressed}
       onKeyDown={(event) => {
         /** Keys pressed in a menu or dialog of the panel arrive here too, from outside of it. */
         const isInside = event.target instanceof Node && event.currentTarget.contains(event.target);

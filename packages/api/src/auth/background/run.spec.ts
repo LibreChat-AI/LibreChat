@@ -43,6 +43,7 @@ async function run(
     signIn: {
       source: async () => source,
       isEnabled: async () => true,
+      isRequired: async () => true,
       begin: jest.fn(),
       recognize: jest.fn(),
       complete: jest.fn(),
@@ -112,7 +113,7 @@ it('sends it to an MCP server that takes the user bearer, and replaces one it re
 it('exchanges it on behalf of the user for an MCP server that needs that', async () => {
   const exchange = jest.fn(async (_user: IUser, _token: string) => ({ access_token: 'exchanged' }));
   const { response } = await run(async ({ user, upstream }) =>
-    resolveOboToken(user, { scopes: 'api://mcp/.default' }, exchange, upstream),
+    resolveOboToken(user, { target: 'api://mcp/.default' }, exchange, upstream),
   );
   expect(response.body.result).toMatchObject({ access_token: 'exchanged' });
   expect(exchange.mock.calls[0]?.[1]).toBe('stored-1');
@@ -125,7 +126,7 @@ it('asks again during the run, so a sign-in that ended stops the next call', asy
       await upstream(options);
       throw new BackgroundSignInRequiredError('missing');
     };
-    await resolveOboToken(user, { scopes: 's' }, exchange, ended);
+    await resolveOboToken(user, { target: 's' }, exchange, ended);
   });
   expect(response.status).toBe(500);
 });

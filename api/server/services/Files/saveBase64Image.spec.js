@@ -1,4 +1,5 @@
 const sharp = require('sharp');
+const zlib = require('zlib');
 const { resolveImageMimeType } = require('@librechat/api');
 
 jest.mock('~/models', () => ({ createFile: jest.fn(async (doc) => doc) }));
@@ -38,6 +39,33 @@ const save = (url) =>
     context: 'image_generation',
   });
 
+/** Inserts an ancillary chunk before IEND. C2PA signers store their manifest in `caBX`. */
+const withPngChunk = (png, chunkType, data) => {
+  const iend = png.length - 12;
+  const typeAndData = Buffer.concat([Buffer.from(chunkType, 'latin1'), data]);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(zlib.crc32(typeAndData));
+  return Buffer.concat([png.subarray(0, iend), length, typeAndData, crc, png.subarray(iend)]);
+};
+
+const saveWith = (imageGeneration, url, toolName) =>
+  saveBase64Image(url, {
+    req: { ...req, config: { fileConfig: { imageGeneration }, paths: {} } },
+    file_id: 'file-1',
+    filename: 'tool_img_abc',
+    endpoint: 'openAI',
+    context: 'image_generation',
+    toolName,
+  });
+
+const lastSavedBuffer = () => {
+  const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+  const { saveBuffer } = getStrategyFunctions.mock.results.at(-1).value;
+  return saveBuffer.mock.calls.at(-1)[0].buffer;
+};
+
 describe('saveBase64Image records the media type of the bytes it saves', () => {
   it('records PNG for an SVG that sharp rasterizes', async () => {
     const svg = Buffer.from(
@@ -48,6 +76,7 @@ describe('saveBase64Image records the media type of the bytes it saves', () => {
     const file = await save(dataUrl('image/svg+xml', svg));
 
     expect(file.type).toBe('image/png');
+    expect(file.type).toBe(resolveImageMimeType(await sharp(lastSavedBuffer()).metadata()));
     expect(file.filename).toBe('file-1-tool_img_abc.png');
     expect(file.originalName).toBe('tool_img_abc.png');
     expect(file.filepath).toBe('/images/user-1/file-1-tool_img_abc.png');
@@ -86,37 +115,9 @@ describe('saveBase64Image records the media type of the bytes it saves', () => {
     expect(file.originalName).toBe('tool_img_abc.webp');
     expect(file.filepath).toBe('/images/user-1/file-1-tool_img_abc.webp');
   });
-
-  it('records a type that matches the bytes actually written to storage', async () => {
-    const svg = Buffer.from(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">' +
-        '<rect width="80" height="40" fill="blue"/></svg>',
-    );
-
-    const file = await save(dataUrl('image/svg+xml', svg));
-
-    const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-    const { saveBuffer } = getStrategyFunctions.mock.results.at(-1).value;
-    const savedBuffer = saveBuffer.mock.calls.at(-1)[0].buffer;
-
-    expect(file.type).toBe(resolveImageMimeType(await sharp(savedBuffer).metadata()));
-  });
 });
 
 describe('saveBase64Image with imageGeneration.keepOriginal', () => {
-  const zlib = require('zlib');
-
-  /** Inserts an ancillary chunk before IEND. C2PA signers store their manifest in `caBX`. */
-  const withPngChunk = (png, chunkType, data) => {
-    const iend = png.length - 12;
-    const typeAndData = Buffer.concat([Buffer.from(chunkType, 'latin1'), data]);
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(data.length);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(zlib.crc32(typeAndData));
-    return Buffer.concat([png.subarray(0, iend), length, typeAndData, crc, png.subarray(iend)]);
-  };
-
   const signedPng = async (width = 1024, height = 1024) => {
     const png = await sharp({
       create: { width, height, channels: 3, background: { r: 10, g: 20, b: 30 } },
@@ -124,21 +125,6 @@ describe('saveBase64Image with imageGeneration.keepOriginal', () => {
       .png()
       .toBuffer();
     return withPngChunk(png, 'caBX', Buffer.from('c2pa manifest store'));
-  };
-
-  const saveWith = (imageGeneration, url) =>
-    saveBase64Image(url, {
-      req: { ...req, config: { fileConfig: { imageGeneration }, paths: {} } },
-      file_id: 'file-1',
-      filename: 'tool_img_abc',
-      endpoint: 'openAI',
-      context: 'image_generation',
-    });
-
-  const lastSavedBuffer = () => {
-    const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-    const { saveBuffer } = getStrategyFunctions.mock.results.at(-1).value;
-    return saveBuffer.mock.calls.at(-1)[0].buffer;
   };
 
   it('stores the bytes unchanged, so the C2PA manifest survives', async () => {
@@ -219,18 +205,6 @@ describe('saveBase64Image with imageGeneration.keepOriginal', () => {
 });
 
 describe('saveBase64Image and uploadImageBuffer with imageGeneration.watermark', () => {
-  const zlib = require('zlib');
-
-  const withPngChunk = (png, chunkType, data) => {
-    const iend = png.length - 12;
-    const typeAndData = Buffer.concat([Buffer.from(chunkType, 'latin1'), data]);
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(data.length);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(zlib.crc32(typeAndData));
-    return Buffer.concat([png.subarray(0, iend), length, typeAndData, crc, png.subarray(iend)]);
-  };
-
   const lightPng = async (width = 1024, height = 1024) =>
     sharp({
       create: { width, height, channels: 3, background: { r: 235, g: 240, b: 245 } },
@@ -238,22 +212,6 @@ describe('saveBase64Image and uploadImageBuffer with imageGeneration.watermark',
       .png()
       .withExif({ IFD0: { ImageDescription: 'keep-plain-exif' } })
       .toBuffer();
-
-  const saveWith = (imageGeneration, url, toolName) =>
-    saveBase64Image(url, {
-      req: { ...req, config: { fileConfig: { imageGeneration }, paths: {} } },
-      file_id: 'file-1',
-      filename: 'tool_img_abc',
-      endpoint: 'openAI',
-      context: 'image_generation',
-      toolName,
-    });
-
-  const lastSavedBuffer = () => {
-    const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-    const { saveBuffer } = getStrategyFunctions.mock.results.at(-1).value;
-    return saveBuffer.mock.calls.at(-1)[0].buffer;
-  };
 
   const cornerMean = async (buffer, corner) => {
     const meta = await sharp(buffer).metadata();

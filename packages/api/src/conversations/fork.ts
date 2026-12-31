@@ -14,10 +14,10 @@ import {
   getUserSubmittedMessageFieldPathState,
   getUserSubmittedPathState,
 } from '~/protection/provenance';
+import { ConversationImportError, isConversationImportError } from './import';
 import { getAllMessagesUpToParent, inSeparateTrees } from './lineage';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isConversationImportError } from './import';
 import { isTemporaryRecord } from './retention';
 import { forkFileScope } from './files';
 
@@ -347,21 +347,27 @@ export function createNativeFork(deps: Deps): NativeFork {
         // Clone the very rows that passed the proof, never a second source read.
         selected = rows;
       } else {
+        if (splitAtTarget && !latestMessageId) {
+          throw new ConversationImportError(
+            'latestMessageId is required when splitAtTarget is true.',
+            400,
+          );
+        }
         let messages = await deps.getMessages(
           { user, conversationId: originalConvoId },
           '+privateTextTokens',
         );
-        if (splitAtTarget) {
-          if (!latestMessageId) {
-            throw new Error('Latest `messageId` is required for forking from target message.');
-          }
-          /* A newest message from another tree cannot pick a branch of this one, so the copy
-           * ends at the message it was split at. */
-          const apart = inSeparateTrees(messages, target, latestMessageId);
-          messages = deps.splitAtLevel(messages, target);
-          if (!apart) {
+        if (splitAtTarget && latestMessageId) {
+          const split = deps.splitAtLevel(messages, target);
+          // A stale tail above the cut cannot select a path in the split. Internal copies
+          // still require their exact anchor within the same tree.
+          const useTail = withAnchor
+            ? !inSeparateTrees(messages, target, latestMessageId)
+            : split.some((message) => message.messageId === latestMessageId);
+          if (useTail) {
             target = latestMessageId;
           }
+          messages = split;
         }
         selected = [];
         if (option === ForkOptions.DIRECT_PATH) {
@@ -452,7 +458,7 @@ export function createNativeFork(deps: Deps): NativeFork {
       const conversation = await deps.getConvo(user, conversationId);
       if (conversation == null) throw new Error('Forked conversation not found.');
       const stored = await deps.getMessages({ user, conversationId }, '-privateTextTokens');
-      return { conversation, messages: stored };
+      return { conversation, messages: stored, targetMessageId: messageId };
     } catch (error) {
       deps.logger.error(diagnostic, getSafeErrorMetadata(error));
       throw error;

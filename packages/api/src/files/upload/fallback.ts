@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { isNativelyReadableText, documentParserMimeTypes } from 'librechat-data-provider';
 import type {
+  PdfGaps,
   FiltersConfig,
   EndpointFileConfig,
   TDefaultLLMDeliveryPath,
@@ -14,11 +15,11 @@ import {
   MAX_STORED_EXTRACTED_TEXT_BYTES,
 } from '~/files/extract';
 import { hasActiveFileFieldPolicy, UninspectableFileError } from '~/protection/files';
+import { DocumentServiceError, EmptyExtractedTextError } from './errors';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { SpreadsheetLimitError } from '~/files/documents/workbook';
 import { inspectLargeContent } from '~/protection/runtime';
-import { parseDocument } from '~/files/documents/crud';
-import { EmptyExtractedTextError } from './errors';
+import { parseDocument } from '~/files/documents/reader';
 import { parseTextNative } from '~/files/text';
 
 export const UPLOAD_FALLBACK_TEXT_PLANS = {
@@ -42,6 +43,7 @@ export interface UploadFallbackTextRoute {
 }
 
 interface ExtractedText {
+  readonly pdfGaps?: PdfGaps;
   readonly text?: string | null;
 }
 
@@ -93,6 +95,7 @@ export const UPLOAD_FALLBACK_WARNINGS = {
   parserLimit: 'com_ui_files_extraction_parser_limit',
   storageLimit: 'com_ui_files_extraction_storage_limit',
   contentPolicy: 'com_ui_files_extraction_policy',
+  unavailable: 'com_ui_files_extraction_unavailable',
   failed: 'com_ui_files_extraction_failed',
 } as const;
 
@@ -112,6 +115,9 @@ function resolveFallbackWarning(reason: string, error?: unknown): UploadFallback
   ) {
     return UPLOAD_FALLBACK_WARNINGS.contentPolicy;
   }
+  if (error instanceof DocumentServiceError) {
+    return UPLOAD_FALLBACK_WARNINGS.unavailable;
+  }
   if (error instanceof SpreadsheetLimitError) {
     return UPLOAD_FALLBACK_WARNINGS.parserLimit;
   }
@@ -126,6 +132,7 @@ function resolveFallbackWarning(reason: string, error?: unknown): UploadFallback
 }
 
 export interface UploadFallbackResult {
+  pdfGaps?: PdfGaps;
   text?: string;
   warning?: UploadFallbackWarning;
 }
@@ -205,7 +212,7 @@ export async function resolveUploadFallback({
     ) {
       return skip('extracted text matched a content policy');
     }
-    return { text };
+    return { text, ...(result?.pdfGaps && { pdfGaps: result.pdfGaps }) };
   } catch (error) {
     signal?.throwIfAborted();
     return skip('extraction failed', error);

@@ -23,6 +23,7 @@ const {
   getTokenCacheTtlMs,
   writeIdpRoleChange,
   applyOpenIDProfile,
+  openIdPolicyEmail,
   getAvatarSaveParams,
   isEmailDomainAllowed,
   getAvatarFileStrategy,
@@ -30,6 +31,7 @@ const {
   resolveAppConfigForUser,
   getOpenIdProxyDispatcher,
   getOpenIdRoleSyncOptions,
+  createExchangeRequest,
   preserveAdminOAuthState,
   applyGoogleOfflineAuth,
   getOpenIDAuthorizationAudience,
@@ -41,6 +43,8 @@ const {
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
   deleteReplacedAvatar,
   saveIdentityProviderAvatar,
+  resolveOAuthRequestUrl,
+  resolveOAuthCallbackUrl,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
@@ -129,15 +133,14 @@ let openidConfig = null;
 /**
  * Custom OpenID Strategy
  *
- * Note: Originally overrode currentUrl() to work around Express 4's req.host not including port.
- * With Express 5, req.host now includes the port by default, but we continue to use DOMAIN_SERVER
- * for consistency and explicit configuration control.
+ * Uses the strategy's configured `callbackURL` (`this._callbackURL`) for origin and path while
+ * keeping the incoming request's query string so the token exchange `redirect_uri` matches the
+ * authorization request even behind proxies or with a full `OPENID_CALLBACK_URL`.
  * More info: https://github.com/panva/openid-client/pull/713
  */
 class CustomOpenIDStrategy extends OpenIDStrategy {
   currentUrl(req) {
-    const hostAndProtocol = process.env.DOMAIN_SERVER;
-    return new URL(`${hostAndProtocol}${req.originalUrl ?? req.url}`);
+    return resolveOAuthRequestUrl(this._callbackURL, req.originalUrl ?? req.url, req);
   }
 
   authorizationRequestParams(req, options) {
@@ -202,12 +205,10 @@ const exchangeAccessTokenIfNeeded = async (config, accessToken, sub, fromCache =
     }
     const grantResponse = await client.genericGrantRequest(
       config,
-      'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      {
-        scope: process.env.OPENID_ON_BEHALF_FLOW_USERINFO_SCOPE || 'user.read',
-        assertion: accessToken,
-        requested_token_use: 'on_behalf_of',
-      },
+      ...createExchangeRequest(
+        process.env.OPENID_ON_BEHALF_FLOW_USERINFO_SCOPE || 'user.read',
+        accessToken,
+      ),
     );
     await tokensCache.set(
       sub,
@@ -332,12 +333,7 @@ async function exchangeTokenForOverage(accessToken, sub) {
 
   const grantResponse = await client.genericGrantRequest(
     openidConfig,
-    'urn:ietf:params:oauth:grant-type:jwt-bearer',
-    {
-      scope: 'https://graph.microsoft.com/User.Read',
-      assertion: accessToken,
-      requested_token_use: 'on_behalf_of',
-    },
+    ...createExchangeRequest('https://graph.microsoft.com/User.Read', accessToken),
   );
 
   if (!grantResponse.access_token) {
@@ -443,7 +439,6 @@ const getRoleSource = (kind, label, tokenset, userinfo) =>
  */
 async function selectOpenIdSyncRole({
   account,
-  username,
   tokenset,
   claims,
   userinfo,
@@ -456,7 +451,7 @@ async function selectOpenIdSyncRole({
 
   if (account.role === SystemRoles.ADMIN) {
     logger.info(
-      `[openidStrategy] OpenID role sync skipped for ${username}; existing ADMIN role is not managed by generic role sync`,
+      `[openidStrategy] OpenID role sync skipped for ${account.username}; existing ADMIN role is not managed by generic role sync`,
     );
     return account.role;
   }
@@ -564,7 +559,7 @@ async function resolveOpenIdClaimsRole(account, claimsContext) {
 }
 
 /** Moves the request-local `user` into the role `claimsRole` decided, before the final update. */
-function applyOpenIdClaimsRole(user, username, { role, adminRoleGranted, demoted }) {
+function applyOpenIdClaimsRole(user, { role, adminRoleGranted, demoted }) {
   if (adminRoleGranted) {
     logger.info(
       `[openidStrategy] User ${user._id} is an admin based on role: ${process.env.OPENID_ADMIN_ROLE}`,
@@ -579,7 +574,7 @@ function applyOpenIdClaimsRole(user, username, { role, adminRoleGranted, demoted
   const syncedFrom = demoted ? SystemRoles.USER : user.role;
   if (!adminRoleGranted && role !== syncedFrom) {
     logger.info(
-      `[openidStrategy] OpenID role sync updated role for ${username}: ${syncedFrom || 'unset'} -> ${role}`,
+      `[openidStrategy] OpenID role sync updated role for ${user.username}: ${syncedFrom || 'unset'} -> ${role}`,
     );
   }
   user.role = role;
@@ -637,7 +632,12 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
 
   let appConfig = user ? await resolveAppConfigForUser(getAppConfig, user) : baseConfig;
 
-  if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
+  if (
+    !isEmailDomainAllowed(
+      openIdPolicyEmail(lookup, user, baseConfig, appConfig),
+      appConfig?.registration?.allowedDomains,
+    )
+  ) {
     logger.error(
       `[OpenID Strategy] Authentication blocked - email domain not allowed [Identifier: ${email}]`,
     );
@@ -724,7 +724,7 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     idOnTheSource: lookup.idOnTheSource,
   };
 
-  const claimsContext = { username, tokenset, claims, userinfo, resolvedOverageGroups };
+  const claimsContext = { tokenset, claims, userinfo, resolvedOverageGroups };
   let claimsRole;
   if (user) {
     user = applyOpenIDProfile(user, profile);
@@ -748,7 +748,7 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
 
   const roleBeforeClaims = user.role;
   claimsRole ??= await resolveOpenIdClaimsRole(user, claimsContext);
-  applyOpenIdClaimsRole(user, username, claimsRole);
+  applyOpenIdClaimsRole(user, claimsRole);
 
   /**
    * The earlier login-policy check ran with the role the account had before this token's
@@ -760,7 +760,12 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
    */
   if (user.role !== roleBeforeClaims) {
     appConfig = await resolveAppConfigForUser(getAppConfig, user);
-    if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
+    if (
+      !isEmailDomainAllowed(
+        openIdPolicyEmail(lookup, user, baseConfig, appConfig),
+        appConfig?.registration?.allowedDomains,
+      )
+    ) {
       logger.error(
         `[OpenID Strategy] Authentication blocked after a role change - email domain not allowed [Identifier: ${email}]`,
       );
@@ -887,7 +892,11 @@ const setupOpenIdAdmin = (openidConfig) => {
         scope: process.env.OPENID_SCOPE,
         usePKCE: isEnabled(process.env.OPENID_USE_PKCE),
         clockTolerance: process.env.OPENID_CLOCK_TOLERANCE || 300,
-        callbackURL: process.env.DOMAIN_SERVER + '/api/admin/oauth/openid/callback',
+        callbackURL: resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          undefined,
+          '/api/admin/oauth/openid/callback',
+        ),
       },
       createOpenIDCallback(true),
     );
@@ -953,7 +962,11 @@ async function setupOpenId() {
       {
         config: openidConfig,
         scope: process.env.OPENID_SCOPE,
-        callbackURL: process.env.DOMAIN_SERVER + process.env.OPENID_CALLBACK_URL,
+        callbackURL: resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          process.env.OPENID_CALLBACK_URL,
+          '/oauth/openid/callback',
+        ),
         clockTolerance: process.env.OPENID_CLOCK_TOLERANCE || 300,
         usePKCE,
       },

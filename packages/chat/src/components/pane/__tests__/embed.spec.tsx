@@ -188,18 +188,21 @@ describe('a new chat', () => {
   it('reports its id once, when the turn runs, and keeps the transcript mounted', async () => {
     const chat = createChatController({ target: analyst });
     render(panel({ chat }));
-    await send('Hello');
+    const { body } = await send('Hello');
+    /* The server saves the message under the id it was sent with. */
+    const { messageId } = body as Pick<TMessage, 'messageId'>;
+    const asked: TMessage = { ...first, messageId };
     expect(kinds()).toEqual([]);
     expect(chat.getSnapshot().conversationId).toBeNull();
-    await frames(created);
+    await frames({ ...created, message: asked });
     await waitFor(() => expect(kinds()).toEqual(['created new-chat by user']));
     expect(chat.getSnapshot()).toMatchObject({ conversationId: 'new-chat', status: 'running' });
     const row = document.querySelector('.message-render');
     expect(row).toHaveTextContent('Hello');
     routes['GET /api/messages/new-chat'] = {
-      body: [first, final.responseMessage],
+      body: [asked, { ...final.responseMessage, parentMessageId: asked.messageId }],
     };
-    await frames(final);
+    await frames({ ...final, requestMessage: asked });
     await waitFor(() => expect(chat.getSnapshot().status).toBe('ready'));
     expect(screen.getByText('North led.')).toBeVisible();
     expect(document.querySelector('.message-render')).toBe(row);
@@ -461,6 +464,66 @@ describe('a saved chat', () => {
     await waitFor(() => expect(resumed()).toBeDefined());
     expect(resumed()?.body).toMatchObject({ ...spec, actionId: 'pause', conversationId: id });
     expect(resumed()?.body).not.toHaveProperty('agent_id');
+  });
+
+  it('shows a question once when it starts to wait for the answer', async () => {
+    routes[`GET /api/agents/chat/status/${id}`] = {
+      body: {
+        active: true,
+        streamId: id,
+        createdAt: 3000,
+        generationCreatedAt: 3000,
+        generationProtocolVersion: 2,
+      },
+    };
+    const chat = createChatController({ conversationId: id });
+    render(panel({ chat }));
+    const question = { question: 'Which quarter?', options: [{ label: 'Last', value: 'last' }] };
+    await frames(
+      {
+        created: true,
+        message: { ...prompt, messageId: 'next', parentMessageId: 'reply' },
+        turn: { responseMessageId: 'answer' },
+      },
+      {
+        event: 'on_run_step',
+        data: {
+          id: 'step',
+          runId: 'answer',
+          index: 0,
+          type: 'tool_calls',
+          stepDetails: {
+            type: 'tool_calls',
+            tool_calls: [
+              {
+                id: 'ask-once',
+                name: 'ask_user_question',
+                args: JSON.stringify(question),
+                type: 'tool_call',
+              },
+            ],
+          },
+          usage: null,
+        },
+      },
+    );
+    expect(await screen.findByText('Which quarter?')).toBeVisible();
+    expect(screen.getByText('com_ui_asking')).toBeVisible();
+    await frames({
+      event: 'on_pending_action',
+      data: {
+        actionId: 'pause-once',
+        streamId: id,
+        conversationId: id,
+        responseMessageId: 'answer',
+        createdAt: Date.now(),
+        payload: { type: 'ask_user_question', tool_call_id: 'ask-once', question },
+      },
+    });
+    await waitFor(() => expect(chat.getSnapshot().status).toBe('paused'));
+    expect(await screen.findByRole('button', { name: /Last/ })).toBeVisible();
+    expect(screen.getAllByText('Which quarter?')).toHaveLength(1);
+    expect(screen.queryByText('com_ui_asking')).toBeNull();
   });
 
   it('is sent nothing while its agent is gone, until another is chosen', async () => {

@@ -621,6 +621,49 @@ describe('agent queued turn methods', () => {
     expect(empty.found).toBe(false);
   });
 
+  it('resolves a replay that reads the reservation before its writer publishes it', async () => {
+    const input = enqueueInput();
+    let inserted!: () => void;
+    let resume!: () => void;
+    const visible = new Promise<void>((resolve) => {
+      inserted = resolve;
+    });
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const insert = Turn.collection.insertOne.bind(Turn.collection);
+    const writer = jest
+      .spyOn(Turn.collection, 'insertOne')
+      .mockImplementationOnce(async (...args) => {
+        const result = await insert(...args);
+        inserted();
+        await paused;
+        return result;
+      });
+    const first = methods.enqueueAgentQueuedTurn(input);
+    await visible;
+    const find = Turn.collection.findOne.bind(Turn.collection);
+    const reader = jest
+      .spyOn(Turn.collection, 'findOne')
+      .mockImplementationOnce(async (...args) => {
+        const row = await find(...args);
+        resume();
+        return row;
+      });
+    try {
+      const [saved, receipt] = await Promise.all([
+        first,
+        methods.getAgentQueuedTurnByClientRequestId(input),
+      ]);
+      expect(receipt).toMatchObject({ queuedTurnId: saved.turn.queuedTurnId, status: 'queued' });
+    } finally {
+      resume();
+      writer.mockRestore();
+      reader.mockRestore();
+      await first;
+    }
+  });
+
   it('caps each conversation at 100 active turns while preserving exact replay', async () => {
     const inputs = Array.from({ length: 101 }, (_, index) =>
       enqueueInput({ clientRequestId: `capacity-${index}`, text: `turn ${index}` }),
@@ -1222,6 +1265,29 @@ describe('agent queued turn methods', () => {
     });
   });
 
+  it('tells when a turn was last taken out of the queue to be sent at once', async () => {
+    const scope = { user, tenantId: 'tenant-1', conversationId: 'conversation-1' };
+    const cancel = async (clientRequestId: string, settledAt: Date, resend?: boolean) => {
+      const { turn } = await methods.enqueueAgentQueuedTurn(enqueueInput({ clientRequestId }));
+      await methods.cancelAgentQueuedTurn({
+        ...scope,
+        queuedTurnId: turn.queuedTurnId,
+        settledAt,
+        resend,
+      });
+    };
+
+    await cancel('removed', LATER);
+    await expect(methods.getAgentQueuedTurnResentAt(scope)).resolves.toBeNull();
+
+    await cancel('sent-first', START, true);
+    await cancel('sent-last', LATER, true);
+    await expect(methods.getAgentQueuedTurnResentAt(scope)).resolves.toEqual(LATER);
+    await expect(
+      methods.getAgentQueuedTurnResentAt({ ...scope, conversationId: 'conversation-2' }),
+    ).resolves.toBeNull();
+  });
+
   it('cancels claimed work until its admission fence starts', async () => {
     const cancellable = await methods.enqueueAgentQueuedTurn(enqueueInput());
     const cancelled = await methods.cancelAgentQueuedTurn({
@@ -1292,6 +1358,47 @@ describe('agent queued turn methods', () => {
         queuedTurnId: admitting.turn.queuedTurnId,
       }),
     ).resolves.toMatchObject({ outcome: 'not_cancellable' });
+  });
+
+  it('keeps the published receipt when scheduling finishes during cancellation', async () => {
+    const { turn } = await methods.enqueueAgentQueuedTurn(enqueueInput());
+    const delivery = {
+      user,
+      tenantId: 'tenant-1',
+      conversationId: 'conversation-1',
+      queuedTurnId: turn.queuedTurnId,
+      deliveryKey: 'cancel-race',
+    };
+    await methods.reserveAgentQueuedTurnDelivery(delivery);
+    const write = Turn.collection.findOneAndUpdate.bind(Turn.collection);
+    const pending = jest
+      .spyOn(Turn.collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        const row = await write(...args);
+        await methods.markQueuedTurnScheduled({ ...delivery, scheduledAt: START });
+        return row;
+      });
+    try {
+      await methods.cancelAgentQueuedTurn(delivery);
+    } finally {
+      pending.mockRestore();
+    }
+    const receipt = { status: 'cancelled', deliveryState: 'published', scheduledAt: START };
+    expect(await Turn.findById(turn.queuedTurnId).lean()).toMatchObject(receipt);
+
+    // A retry also repairs the inconsistent receipt left by an earlier writer.
+    for (const change of [
+      { $set: { deliveryState: 'publishing' } },
+      { $unset: { deliveryState: 1 } },
+      { $set: { deliveryState: null } },
+    ]) {
+      await Turn.updateOne({ _id: turn.queuedTurnId }, change);
+      await expect(
+        methods.markQueuedTurnScheduled({ ...delivery, scheduledAt: LATER }),
+      ).resolves.toMatchObject({ outcome: 'already_scheduled', turn: receipt });
+      expect(await Turn.findById(turn.queuedTurnId).lean()).toMatchObject(receipt);
+      expect(await methods.findQueuedTurnsNeedingDelivery()).toEqual([]);
+    }
   });
 
   it('says that a message waits, and lets it be cancelled between two tries', async () => {

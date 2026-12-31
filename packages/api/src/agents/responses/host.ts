@@ -22,16 +22,16 @@ import type {
   BackgroundResponseWorkerAuthDependencies,
   BackgroundResponseWorkerDependencies,
 } from './worker';
+import type { BackgroundResponseQueue, BackgroundResponseQueueDependencies } from './queue';
 import type { ResponseDecisionDependencies, ResponseDecisionSubmission } from './decision';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
 import type { AgentRunConcurrency } from '../limits/runs';
 import type { GetAppConfigOptions } from '~/app/service';
-import type { BackgroundResponseQueue } from './queue';
 import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { ProcessPresence } from '../presence';
 import type { ServerRequest } from '~/types/http';
@@ -53,8 +53,10 @@ import { createBackgroundResponseQueue, createResponseResumeQueue } from './queu
 import { createBackgroundResponseHttpHandlers, publicResponse } from './http';
 import { createBackgroundResponseAuthorityResolver } from './authority';
 import { createResponseRetirement, RUN_LOST } from './retirement';
+import { isContentFilterError } from '~/middleware/contentFilter';
 import { storedToolContinuationReference } from './continuation';
 import { createBackgroundResponseService } from './background';
+import { responseTenantId, isResponseTenantId } from './scope';
 import { createResponseDecisionSubmission } from './decision';
 import { resolveResponseContinuation } from './persistence';
 import { unsupportedResponsesOutput } from './admission';
@@ -65,14 +67,13 @@ import { getLimitedKeyId } from '~/apiKeys/chats';
 import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
 import { isTriggered } from '../chat/origin';
-import { responseTenantId } from './scope';
 import { REVIEW_EXPIRED } from './expiry';
 
 const LOST_PAGE = 100;
 
 export interface BackgroundResponsesHostDependencies
   extends BackgroundResponseAuthorityDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   storage: ResponseStorage;
   enqueue: AgentTriggerService['enqueue'];
   /** Reuse the queue owner’s live producer capability; listener binding alone is insufficient. */
@@ -82,6 +83,7 @@ export interface BackgroundResponsesHostDependencies
     | 'getJob'
     | 'getCleanupJob'
     | 'isRedis'
+    | 'isPublishing'
     | 'abortJob'
     | 'getResumeState'
     | 'finishProviderTerminalPersistence'
@@ -110,8 +112,8 @@ export interface BackgroundResponsesHostDependencies
   };
   /** Tells paused remote A2A agents to cancel their task when a review stops or expires. */
   cancelPausedA2A?: typeof cancelPausedA2ATasks;
-  /** Without Redis, how the runs of a process that is gone are ended. */
-  presence?: Pick<ProcessPresence, 'id' | 'isGone' | 'onGone' | 'start'>;
+  /** Identifies the worker that owns a proposal, including after its job expires. */
+  presence?: Pick<ProcessPresence, 'id' | 'isGone' | 'canRecover' | 'onGone' | 'start'>;
   claimKeyRun?: AgentKeyRunMethods['claimPausedKeyRun'];
 }
 
@@ -170,7 +172,7 @@ export function createBackgroundResponsesHost(
   const authorize = async (...args: Parameters<typeof resolveAuthority>) =>
     Boolean(await resolveAuthority(...args));
   const worker: BackgroundResponseWorkerDependencies = {
-    getFileCipher: deps.getFileCipher,
+    getOwnerText: deps.getOwnerText,
     storage: deps.storage,
     findUser: deps.findUser,
     onError: deps.onError,
@@ -185,16 +187,28 @@ export function createBackgroundResponsesHost(
     !deps.jobs.isRedis && deps.presence != null && (await deps.presence.isGone(processId));
   const confirmExecution = createResponseExecutionConfirmation(deps.jobs);
   const completion = createResponseCompletion({
-    getFileCipher: deps.getFileCipher,
+    getOwnerText: deps.getOwnerText,
     storage: deps.storage,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     releaseExecution: createResponseExecutionRelease(deps.jobs),
-    // A gone process runs nothing any more, so what it had prepared is final.
-    confirmExecution: async (record, receipt) =>
-      (await confirmExecution(record, receipt)) ??
-      (record.processId != null && (await isProcessGone(record.processId)) ? 'complete' : null),
+    async confirmExecution(record, receipt) {
+      const outcome = await confirmExecution(record, receipt);
+      if (outcome || (await deps.jobs.getCleanupJob(record.responseId))) return outcome;
+      // A gone worker cannot change its proposal. Keep its recorded outcome, including
+      // any Stop, without replaying usage writes that may already have succeeded.
+      if (record.processId) {
+        if (await deps.presence?.canRecover(record.processId, record.updatedAt)) return 'complete';
+        return !deps.jobs.isPublishing(record.responseId) &&
+          record.processId === (await deps.presence?.id())
+          ? 'complete'
+          : null;
+      }
+      if (deps.jobs.isPublishing(record.responseId)) return null;
+      return (await deps.presence?.canRecover(undefined, record.updatedAt)) ? 'complete' : null;
+    },
   });
   const retire = createResponseRetirement({
+    presence: deps.presence,
     storage: deps.storage,
     jobs: deps.jobs,
     now: deps.now,
@@ -242,22 +256,26 @@ export function createBackgroundResponsesHost(
       if (!listener) throw new Error('Background Responses local listener is not initialized');
       return listener;
     },
-    acknowledgementTimeoutMs: async (record) => {
-      const user = await deps.findUser(record.userId);
-      if (!user || responseTenantId(user.tenantId) !== responseTenantId(record.tenantId))
-        throw new Error('Response principal unavailable');
-      const timeout = (await deps.getConfig(user)).endpoints?.agents?.remoteApi?.background
-        ?.acknowledgementTimeoutMs;
-      if (timeout == null)
-        throw new Error('Background response acknowledgement policy unavailable');
-      return timeout;
-    },
+  };
+  const authorizeStart: BackgroundResponseQueueDependencies['authorize'] = async (record, user) => {
+    const config = await resolveAuthority(record, record.agentId, record.sourceKeyId, user);
+    if (!config) return false;
+    const { acknowledgementTimeoutMs } = config.endpoints?.agents?.remoteApi?.background ?? {};
+    if (acknowledgementTimeoutMs == null)
+      throw new Error('Background response acknowledgement policy unavailable');
+    return { acknowledgementTimeoutMs };
+  };
+  const findOwner: BackgroundResponseQueueDependencies['findUser'] = async (owner) => {
+    if (!isResponseTenantId(owner.tenantId)) return null;
+    const context = { tenantId: responseTenantId(owner.tenantId), userId: owner.userId };
+    return tenantStorage.run(context, () => deps.findUser(owner.userId));
   };
   const transport = createBackgroundResponseTransport(transportDependencies);
   const queue = createBackgroundResponseQueue({
     storage: deps.storage,
     enqueue: deps.enqueue,
-    authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
+    findUser: findOwner,
+    authorize: authorizeStart,
     execute: transport,
     refuse,
   });
@@ -265,7 +283,8 @@ export function createBackgroundResponsesHost(
     ? createResponseResumeQueue({
         storage: deps.storage,
         enqueue: deps.enqueue,
-        authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
+        findUser: findOwner,
+        authorize: authorizeStart,
         resume: createResponseResumeTransport({ ...transportDependencies, jobs: deps.jobs }),
         refuse,
       })
@@ -282,7 +301,21 @@ export function createBackgroundResponsesHost(
     resume: resumeQueue ?? (decisions ? { enqueue: decisions.enqueue } : undefined),
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     retire: (record) => retire(record, record.responseId),
-    finish: completion.finish,
+    async finish(record) {
+      // A run-only host has no maintenance loop. Its heartbeat tells a peer when
+      // publication has returned, even if the worker itself is still alive.
+      // Already staged receipts are durable and repeatable. An unrelated, slower
+      // publication on that worker must not block their existing recovery path.
+      if (
+        record.preparedTerminal &&
+        record.processId &&
+        record.processId !== (await deps.presence?.id())
+      ) {
+        if (!(await deps.presence?.canRecover(record.processId, record.updatedAt))) return false;
+      } else if (deps.jobs.isPublishing(record.responseId)) return false;
+      const result = await completion.finish(record);
+      return !result.preparedTerminal && !result.pendingTerminal;
+    },
     expire: (record) =>
       retire(record, record.responseId, undefined, { record, error: REVIEW_EXPIRED }),
     onError: deps.onError,
@@ -290,8 +323,6 @@ export function createBackgroundResponsesHost(
 
   /** Ends the responses a gone process was executing, which nobody cancels. */
   async function endLostResponses(processId: string): Promise<boolean> {
-    // The Redis lost-run sweep ends these from their jobs.
-    if (deps.jobs.isRedis) return false;
     let left = false;
     let cursor: string | undefined;
     do {
@@ -306,8 +337,17 @@ export function createBackgroundResponsesHost(
             const record = await deps.storage.read(owner, owner.responseId);
             if (record?.processId !== processId) return;
             /* Ending the earlier ones may have taken long, and a lost run's hold is released. */
-            if (!(await isProcessGone(processId))) {
+            // Redis owns lost running jobs. Recover drained results here too, before their proof
+            // expires, even when the administrator has set a long maintenance interval.
+            if (deps.jobs.isRedis && !record.preparedTerminal && !record.pendingTerminal) return;
+            if (!(await deps.presence?.isGone(processId))) {
               left = true;
+              return;
+            }
+            if (deps.jobs.isRedis) {
+              const result = await completion.finish(record);
+              if (result.preparedTerminal || result.pendingTerminal) left = true;
+              else await deps.runs?.release(record.userId, record.responseId);
               return;
             }
             const refusal = { record, error: RUN_LOST, lost: true };
@@ -386,7 +426,9 @@ export function createBackgroundResponsesHost(
     const limited = req && getLimitedKeyId(req);
     const runs = deps.runs;
     return createBackgroundResponseService({
-      getFileCipher: deps.getFileCipher,
+      presence: deps.presence,
+      jobs: deps.jobs,
+      getOwnerText: deps.getOwnerText,
       storage: deps.storage,
       enqueue: queue.enqueue,
       onDispatchError: deps.onError,
@@ -502,6 +544,8 @@ export function createBackgroundResponsesHost(
         if (!result.ok) return void res.status(result.status).json({ error: result.code });
         res.status(202).json(result.receipt);
       } catch (error) {
+        // Nothing is saved yet, so the owner can change what the content rules refused.
+        if (isContentFilterError(error)) return void res.status(error.statusCode).json(error.body);
         deps.onError(error);
         res.status(503).json({ error: 'response_service_unavailable' });
       }

@@ -158,6 +158,71 @@ export function isAccessTokenJwt(
   return claims.scp != null || claims.scope != null;
 }
 
+/** The claims of a verified JWT that say which kind of token it is. */
+export interface TokenKindClaims extends JwtTypeClaims {
+  token_use?: unknown;
+  typ?: unknown;
+  azp?: unknown;
+  appid?: unknown;
+  client_id?: unknown;
+  cid?: unknown;
+  idtyp?: unknown;
+  tid?: unknown;
+  ver?: unknown;
+}
+
+/** What marks a JWT as an ID token. `client or scope claim` stands for the absence of both. */
+export type IdTokenSign = 'token_use' | 'typ' | 'at_hash' | 'c_hash' | 'client or scope claim';
+
+/** Claims that name the client a token was issued to, or what it may do. */
+const ACCESS_CLAIMS = [
+  'azp',
+  'appid',
+  'client_id',
+  'cid',
+  'scp',
+  'scope',
+  'idtyp',
+] as const satisfies readonly (keyof TokenKindClaims)[];
+
+/** Payload `typ` values Keycloak writes into its access tokens. */
+const ACCESS_PAYLOAD_TYPES = new Set<unknown>(['Bearer', 'DPoP']);
+
+const isEntraToken = ({ tid, ver }: TokenKindClaims): boolean =>
+  tid != null && (ver === '1.0' || ver === '2.0');
+
+/**
+ * The sign that a verified JWT is an ID token, or `undefined` when it has none. This is the
+ * counterpart of {@link isAccessTokenJwt}: that one wants proof of an access token, this one
+ * wants a reason to refuse, so an access token of an unknown shape passes.
+ *
+ * Signs that only ID tokens carry come first and outweigh anything that speaks for an access
+ * token. The absence of every client and scope claim counts only where an ID token is possible:
+ * for a token issued to the login app (`clientId`), and for Entra ID, whose access tokens always
+ * name their client in `azp` or `appid`.
+ *
+ * `nonce` and `roles` decide nothing: Keycloak has written `nonce` into access tokens, and Entra
+ * ID writes `roles` into both kinds.
+ */
+export function findIdTokenSign(
+  token: string,
+  claims: TokenKindClaims,
+  clientId?: string,
+): IdTokenSign | undefined {
+  if (claims.token_use != null && claims.token_use !== 'access') return 'token_use';
+  if (claims.typ === 'ID') return 'typ';
+  if (claims.at_hash != null) return 'at_hash';
+  if (claims.c_hash != null) return 'c_hash';
+
+  if (claims.token_use === 'access' || ACCESS_PAYLOAD_TYPES.has(claims.typ)) return undefined;
+  const headerType = decodeJwtHeaderType(token);
+  if (headerType != null && ACCESS_TOKEN_JWT_TYPES.has(headerType)) return undefined;
+
+  if (ACCESS_CLAIMS.some((claim) => claims[claim] != null)) return undefined;
+  const isForLogin = clientId ? audienceList(claims.aud).includes(clientId) : false;
+  return isForLogin || isEntraToken(claims) ? 'client or scope claim' : undefined;
+}
+
 /** The entries of a comma-separated `OPENID_AUDIENCE` value, trimmed, without empty ones. */
 function parseOpenIDAudiences(audience?: string): string[] {
   return (audience ?? '')
@@ -332,6 +397,23 @@ export class OpenIDReauthRequiredError extends Error {
     super(message);
     this.name = 'OpenIDReauthRequiredError';
   }
+}
+
+const refusals = new WeakMap<object, Error>();
+
+/**
+ * Stands in `federatedTokens` for a run whose user has no sign-in to use. Whatever needs the token
+ * throws `error`, and a run in which nothing does goes on. It stays with copies of the user.
+ */
+export function refuseTokens(error: Error): OIDCTokens {
+  const none: OIDCTokens = { access_token: '' };
+  refusals.set(none, error);
+  return none;
+}
+
+/** Why this user's token cannot be used, where that was said beforehand. */
+export function getTokenRefusal(user?: { federatedTokens?: object } | null): Error | undefined {
+  return user?.federatedTokens && refusals.get(user.federatedTokens);
 }
 
 /**

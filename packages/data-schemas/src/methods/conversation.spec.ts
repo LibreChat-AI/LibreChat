@@ -12253,6 +12253,33 @@ describe('laneGit review hardening', () => {
   });
 });
 
+it('lists only live human chats owned by the task owner in this tenant', async () => {
+  const rows = [
+    {},
+    { tenantId: '' },
+    { user: 'someone-else' },
+    { tenantId: 'other' },
+    { subagentThread: { parentConversationId: uuidv4() } },
+    { isTemporary: true },
+    { expiredAt: new Date(0) },
+  ].map((extra) => ({
+    conversationId: uuidv4(),
+    user: 'worker',
+    title: 'Town map',
+    endpoint: 'agents',
+    messages: [],
+    ...extra,
+  }));
+  await Conversation.collection.insertMany(rows);
+  const ids = rows.map((row) => row.conversationId);
+  expect((await methods.getListedChatIds('worker', [...ids, uuidv4()])).sort()).toEqual(
+    [ids[0], ids[1]].sort(),
+  );
+  expect(await methods.getListedChatIds('worker', ids, 'other')).toEqual([ids[3]]);
+  await Conversation.deleteMany({ conversationId: { $in: [ids[0], ids[1]] } });
+  expect(await methods.getListedChatIds('worker', ids)).toEqual([]);
+});
+
 describe('getConvosLaneGit', () => {
   const head = 'a'.repeat(40);
   const seedLane = async (

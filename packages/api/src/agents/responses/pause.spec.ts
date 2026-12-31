@@ -3,11 +3,11 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { tool } from '@langchain/core/tools';
-import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { Run, Providers, Constants } from '@librechat/agents';
 import { FakeChatModel } from '@langchain/core/utils/testing';
 import { AIMessageChunk, HumanMessage } from '@langchain/core/messages';
+import { FileSources, Constants as ChatConstants } from 'librechat-data-provider';
 import {
   createResponseStorage,
   tenantStorage,
@@ -19,6 +19,7 @@ import type { AppConfig, IRole, ResponseStorage } from '@librechat/data-schemas'
 import type { BaseMessage } from '@langchain/core/messages';
 import type { Agent } from 'librechat-data-provider';
 import type { RunConfig } from '@librechat/agents';
+import type { ResponseResumeValidationDependencies } from './resume';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseExecutionRuntime } from './runtime';
 import type { ReviewInterrupt } from '../hitl/interrupt';
@@ -57,6 +58,7 @@ import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createAskUserQuestionTool } from '../hitl/askUserQuestionTool';
 import { createResponseAccountingCollector } from './accounting';
 import { NO_CHAT_PROJECT_CONTEXT_KEY } from '~/projects/context';
+import { ContentFilterError } from '~/middleware/contentFilter';
 import { buildPendingBackgroundResponse } from './background';
 import { createResponseDecisionSubmission } from './decision';
 import { resolveToolApprovalResume } from '../hitl/resume';
@@ -1279,7 +1281,7 @@ it('refuses a pause it cannot show before publishing a review action', () =>
           run: {
             getInterrupt: () => ({
               ...real,
-              payload: { type: 'tool_input', id: 'input-1', requests: [] },
+              payload: JSON.parse('{"type":"unknown_question","id":"input-1"}'),
             }),
           },
         },
@@ -1636,6 +1638,9 @@ it('uses production validation for a real retained question and rejects changed 
       endpoints: { agents: { checkpointer } },
     };
     let allowed = true;
+    let messages: Awaited<
+      ReturnType<ResponseResumeValidationDependencies['content']['getMessages']>
+    > = [];
     let projectId: string | null = null;
     const validation = createResponseResumeValidation({
       jobs: manager,
@@ -1672,7 +1677,7 @@ it('uses production validation for a real retained question and rejects changed 
         canAccessAgent: async (_agent, currentUser) =>
           allowed && currentUser.id === owner.userId && currentUser.tenantId === owner.tenantId,
         checkAccess: async () => true,
-        getMessages: async () => [],
+        getMessages: async () => messages,
         getFiles: async () => [],
         getActions: async () => [],
         getUserMemories: async () => [],
@@ -1692,6 +1697,29 @@ it('uses production validation for a real retained question and rejects changed 
       resolution: { type: 'ask_user_question' as const, value: { answers: decision.answers } },
     };
     expect(await validation.validateDecision(input)).toBe(true);
+    const pattern = { id: 'project', label: 'Project', regex: 'TOPSECRET' };
+    config.filters = {
+      messages: { pii: { action: 'block', starterPatterns: [], customPatterns: [pattern] } },
+    };
+    const asked = {
+      messageId: 'original-user-message',
+      parentMessageId: String(ChatConstants.NO_PARENT),
+      text: 'Ask which environment.',
+      isCreatedByUser: true,
+    };
+    // With content rules, an answer is only accepted when the message that started the run is read.
+    await expect(validation.validateDecision(input)).rejects.toThrow('completely inspected');
+    messages = [asked];
+    expect(await validation.validateDecision(input)).toBe(true);
+    const answers = { environment: 'TOPSECRET' };
+    const refused = { decision: { ...decision, answers }, resolution: { ...input.resolution } };
+    refused.resolution.value = { answers };
+    await expect(validation.validateDecision({ ...input, ...refused })).rejects.toThrow(
+      ContentFilterError,
+    );
+    messages = [{ ...asked, text: 'About TOPSECRET' }];
+    await expect(validation.validateDecision(input)).rejects.toThrow(ContentFilterError);
+    config.filters = undefined;
     allowed = false;
     expect(await validation.validateDecision(input)).toBe(false);
     allowed = true;

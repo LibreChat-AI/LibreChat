@@ -47,6 +47,7 @@ type ErasureMethods = Pick<
   | 'deleteUserSkills'
   | 'scrubSkillRevisionUser'
   | 'deleteUserArtifacts'
+  | 'deleteUserPlugins'
   | 'findUserErasableMCPServers'
   | 'deleteMCPServersWithAcl'
   | 'findMCPServerOAuthTokenUserIds'
@@ -189,6 +190,8 @@ interface ErasureCascade<File extends { file_id: string }> {
   /** Unsets the user on skill revisions of skills that outlive them; the rest go with their skill. */
   scrubSkillRevisionUser: DeleteUserRecords;
   deleteUserArtifacts: DeleteUserRecords;
+  /** Removes the plugins only this person owns and their own entries; the sweep clears the packages. */
+  deleteUserPlugins: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
   deleteTokens(filter: { userId: string }): Promise<unknown>;
   deleteUserIntegrationAccounts?(userId: string, tenantId?: string): Promise<unknown>;
@@ -664,6 +667,7 @@ async function runErasure<File extends ErasureSnapshot>(
   await deps.deleteUserSkillUploadIntents(userId);
   await deps.scrubSkillRevisionUser(userId);
   await deps.deleteUserArtifacts(userId);
+  await deps.deleteUserPlugins(userId);
   await deleteUserMCPServers(userId, deps, tenantId);
   await deps.deleteActions({ user: userId });
   // Self-service, admin and command-line deletion all need the departing person's

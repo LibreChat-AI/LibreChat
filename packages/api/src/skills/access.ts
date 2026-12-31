@@ -9,6 +9,7 @@ import type { LoadedSkillStates, LoadSkillStatesParams } from './skillStates';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { SkillScope } from '~/agents/skills';
 import { loadSkillStates, toSkillStatesRecord, resolveDefaultActiveOnShare } from './skillStates';
+import { isPluginSkillId } from '~/plugins/library/ids';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveSkillActive } from '~/agents/skills';
 import { checkAccess } from '~/middleware/access';
@@ -22,6 +23,26 @@ export interface SkillAccessParams extends Pick<LoadSkillStatesParams, 'appConfi
   idOnTheSource?: string | null;
 }
 
+export interface SkillAccessUser {
+  userId: string;
+  role?: string | null;
+  idOnTheSource?: string | null;
+}
+
+export type FindPluginSkillIds<TId> = (user: SkillAccessUser) => Promise<TId[]>;
+
+/**
+ * Adding a plugin is what turns its skills on, so they count as switched on by the user until
+ * they switch one off.
+ */
+const withPluginStates = (
+  states: LoadedSkillStates['skillStates'],
+  ids: readonly { toString(): string }[],
+): LoadedSkillStates['skillStates'] =>
+  ids.length === 0
+    ? states
+    : { ...Object.fromEntries(ids.map((id) => [id.toString(), true])), ...states };
+
 export interface SkillAccessDeps<TId> extends Pick<LoadSkillStatesParams, 'getUserById'> {
   findAccessibleResources: (params: {
     userId: string;
@@ -32,6 +53,10 @@ export interface SkillAccessDeps<TId> extends Pick<LoadSkillStatesParams, 'getUs
   }) => Promise<TId[]>;
   /** Adds the deployment skills every user can read to the VIEW set. */
   withDeploymentSkillIds: (ids: TId[]) => TId[];
+  /** The skills of the plugins the user has switched on. */
+  findPluginSkillIds: FindPluginSkillIds<TId>;
+  /** The MCP servers of those plugins, by name. */
+  findPluginServers?: FindPluginSkillIds<string>;
   canCreateSkill: () => Promise<boolean>;
   /** Whether the user's role may use skills at all, deployment skills included. */
   canUseSkills: () => Promise<boolean>;
@@ -41,6 +66,8 @@ export interface SkillAccess<TId> extends LoadedSkillStates {
   accessibleSkillIds: TId[];
   editableSkillIds: TId[];
   skillCreateAllowed: boolean;
+  /** They follow the skills: an agent has them where it has all skills of the person. */
+  pluginServers: string[];
 }
 
 /**
@@ -49,47 +76,62 @@ export interface SkillAccess<TId> extends LoadedSkillStates {
  * starts as soon as the readable skills are known; with the capability off nothing is read.
  * The role is checked beside the other reads, and without its grant the run gets no skill.
  */
-export async function loadSkillAccess<TId>(
+export async function loadSkillAccess<TId extends { toString(): string }>(
   { enabled, userId, role, idOnTheSource, appConfig }: SkillAccessParams,
   deps: SkillAccessDeps<TId>,
 ): Promise<SkillAccess<TId>> {
   const { getUserById } = deps;
-  const loadStates = async (accessibleSkillIds: TId[]) => ({
-    accessibleSkillIds,
-    ...(await loadSkillStates({ userId, appConfig, getUserById, accessibleSkillIds })),
-  });
+  const loadStates = (accessibleSkillIds: TId[]) =>
+    loadSkillStates({ userId, appConfig, getUserById, accessibleSkillIds });
   const none = async () => ({
     ...(await loadStates([])),
+    accessibleSkillIds: [],
     editableSkillIds: [],
+    pluginServers: [],
     skillCreateAllowed: false,
   });
   if (!enabled) {
     return none();
   }
-  const [allowed, viewable, editableSkillIds, skillCreateAllowed] = await Promise.all([
-    deps.canUseSkills(),
-    deps
-      .findAccessibleResources({
+  const plugged = deps.findPluginSkillIds({ userId, role, idOnTheSource });
+  const [allowed, pluginSkillIds, viewable, editableSkillIds, skillCreateAllowed, pluginServers] =
+    await Promise.all([
+      deps.canUseSkills(),
+      plugged,
+      deps
+        .findAccessibleResources({
+          userId,
+          role,
+          idOnTheSource,
+          resourceType: ResourceType.SKILL,
+          requiredPermissions: PermissionBits.VIEW,
+        })
+        .then(async (stored) => {
+          const ids = deps.withDeploymentSkillIds(stored);
+          return { ids, ...(await loadStates(ids.length > 0 ? ids : await plugged)) };
+        }),
+      deps.findAccessibleResources({
         userId,
         role,
         idOnTheSource,
         resourceType: ResourceType.SKILL,
-        requiredPermissions: PermissionBits.VIEW,
-      })
-      .then((ids) => loadStates(deps.withDeploymentSkillIds(ids))),
-    deps.findAccessibleResources({
-      userId,
-      role,
-      idOnTheSource,
-      resourceType: ResourceType.SKILL,
-      requiredPermissions: PermissionBits.EDIT,
-    }),
-    deps.canCreateSkill(),
-  ]);
+        requiredPermissions: PermissionBits.EDIT,
+      }),
+      deps.canCreateSkill(),
+      deps.findPluginServers?.({ userId, role, idOnTheSource }) ?? [],
+    ]);
   if (!allowed) {
     return none();
   }
-  return { ...viewable, editableSkillIds, skillCreateAllowed };
+  const { ids, skillStates, defaultActiveOnShare } = viewable;
+  return {
+    pluginServers,
+    editableSkillIds,
+    skillCreateAllowed,
+    defaultActiveOnShare,
+    accessibleSkillIds: [...ids, ...pluginSkillIds],
+    skillStates: withPluginStates(skillStates, pluginSkillIds),
+  };
 }
 
 /** A skill a lookup found, as far as the use check reads it. */
@@ -141,6 +183,12 @@ export interface SkillUseDeps<TPrincipal> {
     | undefined
   >;
   getRoleByName: CheckAccessParams['getRoleByName'];
+  findPluginSkillIds: FindPluginSkillIds<{ toString(): string }>;
+  /** The skills of the plugins that belong to an agent. */
+  findAgentSkillIds?: (
+    agent: NonNullable<SkillScope['plugins']>,
+    user: SkillAccessUser,
+  ) => Promise<string[]>;
   getUserPrincipals: (params: {
     userId: string;
     role?: string;
@@ -191,6 +239,8 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
     const userId = req?.user?.id;
     let loaded: Promise<SkillUser | null> | undefined;
     let membership: Promise<TPrincipal[]> | undefined;
+    let plugged: Promise<Set<string>> | undefined;
+    let conveyed: Promise<Set<string>> | undefined;
     const unavailable = (error: unknown): never => {
       logger.warn('[skillUse] Could not check access to a skill', getSafeErrorMetadata(error));
       throw new Error('Could not check skill access. Please try again.');
@@ -203,6 +253,24 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
       return loaded;
     };
 
+    /** Read again now: the plugin may be removed, switched off or no longer shared. */
+    const hasPluginSkill = async ({ id, role, idOnTheSource }: SkillUser, skillId: string) => {
+      plugged ??= deps
+        .findPluginSkillIds({ userId: id, role, idOnTheSource })
+        .then((ids) => new Set(ids.map(String)), unavailable);
+      if ((await plugged).has(skillId)) {
+        return true;
+      }
+      conveyed ??= Promise.all(
+        (scopes ?? []).map(async ({ plugins }) =>
+          plugins && deps.findAgentSkillIds
+            ? deps.findAgentSkillIds(plugins, { userId: id, role, idOnTheSource })
+            : [],
+        ),
+      ).then((found) => new Set(found.flat()), unavailable);
+      return (await conveyed).has(skillId);
+    };
+
     const accept = async (skill: SkillCandidate): Promise<boolean> => {
       const user = await load();
       if (!user || skill.deletingAt) {
@@ -213,6 +281,10 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
       if (!history && granting?.length === 0 && !made?.has(id)) {
         return false;
       }
+      const isPlugin = isPluginSkillId(id);
+      if (isPlugin && !(await hasPluginSkill(user, id))) {
+        return false;
+      }
       const active = resolveSkillActive({
         skill: {
           _id: id,
@@ -221,7 +293,7 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
           marketplace: skill.marketplace,
         },
         userId: user.id,
-        skillStates: user.skillStates,
+        skillStates: isPlugin ? withPluginStates(user.skillStates, [id]) : user.skillStates,
         defaultActiveOnShare:
           history || resolveDefaultActiveOnShare(req?.config?.interfaceConfig?.skills),
         selectedByAgent: granting?.some((scope) => scope.selectedByAgent) === true,
@@ -229,7 +301,7 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
       if (!active) {
         return false;
       }
-      if (skill.deployment === true) {
+      if (skill.deployment === true || isPlugin) {
         return true;
       }
       try {

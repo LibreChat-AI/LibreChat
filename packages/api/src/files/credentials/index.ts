@@ -8,6 +8,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ImageSource, SignJob } from './signing-worker';
 import type { ImageSigner, UnsignedCode } from './signer';
+import type { WatermarkLabel } from '../watermark';
 import type { TrySigning } from './identity';
 import {
   BUILTIN_IMAGE_GENERATION_TOOLS,
@@ -181,7 +182,7 @@ interface ImageShape {
 function describeActions(
   image: ImageShape,
   original: ImageShape,
-  labelled: boolean,
+  label?: WatermarkLabel,
 ): SignJob['actions'] {
   const actions: SignJob['actions'] = [];
   if (original.width && original.height) {
@@ -189,8 +190,9 @@ function describeActions(
       actions.push({ action: 'c2pa.resized.proportional' });
     }
   }
-  if (labelled) {
-    actions.push({ action: 'c2pa.edited', description: 'Visible label added' });
+  if (label) {
+    const action = label === 'text' ? 'c2pa.addedText' : 'c2pa.edited';
+    actions.push({ action, description: 'Visible label added' });
   }
   if (original.type && original.type !== image.type) {
     actions.push({ action: 'c2pa.transcoded' });
@@ -209,7 +211,10 @@ export async function signImage(params: {
   provider?: ProviderImage;
   /** The picture an area edit was made from. */
   parent?: ImageShape;
-  labelled: boolean;
+  /** What the visible label shows; absent when the image has none. */
+  label?: WatermarkLabel;
+  /** Nothing has changed the service's bytes, not even a re-encoding that no action records. */
+  unchanged?: boolean;
   toolName: string;
   setting?: CredentialsSetting;
 }): Promise<Buffer | null> {
@@ -232,10 +237,11 @@ export async function signImage(params: {
         type: parent.type,
       },
       source: resolveSource(toolName, params.provider),
+      unchanged: params.unchanged,
       actions: [
         /* The parent is the person's picture, so only this says that a model changed it. */
         ...(parent ? [{ action: 'c2pa.edited', digitalSourceType: EDITED_SOURCE }] : []),
-        ...describeActions(image, original, params.labelled),
+        ...describeActions(image, original, params.label),
       ],
       version: String(Constants.VERSION),
       timestampUrl,
@@ -259,9 +265,13 @@ export async function signImage(params: {
 export function getClientFileConfig(
   fileConfig?: TFileConfig | null,
 ): TFileConfig | null | undefined {
-  if (!fileConfig?.imageGeneration?.contentCredentials) {
+  if (!fileConfig) {
     return fileConfig;
   }
-  const { contentCredentials: _hidden, ...imageGeneration } = fileConfig.imageGeneration;
-  return { ...fileConfig, imageGeneration };
+  const { extractionService: _service, ...visible } = fileConfig;
+  if (!visible.imageGeneration?.contentCredentials) {
+    return visible;
+  }
+  const { contentCredentials: _hidden, ...imageGeneration } = visible.imageGeneration;
+  return { ...visible, imageGeneration };
 }

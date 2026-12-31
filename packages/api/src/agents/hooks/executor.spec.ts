@@ -568,19 +568,20 @@ describe('createCommandExecutor', () => {
     const output = await execute(
       {
         type: 'command',
-        command: `printf '{"reason":"%s|%s|%s|%s|%s"}' "$PWD" "$PLUGIN_ROOT" "$PLUGIN_DATA" "$ALLOWED_TOKEN" "\${SECRET_TOKEN:-absent}"`,
+        command: `printf '{"reason":"%s|%s|%s|%s|%s|%s"}' "$TMPDIR" "$PWD" "$PLUGIN_ROOT" "$PLUGIN_DATA" "$ALLOWED_TOKEN" "\${SECRET_TOKEN:-absent}"`,
         allowedEnvVars: ['ALLOWED_TOKEN', 'PLUGIN_ROOT'],
       },
       {},
       {
         PATH: process.env.PATH,
+        TMPDIR: pluginData,
         ALLOWED_TOKEN: 'granted',
         SECRET_TOKEN: 's3cret',
         PLUGIN_ROOT: '/poisoned/by/host/env',
       },
     );
     expect(output).toEqual({
-      reason: `${pluginRoot}|${pluginRoot}|${pluginData}|granted|absent`,
+      reason: `${pluginData}|${pluginRoot}|${pluginRoot}|${pluginData}|granted|absent`,
     });
   });
 

@@ -1,9 +1,16 @@
+import { logger } from '@librechat/data-schemas';
 import type { DeleteFilesResponse, FileLock } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { UnusedFileDeps } from './trash';
+import { getSafeErrorMetadata } from '../utils/errors';
+import { trashUnusedFiles } from './trash';
 
 /** What a delete pass reports back about the records it was given. */
 export type FileDeletionOutcome = {
   deletedFileIds?: string[];
   failedFileIds?: string[];
+  /** Files moved to Trash instead of being deleted. */
+  trashedFileIds?: string[];
   /** The failed files that an upload still holds. */
   lockedFiles?: FileLock[];
   /** The failed files this server is not set up to delete. */
@@ -20,42 +27,33 @@ export type AgentResourceFileRef = {
 
 /**
  * One requested file, as this module needs to see it: an id, an owner already normalized to a
- * plain string by the caller, and the opaque record the delete pass will be handed. Ownership
+ * plain string by the caller, whether it is already in Trash, and the opaque record. Ownership
  * arrives as a string so no storage type crosses into this package.
  */
 export type AgentResourceFileInput<TFile> = {
   file_id: string;
   owner: string | null;
+  trashedAt?: Date | null;
   file: TFile;
 };
 
 export type AgentResourceDeletion<TFile> = {
-  /** Attached files the caller owns: candidates for storage, vector and metadata deletion. */
+  /** Attached active files the caller owns: candidates to move to Trash if nothing else uses them. */
   ownedFiles: Array<AgentResourceFileInput<TFile>>;
-  /** Attached files owned by someone else, or with no metadata left: unlink the association only. */
+  /** Trashed, foreign or missing files: unlink the association only. */
   unlinkOnlyFiles: AgentResourceFileRef[];
 };
 
-export type AgentResourceDeletionDeps<TFile> = {
-  /** Which of these ids another agent still references; a shared file is never destroyed. */
-  getSharedResourceFileIds: (params: {
-    file_ids: string[];
-    excludeAgentObjectId: string;
-    excludeToolResource: string;
-  }) => Promise<string[]>;
+export type AgentResourceDeletionDeps = UnusedFileDeps & {
   removeAgentResourceFiles: (params: {
     agent_id: string;
     files: AgentResourceFileRef[];
   }) => Promise<unknown>;
-  /** The full delete pass, injected: storage, vectors, metadata, and the unlink of what it deleted. */
-  deleteFiles: (files: TFile[]) => Promise<FileDeletionOutcome>;
 };
 
 export type AgentResourceDeletionResult = {
-  /** `null` when nothing was destroyed, so the caller answers with the unlink message. */
-  outcome: FileDeletionOutcome | null;
   unlinkedFileIds: string[];
-  destroyedFileIds: string[];
+  trashedFileIds: string[];
 };
 
 export const PARTIAL_FILE_DELETION_MESSAGE = 'Some files could not be deleted';
@@ -75,19 +73,20 @@ export const buildDeleteFilesResponse = (
     message: failedFileIds.length > 0 ? PARTIAL_FILE_DELETION_MESSAGE : successMessage,
     deletedFileIds,
     failedFileIds,
+    ...(result?.trashedFileIds?.length && { trashedFileIds: result.trashedFileIds }),
     ...(result?.lockedFiles?.length && { lockedFiles: result.lockedFiles }),
     ...(result?.blockedFileIds?.length && { blockedFileIds: result.blockedFileIds }),
   };
 };
 
 /**
- * Splits the files a delete request names for one agent tool resource into the ones whose storage
- * and embeddings may go with the unlink, and the ones only the association can be removed for.
+ * Splits the files a removal request names for one agent tool resource into the caller's own
+ * active files (candidates to move to Trash if unused) and the ones that only lose their link.
  *
- * A file the caller owns is theirs to destroy, so it becomes a candidate for the full delete pass;
- * a file that belongs to another user, or that no longer has a metadata record, keeps its bytes and
- * its chunks and loses only its link to the agent. A file the request names but the tool resource
- * does not hold appears in neither list.
+ * `file_id` is not unique across users, so when multiple records share an id this selects the
+ * caller's own active record rather than letting another user's record shadow it. A file already
+ * in Trash, owned by another user, or missing metadata keeps only an unlink entry. A file the
+ * request names that the tool resource does not hold appears in neither list.
  */
 export const partitionAgentResourceFiles = <TFile>({
   requestedFileIds,
@@ -103,7 +102,12 @@ export const partitionAgentResourceFiles = <TFile>({
   userId: string;
 }): AgentResourceDeletion<TFile> => {
   const attached = new Set(attachedFileIds);
-  const inputsById = new Map(files.map((input) => [input.file_id, input]));
+  const ownedById = new Map<string, AgentResourceFileInput<TFile>>();
+  for (const input of files) {
+    if (input.owner === userId && input.trashedAt == null && !ownedById.has(input.file_id)) {
+      ownedById.set(input.file_id, input);
+    }
+  }
   const seen = new Set<string>();
   const ownedFiles: Array<AgentResourceFileInput<TFile>> = [];
   const unlinkOnlyFiles: AgentResourceFileRef[] = [];
@@ -113,9 +117,9 @@ export const partitionAgentResourceFiles = <TFile>({
       continue;
     }
     seen.add(fileId);
-    const input = inputsById.get(fileId);
-    if (input != null && input.owner === userId) {
-      ownedFiles.push(input);
+    const owned = ownedById.get(fileId);
+    if (owned != null) {
+      ownedFiles.push(owned);
       continue;
     }
     unlinkOnlyFiles.push({ tool_resource: toolResource, file_id: fileId });
@@ -125,37 +129,37 @@ export const partitionAgentResourceFiles = <TFile>({
 };
 
 /**
- * Removes files from one agent tool resource, destroying only what this agent was the last holder
- * of.
+ * Removes files from one agent tool resource and moves the caller's own unreferenced files to
+ * Trash using the same shared usage check (`trashUnusedFiles` / `getUsedFileIds`) as whole-agent
+ * deletion.
  *
- * Three outcomes, decided per file. A file the caller does not own is unlinked and left whole. A
- * file the caller owns that any other `(agent, tool_resource)` pair still references is unlinked here
- * and left whole too:
- * duplicating an agent copies `file_ids` rather than the files behind them, so destroying the bytes
- * would empty the other agent's knowledge without touching its configuration. Only a file the
- * caller owns and this agent was the last to reference goes through the delete pass, which removes
- * the storage, the vector chunks and the metadata, and unlinks exactly what it managed to delete.
+ * The agent link is removed first: if unlinking fails, no file moves to Trash and the link stays
+ * intact for retry; once unlinked, this tool resource no longer counts as a holder when checking
+ * remaining references (other tools of the same agent, other agents, saved agent versions, chats,
+ * projects, schedules, presets, queued turns, shared links, tool calls, and skills). If moving to
+ * Trash then fails, every file remains reachable in the library.
  */
 export const deleteAgentResourceFiles = async <TFile>(
   {
     agentId,
-    agentObjectId,
     toolResource,
     requestedFileIds,
     attachedFileIds,
     files,
     userId,
+    tenantId,
+    config,
   }: {
     agentId: string;
-    /** The agent's globally unique `_id`; `id` alone repeats across tenants. */
-    agentObjectId: string;
     toolResource: string;
     requestedFileIds: string[];
     attachedFileIds: string[];
     files: Array<AgentResourceFileInput<TFile>>;
     userId: string;
+    tenantId?: string | null;
+    config?: AppConfig;
   },
-  deps: AgentResourceDeletionDeps<TFile>,
+  deps: AgentResourceDeletionDeps,
 ): Promise<AgentResourceDeletionResult> => {
   const { ownedFiles, unlinkOnlyFiles } = partitionAgentResourceFiles({
     requestedFileIds,
@@ -165,43 +169,35 @@ export const deleteAgentResourceFiles = async <TFile>(
     userId,
   });
 
-  const sharedFileIds =
-    ownedFiles.length === 0
-      ? new Set<string>()
-      : new Set(
-          await deps.getSharedResourceFileIds({
-            file_ids: ownedFiles.map((input) => input.file_id),
-            excludeAgentObjectId: agentObjectId,
-            excludeToolResource: toolResource,
-          }),
-        );
-
-  const destroyable: Array<AgentResourceFileInput<TFile>> = [];
-  const unlinkOnly = [...unlinkOnlyFiles];
-  for (const input of ownedFiles) {
-    if (sharedFileIds.has(input.file_id)) {
-      unlinkOnly.push({ tool_resource: toolResource, file_id: input.file_id });
-      continue;
-    }
-    destroyable.push(input);
+  const unlinked: AgentResourceFileRef[] = [
+    ...ownedFiles.map((input) => ({ tool_resource: toolResource, file_id: input.file_id })),
+    ...unlinkOnlyFiles,
+  ];
+  if (unlinked.length === 0) {
+    return { unlinkedFileIds: [], trashedFileIds: [] };
   }
 
-  /* The destroy runs before any reference is removed, and the delete pass strips the references of
-     the files it actually deleted. A reference removed ahead of a destroy that then fails is what
-     strands a file: it leaves the agent panel while its storage, chunks or metadata remain, and
-     neither this route nor the client's retry queue can name it again. */
-  const outcome =
-    destroyable.length === 0
-      ? null
-      : await deps.deleteFiles(destroyable.map((input) => input.file));
+  await deps.removeAgentResourceFiles({ agent_id: agentId, files: unlinked });
 
-  if (unlinkOnly.length > 0) {
-    await deps.removeAgentResourceFiles({ agent_id: agentId, files: unlinkOnly });
+  let trashedFileIds: string[] = [];
+  if (ownedFiles.length > 0) {
+    try {
+      trashedFileIds = await trashUnusedFiles(
+        ownedFiles.map((input) => input.file_id),
+        { userId, tenantId },
+        deps,
+        config,
+      );
+    } catch (error) {
+      logger.error(
+        '[deleteAgentResourceFiles] Error moving agent files to Trash',
+        getSafeErrorMetadata(error),
+      );
+    }
   }
 
   return {
-    outcome,
-    unlinkedFileIds: unlinkOnly.map((ref) => ref.file_id),
-    destroyedFileIds: outcome?.deletedFileIds ?? [],
+    unlinkedFileIds: unlinked.map((ref) => ref.file_id),
+    trashedFileIds,
   };
 };

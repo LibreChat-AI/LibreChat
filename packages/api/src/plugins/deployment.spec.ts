@@ -231,6 +231,20 @@ describe('the guards that plugins declare', () => {
     expect((await start(false)).fingerprint()).not.toBe(changed);
   });
 
+  it('ignores portable event order but distinguishes handler order within an event', async () => {
+    const fingerprint = async (events: Record<string, unknown>) => {
+      await writePlugin('keeper', { 'hooks.json': portable(events) }, latest);
+      return (await start(true)).fingerprint();
+    };
+    const before = [{ command: 'check' }, { command: 'record' }];
+    const after = [{ command: 'report' }];
+    const web = await fingerprint({ PreToolUse: before, PostToolUse: after });
+    expect(await fingerprint({ PostToolUse: after, PreToolUse: before })).toBe(web);
+    expect(await fingerprint({ PreToolUse: [...before].reverse(), PostToolUse: after })).not.toBe(
+      web,
+    );
+  });
+
   it('give portable guards with another command or time limit another fingerprint', async () => {
     const seen = new Set<string>();
     for (const command of ['check', 'other']) {
@@ -377,7 +391,8 @@ describe('loadPluginsFromDirectory', () => {
           code: 'skill_renamed',
           severity: 'warning',
           message: 'Skill "shared" is called "beta-shared" in LibreChat',
-          location: 'beta/skills/shared',
+          location: 'skills/shared',
+          plugin: 'beta',
         },
       ]);
     });
@@ -404,8 +419,65 @@ describe('loadPluginsFromDirectory', () => {
         expect.objectContaining({
           code: 'mcp_server_renamed',
           message: expect.stringContaining('"beta-github"'),
+          location: 'mcp.json',
+          plugin: 'beta',
         }),
       ]);
     });
+  });
+});
+
+describe('the log lines about plugins', () => {
+  const lines: string[] = [];
+  const keep = (line: object) => {
+    lines.push(String(line));
+    return logger;
+  };
+
+  beforeEach(() => {
+    lines.length = 0;
+    jest.spyOn(logger, 'error').mockImplementation(keep);
+    jest.spyOn(logger, 'warn').mockImplementation(keep);
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await initializeDeploymentPlugins({ projectRoot: path.join(base, 'none'), env: {} });
+  });
+
+  it('name the plugin of a warning, so that two plugins with the same mistake can be told apart', async () => {
+    const twice = {
+      'skills/a/SKILL.md': skillDocument('review'),
+      'skills/b/SKILL.md': skillDocument('review'),
+    };
+    await writePlugin('one', twice);
+    await writePlugin('two', twice);
+    await initializeDeploymentPlugins({ projectRoot: base, env: {} });
+    const rest =
+      'Skill "review" is declared more than once in this plugin; the later directory was skipped (skills/b)';
+    const same = lines.filter((line) => line.endsWith(rest)).sort();
+    expect(same).toEqual([`[agentPlugins] one: ${rest}`, `[agentPlugins] two: ${rest}`]);
+  });
+
+  it('name the plugin of an error', async () => {
+    await writePlugin('one', {});
+    await fs.promises.mkdir(path.join(base, 'data'));
+    await fs.promises.writeFile(path.join(base, 'data', 'plugins'), 'a file');
+    await initializeDeploymentPlugins({ projectRoot: base, env: {} });
+    expect(lines).toEqual([
+      expect.stringMatching(
+        /^\[agentPlugins\] one: The persistent data directory is not available/,
+      ),
+    ]);
+  });
+
+  it('leave a package that was not loaded to its message and its folder', async () => {
+    await writePlugin('first', {}, { name: 'shared' });
+    await writePlugin('second', {}, { name: 'shared' });
+    await initializeDeploymentPlugins({ projectRoot: base, env: {} });
+    const [first, second] = ['first', 'second'].map((name) => path.join(pluginsDir, name));
+    expect(lines).toEqual([
+      `[agentPlugins] Plugin name "shared" is already claimed by ${first}; this package was skipped (${second})`,
+    ]);
   });
 });

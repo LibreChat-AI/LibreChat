@@ -56,8 +56,17 @@ function foreground(
   getJob: Parameters<typeof resolveForegroundAppend>[0]['getJob'] = async () => null,
   maxTurns?: number,
 ) {
-  const getMessages = jest.fn(async (filter: { parentMessageId: string }) =>
-    rows.filter((row) => row.parentMessageId === filter.parentMessageId).slice(0, 2),
+  const getMessages = jest.fn(
+    async (filter: { parentMessageId: string; 'trigger.event.type'?: { $in: string[] } }) =>
+      rows
+        .filter((row) => {
+          const types = filter['trigger.event.type']?.$in;
+          return (
+            row.parentMessageId === filter.parentMessageId &&
+            (!types || ('trigger' in row && types.includes(row.trigger.event.type)))
+          );
+        })
+        .slice(0, 2),
   );
   const getEpoch = jest.fn(async () => 123);
   const result = resolveForegroundAppend({
@@ -103,6 +112,15 @@ it('does not follow ordinary user rows or clone an incomplete automatic turn', a
   await expect(foreground([automatic, prompt('other', 'anchor')]).result).resolves.toEqual({
     status: 'ambiguous',
   });
+});
+
+it('checks for automatic turns beyond two ordinary branches before accepting the parent', async () => {
+  const manual = [prompt('first', 'anchor'), prompt('second', 'anchor')];
+  await expect(foreground(manual).result).resolves.toEqual({ parent: 'anchor', epoch: 123 });
+  for (const type of ['subagent.completion', 'background-tool.completion']) {
+    const child = { ...wakeup, trigger: { event: { ...marker.event, type } } };
+    await expect(foreground([...manual, child]).result).resolves.toEqual({ status: 'ambiguous' });
+  }
 });
 
 it('recognizes normal browser submissions but not intentional edits or explicit fences', () => {

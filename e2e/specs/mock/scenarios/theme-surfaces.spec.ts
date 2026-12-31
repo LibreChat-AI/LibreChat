@@ -26,12 +26,12 @@ const USER_TEXT = 'Summarize the ingest report.';
 const REPLY_TEXT = 'The ingest report is steady.';
 const WCAG_AA_NORMAL = 4.5;
 
-/** The literals the surfaces carried before they read the roles. */
-const DEFAULT_RADII = { control: '12px', surface: '16px', largeSurface: '24px' };
+/** Default control, surface and composer radii in pixels. */
+const DEFAULT_RADII = { control: '12px', surface: '16px', composer: '28px' };
 const DEFAULT_LIGHT_PROSE_BODY = 'rgb(66, 66, 66)';
 
 /** `clickHouseTheme.appearance` in pixels: 0.25rem, 0.5rem and 0.75rem. */
-const CLICKHOUSE_RADII = { control: '4px', surface: '8px', largeSurface: '12px' };
+const CLICKHOUSE_RADII = { control: '4px', surface: '8px', composer: '12px' };
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -315,7 +315,7 @@ test.describe('theme roles on prose, Settings, composer and model selector', () 
       ] as const) {
         await openChat(page, conversationId, 'light', definition !== null);
         const { composer, pill } = await readSurfaceRadii(page);
-        expect(composer).toEqual({ top: radii.largeSurface, bottom: radii.largeSurface });
+        expect(composer).toEqual({ top: radii.composer, bottom: radii.composer });
         expect(pill.top).toBe(radii.control);
       }
     } finally {
@@ -334,7 +334,7 @@ test.describe('theme roles on prose, Settings, composer and model selector', () 
     try {
       await openChat(page, conversationId, 'light', true);
       const composer = await radiusOf(page.getByTestId('composer-surface'));
-      expect(composer).toEqual({ top: CLICKHOUSE_RADII.largeSurface, bottom: '0px' });
+      expect(composer).toEqual({ top: CLICKHOUSE_RADII.composer, bottom: '0px' });
     } finally {
       await deleteConversations([conversationId]);
     }

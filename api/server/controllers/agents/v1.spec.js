@@ -113,6 +113,7 @@ const {
   duplicateAgent: duplicateAgentHandler,
   revertAgentVersion: revertAgentVersionHandler,
   updateAgent: routeUpdateAgent,
+  updateWithAvatar,
   updateAgentForRequest,
   getListAgents: getListAgentsHandler,
   uploadAgentAvatar: uploadAgentAvatarHandler,
@@ -3878,10 +3879,22 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const resB = makeRes();
       const reqA = { ...mockReq, body: { version_index: 2 } };
       const reqB = { ...mockReq, body: { version_index: 0 } };
+      /** Neither saves before both have read the same revision. */
+      const { getAgent } = db;
+      let read = 0;
+      let bothRead;
+      const gate = new Promise((resolve) => (bothRead = resolve));
+      const reads = jest.spyOn(db, 'getAgent').mockImplementation(async (...args) => {
+        const agent = await getAgent(...args);
+        if (++read === 2) bothRead();
+        await gate;
+        return agent;
+      });
       await Promise.all([
         revertAgentVersionHandler(reqA, resA),
         revertAgentVersionHandler(reqB, resB),
       ]);
+      reads.mockRestore();
       const statuses = [
         resA.status.mock.calls[0]?.[0] ?? 200,
         resB.status.mock.calls[0]?.[0] ?? 200,
@@ -7316,9 +7329,9 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
     });
 
     describe('duplicateAgentHandler', () => {
-      test('copies the link verbatim, with no extra ACL check on the write', async () => {
+      test('copies the link for somebody who can VIEW its group', async () => {
         const { groupId } = await createPromptGroupFixture();
-        // No VIEW grant: duplication must succeed regardless.
+        mockGroupVisibility(new Set([groupId]));
         const instructionsPrompt = {
           source: 'native',
           groupId,
@@ -7342,15 +7355,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         const newAgentId = mockRes.json.mock.calls[0][0].agent.id;
         const persisted = await Agent.findOne({ id: newAgentId }).lean();
         expect(persisted.instructionsPrompt).toEqual(instructionsPrompt);
+        expect(mockRes.json.mock.calls[0][0]).not.toHaveProperty('instructionsPromptOmitted');
       });
 
-      test("presents a restricted stub in the response when the duplicator can't VIEW the group", async () => {
+      test("copies without the link and says so when the duplicator can't VIEW the group", async () => {
         const { groupId } = await createPromptGroupFixture();
-        const instructionsPrompt = {
-          source: 'native',
-          groupId,
-          selection: { type: 'production' },
-        };
         const agent = await Agent.create({
           id: `agent_${nanoid()}`,
           author: mockReq.user.id,
@@ -7358,18 +7367,68 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           provider: 'openai',
           model: 'gpt-4',
           tools: [],
-          instructionsPrompt,
+          instructions: 'Saved text',
+          instructionsPrompt: { source: 'native', groupId, selection: { type: 'production' } },
         });
 
         mockReq.params = { id: agent.id };
 
         await duplicateAgentHandler(mockReq, mockRes);
 
+        expect(mockRes.status).toHaveBeenCalledWith(201);
         const response = mockRes.json.mock.calls[0][0];
-        expect(response.agent.instructionsPrompt).toEqual({ source: 'native', restricted: true });
-        const newAgentId = response.agent.id;
-        const persisted = await Agent.findOne({ id: newAgentId }).lean();
-        expect(persisted.instructionsPrompt).toEqual(instructionsPrompt);
+        expect(response.instructionsPromptOmitted).toBe(true);
+        expect(response.agent).not.toHaveProperty('instructionsPrompt');
+        const persisted = await Agent.findOne({ id: response.agent.id }).lean();
+        expect(persisted).not.toHaveProperty('instructionsPrompt');
+        expect(persisted.versions[0]).not.toHaveProperty('instructionsPrompt');
+        expect(persisted.instructions).toBe('Saved text');
+        const source = await Agent.findOne({ id: agent.id }).lean();
+        expect(source.instructionsPrompt.groupId).toBe(groupId);
+      });
+
+      test('leaves nothing of the linked prompt in any field of a copy without the link', async () => {
+        const { groupId, promptId } = await createPromptGroupFixture();
+        mockGroupVisibility(new Set([groupId]));
+        mockReq.body = {
+          name: 'Linked Source',
+          provider: 'openai',
+          model: 'gpt-4',
+          instructions: 'Saved text',
+          model_parameters: { temperature: 0.5 },
+          instructionsPrompt: {
+            source: 'native',
+            groupId,
+            selection: { type: 'exact', promptId },
+          },
+        };
+        await createAgentHandler(mockReq, mockRes);
+        const { id } = mockRes.json.mock.calls[0][0];
+        mockReq.params = { id };
+        mockReq.body = { description: 'Second version' };
+        await updateAgentHandler(mockReq, mockRes);
+        const source = await Agent.findOne({ id }).lean();
+        expect(source.versions).toHaveLength(2);
+        expect(JSON.stringify(source)).toContain(groupId);
+
+        mockGroupVisibility(new Set());
+        mockRes.json.mockClear();
+        mockReq.body = {};
+        await duplicateAgentHandler(mockReq, mockRes);
+
+        const response = mockRes.json.mock.calls[0][0];
+        expect(response.instructionsPromptOmitted).toBe(true);
+        const persisted = await Agent.findOne({ id: response.agent.id }).lean();
+        expect(persisted).toMatchObject({
+          instructions: 'Saved text',
+          model_parameters: { temperature: 0.5 },
+        });
+        expect(persisted.versions).toHaveLength(1);
+        for (const copy of [JSON.stringify(persisted), JSON.stringify(response)]) {
+          expect(copy).not.toContain('You are a helpful assistant.');
+          expect(copy).not.toContain(groupId);
+          expect(copy).not.toContain(promptId);
+        }
       });
 
       test('fails closed (201 with a restricted stub, never a 500) when the post-duplicate ACL lookup fails, and creates exactly one duplicate', async () => {
@@ -7394,9 +7453,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         // grants) by the time `presentForEditor` runs; a failure here must not
         // surface as a 500 — a client retry on that 500 would create another
         // duplicate against a write that already succeeded.
-        getResourcePermissionsMap.mockImplementation(async () => {
-          throw new Error('acl outage');
-        });
+        getResourcePermissionsMap
+          .mockResolvedValueOnce(new Map([[groupId, PermissionBits.VIEW]]))
+          .mockImplementation(async () => {
+            throw new Error('acl outage');
+          });
 
         mockReq.params = { id: (await Agent.findOne({ name: 'Source Agent Three' })).id };
 
@@ -7417,6 +7478,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         test('excludes the copied (dead) inline instructions from the scan when the source is linked', async () => {
           const { groupId } = await createPromptGroupFixture('Duplicate Scan Safe Group');
+          mockGroupVisibility(new Set([groupId]));
           const agent = await Agent.create({
             id: `agent_${nanoid()}`,
             author: mockReq.user.id,
@@ -7461,7 +7523,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
       });
 
-      describe('no PROMPTS USE or VIEW check on a duplicate', () => {
+      describe('PROMPTS USE on a duplicate', () => {
         /** `getRoleByName` auto-creates a missing system role from defaults (which
          *  grant PROMPTS USE), so a role document must already exist to override it.
          *  Reset after each test so later tests see the auto-created default again. */
@@ -7481,8 +7543,9 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           await mongoose.models.Role.deleteMany({ name: 'USER' });
         });
 
-        test('copies the link when the duplicator lacks PROMPTS USE', async () => {
+        test('copies without the link when the duplicator lacks PROMPTS USE', async () => {
           const { groupId } = await createPromptGroupFixture('Duplicate Gate Group');
+          mockGroupVisibility(new Set([groupId]));
           const instructionsPrompt = {
             source: 'native',
             groupId,
@@ -7504,9 +7567,10 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           await duplicateAgentHandler(mockReq, mockRes);
 
           expect(mockRes.status).toHaveBeenCalledWith(201);
-          const newAgentId = mockRes.json.mock.calls[0][0].agent.id;
-          const persisted = await Agent.findOne({ id: newAgentId }).lean();
-          expect(persisted.instructionsPrompt).toEqual(instructionsPrompt);
+          const response = mockRes.json.mock.calls[0][0];
+          expect(response.instructionsPromptOmitted).toBe(true);
+          const persisted = await Agent.findOne({ id: response.agent.id }).lean();
+          expect(persisted).not.toHaveProperty('instructionsPrompt');
         });
 
         test('allows duplicating an unlinked agent without PROMPTS USE', async () => {
@@ -7526,35 +7590,6 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
           expect(mockRes.status).toHaveBeenCalledWith(201);
           expect(await Agent.countDocuments({})).toBe(2);
-        });
-
-        test('presents a restricted stub (201) when the duplicator has no VIEW on the group', async () => {
-          const { groupId } = await createPromptGroupFixture('Duplicate Gate Use Only Group');
-          const instructionsPrompt = {
-            source: 'native',
-            groupId,
-            selection: { type: 'production' },
-          };
-          const agent = await Agent.create({
-            id: `agent_${nanoid()}`,
-            author: mockReq.user.id,
-            name: 'Source Agent For Use-Only Duplicate',
-            provider: 'openai',
-            model: 'gpt-4',
-            tools: [],
-            instructionsPrompt,
-          });
-          // Default role grants PROMPTS USE; no VIEW grant for `groupId`.
-
-          mockReq.params = { id: agent.id };
-
-          await duplicateAgentHandler(mockReq, mockRes);
-
-          expect(mockRes.status).toHaveBeenCalledWith(201);
-          const response = mockRes.json.mock.calls[0][0];
-          expect(response.agent.instructionsPrompt).toEqual({ source: 'native', restricted: true });
-          const persisted = await Agent.findOne({ id: response.agent.id }).lean();
-          expect(persisted.instructionsPrompt).toEqual(instructionsPrompt);
         });
       });
     });
@@ -7640,7 +7675,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
       });
 
-      test('removes the current link via revert even though the editor cannot VIEW it (no VIEW check on a revert)', async () => {
+      test('removes the current link via revert even though the editor cannot VIEW it', async () => {
         const { groupId } = await createPromptGroupFixture();
         // No VIEW grant for `groupId`: the editor cannot see the currently linked group.
         const agentId = `agent_${nanoid()}`;
@@ -7678,46 +7713,59 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(persisted.instructionsPrompt).toBeUndefined();
       });
 
-      test('sets a snapshot link to a group the editor cannot VIEW via revert, with no VIEW or USE check', async () => {
-        const { groupId } = await createPromptGroupFixture();
-        // No VIEW grant for `groupId`, and no PROMPTS USE check runs for a revert either.
-        const agentId = `agent_${nanoid()}`;
-        await Agent.create({
-          id: agentId,
-          author: mockReq.user.id,
-          name: 'Current Unlinked Agent',
-          provider: 'openai',
-          model: 'gpt-4',
-          tools: [],
-          versions: [
-            {
-              name: 'Pre-Link Snapshot',
-              provider: 'openai',
-              model: 'gpt-4',
-              tools: [],
-              instructionsPrompt: {
-                source: 'native',
-                groupId,
-                selection: { type: 'production' },
+      test.each([
+        ['cannot VIEW its group', false, true],
+        ['lacks PROMPTS USE', true, false],
+      ])(
+        'refuses a version whose link differs when the editor %s',
+        async (_reason, visible, usable) => {
+          const { groupId } = await createPromptGroupFixture();
+          mockGroupVisibility(new Set(visible ? [groupId] : []));
+          await mongoose.models.Role.findOneAndUpdate(
+            { name: 'USER' },
+            { $set: { [`permissions.${PermissionTypes.PROMPTS}.${Permissions.USE}`]: usable } },
+            { upsert: true },
+          );
+          const agentId = `agent_${nanoid()}`;
+          await Agent.create({
+            id: agentId,
+            author: mockReq.user.id,
+            name: 'Current Unlinked Agent',
+            provider: 'openai',
+            model: 'gpt-4',
+            tools: [],
+            versions: [
+              {
+                name: 'Linked Snapshot',
+                provider: 'openai',
+                model: 'gpt-4',
+                tools: [],
+                instructionsPrompt: {
+                  source: 'native',
+                  groupId,
+                  selection: { type: 'production' },
+                },
               },
-            },
-          ],
-        });
+            ],
+          });
 
-        mockReq.params = { id: agentId };
-        mockReq.body = { version_index: 0 };
+          mockReq.params = { id: agentId };
+          mockReq.body = { version_index: 0 };
 
-        await revertAgentVersionHandler(mockReq, mockRes);
+          await revertAgentVersionHandler(mockReq, mockRes);
+          await mongoose.models.Role.deleteMany({ name: 'USER' });
 
-        expect(mockRes.status).not.toHaveBeenCalledWith(403);
-        expect(mockRes.status).not.toHaveBeenCalledWith(400);
-        const response = mockRes.json.mock.calls[0][0];
-        expect(response.name).toBe('Pre-Link Snapshot');
-        // Not visible, so presented as a restricted stub in the response.
-        expect(response.instructionsPrompt).toEqual({ source: 'native', restricted: true });
-        const persisted = await Agent.findOne({ id: agentId }).lean();
-        expect(persisted.instructionsPrompt.groupId).toBe(groupId);
-      });
+          expect(mockRes.status).toHaveBeenCalledWith(403);
+          expect(mockRes.json).toHaveBeenCalledWith({
+            error: expect.any(String),
+            code: InstructionsPromptErrorCode.FORBIDDEN,
+          });
+          const persisted = await Agent.findOne({ id: agentId }).lean();
+          expect(persisted.name).toBe('Current Unlinked Agent');
+          expect(persisted).not.toHaveProperty('instructionsPrompt');
+          expect(persisted.versions).toHaveLength(1);
+        },
+      );
 
       test('reverts successfully when the snapshot link is accessible, even though it no longer resolves', async () => {
         const groupId = new mongoose.Types.ObjectId().toString();
@@ -8249,6 +8297,37 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         resizeAvatar.mockResolvedValue(Buffer.from('resized'));
       });
 
+      afterEach(() => {
+        if (mockReq.file?.path) fs.rmSync(mockReq.file.path, { force: true });
+      });
+
+      test.each([{}, { conversation_starters: ['Summer'] }])(
+        'saves a replacement picture in one version with changes %j',
+        async (changes) => {
+          const agent = await db.createAgent({
+            id: `agent_${nanoid()}`,
+            author: new mongoose.Types.ObjectId(),
+            name: 'Garden',
+            provider: 'openAI',
+            model: 'gpt-4',
+            avatar: { source: 'local', filepath: '/images/old.png' },
+          });
+          mockReq.params = { id: agent.id };
+          mockReq.file = { path: createTempAvatarFile(), originalname: 'garden.png' };
+          mockReq.body = { agent: JSON.stringify(changes) };
+          await authorizeUpdate(mockReq, mockRes, () => updateWithAvatar(mockReq, mockRes));
+          const stored = await Agent.findOne({ id: agent.id }).lean();
+          expect(stored.versions).toHaveLength(2);
+          expect(stored.versions[0].avatar.filepath).toBe('/images/old.png');
+          expect(stored.versions[1]).toMatchObject({
+            avatar: { filepath: 'https://cdn.example/avatar.png' },
+            ...changes,
+          });
+          expect(String(stored.versions[1].updatedBy)).toBe(String(mockReq.user.id));
+          expect(stored.avatar).toEqual(stored.versions[1].avatar);
+        },
+      );
+
       test('redacts an inaccessible link inside versions[] in the avatar-upload response', async () => {
         const { groupId } = await createPromptGroupFixture('Avatar History Restricted Group');
         const agent = await Agent.create({
@@ -8320,6 +8399,89 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(response.instructionsPrompt).toEqual(instructionsPrompt);
       });
 
+      test('a duplicate and a restored version keep their own readable pictures', async () => {
+        const {
+          saveLocalBuffer,
+          avatarFileName,
+          createLocalFileDeleter,
+        } = require('@librechat/api');
+        const { getLocalFileStream } = require('~/server/services/Files/Local/crud');
+        const publicPath = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pictures-'));
+        const paths = { publicPath, imageOutput: path.join(publicPath, 'images') };
+        mockReq.config = { paths };
+        const processAvatar = ({ userId, agentId, buffer }) =>
+          saveLocalBuffer({ paths, userId, buffer, fileName: avatarFileName(agentId, 'png') });
+        getStrategyFunctions.mockReturnValue({
+          processAvatar,
+          getDownloadStream: getLocalFileStream,
+          deleteFile: createLocalFileDeleter({ deleteRagFile: async () => true, logger: console }),
+        });
+        const read = (url) => fs.promises.readFile(path.join(publicPath, url), 'utf8');
+        try {
+          const id = `agent_${nanoid()}`;
+          const filepath = await processAvatar({
+            userId: mockReq.user.id,
+            agentId: id,
+            buffer: Buffer.from('spring'),
+          });
+          await db.createAgent({
+            id,
+            name: 'Spring',
+            author: mockReq.user.id,
+            provider: 'openAI',
+            model: 'gpt-4',
+            avatar: { source: 'local', filepath },
+          });
+          mockReq.params = { id, agent_id: id };
+          resizeAvatar.mockImplementationOnce(async ({ input }) => input);
+          await duplicateAgentHandler(mockReq, mockRes);
+          const copy = mockRes.json.mock.calls[0][0].agent;
+          expect(copy.avatar.filepath).toContain(`agent-${copy.id}-avatar-`);
+          mockReq.file = { path: createTempAvatarFile(), originalname: 'summer.png' };
+          await uploadAgentAvatarHandler(mockReq, mockRes);
+          const current = await db.getAgent({ id });
+          expect(await read(current.avatar.filepath)).toBe('resized');
+          expect(await read(copy.avatar.filepath)).toBe('spring');
+          mockReq.body = { version_index: 0 };
+          await revertAgentVersionHandler(mockReq, mockRes);
+          const restored = await db.getAgent({ id });
+          expect(restored.avatar.filepath).toBe(filepath);
+          expect(await read(filepath)).toBe('spring');
+
+          await fs.promises.unlink(path.join(publicPath, filepath));
+          mockRes.json.mockClear();
+          await duplicateAgentHandler(mockReq, mockRes);
+          expect(mockRes.status).toHaveBeenLastCalledWith(201);
+          expect(mockRes.json.mock.calls[0][0].agent.avatar).toBeNull();
+        } finally {
+          await fs.promises.rm(publicPath, { recursive: true, force: true });
+        }
+      });
+
+      test('restores other fields when a historical picture has already gone', async () => {
+        const id = `agent_${nanoid()}`;
+        const avatar = { source: 'local', filepath: `/images/user-1/agent-${id}-avatar-2.png` };
+        await Agent.create({
+          id,
+          name: 'Summer',
+          author: mockReq.user.id,
+          provider: 'openAI',
+          model: 'gpt-4',
+          avatar,
+          versions: [
+            {
+              name: 'Spring',
+              avatar: { ...avatar, filepath: avatar.filepath.replace('2.png', '1.png') },
+            },
+          ],
+        });
+        mockReq.config.paths = { publicPath: os.tmpdir() };
+        mockReq.params = { id };
+        mockReq.body = { version_index: 0 };
+        await revertAgentVersionHandler(mockReq, mockRes);
+        expect(await db.getAgent({ id })).toMatchObject({ name: 'Spring', avatar });
+      });
+
       test('keeps the previous avatar and removes the replacement when persisting the agent fails', async () => {
         const db = require('~/models');
         const oldAvatar = {
@@ -8352,7 +8514,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           await uploadAgentAvatarHandler(mockReq, mockRes);
           expect(getAgentSpy).toHaveBeenCalledWith(
             { id: agent.id },
-            { avatar: 1 },
+            { avatar: 1, 'versions.avatar': 1 },
             { primary: true },
           );
         } finally {
@@ -8512,10 +8674,9 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       /** Every case below forces the ACL lookup `checkInstructionsPromptWrite` calls
        *  (via `validateLinkWrite`, for create/update) to throw, and asserts the
        *  handler sends only the fixed, safe body: never the thrown message, and
-       *  nothing is created or persisted. Duplicate and revert never call
-       *  `validateLinkWrite` — they restore/copy the link as-is — so there is no
-       *  equivalent 500 case for them here; `presentForEditor`'s own fail-closed
-       *  behavior (stub, never 500) is covered under `duplicateAgentHandler` above. */
+       *  nothing is created or persisted. Duplicate and revert run their own check,
+       *  `canCarryLink`, before they write. `presentForEditor`'s fail-closed behavior
+       *  (stub, never 500) is covered under `duplicateAgentHandler` above. */
       const outageMessage = 'outage detail that must never reach the client';
 
       test('createAgentHandler returns the fixed 500 when the ACL lookup throws and creates nothing', async () => {
@@ -8593,7 +8754,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(persisted.instructionsPrompt.groupId).toBe(currentGroupId);
       });
 
-      test('revert restores the snapshot link when the ACL lookup fails and presents it fail-closed', async () => {
+      test('revertAgentVersionHandler returns the fixed 500 when the ACL lookup throws and restores nothing', async () => {
         const { groupId } = await createPromptGroupFixture('Validation Failure Revert Group');
         const agentId = `agent_${nanoid()}`;
         await Agent.create({
@@ -8623,18 +8784,17 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         await revertAgentVersionHandler(mockReq, mockRes);
 
-        // The thrown ACL lookup surfaces only in `presentForEditor`'s own
-        // fail-closed stubbing, not as a 500 — the revert itself proceeds and
-        // persists the snapshot's link, which the response presents as restricted.
-        expect(mockRes.status).not.toHaveBeenCalledWith(500);
-        const response = mockRes.json.mock.calls[0][0];
-        expect(response.instructionsPrompt).toEqual({ source: 'native', restricted: true });
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(mockRes.json).toHaveBeenCalledWith({
+          error: expect.not.stringContaining(outageMessage),
+          code: InstructionsPromptErrorCode.VALIDATION_FAILED,
+        });
         const persisted = await Agent.findOne({ id: agentId }).lean();
-        expect(persisted.name).toBe('Pre-Link Snapshot');
-        expect(persisted.instructionsPrompt.groupId).toBe(groupId);
+        expect(persisted.name).toBe('Current Unlinked Agent For Validation Failure');
+        expect(persisted).not.toHaveProperty('instructionsPrompt');
       });
 
-      test('duplicateAgentHandler never calls getRoleByName for the link (no PROMPTS USE check on a duplicate)', async () => {
+      test('duplicateAgentHandler returns the fixed 500 when the ACL lookup throws and creates nothing', async () => {
         const { groupId } = await createPromptGroupFixture('Validation Failure Duplicate Group');
         const agent = await Agent.create({
           id: `agent_${nanoid()}`,
@@ -8646,18 +8806,20 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           instructionsPrompt: { source: 'native', groupId, selection: { type: 'production' } },
         });
 
-        const getRoleByNameSpy = jest.spyOn(db, 'getRoleByName');
+        getResourcePermissionsMap.mockImplementation(async () => {
+          throw new Error(outageMessage);
+        });
 
         mockReq.params = { id: agent.id };
 
         await duplicateAgentHandler(mockReq, mockRes);
 
-        // Nothing calls the role lookup for a duplicate.
-        expect(getRoleByNameSpy).not.toHaveBeenCalled();
-        expect(mockRes.status).toHaveBeenCalledWith(201);
-        expect(await Agent.countDocuments({})).toBe(2);
-
-        getRoleByNameSpy.mockRestore();
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(mockRes.json).toHaveBeenCalledWith({
+          error: expect.not.stringContaining(outageMessage),
+          code: InstructionsPromptErrorCode.VALIDATION_FAILED,
+        });
+        expect(await Agent.countDocuments({})).toBe(1);
       });
     });
 
@@ -8835,7 +8997,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(await Agent.countDocuments()).toBe(0);
       });
 
-      test('duplicateAgentHandler copies a Langfuse link verbatim and presents it with its own source when restricted', async () => {
+      test('duplicateAgentHandler keeps the Langfuse link of a deleted group and presents it with its own source when restricted', async () => {
         const groupId = new mongoose.Types.ObjectId().toString();
         const link = { source: 'langfuse', groupId, selection: { type: 'production' } };
         const agent = await Agent.create({
@@ -8860,7 +9022,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(persisted.instructionsPrompt).toEqual(link);
       });
 
-      test('revertAgentVersionHandler restores a Langfuse link verbatim and presents it with its own source when restricted', async () => {
+      test('revertAgentVersionHandler restores the Langfuse link of a deleted group and presents it with its own source when restricted', async () => {
         const groupId = new mongoose.Types.ObjectId().toString();
         const link = { source: 'langfuse', groupId, selection: { type: 'exact', version: 2 } };
         const agentId = `agent_${nanoid()}`;

@@ -74,12 +74,6 @@ export const fileTypes: Record<string, FileKind> = {
   pdf: textDocument,
   'text/x-': codeFile,
   artifact: artifact,
-
-  /* Exact matches */
-  // 'application/json':,
-  // 'text/html':,
-  // 'text/css':,
-  // image,
 };
 
 export const getFileType = (type = ''): FileKind => {

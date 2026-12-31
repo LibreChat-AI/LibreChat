@@ -1,5 +1,7 @@
 import { Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { PluginNote, TFile, TMessage } from 'librechat-data-provider';
+import type { SentFiles } from '../files/encode/sent';
+import { sentPdfNotices } from '../files/encode/sent';
 import { withoutTraceRefs } from '../langfuse/trace';
 
 /** Shared wire bounds, not deployment settings. */
@@ -66,7 +68,7 @@ type GetMessagesByParentId = (
 const FILE_STRIP_FIELDS = ['text', 'textPreview', '_id', '__v'] as const;
 
 type FilePreviewSource = Partial<
-  Pick<TFile, 'file_id' | 'filename' | 'type' | 'text' | 'textFormat' | 'textPreview'>
+  Pick<TFile, 'file_id' | 'filename' | 'type' | 'text' | 'textFormat' | 'textPreview' | 'pdfGaps'>
 >;
 
 type SanitizedFile<T extends FilePreviewSource> = Omit<T, (typeof FILE_STRIP_FIELDS)[number]> &
@@ -119,7 +121,10 @@ export function sanitizeFileForTransmit<T extends FilePreviewSource>(file: T): S
 export function buildMessageFiles<T extends FilePreviewSource>(
   requestFiles: RequestFile[],
   attachments: T[],
+  branchRows?: readonly SentFiles[],
 ): SanitizedFile<T>[] {
+  // The current attachments go on the last prompt row, even when continuing an answer.
+  const notices = branchRows?.[branchRows.length - 1]?.[sentPdfNotices];
   const requestFileIds = new Set<string>();
   for (const f of requestFiles) {
     if (f.file_id) {
@@ -130,7 +135,9 @@ export function buildMessageFiles<T extends FilePreviewSource>(
   const files: SanitizedFile<T>[] = [];
   for (const attachment of attachments) {
     if (attachment.file_id != null && requestFileIds.has(attachment.file_id)) {
-      files.push(sanitizeFileForTransmit(attachment));
+      const file = sanitizeFileForTransmit(attachment);
+      if (file.pdfGaps && !notices?.has(attachment.file_id)) delete file.pdfGaps;
+      files.push(file);
     }
   }
   return files;
@@ -165,7 +172,6 @@ export function sanitizeMessageForTransmit<T extends Partial<TMessage>>(
     sanitized.metadata = metadata;
   }
 
-  // Remove message-level fields
   for (const field of MESSAGE_STRIP_FIELDS) {
     delete sanitized[field as keyof typeof sanitized];
   }

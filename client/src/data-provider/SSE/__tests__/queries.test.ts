@@ -145,6 +145,14 @@ describe('useActiveJobs successor grace', () => {
     expect(getActiveJobsRefetchInterval({ activeJobIds: [] })).toBe(false);
   });
 
+  it('tracks a helper past the answer and stops after the quiet period', () => {
+    expect(getActiveJobsRefetchInterval({ activeJobIds: [], besideJobIds: ['chat'] })).toBe(
+      ACTIVE_JOBS_POLL_MS,
+    );
+    now += ACTIVE_JOBS_SUCCESSOR_GRACE_MS + 1;
+    expect(getActiveJobsRefetchInterval({ activeJobIds: [] })).toBe(false);
+  });
+
   it('keeps asking across the handover to a server-started successor', () => {
     /**
      * The run ends, the client removes its own job optimistically, and the

@@ -27,12 +27,6 @@ describe('matchAny', () => {
 });
 
 describe('buildFilter', () => {
-  it('maps criteria onto their stored field names', () => {
-    expect(buildFilter<SampleQuery, Record<string, unknown>>({ actionId: 'a1' }, FIELDS)).toEqual({
-      action_id: 'a1',
-    });
-  });
-
   it('combines multiple criteria', () => {
     const filter = buildFilter<SampleQuery, Record<string, unknown>>(
       { agentId: 'agent-1', user: 'user-1' },

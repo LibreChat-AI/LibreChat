@@ -3,6 +3,7 @@ import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedPauseTarget, FixedStopTarget } from './reference';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ScheduleExecutionMethods } from './contracts';
 import type { ServerRequest } from '~/types/http';
 import { createFixedPauseReferences } from './reference';
@@ -36,7 +37,7 @@ export function createFixedPauseAccess(deps: {
 }
 
 export function createFixedPauseHandler(deps: {
-  getKey: () => string | undefined;
+  getOwnerText: OwnerTextFactory;
   registry: Pick<ScheduleMethods, 'findFixedSchedulePause' | 'getFixedScheduleJob'>;
   jobs: Pick<GenerationJobManagerClass, 'getJobStore'>;
   canAccess: (target: FixedPauseTarget) => Promise<boolean>;
@@ -48,17 +49,17 @@ export function createFixedPauseHandler(deps: {
       res.sendStatus(401);
       return;
     }
-    const key = deps.getKey();
+    const text = deps.getOwnerText(user.id);
     const { runId } = req.params;
     try {
-      if (key && typeof runId === 'string') {
+      if (text && typeof runId === 'string') {
         const ref = await deps.registry.findFixedSchedulePause(runId, {
           userId: user.id,
           tenantId: user.tenantId,
         });
         if (ref) {
           const refs = createFixedPauseReferences({
-            key,
+            text,
             registry: deps.registry,
             store: deps.jobs.getJobStore(),
           });

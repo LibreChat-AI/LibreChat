@@ -34,6 +34,8 @@ export const SUITES = Object.freeze([
 const QUEUE_BRANCH_PREFIX = 'gh-readonly-queue/';
 const PLAN_ATTEMPTS = 3;
 const PLAN_INTERVAL_MS = 10_000;
+/** GitHub's path filters look at no more than this many files of a pull request. */
+const FILTERED_FILES = 300;
 /** A run younger than this is not cancelled on first sight: its branch may not be readable yet. */
 const SUPERSEDE_MIN_AGE_MS = 60_000;
 const RUNS_PAGE_SIZE = 100;
@@ -65,9 +67,13 @@ export function verify(needs, allowSkipped = []) {
  * event are created together, so a suite still missing after a few polls was filtered out. A
  * lookup that fails is retried on the next poll and rejects on the last one: reporting a
  * context for a suite that did start would put two checks of one name on the commit.
+ *
+ * A pull request with as many `files` as the path filters look at may change one they never saw,
+ * so a browser suite that did not start is not reported: its check stays missing until it runs.
  */
 export async function plan({
   started,
+  files = 0,
   suites = SUITES,
   attempts = PLAN_ATTEMPTS,
   intervalMs = PLAN_INTERVAL_MS,
@@ -88,7 +94,8 @@ export async function plan({
     );
     missing = missing.filter((_, index) => !lookups[index]);
     if (missing.length === 0 || last) {
-      return missing.map((suite) => suite.context);
+      const contexts = missing.map((suite) => suite.context);
+      return files < FILTERED_FILES ? contexts : contexts.filter((context) => context !== 'e2e');
     }
     await sleep(intervalMs);
   }
@@ -197,7 +204,12 @@ async function runPlan() {
   if (!/^[0-9a-f]{40}$/.test(sha ?? '')) {
     throw new Error('HEAD_SHA must be the pull request head commit');
   }
+  const files = Number.parseInt(process.env.CHANGED_FILES ?? '', 10);
+  if (!Number.isInteger(files)) {
+    throw new Error('CHANGED_FILES must be the number of files the pull request changes');
+  }
   const contexts = await plan({
+    files,
     started: async (workflow) => {
       const query = `event=pull_request&head_sha=${sha}&per_page=1`;
       const { total_count: count } = await read(`actions/workflows/${workflow}/runs?${query}`);
@@ -210,6 +222,11 @@ async function runPlan() {
     contexts.length === 0
       ? 'Every gated suite started for this commit and reports its own gate.'
       : `Path filters kept these suites from starting, so their gates are reported here: ${contexts.join(', ')}.`,
+    ...(files < FILTERED_FILES
+      ? []
+      : [
+          `This pull request changes ${files} files and the path filters look at ${FILTERED_FILES}. If \`e2e\` is missing, start it with \`gh workflow run playwright-mock.yml --ref <branch> -f coverage=pr\`.`,
+        ]),
   ]);
 }
 

@@ -1,17 +1,20 @@
 import express from 'express';
 import { createServer } from 'node:http';
+import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import type { PlaceFreedListener } from '~/middleware/concurrency';
 import type { RunHostSettings } from './settings';
 import type { RunHostTarget } from './client';
 import {
   AgentTriggerServiceUnavailableError,
   createAgentTriggerService,
 } from '../triggers/service';
+import { getRecoveryTicket, withRunRecovery, withRunTicket } from './context';
+import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createRunQueueClient, createRunQueueRouter } from './queue';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
-import { withRunTicket } from './context';
-import { mintRunTicket } from './ticket';
+import { mintRunTicket, RUN_TICKET_LIFETIME_MS } from './ticket';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -43,8 +46,13 @@ const receipt = {
   replayed: false,
 };
 
+const read = jest.fn<Promise<number | undefined>, [string]>();
+const findUser = jest.fn<Promise<IUser | null>, []>();
+const isActive = jest.fn(async () => true);
+const isBanned = jest.fn(async () => false);
 const enqueue = jest.fn();
 const expediteCompletionWakeups = jest.fn();
+const fillPlace = jest.fn();
 let server: Server;
 let client: ReturnType<typeof createRunQueueClient>;
 let target: RunHostTarget;
@@ -56,8 +64,23 @@ beforeAll(async () => {
     '/api/agents/host',
     createRunQueueRouter({
       settings: () => configured,
-      service: { enqueue, expediteCompletionWakeups },
+      service: { enqueue, expediteCompletionWakeups, fillPlace },
       signingSecret: () => secret,
+      tickets: { read, end: jest.fn(), follow: jest.fn(), claimRenewal: jest.fn() },
+      signIn: {
+        isBanned,
+        issue: jest.fn(),
+        exchange: jest.fn(),
+        limited: jest.fn(),
+        readPerson: jest.fn(),
+        getConfig: jest.fn(),
+        resolveServers: jest.fn(),
+        isTrusted: jest.fn(),
+        env: { GRAPH_API_SCOPES: undefined },
+        db: { findUser, isAgentTriggerPrincipalActive: isActive },
+        jobs: { getGenerationSettlementState: jest.fn() },
+        responses: { readState: jest.fn() },
+      },
     }),
   );
   server = createServer(app);
@@ -72,6 +95,7 @@ afterAll(() => new Promise((resolve) => server.close(resolve)));
 beforeEach(() => {
   jest.clearAllMocks();
   enqueue.mockResolvedValue(receipt);
+  findUser.mockResolvedValue({ tenantId: 'tenant-1' } as IUser);
 });
 
 const ticket = (claims = { runId: 'run-1', userId: user, tenantId: 'tenant-1' }) =>
@@ -113,6 +137,85 @@ describe('work a run queues from another process', () => {
     expect(enqueue).toHaveBeenCalledWith(envelope, options);
   });
 
+  it.each([
+    ['inactive account', () => isActive.mockResolvedValueOnce(false)],
+    ['missing account', () => findUser.mockResolvedValueOnce(null)],
+    ['account ban', () => isBanned.mockResolvedValueOnce(true)],
+  ])('declines work for this state (%s)', async (_name, prepare) => {
+    prepare();
+    await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).rejects.toThrow('403');
+  });
+
+  it.each([
+    ['after a restart', 'restart'],
+    ['during a handover from an earlier release', 'legacy'],
+    ['during a later turn after the first handover expires', 'later'],
+  ] as const)('schedules a parked steer %s', async (_name, phase) => {
+    const clock = jest.spyOn(Date, 'now');
+    if (phase === 'later') clock.mockReturnValue(Date.now() - RUN_TICKET_LIFETIME_MS);
+    const { ticketId } = mintRunTicket(
+      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: phase !== 'legacy' || undefined },
+      secret,
+    );
+    clock.mockRestore();
+    const jobs = new GenerationJobManagerClass();
+    let delivery: string | undefined;
+    jobs.setInterruptedGenerationHandler(async () => {
+      delivery = (await client.enqueue(envelope)).deliveryKey;
+    });
+    await jobs.createJob('chat', user, 'chat', { initialMetadata: { runTicketId: ticketId } });
+    if (phase === 'restart') await jobs.destroy();
+    else await withRunTicket(ticket(), () => jobs.destroy());
+    expect(delivery).toBe(receipt.deliveryKey);
+  });
+
+  it('finishes interrupted work with a ticket of the person it belongs to', () => {
+    const owner = { userId: user, tenantId: 'tenant-1' };
+    const { ticketId } = mintRunTicket({ runId: 'chat', ...owner, turn: true }, secret);
+    const used = (current: string) =>
+      withRunTicket(current, () => withRunRecovery(ticketId, getRecoveryTicket));
+
+    const later = ticket({ runId: 'later', ...owner });
+    expect(used(later)).toBe(later);
+    expect(used(ticket({ runId: 'later', ...owner, userId: 'other' }))).toBe(ticketId);
+    expect(used(ticket({ runId: 'later', ...owner, tenantId: 'tenant-2' }))).toBe(ticketId);
+  });
+
+  it('queues a terminal action for the job’s active owner on a later pass', async () => {
+    const { ticketId } = mintRunTicket(
+      { runId: 'chat', userId: user, tenantId: 'tenant-1', turn: true },
+      secret,
+    );
+    const jobs = new GenerationJobManagerClass();
+    try {
+      const job = await jobs.createJob('chat', user, 'chat', {
+        initialMetadata: { runTicketId: ticketId, agentEventDeliveryKey: 'delivery-1' },
+      });
+      await jobs.getJobStore().transitionStatus('chat', {
+        from: 'running',
+        to: 'complete',
+        expectCreatedAt: job.createdAt,
+        patch: { providerDrained: true, terminalHostActionPending: true, completedAt: Date.now() },
+      });
+      jobs.setTerminalHostActionHandler(async () => {
+        await client.enqueue(envelope);
+      });
+      const retry = () => jobs.retryTerminalHostAction('chat', job.createdAt);
+      isActive.mockResolvedValue(false);
+      expect(await retry()).toBe(false);
+      isActive.mockResolvedValue(true);
+      expect(await retry()).toBe(true);
+      expect(await retry()).toBe(false);
+    } finally {
+      await jobs.destroy();
+    }
+  });
+
+  it('queues a detached completion after the original run’s grace period', async () => {
+    read.mockResolvedValueOnce(Date.now() - 2000);
+    await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).resolves.toEqual(receipt);
+  });
+
   it('is refused without a run', async () => {
     await expect(client.enqueue(envelope)).rejects.toThrow('Only a run');
     expect(enqueue).not.toHaveBeenCalled();
@@ -138,9 +241,14 @@ describe('work a run queues from another process', () => {
 describe('a trigger service in a process that only executes runs', () => {
   it('is ready without a queue of its own and passes work and wake-ups on', async () => {
     let settled: (event: { userId: string; conversationId: string }) => void = () => {};
+    let freed: PlaceFreedListener = () => {};
     const service = createAgentTriggerService({
       subscribeGenerationSettled: (listener) => {
         settled = listener;
+        return () => {};
+      },
+      subscribePlaceFreed: (listener) => {
+        freed = listener;
         return () => {};
       },
     });
@@ -153,12 +261,23 @@ describe('a trigger service in a process that only executes runs', () => {
 
     service.expediteCompletionWakeups({ deliveryKeys: ['key-1'] });
     settled({ userId: user, conversationId: 'conversation-1' });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(expediteCompletionWakeups.mock.calls).toEqual(
+    freed(user);
+    freed(user, async () => true);
+    const { calls } = expediteCompletionWakeups.mock;
+    const places = fillPlace.mock.calls;
+    const end = Date.now() + 5000;
+    while (calls.length + places.length < 4 && Date.now() < end) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(calls).toEqual(
       expect.arrayContaining([
         [{ deliveryKeys: ['key-1'] }],
         [{ user, conversationId: 'conversation-1', settled: true }],
       ]),
+    );
+    expect(places).toHaveLength(2);
+    expect(places).toEqual(
+      expect.arrayContaining([[{ placeOf: user, open: false }], [{ placeOf: user, open: true }]]),
     );
   });
 });

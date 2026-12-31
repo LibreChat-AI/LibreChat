@@ -13,6 +13,16 @@ export function isCodeWorkerShell(value: string): value is CodeWorkerShell {
   return value === 'posix' || value === 'powershell';
 }
 
+/** Whether the worker pairs with this address only with `--allow-http`: `http://` to another host. */
+export function needsAllowHttp(endpoint: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(endpoint);
+    return protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+  } catch {
+    return false;
+  }
+}
+
 function quotePosix(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -33,7 +43,9 @@ export function createCodeWorkerSetupCommand(
   options: CodeWorkerRunOptions = {},
 ): string {
   const quote = shell === 'powershell' ? quotePowerShell : quotePosix;
-  const pair = `librechat-code pair ${quote(pairing.endpoint)} ${quote(pairing.code)} --worker-id ${quote(pairing.workerId)}`;
+  /* Last, because versions before 0.3.0 do not know the option and ignore it only there. */
+  const consent = needsAllowHttp(pairing.endpoint) ? ' --allow-http' : '';
+  const pair = `librechat-code pair ${quote(pairing.endpoint)} ${quote(pairing.code)} --worker-id ${quote(pairing.workerId)}${consent}`;
   const runArgs = [
     options.defaultWorkspace === false ? null : '--default-workspace',
     options.allowWorkspaceWrites === true ? '--allow-workspace-writes' : null,

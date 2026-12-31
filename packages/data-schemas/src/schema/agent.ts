@@ -72,6 +72,16 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       enum: Object.values(SkillsScope),
       default: undefined,
     },
+    plugins: {
+      type: [
+        {
+          _id: false,
+          id: { type: String, required: true },
+          version: { type: Number, required: true },
+        },
+      ],
+      default: undefined,
+    },
     tool_kwargs: {
       type: [{ type: Schema.Types.Mixed }],
     },
@@ -101,6 +111,9 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: Boolean,
     },
     allow_caller_instructions: {
+      type: Boolean,
+    },
+    visuals: {
       type: Boolean,
     },
     stateful_code_sessions: {
@@ -294,6 +307,11 @@ agentSchema.index(
   { partialFilterExpression: { favoriteRaisedAt: { $exists: true } } },
 );
 agentSchema.index({ 'edges.to': 1 });
+/** Few agents have plugins, and the servers a person has are looked up through them. */
+agentSchema.index(
+  { 'plugins.id': 1 },
+  { partialFilterExpression: { 'plugins.id': { $exists: true } } },
+);
 /** Takedown finds a listing's copies by id order. */
 agentSchema.index(
   { 'marketplace.listingId': 1, _id: 1 },

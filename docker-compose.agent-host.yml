@@ -52,7 +52,7 @@ services:
       redis:
         condition: service_healthy
     # Not the default network: only the services that a run uses are here. No port is published.
-    networks: [agents]
+    networks: [agents, extraction]
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     # Not .env: this process gets only what is written in its own file.
@@ -70,8 +70,12 @@ services:
       REDIS_URI: redis://redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
       REDIS_KEY_PREFIX: librechat
+      BAN_VIOLATIONS: ${BAN_VIOLATIONS:-false}
       MEILI_HOST: http://meilisearch:7700
       RAG_API_URL: http://rag_api:${RAG_PORT:-8000}
+      EXTRACTION_URL: ${EXTRACTION_URL-http://extraction:8000}
+      MCP_PROGRAMS: ${MCP_PROGRAMS:-undecided}
+      MCP_PROGRAMS_URL: ${MCP_PROGRAMS_URL:-unix:/run/mcp-programs/socket}
       # The web process has the same two values.
       AGENT_HOST_TOKEN: ${AGENT_HOST_TOKEN:?Set AGENT_HOST_TOKEN in .env}
       AGENT_SIGNING_KEY: ${AGENT_SIGNING_KEY:?Set AGENT_SIGNING_KEY in .env}
@@ -90,6 +94,9 @@ services:
       - ./uploads:/app/uploads
       - ./skill:/app/skill:ro
       - agent-host-data:/app/data
+      - extraction-token:/run/extraction:ro
+      - mcp-programs-token:/run/mcp-programs-token:ro
+      - mcp-programs-socket:/run/mcp-programs:ro
     healthcheck:
       <<: *ready
       start_period: 60s
@@ -98,6 +105,12 @@ services:
         - /usr/local/libexec/librechat/node
         - -e
         - "fetch('http://127.0.0.1:3081/readyz',{signal:AbortSignal.timeout(4000)}).then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"
+
+  # From the same release as the two processes that ask it.
+  mcp-programs:
+    image: ghcr.io/librechat-ai/librechat:${LIBRECHAT_IMAGE_TAG:-latest}
+  mcp-programs-init:
+    image: ghcr.io/librechat-ai/librechat:${LIBRECHAT_IMAGE_TAG:-latest}
 
   mongodb:
     command: mongod --auth

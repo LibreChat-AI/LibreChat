@@ -311,6 +311,39 @@ describe('a server of protocol revision 2026-07-28', () => {
     expect(await connection.request(request, options)).toMatchObject(text('done'));
   });
 
+  it('keeps sibling tools with an empty input schema and boolean output properties', async () => {
+    const server = await openNew([]);
+    const tools = [
+      tool('first'),
+      { name: 'empty', inputSchema: {} },
+      {
+        ...tool('output'),
+        outputSchema: { type: 'object', properties: { data: true, hidden: false } },
+      },
+    ];
+    server.state.intercept = ({ method, id }, res) => {
+      if (method !== 'tools/list') return false;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          result: { resultType: 'complete', ttlMs: 0, cacheScope: 'private', tools },
+        }),
+      );
+      return true;
+    };
+    const connection = await connect(at(server.url));
+    expect(await connection.fetchToolsSnapshot()).toMatchObject({
+      complete: true,
+      tools: [
+        { name: 'first' },
+        { name: 'empty', inputSchema: { type: 'object' } },
+        { name: 'output', outputSchema: { properties: { data: {}, hidden: { not: {} } } } },
+      ],
+    });
+  });
+
   it('takes any JSON Schema and any structured answer', async () => {
     const odd: Tool = {
       name: 'odd',
@@ -357,6 +390,25 @@ describe('a server of protocol revision 2026-07-28', () => {
         'mcp-param-city': '=?base64?S8O2bG4=?=',
         'mcp-param-floor': '3',
       });
+    });
+
+    it('keeps wide schemas within the catalog budget, with and without header marks', async () => {
+      const properties = Object.fromEntries(
+        Array.from({ length: 4_000 }, (_, i) => [`field${i}`, { type: 'string' }]),
+      );
+      const server = await openNew([
+        tool('wide', properties),
+        tool('wide_marked', { ...properties, ...marked.inputSchema.properties }),
+      ]);
+      const connection = await connect(at(server.url));
+
+      expect((await connection.fetchTools()).map(({ name }) => name)).toEqual([
+        'wide',
+        'wide_marked',
+      ]);
+      expect(await call(connection, 'wide_marked', args)).toMatchObject(text(args));
+      const [{ headers }] = server.asked.filter(({ method }) => method === 'tools/call');
+      expect(headers['mcp-param-floor']).toBe('3');
     });
 
     it('are looked up when a server refuses the call for them', async () => {
@@ -440,6 +492,15 @@ describe('an older server that does not understand the question', () => {
     expect(await connection.isConnected()).toBe(true);
     expect(asked.filter((method) => method === 'server/discover')).toHaveLength(1);
     expect(asked.filter((method) => method === 'initialize')).toHaveLength(1);
+  });
+
+  it('falls back when the header timeout expires before the revision probe', async () => {
+    const url = await listen(async (req, res) => {
+      const message = await readBody(req);
+      if (message?.method !== 'server/discover') greet(message, res);
+    });
+    const connection = await connect({ ...at(url), timeout: 500, initTimeout: 4000 });
+    expect(await connection.isConnected()).toBe(true);
   });
 
   it('is not greeted when nobody answers at its address', async () => {

@@ -24,6 +24,7 @@ describe('useAgentCapabilities', () => {
     expect(result.current.toolsEnabled).toBe(false);
     expect(result.current.deferredToolsEnabled).toBe(false);
     expect(result.current.programmaticToolsEnabled).toBe(false);
+    expect(result.current.toolIntentsEnabled).toBe(false);
   });
 
   it('should return true for enabled capabilities', () => {
@@ -60,6 +61,7 @@ describe('useAgentCapabilities', () => {
     const { result } = renderHook(() => useAgentCapabilities(capabilities));
 
     expect(result.current.deferredToolsEnabled).toBe(false);
+    expect(result.current.programmaticToolsEnabled).toBe(false);
   });
 
   it('should return programmaticToolsEnabled as true when programmatic_tools is in capabilities', () => {
@@ -68,18 +70,6 @@ describe('useAgentCapabilities', () => {
     const { result } = renderHook(() => useAgentCapabilities(capabilities));
 
     expect(result.current.programmaticToolsEnabled).toBe(true);
-  });
-
-  it('should return programmaticToolsEnabled as false when programmatic_tools is not in capabilities', () => {
-    const capabilities = [
-      AgentCapabilities.tools,
-      AgentCapabilities.actions,
-      AgentCapabilities.artifacts,
-    ];
-
-    const { result } = renderHook(() => useAgentCapabilities(capabilities));
-
-    expect(result.current.programmaticToolsEnabled).toBe(false);
   });
 
   it('should handle all capabilities being enabled', () => {
@@ -115,11 +105,5 @@ describe('useAgentCapabilities', () => {
 
     expect(result.current.toolIntentsEnabled).toBe(true);
     expect(result.current.backgroundToolsEnabled).toBe(false);
-  });
-
-  it('should return toolIntentsEnabled as false when absent', () => {
-    const { result } = renderHook(() => useAgentCapabilities([]));
-
-    expect(result.current.toolIntentsEnabled).toBe(false);
   });
 });

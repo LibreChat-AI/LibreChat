@@ -1,5 +1,5 @@
 import { channelStorageConfigSchema } from 'librechat-data-provider';
-import type { ChannelStorageConfig } from 'librechat-data-provider';
+import type { ChannelRunAdmission, ChannelStorageConfig } from 'librechat-data-provider';
 import type { SlackWorkspaceRecord } from '~/models/slackWorkspace';
 import type { AgentChannelRecord } from '~/models/channel';
 import {
@@ -37,6 +37,15 @@ export type AgentChannelDeletionResult =
   | { status: 'not_found' };
 
 export interface AgentChannelMethods {
+  /** The admission of the channel run bound to this response, or null if it is gone. */
+  getChannelMessage(scope: {
+    tenantId?: string;
+    userId: string;
+    agentId: string;
+    channelId: string;
+    runId: string;
+    keyId: string;
+  }): Promise<Pick<ChannelRunAdmission, 'eventId' | 'input'> | null>;
   createAgentChannel(input: AgentChannelRecord): Promise<AgentChannelRecord>;
   /** Lists an agent's connections, each with when its newest message arrived. */
   listAgentChannels(agentId: string): Promise<AgentChannelRecord[]>;
@@ -196,6 +205,22 @@ export function createAgentChannelMethods(
   }
 
   return {
+    async getChannelMessage({ tenantId, userId, agentId, channelId, runId, keyId }) {
+      const run = await createChannelRunModel(mongoose)
+        .findOne({
+          tenantId: tenantId || '_',
+          channelId,
+          runId,
+          agentId,
+          'principal.userId': userId,
+          'execution.apiKeyId': keyId,
+          'execution.protocol': 'responses',
+        })
+        .select({ 'admission.input': 1, 'admission.eventId': 1 })
+        .read('primary')
+        .lean();
+      return run?.admission ?? null;
+    },
     async createAgentChannel(input: AgentChannelRecord): Promise<AgentChannelRecord> {
       const currentTenant = getTenantId();
       input = {

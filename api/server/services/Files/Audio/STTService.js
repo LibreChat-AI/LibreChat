@@ -1,7 +1,6 @@
 const axios = require('axios');
 const fs = require('fs').promises;
 const FormData = require('form-data');
-const { Readable } = require('stream');
 const { logger } = require('@librechat/data-schemas');
 const {
   inspectContent,
@@ -20,6 +19,9 @@ const {
   getBlockedUninspectableFileField,
   getBlockedUninspectableSTTErrorField,
   handleSTTServiceError,
+  extractSTTResponseText,
+  assertUsableSTTTranscript,
+  STTRefusalError,
   removeStagedUpload,
 } = require('@librechat/api');
 const {
@@ -180,14 +182,15 @@ class STTService {
   /**
    * Prepares the request for the OpenAI STT provider.
    * @param {Object} sttSchema - The STT schema for OpenAI (includes optional language, extraParams, and headers).
-   * @param {Stream} audioReadStream - The audio data to be transcribed.
-   * @param {Object} audioFile - The audio file object (unused in OpenAI provider).
+   * @param {Buffer} audioBuffer - The audio data to be transcribed.
+   * @param {Object} audioFile - The audio file metadata used to name the stream.
    * @param {string} language - The language code for the transcription.
    * @param {IUser} [user] - The requesting user, for resolving config header placeholders.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    */
-  openAIProvider(sttSchema, audioReadStream, audioFile, language, user) {
-    return prepareOpenAISTTRequest(sttSchema, audioReadStream, language, user);
+  openAIProvider(sttSchema, audioBuffer, audioFile, language, user) {
+    const filename = `audio.${getFileExtensionFromMime(audioFile.mimetype)}`;
+    return prepareOpenAISTTRequest(sttSchema, audioBuffer, language, user, filename);
   }
 
   /**
@@ -208,7 +211,7 @@ class STTService {
     const apiKey = sttSchema.apiKey ? resolveConfigSecret(sttSchema.apiKey) || '' : '';
 
     if (audioBuffer.byteLength > 25 * 1024 * 1024) {
-      throw new Error('The audio file size exceeds the limit of 25MB');
+      throw new STTRefusalError(413, 'The audio file size exceeds the limit of 25MB');
     }
 
     const acceptedFormats = ['flac', 'mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'ogg', 'wav', 'webm'];
@@ -220,7 +223,7 @@ class STTService {
       !acceptedFormats.includes(normalizedFormat) &&
       !(isAudioMime && acceptedFormats.includes(rawFormat))
     ) {
-      throw new Error(`The audio file format ${rawFormat} is not accepted`);
+      throw new STTRefusalError(415, `The audio file format ${rawFormat} is not accepted`);
     }
 
     const formData = new FormData();
@@ -270,15 +273,10 @@ class STTService {
       throw new Error('Invalid provider');
     }
 
-    const fileExtension = getFileExtensionFromMime(audioFile.mimetype);
-
-    const audioReadStream = Readable.from(audioBuffer);
-    audioReadStream.path = `audio.${fileExtension}`;
-
     const [url, data, headers] = strategy.call(
       this,
       sttSchema,
-      audioReadStream,
+      audioBuffer,
       audioFile,
       language,
       user,
@@ -290,16 +288,7 @@ class STTService {
 
     try {
       const response = await axios.post(url, data, options);
-
-      if (response.status !== 200) {
-        throw new Error('Invalid response from the STT API');
-      }
-
-      if (!response.data || !response.data.text) {
-        throw new Error('Missing data in response from the STT API');
-      }
-
-      return response.data.text.trim();
+      return extractSTTResponseText(response);
     } catch (error) {
       logger.error(`[STT] Request failed for provider ${provider}:`, getSafeErrorMetadata(error));
       throw error;
@@ -368,6 +357,7 @@ class STTService {
         res.status(400).json(contentFilterUninspectableResponse('transcript'));
         return;
       }
+      assertUsableSTTTranscript(text);
       if (hasActiveFileFieldPolicy(req.config?.filters, ['transcript'])) {
         const finding = inspectContent(extractFileContent({ transcript: text }), {
           filters: req.config.filters,

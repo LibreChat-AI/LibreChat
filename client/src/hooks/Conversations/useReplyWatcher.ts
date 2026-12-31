@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useCallback } from 'react';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useQueryClient, replaceEqualDeep } from '@tanstack/react-query';
 import type { TConversation, ConversationListParams } from 'librechat-data-provider';
@@ -14,6 +14,7 @@ import {
 import { REPLY_NOTIFICATION_DEFAULTS, useReplyAlertPreferences } from './replyNotificationSettings';
 import { runningChats } from '~/components/Conversations/running';
 import { useActiveJobs } from '~/data-provider';
+import useNoticeRuns from './notice';
 
 /**
  * Timestamps are the only thing worth taking from a fresher copy; everything else in the row is
@@ -125,13 +126,15 @@ const reconcileFirstPage = (
   return pagesChanged || pageParamsChanged ? { ...current, pages, pageParams } : current;
 };
 
+const discoveryKey = [QueryKeys.allConversations, { isArchived: false, replyDiscovery: true }];
+
 const discoverReplies = (
   queryClient: QueryClient,
   discovered: readonly string[] = [],
   limit: number = REPLY_NOTIFICATION_DEFAULTS.pollLimit,
 ) =>
   queryClient.fetchInfiniteQuery({
-    queryKey: [QueryKeys.allConversations, { isArchived: false, replyDiscovery: true }],
+    queryKey: discoveryKey,
     meta: { replyDiscovery: discovered },
     queryFn: () => dataService.listConversations({ isArchived: false, limit }),
     getNextPageParam: () => undefined,
@@ -418,6 +421,19 @@ const findApiChats = (
   };
 };
 
+type SeenRows = ReadonlyMap<string, TConversation['updatedAt']>;
+
+/**
+ * Whether a chat has moved since `seen`, and not by a reply, which sets both stamps to one time. A
+ * question that was asked elsewhere does that as soon as it is stored, so an answer may be on its
+ * way.
+ */
+const hasNewQuestion = (seen: SeenRows, rows: readonly TConversation[]): boolean =>
+  rows.some(
+    ({ conversationId, updatedAt, lastResponseAt }) =>
+      updatedAt !== lastResponseAt && updatedAt !== seen.get(conversationId ?? ''),
+  );
+
 /**
  * Notices replies that finish without this tab holding the stream.
  *
@@ -425,6 +441,10 @@ const findApiChats = (
  * closes the SSE connection by design, and a run started on another device was never attached
  * here at all. Both cases feed the same unseen pipeline once the timestamps reach the cache, so
  * this hook only has to get them there.
+ *
+ * No timer asks for the running jobs while none is known. A run that begins elsewhere is noticed
+ * when the person moves the pointer or types (`useNoticeRuns`), or by its question, in the lists
+ * that the timers below read anyway, and only then are the jobs asked for.
  *
  * Two paths, because one signal cannot cover both cheaply:
  *
@@ -451,6 +471,8 @@ export default function useReplyWatcher() {
     focusedRefreshMs,
   } = useReplyAlertPreferences();
   const { data: activeJobsData } = useActiveJobs();
+  /* As often at most as a page in the background reads its list. */
+  useNoticeRuns(pollIntervalMs);
   /** A completion fetch can outlive the watcher. Signing out or switching accounts unmounts
    *  it, and a response for the previous session must not write into the caches the next
    *  one reads. Tracked on unmount rather than in the jobs effect's cleanup: that effect
@@ -471,6 +493,24 @@ export default function useReplyWatcher() {
   const unknownIdsRef = useRef<Map<string, string>>(new Map());
   /** Reply stamps whose aggregate-cache reveal has already succeeded; see `mergeTimestamps`. */
   const aggregateRevealedRef = useRef<Map<string, string>>(new Map());
+  /** The newest chats as a timer last read them; see `hasNewQuestion`. */
+  const seenRowsRef = useRef<SeenRows>(new Map());
+  const findRuns = useCallback(
+    async (rows: readonly TConversation[]) => {
+      if (hasNewQuestion(seenRowsRef.current, rows)) {
+        try {
+          await queryClient.invalidateQueries([QueryKeys.activeJobs], {}, { throwOnError: true });
+        } catch {
+          /* The question stays unseen, so the next round of a timer asks again. */
+          return;
+        }
+      }
+      seenRowsRef.current = new Map(
+        rows.map(({ conversationId, updatedAt }) => [conversationId ?? '', updatedAt]),
+      );
+    },
+    [queryClient],
+  );
 
   useEffect(() => {
     /* `useActiveJobs` does not retry: a failed poll reads as no information, not as
@@ -559,11 +599,18 @@ export default function useReplyWatcher() {
        page, so a lowered limit cannot starve the unseen count behind a filtered list. */
     const timer = window.setInterval(() => {
       if (document.hasFocus()) {
-        void refreshConversationLists(queryClient, []).catch(() => {});
+        void refreshConversationLists(queryClient, [])
+          .then(() => {
+            const newest = queryClient.getQueryData<ConversationPages>(discoveryKey)?.pages[0];
+            if (mountedRef.current && newest) {
+              void findRuns(newest.conversations);
+            }
+          })
+          .catch(() => {});
       }
     }, focusedRefreshMs);
     return () => window.clearInterval(timer);
-  }, [queryClient, focusedRefreshMs]);
+  }, [queryClient, focusedRefreshMs, findRuns]);
 
   useEffect(() => {
     if (!notificationsEnabled && !soundEnabled && !badgeEnabled) {
@@ -596,6 +643,7 @@ export default function useReplyWatcher() {
         if (!isCurrent()) {
           return;
         }
+        void findRuns(conversations);
         const merge = (convo: Partial<TConversation>) =>
           mergeTimestamps(queryClient, convo, aggregateRevealedRef.current, false, isCurrent);
         const pending: Promise<void>[] = [];
@@ -664,5 +712,13 @@ export default function useReplyWatcher() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [notificationsEnabled, soundEnabled, badgeEnabled, pollLimit, pollIntervalMs, queryClient]);
+  }, [
+    notificationsEnabled,
+    soundEnabled,
+    badgeEnabled,
+    pollLimit,
+    pollIntervalMs,
+    queryClient,
+    findRuns,
+  ]);
 }

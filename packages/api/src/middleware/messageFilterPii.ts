@@ -42,12 +42,11 @@ import {
   extractStoredMessageContent,
 } from '../protection/adapters/submissions';
 import { extractMessageContent } from '../protection/adapters/messages';
-import { getPiiRegexProgramSize } from '../protection/programSize';
 import { extractChatContent } from '../protection/adapters/chat';
-import { contentFilterBlockResponse } from './contentFilter';
-import { getToolInputTexts } from '../agents/hitl/input';
+import { messageFilterBlockResponse } from './contentFilter';
+import { getToolInputFragments } from '../agents/hitl/input';
+import { measurePiiRegex } from '../protection/programSize';
 import { inspectContent } from '../protection/runtime';
-import { withArticle } from '../protection/label';
 
 function validateMessageFilterRegex(pattern: string): {
   readonly supported: boolean;
@@ -72,7 +71,7 @@ function validateMessageFilterRegex(pattern: string): {
 export function configureMessageFilterRegexValidator(): void {
   setMessageFilterRegexValidator(validateMessageFilterRegex);
   /* `filters` PII patterns are sized by the same engine; the shared package cannot carry it. */
-  setPiiRegexProgramSizer(getPiiRegexProgramSize);
+  setPiiRegexProgramSizer(measurePiiRegex);
 }
 
 const LEGACY_CONFIG_VALIDITY = new WeakMap<object, boolean>();
@@ -214,11 +213,7 @@ export function createMessageFilterPii(options: CreateMessageFilterPiiOptions): 
       );
     }
     if (req.body?.inputs != null) {
-      const inputs = getToolInputTexts(req.body.inputs);
-      fragments.push(
-        ...extractMessageContent(inputs.map((content) => ({ role: 'user', content }))),
-        ...inputs.flatMap((answer) => extractChatContent({ answer })),
-      );
+      fragments.push(...getToolInputFragments(req.body.inputs));
     }
     for (const file of hydratedFiles) {
       fragments.push(...extractFileContent(file));
@@ -239,14 +234,7 @@ export function createMessageFilterPii(options: CreateMessageFilterPiiOptions): 
           );
     const finding = inspectContent(inspectable, { filters, legacyPii });
     if (finding != null) {
-      if (finding.detectorId !== 'legacy-pattern') {
-        res.status(400).json(contentFilterBlockResponse(finding));
-        return;
-      }
-      res.status(400).json({
-        error: 'message_filter_pii_block',
-        message: `Message contains ${withArticle(finding.label)}. Remove it and try again.`,
-      });
+      res.status(400).json(messageFilterBlockResponse(finding));
       return;
     }
     const protectedError = traversalErrors.find((error) =>

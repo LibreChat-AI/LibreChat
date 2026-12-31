@@ -106,12 +106,15 @@ export function buildGenerationStartedResponse(input: {
   return { ...input, status: 'started' };
 }
 
+/** What a reply that ended early says about its end. `stopped`: a person stopped the run. */
 export function partialAssistantFields(
   job: Pick<SerializableJobData, 'assistantBatch'> | null | undefined,
+  stopped = false,
 ): { finish_reason?: string } {
-  return job?.assistantBatch === true
-    ? { finish_reason: String(Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON) }
-    : {};
+  if (job?.assistantBatch === true) {
+    return { finish_reason: String(Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON) };
+  }
+  return stopped ? { finish_reason: String(Constants.CANCELLED_FINISH_REASON) } : {};
 }
 
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {
@@ -135,6 +138,7 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.a2aAnswers !== undefined) patch.a2aAnswers = metadata.a2aAnswers;
   if (metadata.runTicketId !== undefined) patch.runTicketId = metadata.runTicketId;
   if (metadata.writesChat === true) patch.writesChat = true;
+  if (metadata.questionId) patch.questionId = metadata.questionId;
   if (metadata.previewTasks !== undefined) {
     const valid = parsePreviewTasks(metadata.previewTasks);
     if (valid) patch.previewTasks = valid;

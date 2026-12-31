@@ -364,14 +364,17 @@ describe('spreadsheet process lifecycle', () => {
     }
   });
 
-  it('starts with an empty environment', async () => {
-    process.env.SPREADSHEET_MARKER = 'marker';
-    try {
-      const names = await createSpreadsheetParser(fixture)('environment');
-      expect(names).not.toContain('SPREADSHEET_MARKER');
-    } finally {
-      delete process.env.SPREADSHEET_MARKER;
-    }
+  it('keeps the temporary directory without inheriting the server time zone or secrets', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      TMP: tmpdir(),
+      TZ: 'Pacific/Kiritimati',
+      SPREADSHEET_MARKER: 'marker',
+    });
+    const names = (await createSpreadsheetParser(fixture)('environment')).split(' ');
+    expect(names).toContain('TMP');
+    expect(names).not.toContain('TZ');
+    expect(names).not.toContain('SPREADSHEET_MARKER');
   });
 
   it('sanitizes asynchronous startup failures and releases admission', async () => {

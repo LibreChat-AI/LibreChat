@@ -29,6 +29,28 @@ export class SpreadsheetBusyError extends Error {
   }
 }
 
+/** The document itself could not be read: protected, damaged or too large. */
+export class DocumentReadError extends Error {
+  readonly userErrorStatusCode = 422;
+
+  constructor(readonly code: string) {
+    super('com_error_files_document_unreadable');
+    this.name = 'DocumentReadError';
+  }
+}
+
+/** Nobody could look at the document, so a later attempt may succeed. */
+export class DocumentServiceError extends Error {
+  readonly userErrorStatusCode = 503;
+
+  constructor(readonly code: 'UNAVAILABLE' | 'BUSY') {
+    super(
+      code === 'BUSY' ? 'com_error_files_documents_busy' : 'com_error_files_documents_unavailable',
+    );
+    this.name = 'DocumentServiceError';
+  }
+}
+
 /** The deployment has no Code Interpreter service to receive an upload. */
 export class CodeUploadsNotConfiguredError extends Error {
   readonly code = 'CODE_UPLOADS_NOT_CONFIGURED';
@@ -62,5 +84,44 @@ export class EmptyExtractedTextError extends Error {
     super('com_error_files_no_readable_text');
     this.name = 'EmptyExtractedTextError';
     this.reason = reason;
+  }
+}
+
+/** Uploaded image could not be decoded as a valid image. */
+export class InvalidImageError extends Error {
+  readonly code = 'INVALID_IMAGE';
+  readonly userErrorStatusCode = 422;
+
+  constructor() {
+    super('com_error_files_invalid_image');
+    this.name = 'InvalidImageError';
+  }
+}
+
+/** Upload refused by client-facing validation, limits, or destination policy. */
+export class UploadRefusalError extends Error {
+  readonly userErrorStatusCode: number;
+  readonly code?: string;
+  readonly userMessage?: string;
+  readonly userMessageParams?: Record<string, string | number>;
+  readonly redactedMessage?: string;
+
+  constructor(
+    message: string,
+    statusCode: number,
+    options?: {
+      code?: string;
+      userMessage?: string;
+      userMessageParams?: Record<string, string | number>;
+      redactedMessage?: string;
+    },
+  ) {
+    super(message);
+    this.name = 'UploadRefusalError';
+    this.userErrorStatusCode = statusCode;
+    this.code = options?.code;
+    this.userMessage = options?.userMessage;
+    this.userMessageParams = options?.userMessageParams;
+    this.redactedMessage = options?.redactedMessage;
   }
 }

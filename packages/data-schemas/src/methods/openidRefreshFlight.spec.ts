@@ -15,10 +15,12 @@ let methods: ReturnType<typeof createOpenIDRefreshFlightMethods>;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false });
   if (!mongoose.models.OpenIDRefreshFlight) {
     mongoose.model<t.IOpenIDRefreshFlight>('OpenIDRefreshFlight', openidRefreshFlightSchema);
   }
+  /** Built once, so that no first write of a test waits for them. */
+  await mongoose.models.OpenIDRefreshFlight.createIndexes();
 });
 
 afterAll(async () => {
@@ -27,12 +29,15 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await mongoose.connection.dropDatabase();
+  await mongoose.models.OpenIDRefreshFlight.deleteMany({});
   methods = createOpenIDRefreshFlightMethods(mongoose);
 });
 
 describe('OpenIDRefreshFlight Methods', () => {
   it('creates coordination indexes before the first acquisition', async () => {
+    /** Without the indexes from `beforeAll`, and with methods that have not looked for them yet. */
+    await mongoose.connection.dropDatabase();
+    methods = createOpenIDRefreshFlightMethods(mongoose);
     await methods.acquireOpenIDRefreshFlight({
       key: 'flight-key',
       ownerId: 'owner-1',

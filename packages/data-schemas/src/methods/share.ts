@@ -24,6 +24,7 @@ import {
 import { applySharedParents, closeSharedGaps } from './shareParents';
 import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { activeExpirationFilter } from '~/utils/retention';
+import { duplicateKeyFields } from '~/utils/duplicateKey';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
@@ -105,10 +106,10 @@ const CLAIM_INDEX_WAIT_MS = 2_000;
 /** Listing the indexes of a collection that does not exist yet. */
 const NAMESPACE_NOT_FOUND = 26;
 
-/** The claim index is the only unique one a new link can hit; some engines omit `keyPattern`. */
+/** The claim index is the only unique one a new link can hit, so an unnamed one is it too. */
 const isClaimCollision = (error: unknown): boolean => {
-  const failure = error as { code?: unknown; keyPattern?: Record<string, unknown> } | null;
-  return failure?.code === 11000 && (failure.keyPattern == null || 'claim' in failure.keyPattern);
+  const fields = duplicateKeyFields(error);
+  return fields != null && (fields.length === 0 || fields.includes('claim'));
 };
 
 type ShareOrder = { _id: Types.ObjectId; createdAt: Date };
@@ -658,9 +659,11 @@ function applyShareFileRoute(
       // General storage sources stay private, but `text` is a render semantic:
       // clients must preview the database-backed payload as text, not the original MIME.
       ...(textSourceIds?.has(fileId) && { source: FileSources.text }),
-      ...(deliveryPathById?.get(fileId) != null && {
-        llmDeliveryPath: deliveryPathById.get(fileId),
-      }),
+      // A PDF notice follows the message's delivery route, which can differ from the upload.
+      ...(file.pdfGaps == null &&
+        deliveryPathById?.get(fileId) != null && {
+          llmDeliveryPath: deliveryPathById.get(fileId),
+        }),
     };
     for (const key of ['preview', 'uri', 'url'] as const) {
       if (file[key] !== undefined) {

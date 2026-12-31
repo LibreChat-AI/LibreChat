@@ -140,6 +140,7 @@ export function createServerToolLister(
 export function createSkillLister<Id extends { toString(): string }>(deps: {
   getRoleByName: CheckAccessParams['getRoleByName'];
   findAccessibleResources: SkillAccessDeps<Id>['findAccessibleResources'];
+  findPluginSkillIds: SkillAccessDeps<Id>['findPluginSkillIds'];
   withDeploymentSkillIds: SkillAccessDeps<Id>['withDeploymentSkillIds'];
   listSkillsByAccess: (params: {
     accessibleIds: Id[];
@@ -158,7 +159,7 @@ export function createSkillLister<Id extends { toString(): string }>(deps: {
   }>;
 }): ListSkills {
   return async (user, agents) => {
-    const [allowed, viewable] = await Promise.all([
+    const [allowed, stored, plugged] = await Promise.all([
       checkAccess({
         user,
         getRoleByName: deps.getRoleByName,
@@ -174,7 +175,13 @@ export function createSkillLister<Id extends { toString(): string }>(deps: {
           requiredPermissions: PermissionBits.VIEW,
         })
         .then((ids) => deps.withDeploymentSkillIds(ids)),
+      deps.findPluginSkillIds({
+        userId: user.id,
+        role: user.role,
+        idOnTheSource: user.idOnTheSource,
+      }),
     ]);
+    const viewable = [...stored, ...plugged];
     const byAgent = new Map<string, string[] | null>();
     if (!allowed) return { byAgent, names: new Map() };
     const found = new Map<string, { name: string; authorName: string }>();

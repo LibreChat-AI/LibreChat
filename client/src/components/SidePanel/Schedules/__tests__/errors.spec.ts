@@ -306,3 +306,21 @@ it('counts a server that was down as back only once it answers', () => {
     isServerBack({ ...signIn, reason: 'consent_expired' }, { state: 'connected', canUse: true }),
   ).toBe(false);
 });
+
+it('sends the owner to the background sign-in, not to the server, when that is missing', () => {
+  const outcome = {
+    server: 'files',
+    status: 'mcp_reauth_required' as const,
+    signedOut: true as const,
+  };
+  expect(scheduleMCPStatusLabel(outcome)).toBe('com_ui_schedule_mcp_signed_out');
+  expect(recoveryOf(outcome)).toBeUndefined();
+});
+
+it.each([
+  ['start_after_end', 'com_ui_schedule_start_after_end'],
+  ['max_runs_used', 'com_ui_schedule_max_runs_used'],
+])('says what is wrong with the timing for %s', (code, label) => {
+  const error = Object.assign(new Error('refused'), { response: { status: 400, data: { code } } });
+  expect(scheduleMCPErrorMessage(error, (key) => key)).toBe(label);
+});

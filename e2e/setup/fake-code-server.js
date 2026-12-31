@@ -269,6 +269,13 @@ async function handleExec(req, res) {
     fileNames: Array.isArray(body.files) ? body.files.map((file) => file?.name) : [],
     code: typeof body.code === 'string' ? body.code.slice(0, 200) : '',
   });
+  const exec = execs[execs.length - 1];
+  res.on('close', () => {
+    exec.ended = res.writableFinished ? 'answered' : 'dropped';
+  });
+  /** How long the program runs, in milliseconds. */
+  const takes = Number(body.code?.match(/E2E_TAKES:(\d+)/)?.[1] ?? 0);
+  if (takes > 0) await new Promise((resolve) => setTimeout(resolve, takes));
   const buildOutput = body.code?.match(/^artifact-build \S+ (\S+)$/)?.[1];
   if (buildOutput) {
     handleArtifactBuild(body, res, buildOutput);

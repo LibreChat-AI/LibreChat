@@ -12,9 +12,12 @@ import {
   getDeploymentSkillIds,
   initializeDeploymentSkills,
   loadDeploymentSkillsFromDirectory,
+  loadSkillFromDirectory,
   mergeDeploymentSkillIds,
   resolveDeploymentSkillDirectory,
 } from '../deployment';
+import { parseStructuredSkillFrontmatter } from '../markdown';
+import { parseSkillMarkdown } from '../parse';
 
 const DESCRIPTION = 'Use this skill when the deployment needs a shared testing fixture.';
 
@@ -175,6 +178,43 @@ describe('getDeploymentSkillDownloadStream', () => {
     stream.destroy();
 
     await expect(closed).resolves.toBeUndefined();
+  });
+});
+
+describe('SKILL.md opening lines', () => {
+  const fields = `name: analysis-kit\ndescription: ${DESCRIPTION}\nalways-apply: true`;
+  const header = (line: string) => `${line}\n${fields}\n---\nBody`;
+
+  it.each([
+    ['plain', header('---'), true],
+    ['comment', header('--- # note'), true],
+    ['spaces and tab', header('---  \t'), true],
+    ['Windows', header('---\t# note  ').replaceAll('\n', '\r\n'), true],
+    ['byte order mark', header('\uFEFF--- # name: ignored'), true],
+    ['horizontal rule', header('----'), false],
+    ['text', header('---text'), false],
+    ['adjacent hash', header('---#note'), false],
+    ['unclosed', `--- # note\n${fields}`, false],
+    ['empty', '---\n---\nBody', false],
+  ] as const)('%s', async (_label, content, valid) => {
+    const root = await makeTempRoot();
+    const directory = await writeDeploymentSkill(root, { frontmatter: content });
+    const parsed = parseSkillMarkdown(content);
+    const editor = parseStructuredSkillFrontmatter(content);
+    const loaded = loadSkillFromDirectory(
+      { directory, relativeDirectory: 'skill/analysis-kit' },
+      root,
+    );
+    if (!valid) {
+      expect(parsed.alwaysApply).toBeUndefined();
+      expect(editor.frontmatter?.['always-apply']).toBeUndefined();
+      await expect(loaded).rejects.toThrow(/name|missing closing/);
+      return;
+    }
+    const expected = { name: 'analysis-kit', description: DESCRIPTION, alwaysApply: true };
+    expect(parsed).toMatchObject(expected);
+    expect(editor.frontmatter).toMatchObject({ 'always-apply': true });
+    await expect(loaded).resolves.toMatchObject(expected);
   });
 });
 
@@ -498,8 +538,8 @@ describe('createDeploymentSkillMethods', () => {
       isExecutable: false,
       author: expect.any(Types.ObjectId),
     });
-    expect(guideFile?.createdAt.getTime()).toEqual(expect.any(Number));
-    expect(guideFile?.updatedAt.getTime()).toEqual(expect.any(Number));
+    expect(guideFile?.createdAt?.getTime()).toEqual(expect.any(Number));
+    expect(guideFile?.updatedAt?.getTime()).toEqual(expect.any(Number));
     expect(guideFile).not.toHaveProperty('content');
     expect(base.listSkillFiles).not.toHaveBeenCalled();
 

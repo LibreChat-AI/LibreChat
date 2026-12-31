@@ -2,8 +2,8 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createResponseStorage, tenantStorage, runAsSystem } from '@librechat/data-schemas';
+import type { Agents, ToolInputForm, ToolInputAnswer } from 'librechat-data-provider';
 import type { ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
-import type { Agents } from 'librechat-data-provider';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { buildToolApprovalPayload } from '../hitl/__fixtures__/approval';
@@ -17,6 +17,8 @@ import { createAgentRunEnvelope } from '../envelope';
 import { GenerationJobManagerClass } from '~/stream';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
+import { withRunTicket } from '../host/context';
+import { mintRunTicket } from '../host/ticket';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
@@ -141,6 +143,7 @@ function admission(
     authorized?: () => boolean;
     valid?: () => boolean;
     toolDecisions?: Agents.ToolApprovalResolution[];
+    toolInputs?: Record<string, ToolInputAnswer>;
   } = {},
 ) {
   return createResponseResumeAdmission({
@@ -154,6 +157,7 @@ function admission(
             ok: true,
             provenance: { userSubmittedPaths: ['0.text'] },
             toolDecisions: options.toolDecisions,
+            toolInputs: options.toolInputs,
           }
         : { ok: false };
     },
@@ -171,6 +175,8 @@ function resumeAck() {
   };
 }
 
+const policy = { acknowledgementTimeoutMs: 1000 };
+
 it.each(['accepted', 'duplicate', 'lost'] as const)(
   'reconciles a %s resume acknowledgement only against the exact owned provider start',
   (mode) =>
@@ -182,7 +188,6 @@ it.each(['accepted', 'duplicate', 'lost'] as const)(
         jobs: manager,
         getOrigin: () => 'http://127.0.0.1:3089',
         signingSecret: () => 'resume-transport-secret',
-        acknowledgementTimeoutMs: async () => 1000,
         fetch: async (url, init) => {
           calls++;
           expect(String(url)).toBe('http://127.0.0.1:3089/api/agents/v1/responses');
@@ -209,7 +214,7 @@ it.each(['accepted', 'duplicate', 'lost'] as const)(
           return Response.json(resumeAck(), { status: 202 });
         },
       });
-      expect(await send(record)).toEqual({
+      expect(await send(record, policy)).toEqual({
         status: 'resumed',
         generationCreatedAt: record.generationCreatedAt,
       });
@@ -233,7 +238,6 @@ it.each(['reserved', 'admitted', 'unowned'] as const)(
         jobs: manager,
         getOrigin: () => 'http://127.0.0.1:3089',
         signingSecret: () => 'resume-transport-secret',
-        acknowledgementTimeoutMs: async () => 1000,
         fetch: async () => {
           if (mode !== 'reserved') await admission()(owner, responseId, 'intent');
           if (mode === 'unowned')
@@ -245,7 +249,7 @@ it.each(['reserved', 'admitted', 'unowned'] as const)(
           throw new Error('PRIVATE lost acknowledgement');
         },
       });
-      await expect(send(record)).rejects.toMatchObject({
+      await expect(send(record, policy)).rejects.toMatchObject({
         code: 'response_acknowledgement_unavailable',
         certainty: 'ambiguous',
         retryable: true,
@@ -269,13 +273,12 @@ it('keeps a premature resume HTTP acknowledgement retryable until provider owner
       jobs: manager,
       getOrigin: () => 'http://127.0.0.1:3089',
       signingSecret: () => 'resume-transport-secret',
-      acknowledgementTimeoutMs: async () => 1000,
       fetch: async () => {
         await admission()(owner, responseId, 'intent');
         return Response.json(resumeAck(), { status: 202 });
       },
     });
-    await expect(send(record)).rejects.toMatchObject({
+    await expect(send(record, policy)).rejects.toMatchObject({
       code: 'response_acknowledgement_invalid',
       certainty: 'ambiguous',
       retryable: true,
@@ -304,12 +307,11 @@ it.each(['intent', 'provider', 'epoch'] as const)(
         jobs: manager,
         getOrigin: () => 'http://127.0.0.1:3089',
         signingSecret: () => 'resume-transport-secret',
-        acknowledgementTimeoutMs: async () => 1000,
         fetch: async () => {
           throw new Error('lost acknowledgement');
         },
       });
-      await expect(send(changed)).rejects.toMatchObject({
+      await expect(send(changed, policy)).rejects.toMatchObject({
         code: 'response_acknowledgement_unavailable',
         retryable: true,
       });
@@ -353,16 +355,29 @@ it('accepts a canonical terminal receipt after the transient resumed job has exp
       jobs: manager,
       getOrigin: () => 'http://127.0.0.1:3089',
       signingSecret: () => 'resume-transport-secret',
-      acknowledgementTimeoutMs: async () => 1000,
       fetch: async () => {
         throw new Error('lost acknowledgement');
       },
     });
-    expect(await send(record)).toEqual({
+    expect(await send(record, policy)).toEqual({
       status: 'settled',
       generationCreatedAt: record.generationCreatedAt,
     });
     expect(lookup).not.toHaveBeenCalled();
+  }));
+
+it('uses the saved decision time when the worker picks it up after expiry', () =>
+  scoped(async () => {
+    const record = await pausedDecision();
+    const deadline = record.review!.expiresAt;
+    jest.spyOn(Date, 'now').mockReturnValue(deadline + 1);
+    const admit = admission();
+    jest.spyOn(storage, 'read').mockResolvedValueOnce({
+      ...record,
+      resume: { ...record.resume!, reservedAt: deadline },
+    });
+    expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: false });
+    expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: true, status: 'ready' });
   }));
 
 it('reconciles concurrent admission into one selected same-epoch segment without starting providers', () =>
@@ -371,8 +386,12 @@ it('reconciles concurrent admission into one selected same-epoch segment without
     const create = jest.spyOn(manager, 'createJob');
     const start = jest.spyOn(manager, 'beginProviderExecution');
     const admit = admission();
-    const results = await Promise.all(
-      Array.from({ length: 12 }, () => admit(owner, responseId, 'intent')),
+    const { ticket, ticketId } = mintRunTicket(
+      { ...owner, runId: responseId, queued: true },
+      'web',
+    );
+    const results = await withRunTicket(ticket, () =>
+      Promise.all(Array.from({ length: 12 }, () => admit(owner, responseId, 'intent'))),
     );
     expect(results.every((result) => result.ok && result.status === 'ready')).toBe(true);
     expect(create).not.toHaveBeenCalled();
@@ -382,6 +401,7 @@ it('reconciles concurrent admission into one selected same-epoch segment without
       createdAt: original.generationCreatedAt,
       metadata: {
         providerExecutionId: 'next-provider',
+        runTicketId: ticketId,
         providerDrained: true,
         userSubmittedPaths: ['0.text'],
       },
@@ -463,6 +483,27 @@ describe('approval records of the job', () => {
       expect(await approvals()).toBeUndefined();
     }));
 });
+
+it('keeps what was asked and answered on the job once', () =>
+  scoped(async () => {
+    const form: ToolInputForm = {
+      server: 'calendar',
+      questions: [{ key: 'pay', kind: 'link', message: 'Pay', url: 'https://pay.example' }],
+    };
+    await pausedDecision({
+      type: 'tool_input',
+      id: 'batch',
+      requests: [{ tool_call_id: 'call', name: 'pay', arguments: {}, round: 1, request: form }],
+    });
+    const answer: ToolInputAnswer = { replies: { pay: { action: 'accept' } } };
+    const admit = admission({ toolInputs: { call: answer } });
+    expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: true });
+    expect(await admit(owner, responseId, 'intent')).toMatchObject({ ok: true });
+    const job = await manager.getJobStore().getJob(responseId);
+    expect(job?.resolvedToolInputs).toEqual([
+      { toolCallId: 'call', input: { actionId: expect.any(String), form, answer } },
+    ]);
+  }));
 
 it('recovers a lost approval-CAS acknowledgement by the exact selected provider identity', () =>
   scoped(async () => {

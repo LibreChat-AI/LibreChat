@@ -37,6 +37,7 @@ import { hasToolParams } from '../../core/parts/params';
 import { useMessagePartsHost } from '../../react/host';
 import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
+import useToolLabels from '../../react/parts/labels';
 import { isDeclined } from '../../core/parts/inputs';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
@@ -50,7 +51,7 @@ import { ToolAuthWarning } from './auth';
 import InputNote from './input/Note';
 import { RowNote } from './rating';
 
-const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-surface-secondary overflow-hidden rounded-lg border`;
+const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border`;
 
 export type ToolCallProps = {
   initialProgress: number;
@@ -200,16 +201,22 @@ export default function ToolCall({
     [info, matchInfo, name, function_name, domain],
   );
 
+  const findLabel = useToolLabels();
+  const label = useMemo(
+    () => (title == null && isMCPToolCall && !clientToolCall ? findLabel(name) : undefined),
+    [title, isMCPToolCall, clientToolCall, findLabel, name],
+  );
   const displayFunctionName = useMemo(
     () =>
+      label?.name ??
       /** `function_name` has already had the MCP delimiter and server stripped
        *  above, so re-parsing it would classify an MCP function that happens to
        *  share a built-in's name (`read_file`, `set_memory`) as that native
        *  tool and show, and announce, an unrelated label. */
-      title != null || isMCPToolCall || clientToolCall
+      (title != null || isMCPToolCall || clientToolCall
         ? function_name
-        : getToolDisplayLabel(function_name, localize, mcpServerNames),
-    [function_name, title, isMCPToolCall, clientToolCall, localize, mcpServerNames],
+        : getToolDisplayLabel(function_name, localize, mcpServerNames)),
+    [label, function_name, title, isMCPToolCall, clientToolCall, localize, mcpServerNames],
   );
   const mcpIconUrl = isMCPToolCall ? iconUrlForServer(mcpServerName) : undefined;
 
@@ -516,13 +523,14 @@ export default function ToolCall({
     ],
   );
   const subject = intent ?? displayFunctionName;
-  let inProgressText =
-    intent ??
+  const runningText =
+    label?.running ??
     (displayFunctionName
       ? localize('com_ui_running_var', { 0: displayFunctionName })
       : localize('com_ui_running_action'));
+  let inProgressText = intent ?? runningText;
   if (toolDispatchedAt != null) {
-    inProgressText = localize('com_ui_tool_calling', { 0: subject });
+    inProgressText = label ? inProgressText : localize('com_ui_tool_calling', { 0: subject });
   } else if (preparing) {
     inProgressText =
       preparationText ??
@@ -562,6 +570,9 @@ export default function ToolCall({
     if (title != null && output == null) {
       return title;
     }
+    if (label) {
+      return label.completed;
+    }
     if (isMCPToolCall === true) {
       return localize('com_ui_completed_function', { 0: displayFunctionName });
     }
@@ -593,14 +604,12 @@ export default function ToolCall({
               return `${displayFunctionName}: ${waitingText}`;
             }
             if (toolDispatchedAt != null) {
-              return localize('com_ui_tool_calling', { 0: displayFunctionName });
+              return label?.running ?? localize('com_ui_tool_calling', { 0: displayFunctionName });
             }
             if (preparing) {
               return inProgressText;
             }
-            return displayFunctionName
-              ? localize('com_ui_running_var', { 0: displayFunctionName })
-              : localize('com_ui_running_action');
+            return runningText;
           }
           return getFinishedText();
         })()}

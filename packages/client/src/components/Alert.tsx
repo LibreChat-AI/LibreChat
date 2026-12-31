@@ -25,7 +25,7 @@ const alertVariants: (
   {
     variants: {
       variant: {
-        info: 'border-status-info-border bg-status-info-subtle text-status-info',
+        info: 'border-status-info-border bg-status-info-subtle text-status-info has-[button]:text-[color:color-mix(in_srgb,rgb(var(--status-info))_76%,rgb(var(--text-primary)))]',
         success: 'border-status-success-border bg-status-success-subtle text-status-success',
         warning: 'border-status-warning-border bg-status-warning-subtle text-status-warning',
         error: 'border-alert-error-border bg-alert-error-fill text-status-error',
@@ -55,6 +55,9 @@ const alertVariants: (
 
 type AlertVariant = NonNullable<VariantProps<typeof alertVariants>['variant']>;
 
+export const AlertTone: React.Context<AlertVariant | null> =
+  React.createContext<AlertVariant | null>(null);
+
 const defaultIcons: Record<AlertVariant, React.ComponentType<{ className?: string }>> = {
   info: Info,
   success: CheckCircle2,
@@ -69,12 +72,24 @@ export interface AlertProps
     VariantProps<typeof alertVariants> {
   /** Override the default per-variant icon, or pass `false` to hide it. */
   icon?: React.ReactNode | false;
+  /** Omit the default `role="alert"` when the host announces the message itself or keeps it quiet. */
+  quiet?: boolean;
 }
 
 const Alert: React.ForwardRefExoticComponent<AlertProps & React.RefAttributes<HTMLDivElement>> =
   React.forwardRef<HTMLDivElement, AlertProps>(
     (
-      { className, variant = 'info', elevation, size, icon, role = 'alert', children, ...props },
+      {
+        className,
+        variant = 'info',
+        elevation,
+        size,
+        icon,
+        quiet = false,
+        role = 'alert',
+        children,
+        ...props
+      },
       ref,
     ) => {
       const resolvedVariant = (variant ?? 'info') as AlertVariant;
@@ -82,7 +97,7 @@ const Alert: React.ForwardRefExoticComponent<AlertProps & React.RefAttributes<HT
       return (
         <div
           ref={ref}
-          role={role}
+          role={quiet ? undefined : role}
           className={cn(alertVariants({ variant, elevation, size }), className)}
           {...props}
         >
@@ -97,7 +112,9 @@ const Alert: React.ForwardRefExoticComponent<AlertProps & React.RefAttributes<HT
               {icon ?? <DefaultIcon className="size-4" />}
             </span>
           )}
-          <div className="min-w-0 flex-1">{children}</div>
+          <AlertTone.Provider value={resolvedVariant}>
+            <div className="min-w-0 flex-1">{children}</div>
+          </AlertTone.Provider>
         </div>
       );
     },

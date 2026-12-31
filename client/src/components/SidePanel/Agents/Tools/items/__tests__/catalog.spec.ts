@@ -256,6 +256,7 @@ describe('buildCatalog', () => {
     });
     const tool = items.find((i) => i.kind === 'tool');
     expect(tool?.id).toBe('dalle');
+    expect(tool?.status).toBeUndefined();
   });
 
   test('hides tool items when the admin disabled the tools capability', () => {
@@ -295,15 +296,6 @@ describe('buildCatalog', () => {
           authenticated: true,
         }),
       ],
-    });
-    const tool = items.find((i) => i.kind === 'tool');
-    expect(tool?.status).toBeUndefined();
-  });
-
-  test('leaves status undefined for a tool with no authConfig', () => {
-    const items = buildCatalog({
-      ...toolInputs,
-      regularTools: [makePlugin({ pluginKey: 'dalle', name: 'DALL-E', description: 'Images' })],
     });
     const tool = items.find((i) => i.kind === 'tool');
     expect(tool?.status).toBeUndefined();

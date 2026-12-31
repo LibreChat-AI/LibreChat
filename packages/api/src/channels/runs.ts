@@ -49,6 +49,7 @@ import type { ChannelServiceGuard } from './types';
 import type { ChannelText } from './privateText';
 import { allowsEvent, allowsThreadText, retryEventId } from './threadText';
 import { BackgroundSignInRequiredError } from '~/auth/background/errors';
+import { isContentFilterError } from '~/middleware/contentFilter';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
 import { lacksText } from './privateText';
@@ -842,11 +843,22 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       // The caller cannot select a principal or Response. Current run authority derives both.
-      const result = await deps.interactive.submitInteractiveReview(
-        { userId: run.principal.userId, tenantId: run.tenantId === '_' ? undefined : run.tenantId },
-        run.execution.responseId,
-        req.body.decision,
-      );
+      let result: Awaited<ReturnType<ResponseDecisionSubmission>>;
+      try {
+        result = await deps.interactive.submitInteractiveReview(
+          {
+            userId: run.principal.userId,
+            tenantId: run.tenantId === '_' ? undefined : run.tenantId,
+          },
+          run.execution.responseId,
+          req.body.decision,
+        );
+      } catch (error) {
+        if (!isContentFilterError(error)) throw error;
+        // Nothing is saved yet, so the person can change what the content rules refused.
+        res.status(error.statusCode).json({ error: error.code });
+        return;
+      }
       if (!result.ok) {
         res.status(result.status).json({ error: result.code });
         return;

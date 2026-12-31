@@ -211,7 +211,7 @@ export default function MultiSelect<T extends string>({
           className={cn(
             'animate-popover z-40 flex max-h-[18.75rem]',
             'rounded-theme-menu-panel flex-col overflow-auto overscroll-contain',
-            'bg-surface-secondary text-text-primary px-1.5 py-1 shadow-lg',
+            'bg-surface-secondary text-text-primary p-1.75 shadow-lg',
             'border-border-light border',
             'outline-hidden',
             surface === 'widget' && 'bg-chart-widget-surface',

@@ -4,8 +4,8 @@ import { DEFAULT_PLUGIN_MAX_LINKED_FILES } from 'librechat-data-provider';
 import type { DeploymentSkill } from '~/skills';
 import type { PluginDiagnostic } from './types';
 import { PLUGIN_SKILLS_DIR, SKILL_MANIFEST_FILE } from './constants';
+import { isRegularFile, resolveWithinRoot } from './paths';
 import { loadSkillFromDirectory } from '~/skills';
-import { resolveWithinRoot } from './paths';
 
 export interface PluginSkillsResult {
   skills: DeploymentSkill[];
@@ -20,11 +20,16 @@ async function isDirectory(target: string): Promise<boolean> {
   }
 }
 
-async function isRegularFile(target: string): Promise<boolean> {
+/** How the files of this name are written in the folder, whether or not its disk ignores case. */
+async function findSpellings(directory: string, name: string): Promise<string[]> {
   try {
-    return (await fs.promises.stat(target)).isFile();
+    const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isFile() || entry.isSymbolicLink())
+      .map((entry) => entry.name)
+      .filter((spelling) => spelling.toLowerCase() === name.toLowerCase());
   } catch {
-    return false;
+    return [];
   }
 }
 
@@ -95,6 +100,19 @@ export async function loadPluginSkills(
         code: 'path_escape',
         severity: 'warning',
         message: `${SKILL_MANIFEST_FILE} resolves outside the plugin root; the skill was skipped`,
+        location: relativeDirectory,
+      });
+      continue;
+    }
+    const spellings = await findSpellings(candidate, SKILL_MANIFEST_FILE);
+    if (spellings.length === 0) {
+      continue;
+    }
+    if (!spellings.includes(SKILL_MANIFEST_FILE)) {
+      diagnostics.push({
+        code: 'skill_invalid',
+        severity: 'warning',
+        message: `The file has to be named exactly "${SKILL_MANIFEST_FILE}"; the skill was skipped`,
         location: relativeDirectory,
       });
       continue;

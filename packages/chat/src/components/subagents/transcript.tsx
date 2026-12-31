@@ -25,6 +25,7 @@ import MessageTimestamp from '../messages/MessageTimestamp';
 import ScrollToBottom from '../messages/ScrollToBottom';
 import { renderContentParts } from '../contentRenderer';
 import { useMessagePartsHost } from '../../react/host';
+import { localizeTaskResult } from './notice';
 import EmptyText from '../EmptyText';
 
 const AT_BOTTOM_THRESHOLD_PX = 120;
@@ -377,6 +378,7 @@ const toContentPart = (item: ChildActivityItem): TMessageContentParts => {
         : { toolExecutionDurationMs: item.toolExecutionDurationMs }),
       ...(item.inputValidationError === true ? { inputValidationError: true } : {}),
       ...(item.approval == null ? {} : { approval: item.approval }),
+      ...(item.inputs == null ? {} : { inputs: item.inputs }),
     },
   } as TMessageContentParts;
 };
@@ -471,7 +473,15 @@ export function SubagentActivityContent({
   const host = useMessagePartsHost();
   const showThinking = host.useShowThinking();
   const isSubmitting = isLiveSubagentStatus(activity.status);
-  const parts = useMemo(() => content ?? getActivityContent(activity), [content, activity]);
+  const parts = useMemo(() => {
+    const raw = content ?? getActivityContent(activity);
+    const [part] = raw;
+    if (raw.length !== 1 || part?.type !== ContentTypes.TEXT || typeof part.text !== 'string') {
+      return raw;
+    }
+    const text = localizeTaskResult(part.text, localize);
+    return text === part.text ? raw : [{ ...part, text }];
+  }, [content, activity, localize]);
   const errorNotice = (
     <Alert variant="error" role="alert">
       {localize('com_ui_conversation_load_error')}

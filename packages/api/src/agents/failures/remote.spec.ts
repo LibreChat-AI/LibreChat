@@ -9,6 +9,7 @@ import {
 } from '../errors';
 import { createRemoteRunFailure, getSafeErrorCode } from './remote';
 import { MCPAuthenticationRejectedError } from '~/mcp/errors';
+import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { PreflightError } from '../authority/readiness';
 
 const ID = 'chatcmpl-1';
@@ -85,6 +86,57 @@ describe('createRemoteRunFailure', () => {
       'a tool server that is gone',
       new PreflightError([{ server: 'files', status: 'mcp_configuration_missing' }]),
       'tool_missing',
+    ],
+    [
+      'a tool server that exchanges a sign-in this run has none of',
+      new OboTokenResolutionError('missing_upstream_token', 'none'),
+      'tool_company_sign_in',
+    ],
+    [
+      'the same, found before the run',
+      new PreflightError([
+        { server: 'plain', status: 'ready' },
+        {
+          server: 'files',
+          status: 'mcp_configuration_missing',
+          detail: 'unattended_auth_required',
+        },
+      ]),
+      'tool_company_sign_in',
+    ],
+    [
+      'a tool server that is denied, although the run has no sign-in for it',
+      new PreflightError([
+        {
+          server: 'files',
+          status: 'mcp_permission_denied',
+          detail: 'unattended_auth_required',
+          reason: 'rbac_denied',
+        },
+      ]),
+      'tool_denied',
+    ],
+    [
+      'that beside a tool server that is gone',
+      new PreflightError([
+        {
+          server: 'files',
+          status: 'mcp_configuration_missing',
+          detail: 'unattended_auth_required',
+        },
+        { server: 'gone', status: 'mcp_configuration_missing' },
+      ]),
+      'tool_missing',
+    ],
+    [
+      'a tool server whose scope nobody has consented to',
+      new OboTokenResolutionError('setup_required', 'refused'),
+      'tool_denied',
+    ],
+    [
+      'a tool server whose exchange was refused',
+      new OboTokenResolutionError('exchange_failed', 'refused'),
+      'tool_sign_in',
     ],
     [
       'a tool server that needs a sign-in',

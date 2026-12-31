@@ -160,6 +160,13 @@ describe('forkConversation', () => {
       .mockImplementationOnce(async () => messages(bulkSaveMessages.mock.calls[0][0]));
   }
 
+  test('rejects a split without a latest message as a bad request', async () => {
+    await expect(forkConversation({ ...input, latestMessageId: undefined })).rejects.toMatchObject({
+      statusCode: 400,
+      body: { error: 'invalid_request', message: expect.stringContaining('latestMessageId') },
+    });
+  });
+
   test('maps the effective split anchor, not the cut point or a same-text sibling', async () => {
     // Messages 4 and 5 have the same text and parent. Map by source ID, not by content or position.
     readBack({ messages: (rows) => [...rows].reverse() });
@@ -214,12 +221,17 @@ describe('forkConversation', () => {
     },
   );
 
-  test('leaves the existing fork response shape unchanged', async () => {
+  test('returns the copied end among identical replies without the internal source mapping', async () => {
+    mockIdCounter = 100;
     readBack();
     const result = await forkConversation({ ...input, records: true });
+    const messages = bulkSaveMessages.mock.calls[0][0];
+    const replies = messages.filter(({ text }) => text === 'Child of 2');
+    expect(replies).toHaveLength(2);
     expect(result).toEqual({
       conversation: bulkSaveConvos.mock.calls[0][0][0],
-      messages: bulkSaveMessages.mock.calls[0][0],
+      messages,
+      targetMessageId: replies[0].messageId,
     });
   });
 
@@ -701,6 +713,7 @@ describe('forking a history with a message whose parent is missing', () => {
     [ForkOptions.DEFAULT, [], []],
   ])('%s after a split never copies a message outside it', async (option, within, outside) => {
     const split = { targetMessageId: 'B', splitAtTarget: true, option };
+    await expect(fork(rooted, { ...split, latestMessageId: 'R' })).resolves.toEqual(outside);
     await expect(fork(rooted, { ...split, latestMessageId: 'E' })).resolves.toEqual(within);
     await expect(
       fork([...rooted, ...orphaned], { ...split, latestMessageId: 'E' }),

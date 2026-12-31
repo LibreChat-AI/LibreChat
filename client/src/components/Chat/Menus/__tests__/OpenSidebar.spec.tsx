@@ -1,9 +1,15 @@
 import React from 'react';
+import { QueryKeys } from 'librechat-data-provider';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { act, render, screen, fireEvent } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import OpenSidebar, { CLOSE_SIDEBAR_ID, OPEN_SIDEBAR_ID } from '../OpenSidebar';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, params?: Record<string, number>) =>
+    params?.count != null ? `${key}:${params.count}` : key,
+}));
 jest.mock('~/hooks/useKeyboardShortcuts', () => ({
   useShortcutHint: () => '',
   useShortcutAriaKey: () => '',
@@ -26,8 +32,31 @@ jest.mock('@librechat/client', () => ({
 
 const setSidebarOpen = jest.fn();
 
+function renderOpener({
+  route = '/c/open-chat',
+  waitingJobIds,
+}: { route?: string; waitingJobIds?: string[] } = {}) {
+  const queryClient = new QueryClient();
+  if (waitingJobIds !== undefined) {
+    queryClient.setQueryData([QueryKeys.activeJobs], {
+      activeJobIds: waitingJobIds,
+      waitingJobIds,
+    });
+  }
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[route]}>
+        <Routes>
+          <Route path="/c/:conversationId" element={<OpenSidebar />} />
+          <Route path="*" element={<OpenSidebar />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
 function setup() {
-  render(<OpenSidebar />);
+  renderOpener();
   const opener = screen.getByTestId(OPEN_SIDEBAR_ID);
   const close = document.createElement('button');
   close.id = CLOSE_SIDEBAR_ID;
@@ -89,5 +118,17 @@ describe('desktop sidebar focus fallback', () => {
     const { opener } = setup();
     finishDelay();
     expect(opener).toHaveFocus();
+  });
+
+  it('announces waiting chats only when a chat other than the open one needs attention', () => {
+    renderOpener({ route: '/c/open-chat', waitingJobIds: ['open-chat'] });
+    expect(screen.getByTestId(OPEN_SIDEBAR_ID)).toHaveAccessibleName('com_nav_open_sidebar');
+  });
+
+  it('announces the count of other waiting chats on the sidebar opener', () => {
+    renderOpener({ route: '/c/open-chat', waitingJobIds: ['open-chat', 'other-chat'] });
+    expect(screen.getByTestId(OPEN_SIDEBAR_ID)).toHaveAccessibleName(
+      'com_nav_open_sidebar, com_a11y_chats_waiting_section:1',
+    );
   });
 });

@@ -5,7 +5,7 @@ import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
 import type { BlockerFunction } from 'react-router-dom';
 import type { RefObject } from 'react';
 
-type LeaveGuard = (go: () => void, onCancel?: () => void) => void;
+type LeaveGuard = (go: () => void, onCancel?: () => void, reason?: 'restore') => void;
 
 interface GuardEntry {
   id: symbol;
@@ -20,7 +20,42 @@ interface RouterBlockerEntry {
   guard: LeaveGuard;
 }
 
-const shortcutForms = new Set<RefObject<HTMLFormElement | null>>();
+const shortcutForms = new Map<
+  RefObject<HTMLFormElement | null>,
+  { busy: boolean; focusOnly: boolean; scope?: RefObject<HTMLElement | null> }
+>();
+
+// Resolve ownership once. Submitting can move focus before the same key reaches another listener.
+function onSave(event: KeyboardEvent) {
+  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') {
+    return;
+  }
+  event.preventDefault();
+  const active = document.activeElement;
+  const forms = Array.from(shortcutForms);
+  const owner =
+    forms.find(([ref, { scope }]) => (scope?.current ?? ref.current)?.contains(active)) ??
+    forms
+      .reverse()
+      .find(([ref, options]) => ref.current && (!options.focusOnly || forms.length === 1));
+  if (!owner || owner[1].busy) {
+    return;
+  }
+
+  const form = owner[0].current;
+  if (!form || form.closest('[inert], [aria-hidden="true"]')) {
+    return;
+  }
+  // A portaled dialog can own focus without registering a save shortcut of its own.
+  const layer =
+    active?.closest('[role="dialog"], [role="alertdialog"], dialog[open]') ??
+    document.querySelector(
+      ':is([role="dialog"], [role="alertdialog"], dialog[open]):not([hidden], [aria-hidden="true"], [data-state="closed"])',
+    );
+  if (!layer || layer.contains(form)) {
+    form.requestSubmit();
+  }
+}
 
 /** Saves the form on Ctrl+S or Cmd+S, scoped to the active editor when multiple forms are mounted. */
 export function useSaveShortcut(
@@ -29,39 +64,23 @@ export function useSaveShortcut(
   /** A save in flight: the key is still taken from the browser, but submits nothing more,
    *  since `requestSubmit` would bypass the disabled Save button and send it twice. */
   busy = false,
+  /** In a split view the secondary editor only handles shortcuts in its own section. */
+  focusOnly = false,
+  scope?: RefObject<HTMLElement | null>,
 ) {
   useEffect(() => {
     if (!enabled) {
       return;
     }
-    shortcutForms.add(form);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
-        const current = form.current;
-        if (current == null) {
-          return;
-        }
-        const mounted = Array.from(shortcutForms)
-          .map((ref) => ref.current)
-          .filter((el): el is HTMLFormElement => el != null);
-        const active = document.activeElement;
-        const focused = active != null ? mounted.find((el) => el.contains(active)) : undefined;
-        const owner = focused ?? mounted[mounted.length - 1];
-        if (owner !== current) {
-          return;
-        }
-        event.preventDefault();
-        if (!busy) {
-          current.requestSubmit();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
+    shortcutForms.set(form, { busy, focusOnly, scope });
+    window.addEventListener('keydown', onSave);
     return () => {
       shortcutForms.delete(form);
-      window.removeEventListener('keydown', onKeyDown);
+      if (!shortcutForms.size) {
+        window.removeEventListener('keydown', onSave);
+      }
     };
-  }, [busy, enabled, form]);
+  }, [busy, enabled, focusOnly, form, scope]);
 }
 
 /** Lets the browser ask before a reload or a closed tab would drop unsaved edits. */
@@ -102,13 +121,13 @@ function composeGuardList(guards: readonly LeaveGuard[]): LeaveGuard | null {
   if (guards.length === 1) {
     return guards[0];
   }
-  return (go: () => void, onCancel?: () => void) => {
+  return (go, onCancel, reason) => {
     const run = (index: number) => {
       if (index < 0) {
         go();
         return;
       }
-      guards[index](() => run(index - 1), onCancel);
+      guards[index](() => run(index - 1), onCancel, reason);
     };
     run(guards.length - 1);
   };
@@ -328,17 +347,18 @@ export function LeaveHistoryGuard({ guardId }: { guardId: symbol }) {
  * Runs a move away from the page at once, or after the open editor's save-or-discard question
  * when it holds unsaved edits. For a control outside the editor, such as a row in the sidebar.
  */
-export function useAskBeforeLeaving() {
+export function useAskBeforeLeaving(reason?: 'restore') {
   const guard = useAtomValue(leaveGuardAtom);
   return useCallback(
     (go: () => void) => {
       if (guard) {
-        guard(go);
+        if (reason) guard(go, undefined, reason);
+        else guard(go);
       } else {
         go();
       }
     },
-    [guard],
+    [guard, reason],
   );
 }
 

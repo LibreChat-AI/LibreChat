@@ -147,9 +147,13 @@ export type AgentPanelContextType = {
   endpointsConfig?: t.TEndpointsConfig | null;
   /** Pre-computed MCP server information indexed by server key */
   mcpServersMap: Map<string, MCPServerInfo>;
+  knownTools?: (name: string) => t.AgentToolType[] | null | undefined;
   /** True while the MCP tools list is being fetched and no data has arrived yet,
    * so consumers can show a skeleton instead of an empty "no tools" state. */
   mcpToolsLoading: boolean;
+  mcpToolsPending?: boolean;
+  mcpToolsFailure?: LoadFailure | null;
+  refreshMCPTools?: (options: { cancelRefetch: boolean }) => Promise<unknown>;
   /** Set when part of the tool catalog could not be loaded. */
   catalogFailure?: LoadFailure | null;
   availableMCPServers: MCPServerDefinition[];
@@ -162,6 +166,7 @@ export type AgentModelPanelProps = {
   models: Record<string, string[] | undefined>;
   modelsError: boolean;
   modelsReady: boolean;
+  modelFailure?: LoadFailure | null;
   setActivePanel: React.Dispatch<React.SetStateAction<Panel>>;
 };
 

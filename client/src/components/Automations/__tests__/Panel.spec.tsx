@@ -1,6 +1,6 @@
-import { MemoryRouter } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -10,6 +10,8 @@ import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
+import Back from '~/components/Workspace/Page/Back';
+import Automations from '~/routes/Automations';
 import AutomationsPanel from '../Panel';
 
 let mockClustered = false;
@@ -78,7 +80,23 @@ jest.mock('~/Providers', () => ({
 
 const mockMissing = new Map<string, MissingServer>();
 
+jest.mock('../Activity', () => () => null);
+jest.mock('../Event', () => jest.requireMock('../Schedule'));
+jest.mock('../Schedule', () => ({ onLeave }: { onLeave: () => void }) => (
+  <Back
+    parent="Automations"
+    name="Draft"
+    backLabel="Back to automations"
+    unsaved
+    onLeave={onLeave}
+    onSaveAndLeave={(leave) => leave()}
+  />
+));
+jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
+
 jest.mock('~/hooks', () => ({
+  usePageTitle: jest.fn(),
   useLocalize: () => (key: string, values?: Record<string, string | number>) => {
     const map: Record<string, string> = {
       com_ui_automations: 'Automations',
@@ -93,6 +111,10 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_load_error: "Couldn't load your automations",
       com_ui_automations_none_match: 'No automation matches these filters.',
       com_ui_automations_result_failed: 'Failed',
+      com_ui_automations_skipped_server: `Skipped, ${values?.[0] ?? ''} was down`,
+      com_ui_automations_server_back: `${values?.[0] ?? ''} is connected now`,
+      com_ui_automations_waiting_server: `Waiting for ${values?.[0] ?? ''}`,
+      com_ui_automations_access_ends_soon: 'Tool access ends soon',
       com_ui_automations_state_attention: 'Attention',
       com_ui_automations_state_on: 'On',
       com_ui_automations_state_off: 'Off',
@@ -157,6 +179,7 @@ jest.mock('~/hooks/Agents/useAgentsMap', () => ({
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({
+    isSuccess: true,
     data: {
       agentEventsEnabled: true,
       automationsUnavailable: mockClustered ? 'clustered' : undefined,
@@ -209,8 +232,26 @@ jest.mock('../Fix', () => ({
 
 jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({
   __esModule: true,
-  default: ({ name }: { name: string }) => (
-    <div role="dialog" aria-label={`Tool access: ${name}`} />
+  default: ({
+    name,
+    onOpenChange,
+    triggerRef,
+  }: {
+    name: string;
+    onOpenChange: (open: boolean) => void;
+    triggerRef: { current: HTMLElement | null };
+  }) => (
+    <div role="dialog" aria-label={`Tool access: ${name}`}>
+      <button
+        type="button"
+        aria-label="Close access"
+        /* As the dialog does it: focus goes back once the caller has closed it. */
+        onClick={() => {
+          setTimeout(() => triggerRef.current?.focus(), 0);
+          onOpenChange(false);
+        }}
+      />
+    </div>
   ),
 }));
 
@@ -440,6 +481,18 @@ describe('AutomationsPanel', () => {
     expect(mockDeleteScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
   });
 
+  it.each([true, false])('says that a schedule is finished, workspace: %s', (workspace) => {
+    const [schedule] = mockSchedulesState.data!.schedules;
+    const over = { enabled: false, finishedAt: '2026-12-01T08:00:00Z', maxRuns: 5, runsUsed: 5 };
+    mockSchedulesState = {
+      ...mockSchedulesState,
+      data: { schedules: [{ ...schedule, ...over }], limits: { maxPerUser: 1 } },
+    };
+    renderPanel({ workspace });
+    expect(screen.getByText('com_ui_schedule_finished')).toBeInTheDocument();
+    expect(screen.queryByText('Off')).not.toBeInTheDocument();
+  });
+
   it('offers no way to turn a finished schedule on, and still lets it be deleted', () => {
     const [schedule] = sampleSchedules;
     const finished = { ...schedule, enabled: false, finishedAt: '2026-12-01T08:00:00Z' };
@@ -542,6 +595,57 @@ describe('AutomationsPanel', () => {
     expect(screen.queryByText(/ENOENT/)).not.toBeInTheDocument();
   });
 
+  it('restores the filtered list with both Back to automations and browser Back', async () => {
+    const router = createMemoryRouter(
+      [
+        { path: '/workspace/automations', element: <AutomationsPanel /> },
+        { path: '/workspace/automations/activity', element: <Automations /> },
+      ],
+      { initialEntries: ['/workspace/automations?agent=agent-1'] },
+    );
+    await mockNavigate.withImplementation(router.navigate, async () => {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <JotaiProvider>
+            <WorkspaceContext.Provider value={true}>
+              <RouterProvider router={router} />
+            </WorkspaceContext.Provider>
+          </JotaiProvider>
+        </QueryClientProvider>,
+      );
+      const filter = () => screen.getByRole('textbox', { name: 'Search automations' });
+      fireEvent.change(filter(), { target: { value: 'Morning' } });
+      for (const action of ['browser', 'discard', 'save']) {
+        if (action === 'browser') {
+          fireEvent.click(screen.getByRole('button', { name: /^Morning briefing/i }));
+        } else {
+          fireEvent.click(screen.getByTestId('automations-create-menu'));
+          const name = action === 'discard' ? 'Schedule' : 'GitHub';
+          fireEvent.click(await screen.findByRole('menuitem', { name }));
+        }
+        const back = await screen.findByRole('button', { name: 'Back to automations' });
+        if (action === 'browser') {
+          await act(async () => router.navigate(-1));
+        } else {
+          fireEvent.click(back);
+        }
+        const confirm =
+          action === 'save' ? 'com_agents_editor_leave_save' : 'com_agents_editor_leave_discard';
+        fireEvent.click(await screen.findByRole('button', { name: confirm }));
+        expect(await screen.findByText('Showing automations for Daily Digest')).toBeInTheDocument();
+        expect(filter()).toHaveValue('Morning');
+      }
+
+      const activity = '/workspace/automations/activity?scope=mine';
+      await act(async () => router.navigate(activity + '&subscription=sub-gh'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Back to automations' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'com_agents_editor_leave_discard' }),
+      );
+      expect(router.state.location.pathname + router.state.location.search).toBe(activity);
+    });
+  });
+
   it('renders TileGrid in workspace mode and supports agent filter chip', async () => {
     renderPanel({ workspace: true, agentFilter: 'agent-2' });
 
@@ -618,6 +722,160 @@ describe('AutomationsPanel', () => {
     ).toBeInTheDocument();
   });
 
+  describe('the notice of a card in the workspace', () => {
+    const [schedule] = sampleSchedules;
+    const missing = { server: 'tracker', name: 'Release tracker' };
+    const show = (more: Partial<TSchedule>, found: Partial<MissingServer> = {}) => {
+      mockMissing.set(schedule.id, { ...missing, ...found });
+      mockSchedulesState.data = { schedules: [{ ...schedule, ...more }], limits: {} };
+      renderPanel({ workspace: true });
+    };
+    const lastRun = { status: 'skipped_mcp', firedAt: '2026-12-01T08:00:00Z' } as const;
+    const mcpWait = { servers: ['tracker'], until: '2026-12-01T09:00:00Z' };
+
+    afterEach(() => mockMissing.clear());
+
+    it.each([
+      ['a skipped run', { lastRun }, 'Skipped, Release tracker was down', 'text-text-warning'],
+      ['a waiting run', { mcpWait }, 'Waiting for Release tracker', 'text-text-secondary'],
+    ])('stands under the name for %s', (_case, more, notice, color) => {
+      show(more);
+      const card = screen.getByRole('button', { name: new RegExp(`^${schedule.name} ${notice}`) });
+      expect(within(card).getByText(notice)).toHaveClass(color);
+      expect(within(card).getByText(schedule.name)).toBeInTheDocument();
+      expect(within(card).getByText(/^com_ui_schedule_runs_weekdays/)).toBeInTheDocument();
+    });
+
+    it('is no warning once the server is back', () => {
+      show({ lastRun: { ...lastRun, status: 'success' } }, { back: true });
+      expect(screen.getByText('Release tracker is connected now')).toHaveClass(
+        'text-text-secondary',
+      );
+    });
+
+    it('stands under the name of an event trigger whose tool access ends soon', () => {
+      mockGrantStates = new Map([['sub-gh', { state: 'active', endsAt: Date.now() + 36e5 }]]);
+      renderPanel({ workspace: true });
+      const card = screen.getByRole('button', {
+        name: /^An issue is opened on GitHub Tool access/,
+      });
+      expect(within(card).getByText('Tool access ends soon')).toHaveClass('text-text-warning');
+    });
+
+    it('leaves a short result beside the name', () => {
+      renderPanel({ workspace: true });
+      const card = screen.getByRole('button', {
+        name: /^Weekly release notes com_ui_schedule_runs_daily/,
+      });
+      expect(within(card).getByText('Failed')).toBeInTheDocument();
+    });
+  });
+
+  describe('the menu of a card in the workspace', () => {
+    const event = 'An issue is opened on GitHub';
+    const openMenu = (name: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `More options: ${name}` }));
+      return screen.getAllByRole('menuitem').map((entry) => entry.textContent);
+    };
+
+    it.each([
+      ['a schedule', 'Morning briefing', ['Edit', 'Turn off', 'Run now', 'Delete']],
+      ['an event trigger', event, ['Edit', 'Turn off', 'Tool access', 'Delete']],
+    ])('offers the same for %s as the row in the side panel', (_kind, name, expected) => {
+      const panel = renderPanel();
+      expect(openMenu(name)).toEqual(expected);
+      panel.unmount();
+
+      renderPanel({ workspace: true });
+      expect(openMenu(name)).toEqual(expected);
+    });
+
+    it('runs, turns off and deletes without opening the card', async () => {
+      renderPanel({ workspace: true });
+      const closed = () =>
+        waitFor(() => expect(screen.queryByRole('menuitem')).not.toBeInTheDocument());
+
+      openMenu('Morning briefing');
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Run now' }));
+      expect(mockRunScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
+      await closed();
+
+      openMenu(event);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Turn off' }));
+      expect(mockUpdateSubMutate).toHaveBeenCalledWith(
+        { id: 'sub-gh', agentId: 'agent-2', payload: { enabled: false, expectedRevision: 2 } },
+        expect.any(Object),
+      );
+      await closed();
+
+      openMenu(event);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(mockDeleteSubMutate).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      expect(mockDeleteSubMutate).toHaveBeenCalledWith('sub-gh', expect.any(Object));
+
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the card', () => fireEvent.click(screen.getByRole('button', { name: /^An issue/ }))],
+      [
+        'Edit in its menu',
+        () => {
+          openMenu(event);
+          fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+        },
+      ],
+    ])('opens an event trigger from %s', (_from, open) => {
+      renderPanel({ workspace: true });
+      open();
+      expect(mockNavigate).toHaveBeenCalledWith(
+        '/workspace/automations/activity?subscription=sub-gh',
+        expect.anything(),
+      );
+    });
+
+    it('shows Tool access beside the menu only while the trigger needs attention', () => {
+      const calm = renderPanel({ workspace: true });
+      expect(screen.queryByRole('button', { name: /^Tool access/ })).not.toBeInTheDocument();
+      calm.unmount();
+
+      mockGrantStates = new Map([['sub-gh', { state: 'changed' }]]);
+      renderPanel({ workspace: true });
+      expect(screen.getByRole('button', { name: `Tool access: ${event}` })).toBeInTheDocument();
+    });
+
+    it('moves focus to the card before a deleted one, which keeps its place', async () => {
+      mockDeleteSubMutate.mockImplementation((_id, opts) => opts?.onSuccess?.());
+      renderPanel({ workspace: true });
+
+      openMenu(event);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /^Weekly release notes/ })).toHaveFocus(),
+      );
+    });
+
+    it('returns focus to the menu button once Tool access is no longer beside it', async () => {
+      mockGrantStates = new Map([['sub-gh', { state: 'changed' }]]);
+      const view = renderPanel({ workspace: true });
+      fireEvent.click(screen.getByRole('button', { name: `Tool access: ${event}` }));
+      expect(await screen.findByRole('dialog', { name: `Tool access: ${event}` })).toBeVisible();
+
+      mockGrantStates = new Map();
+      view.rerender(<AutomationsPanel />);
+      expect(screen.queryByRole('button', { name: /^Tool access/ })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Close access' }));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: `More options: ${event}` })).toHaveFocus(),
+      );
+    });
+  });
+
   it('opens schedules inside the side panel and routes workspace schedule navigation through leaveGuardAtom', () => {
     const first = renderPanel();
     fireEvent.click(screen.getByRole('button', { name: /^Morning briefing/i }));
@@ -632,7 +890,10 @@ describe('AutomationsPanel', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
 
     guard.mock.calls[0][0]();
-    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-ok');
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/workspace/automations/activity?schedule=sched-ok',
+      expect.anything(),
+    );
   });
 
   it('does not ask a refused list again by itself beside one that may answer later', () => {

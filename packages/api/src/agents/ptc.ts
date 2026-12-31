@@ -1,7 +1,13 @@
+import { Constants } from '@librechat/agents';
+import type { DeniedProgrammaticCall, ProgrammaticHookContext } from '@librechat/agents';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { PtcToolCallEvent } from 'librechat-data-provider';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
+import type { ProgramCallTracker } from '~/insights/tools';
+import { runProgramTool, withoutProgramChecks } from '~/tools/approval';
+import { withoutActionFailureObservation } from '~/actions/save';
 import { observeToolExecution } from '~/telemetry/tools';
+import { isMCPTool } from '~/tools/classification';
 
 /** Whole-preview budget for one inner call's arguments. */
 const ARGS_PREVIEW_MAX_CHARS = 96;
@@ -82,14 +88,11 @@ function safeStringify(value: unknown): string {
   }
 }
 
-export interface InstrumentPtcToolMapParams {
-  /** The tool map the PTC runner resolves inner calls against. */
-  toolMap: Map<string, StructuredToolInterface>;
+/** What every event of one program's trace is made with. */
+export interface PtcTraceParams {
   /** The PTC run step's tool call id — the card the trace renders under. */
   toolCallId: string;
   runId?: string;
-  telemetry?: ToolExecutionIdentity;
-  signal?: AbortSignal;
   /**
    * Whether argument and failure previews may ride the stream. False when the
    * deployment filters tool arguments for PII: inner calls never pass through
@@ -103,29 +106,75 @@ export interface InstrumentPtcToolMapParams {
    * Inner tools whose *name* trips the deployment's PII policy. The event
    * carries the tool name unconditionally, so a name the `name` filter would
    * have blocked on a direct call cannot be allowed to ride the trace instead.
-   * These tools still execute — they are simply left unwrapped, so no event
-   * about them is ever emitted.
+   * These tools still run with the same approval checks and emit no events.
    */
   traceExclusions?: ReadonlySet<string>;
+  usage?: ProgramCallTracker;
   emit: (event: PtcToolCallEvent) => void;
 }
 
+export interface InstrumentPtcToolMapParams extends PtcTraceParams {
+  /** The tool map the PTC runner resolves inner calls against. */
+  toolMap: Map<string, StructuredToolInterface>;
+  caller?: ProgrammaticHookContext;
+  telemetry?: ToolExecutionIdentity;
+  signal?: AbortSignal;
+}
+
 /**
- * Wraps every tool the PTC sandbox can reach so each inner invocation reports
- * its lifecycle on the live stream. The runner (`executeTools` in
- * `@librechat/agents`) resolves a tool by name and calls `invoke` on it, so a
- * `Proxy` intercepting only `invoke` is enough — `name`, `schema`, `mcp` and
- * every other property the runner reads pass straight through to the real
- * tool, and nothing about execution changes.
+ * Puts the inner calls that the rules refuse on the trace. Their tool is never invoked, so
+ * {@link instrumentPtcToolMap} does not see them. A row is opened by a `running` event only, and so
+ * a refusal sends both events at once.
+ */
+export function traceRefusedPtcCalls({
+  toolCallId,
+  runId,
+  includePreviews = true,
+  traceExclusions,
+  usage,
+  emit,
+}: PtcTraceParams): (call: DeniedProgrammaticCall) => void {
+  let sequence = 0;
+  return ({ name, input, reason }) => {
+    const excluded = traceExclusions?.has(name) === true;
+    usage?.refused(name, excluded);
+    if (excluded) {
+      return;
+    }
+    const row = {
+      tool_call_id: toolCallId,
+      call_id: `${toolCallId}:refused:${sequence++}`,
+      name,
+      ...(runId != null ? { runId } : {}),
+    };
+    emit({
+      ...row,
+      status: 'running',
+      ...(includePreviews ? { args: summarizePtcArgs(input) } : {}),
+    });
+    emit({
+      ...row,
+      status: 'error',
+      refused: true,
+      ...(includePreviews ? { error: clip(reason, ERROR_PREVIEW_MAX_CHARS) } : {}),
+    });
+  };
+}
+
+/**
+ * The SDK calls invoke on each tool after applying the program hooks. Preserve
+ * the caller for MCP approval even when the trace must omit this tool.
  */
 export function instrumentPtcToolMap({
   toolMap,
   toolCallId,
   runId,
   telemetry,
+  caller,
   signal,
   includePreviews = true,
   traceExclusions,
+  usage,
   emit,
 }: InstrumentPtcToolMapParams): Map<string, StructuredToolInterface> {
   let sequence = 0;
@@ -134,16 +183,17 @@ export function instrumentPtcToolMap({
     try {
       emit(event);
     } catch {
-      /* stream closed or transport rejected — the run continues */
+      /* stream closed or transport rejected: the run continues */
     }
   };
 
   const instrumented = new Map<string, StructuredToolInterface>();
   for (const [name, tool] of toolMap) {
-    if (traceExclusions?.has(name)) {
-      instrumented.set(name, tool);
-      continue;
-    }
+    const mcp = isMCPTool(tool);
+    const excluded = traceExclusions?.has(name) === true;
+    const contentAndArtifact =
+      (tool as StructuredToolInterface & { responseFormat?: unknown }).responseFormat ===
+      Constants.CONTENT_AND_ARTIFACT;
     instrumented.set(
       name,
       new Proxy(tool, {
@@ -153,7 +203,32 @@ export function instrumentPtcToolMap({
              *  private class state through their own getters. */
             return Reflect.get(target, property, target);
           }
-          return async (input: unknown, config?: unknown): Promise<unknown> => {
+          return async (
+            input: string | Record<string, unknown> | null | undefined,
+            config?: unknown,
+          ): Promise<unknown> => {
+            signal?.throwIfAborted();
+            const call = () => {
+              signal?.throwIfAborted();
+              return (target.invoke as (input: unknown, config?: unknown) => Promise<unknown>).call(
+                target,
+                input,
+                config,
+              );
+            };
+            const invoke = mcp
+              ? () =>
+                  runProgramTool(
+                    caller,
+                    typeof input === 'string' ? { input } : (input ?? {}),
+                    call,
+                    signal,
+                  )
+              : () => withoutProgramChecks(call);
+            const run = usage
+              ? () => usage.run(name, invoke, { excluded, contentAndArtifact })
+              : () => withoutActionFailureObservation(invoke);
+            if (excluded) return run();
             const callId = `${toolCallId}:${sequence++}`;
             const startedAt = Date.now();
             safeEmit({
@@ -165,12 +240,6 @@ export function instrumentPtcToolMap({
               ...(runId != null ? { runId } : {}),
             });
             try {
-              const invoke = () =>
-                (target.invoke as (input: unknown, config?: unknown) => Promise<unknown>).call(
-                  target,
-                  input,
-                  config,
-                );
               const result = telemetry
                 ? await observeToolExecution(
                     {
@@ -179,10 +248,10 @@ export function instrumentPtcToolMap({
                       toolCallId: callId,
                       parentToolCallId: toolCallId,
                     },
-                    invoke,
+                    run,
                     { signal },
                   )
-                : await invoke();
+                : await run();
               safeEmit({
                 tool_call_id: toolCallId,
                 call_id: callId,

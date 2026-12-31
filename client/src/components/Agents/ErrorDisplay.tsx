@@ -1,6 +1,14 @@
 import React from 'react';
 import { RetryableError } from '@librechat/client';
-import { Hourglass, SearchX, ServerCrash, Timer, TriangleAlert, WifiOff } from 'lucide-react';
+import {
+  Hourglass,
+  LockKeyhole,
+  SearchX,
+  ServerCrash,
+  Timer,
+  TriangleAlert,
+  WifiOff,
+} from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -42,6 +50,7 @@ type ErrorKind =
   | 'timeout'
   | 'rate_limit'
   | 'server'
+  | 'forbidden'
   | 'not_found'
   | 'bad_request'
   | 'generic';
@@ -76,6 +85,7 @@ const ERROR_KINDS: Record<
   timeout: { icon: Timer, transient: true, tone: 'error' },
   rate_limit: { icon: Hourglass, transient: true, tone: 'error' },
   server: { icon: ServerCrash, transient: true, tone: 'error' },
+  forbidden: { icon: LockKeyhole, transient: false, tone: 'error' },
   not_found: { icon: SearchX, transient: false, tone: 'neutral' },
   bad_request: { icon: TriangleAlert, transient: false, tone: 'error' },
   generic: { icon: TriangleAlert, transient: false, tone: 'error' },
@@ -99,9 +109,6 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
   const configured = startupConfig?.interface?.marketplace?.retryDelaysMs;
   const retryDelaysMs = Array.isArray(configured) ? configured : undefined;
   const localize = useLocalize();
-  /**
-   * Get contextual title based on current operation
-   */
   const getContextualTitle = (): string => {
     if (context?.searchQuery) {
       return localize('com_agents_error_search_title');
@@ -114,9 +121,6 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
     return localize('com_agents_error_title');
   };
 
-  /**
-   * Get context-specific not found message
-   */
   const getNotFoundMessage = (): string => {
     if (context?.searchQuery) {
       return localize('com_agents_search_no_results', { query: context.searchQuery });
@@ -141,7 +145,6 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
     const errorMessage = shape.message ?? '';
     const errorCode = shape.code;
 
-    // Handle timeout errors specifically
     if (errorCode === 'ECONNABORTED' || errorMessage.includes('timeout')) {
       return {
         kind: 'timeout',
@@ -167,6 +170,14 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
     // Handle specific HTTP status codes before generic userMessage
     const status = shape.response?.status ?? shape.status;
     if (status != null) {
+      if (status === 403) {
+        return {
+          kind: 'forbidden',
+          title: localize('com_ui_no_read_access'),
+          detail: payload.userMessage ?? '',
+        };
+      }
+
       if (status === 404) {
         return {
           kind: 'not_found',
@@ -218,7 +229,6 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
       };
     }
 
-    // Fallback to generic error with contextual title
     return {
       kind: 'generic',
       title: getContextualTitle(),
@@ -228,6 +238,7 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
 
   const { kind, title, detail } = getErrorInfo();
   const { icon, transient, tone } = ERROR_KINDS[kind];
+  const canRetry = kind !== 'not_found' && kind !== 'forbidden';
 
   return (
     <RetryableError
@@ -235,12 +246,12 @@ export const ErrorDisplay: React.FC<ErrorDisplayProps> = ({
       detail={detail}
       icon={icon}
       tone={tone}
-      onRetry={onRetry}
+      onRetry={canRetry ? onRetry : undefined}
       isRetrying={isRetrying}
       autoRetry={transient}
       retryDelaysMs={retryDelaysMs}
       labels={{
-        retry: localize('com_agents_error_retry'),
+        retry: localize('com_ui_retry'),
         retrying: localize('com_agents_error_retrying'),
         countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
         // An empty sequence means manual-only recovery, not a stale page that needs reloading.

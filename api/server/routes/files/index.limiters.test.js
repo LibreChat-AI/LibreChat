@@ -22,6 +22,7 @@ jest.mock('~/server/middleware', () => ({
     req.config = { fileStrategy: 'local', paths: { uploads: '/tmp', images: '/tmp' } };
     next();
   },
+  strictConfigMiddleware: (req, res, next) => next(),
   requireJwtAuth: (req, res, next) => {
     req.user = { id: 'user-1', role: 'USER' };
     next();

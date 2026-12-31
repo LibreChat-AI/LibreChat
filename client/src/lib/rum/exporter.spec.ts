@@ -146,3 +146,57 @@ it.each([
   expect(safe.status).toEqual(span.status);
   expect(JSON.stringify({ ...span, resource: span.resource.attributes })).toBe(original);
 });
+
+it('reads the live message-body withholding decision for every exported span', () => {
+  const context = { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: 1 };
+  const bodies = {
+    'http.request.body': '{"text":"synthetic-chat-request"}',
+    'http.response.body': '{"text":"synthetic-chat-response"}',
+  };
+  const makeSpan = (path: string): ReadableSpan => ({
+    name: 'HTTP POST',
+    kind: 2,
+    spanContext: () => context,
+    startTime: [1, 0],
+    endTime: [2, 0],
+    duration: [1, 0],
+    ended: true,
+    status: { code: 0 },
+    attributes: {
+      ...bodies,
+      'http.url': `https://app.example${path}`,
+      'http.method': 'POST',
+      'http.status_code': 200,
+    },
+    resource: resourceFromAttributes({ 'service.name': 'librechat-web', ...bodies }),
+    instrumentationScope: { name: 'test' },
+    events: [{ name: 'network', time: [2, 0], attributes: { ...bodies } }],
+    links: [{ context, attributes: { ...bodies } }],
+    droppedAttributesCount: 0,
+    droppedEventsCount: 0,
+    droppedLinksCount: 0,
+  });
+
+  let withhold = true;
+  const exportSpans = jest.fn<
+    ReturnType<SpanExporter['export']>,
+    Parameters<SpanExporter['export']>
+  >();
+  const exporter = new PrivacyTraceExporter(
+    { export: exportSpans, shutdown: jest.fn().mockResolvedValue(undefined) },
+    () => withhold,
+  );
+
+  exporter.export([makeSpan('/api/agents/chat'), makeSpan('/api/user/preferences')], jest.fn());
+  const [chatWithheld, prefsWithheld] = exportSpans.mock.calls[0][0];
+  expect(chatWithheld.attributes).not.toHaveProperty('http.request.body');
+  expect(chatWithheld.attributes).not.toHaveProperty('http.response.body');
+  expect(chatWithheld.events[0].attributes).not.toHaveProperty('http.request.body');
+  expect(prefsWithheld.attributes).toMatchObject(bodies);
+
+  withhold = false;
+  exporter.export([makeSpan('/api/agents/chat'), makeSpan('/api/auth/refresh')], jest.fn());
+  const [chatKept, authWithheld] = exportSpans.mock.calls[1][0];
+  expect(chatKept.attributes).toMatchObject(bodies);
+  expect(authWithheld.attributes).not.toHaveProperty('http.request.body');
+});

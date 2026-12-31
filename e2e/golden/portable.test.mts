@@ -9,6 +9,7 @@ import { ask, Remote, ROUTES } from './remote.mts';
 import { Case, setup } from './harness.mts';
 import { HOSTED } from './server.mts';
 import { Gate } from './timeline.mts';
+import { MODELS } from './config.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
@@ -27,7 +28,9 @@ const timeout = 120_000;
 const STYLE = 'The house style is short.';
 const REASONS = ['Do the tests first.', 'Do the changelog first.'];
 const START = [{ plugin: 'Watcher', text: STYLE, isStart: true }];
-const call = (value: string): Turn => ({ tools: [{ name: 'echo_mcp_plain', args: { value } }] });
+const call = (value: string, id?: string): Turn => ({
+  tools: [{ name: 'echo_mcp_plain', args: { value }, id }],
+});
 const say = (...answers: string[]): Turn[] => answers.map((answer) => ({ text: [answer] }));
 
 interface Seen {
@@ -189,6 +192,8 @@ test('every branch keeps what the hook said, and a shortened chat too', { timeou
   const counts = requests().map((sent) => count(sent, STYLE));
   assert.deepEqual(counts.slice(0, 4), [1, 1, 1, 1]);
   assert.deepEqual(counts.slice(before), [1]);
+  /* Both `Stop` hooks after each of the seven answers, and none after the summary. */
+  assert.equal(seen('Stop', conversation).length, 14);
   assert.equal(count(requests()[before], 'Changed question'), 0, 'the summary covers it');
   assert.equal(seen('SessionStart', conversation).length, 1);
 });
@@ -320,9 +325,13 @@ test('an answer that was cut off or cancelled is not finished', { timeout }, asy
 });
 
 test('tools are judged and reviewed, and a pause keeps who asked', { timeout }, async () => {
-  const agent = await begin(call('danger'), { text: ['It was refused'] }, call('fine'), {
-    text: ['Done'],
-  });
+  /* Some providers count the calls of each answer from the start. */
+  const agent = await begin(
+    call('danger', 'call_0'),
+    { text: ['It was refused'] },
+    call('fine', 'call_0'),
+    { text: ['Done'] },
+  );
   const started = await chat.start(chat.turn(agent, 'UNFINISHED tools'));
   const stream = await chat.follow(started);
   const { body } = await chat.paused(started);
@@ -341,7 +350,8 @@ test('tools are judged and reviewed, and a pause keeps who asked', { timeout }, 
     decisions: [
       {
         tool_call_id: text(at(pending, 'payload', 'action_requests', 0), 'tool_call_id'),
-        decision: 'approve',
+        decision: 'edit',
+        editedArguments: { value: 'finer' },
       },
     ],
   });
@@ -350,18 +360,25 @@ test('tools are judged and reviewed, and a pause keeps who asked', { timeout }, 
   await harness.store.settled(() => chat.idle());
   assert.deepEqual(
     harness.mcp.toolCalls().map(({ args }) => at(args, 'value')),
-    ['fine'],
+    ['finer'],
   );
   assert.match(requests()[1], /Not this one\./);
   assert.match(requests()[3], /The result is a week old\./);
   assert.deepEqual(stops(), [false, false, true, true]);
-  const [judged] = seen('PreToolUse', conversation);
+  const [judged, allowed, ...again] = seen('PreToolUse', conversation);
+  for (const { input } of again) assert.equal(input.tool_use_id, allowed.input.tool_use_id);
   assert.deepEqual(judged.input.tool_input, { value: 'danger' });
   const echo = (value: string) => ({ name: 'mcp', input: { name: 'echo', arguments: { value } } });
   assert.deepEqual(judged.input.tool_profile, echo('danger'));
-  const reviewed = seen('PostToolUse', conversation).at(-1)?.input;
+  /* Only the call that ran, as the person changed it, under the id that it had before. */
+  const [review, ...others] = seen('PostToolUse', conversation);
+  assert.deepEqual(others, []);
+  const reviewed = review.input;
+  assert.deepEqual(reviewed.tool_input, { value: 'finer' });
+  assert.equal(reviewed.tool_use_id, allowed.input.tool_use_id);
+  assert.notEqual(reviewed.tool_use_id, judged.input.tool_use_id);
   assert.deepEqual(reviewed?.tool_profile, {
-    ...echo('fine'),
+    ...echo('finer'),
     result: { content: [{ type: 'text', text: reviewed?.tool_result }] },
   });
 });
@@ -402,4 +419,20 @@ test('hooks learn what the built-in tools of an agent do', { timeout }, async ()
     ['subagent', undefined],
     ['bash_tool', { name: 'shell', input: { command: 'ls child' } }],
   ]);
+
+  /* The hooks around a tool call run in a subagent too, and it gets what they say. */
+  const last = seen('PreToolUse', conversation).at(-1)?.input;
+  const inside = seen('PostToolUse', conversation).filter(
+    ({ input }) => input.tool_use_id === last?.tool_use_id,
+  );
+  assert.equal(inside.length, 1);
+  assert.deepEqual(inside[0].input.tool_input, last?.tool_input);
+  const asked = harness.provider.attempts.filter(({ model }) => model === MODELS.child);
+  assert.equal(asked.length, 2);
+  assert.equal(count(JSON.stringify(asked[1].messages), 'The result is a week old.'), 1);
+
+  /* The others are for the chat and the person, once each. */
+  assert.equal(seen('SessionStart', conversation).length, 1);
+  assert.equal(seen('UserPromptSubmit', conversation).length, 1);
+  assert.equal(seen('Stop', conversation).length, 2);
 });

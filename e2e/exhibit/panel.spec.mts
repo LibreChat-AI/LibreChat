@@ -663,18 +663,27 @@ test('says what is wrong with a page, and tells LibreChat', async ({ page: tab }
  */
 const isMute = (name: string): boolean => name === 'webkit';
 
-test('finds nothing wrong where nothing is', async ({ page: tab, browserName }) => {
-  const names = ['dashboard', 'document', 'diagram', 'boxes', 'patient', 'handled'];
-  for (const name of isMute(browserName) ? names : [...names, 'resizing']) {
-    expect(await told(tab, name), name).toMatchObject({
+/** One test for each: every page waits until it is quiet before it reports. */
+for (const name of [
+  'dashboard',
+  'document',
+  'diagram',
+  'boxes',
+  'patient',
+  'handled',
+  'resizing',
+]) {
+  test(`finds nothing wrong where nothing is: ${name}`, async ({ page: tab, browserName }) => {
+    test.skip(name === 'resizing' && isMute(browserName), 'WebKit does not say what failed');
+    expect(await told(tab, name)).toMatchObject({
       status: 'ok',
       errors: [],
       failedRequests: [],
       violations: [],
     });
     await expect(problems(tab)).toHaveCount(0);
-  }
-});
+  });
+}
 
 test('knows an empty page from a drawn one', async ({ page: tab }) => {
   expect(await told(tab, 'blank')).toMatchObject({ status: 'blank' });

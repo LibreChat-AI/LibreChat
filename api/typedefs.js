@@ -560,20 +560,8 @@
  */
 
 /**
- * @exports TPlugin
- * @typedef {import('librechat-data-provider').TPlugin} TPlugin
- * @memberof typedefs
- */
-
-/**
  * @exports FileSources
  * @typedef {import('librechat-data-provider').FileSources} FileSources
- * @memberof typedefs
- */
-
-/**
- * @exports TMessage
- * @typedef {import('librechat-data-provider').TMessage} TMessage
  * @memberof typedefs
  */
 
@@ -766,12 +754,6 @@
 /**
  * @exports TContentData
  * @typedef {import('librechat-data-provider').TContentData} TContentData
- * @memberof typedefs
- */
-
-/**
- * @exports ContentPart
- * @typedef {import('librechat-data-provider').ContentPart} ContentPart
  * @memberof typedefs
  */
 

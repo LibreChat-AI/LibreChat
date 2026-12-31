@@ -44,6 +44,7 @@ export interface HostedSubmission extends SubmissionCheck {
 export type SubmissionHost = (
   check: HostedSubmission,
   signal: AbortSignal,
+  onGuardFailure?: PluginGuardFailure,
 ) => Promise<SubmissionVerdict>;
 
 /** The plugins that read messages, and what it means when none of them answers. */
@@ -72,6 +73,8 @@ export interface PluginHookSourceOptions {
   profiler?: ToolProfiler;
   /** For a run that goes on after a pause: what it said and was told before. */
   readEarlier?: () => Promise<readonly ContinuationMessage[]>;
+  /** `false` where a hook that asks for more could not make the agent go on. */
+  canContinue?: boolean;
 }
 
 /** A chat that is about to ask the model for the first time. */

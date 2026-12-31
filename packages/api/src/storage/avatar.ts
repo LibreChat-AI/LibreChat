@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { FileSources } from 'librechat-data-provider';
 
 import type { SaveBufferParams } from './types';
@@ -51,4 +52,12 @@ export function getAvatarSaveParams<T extends SaveBufferParams>(
   }
 
   return { ...params, basePath: AVATAR_BASE_PATH };
+}
+
+/** Keep the numeric suffix understood by image authorization, even for simultaneous uploads. */
+export function avatarFileName(agentId: string | undefined, extension: string): string {
+  const timestamp = Date.now();
+  return agentId
+    ? `agent-${agentId}-avatar-${timestamp}${String(randomInt(1_000_000_000)).padStart(9, '0')}.${extension}`
+    : `avatar-${timestamp}.${extension}`;
 }

@@ -619,7 +619,10 @@ test('no lane waits for a codegraph decision', () => {
 
 test('a push to dev runs every lane on the pull request matrix with nothing narrowed', () => {
   assert.deepEqual(workflow.on.push.branches, ['dev']);
-  assert.deepEqual(workflow.on.push.paths, workflow.on.pull_request.paths);
+  /** A pull request that no lane reads starts no run; a push to dev has no such list. */
+  const { paths } = workflow.on.push;
+  assert.deepEqual(workflow.on.pull_request.paths.slice(0, paths.length), paths);
+  assert.ok(workflow.on.pull_request.paths.slice(paths.length).every((path) => path[0] === '!'));
   const { jobs, matrix } = resolve(pushToDev);
   assert.deepEqual(jobs, { ...everyLane, window: true });
   assert.deepEqual(matrix, prMatrix);
@@ -964,6 +967,108 @@ test('a draft runs no lane and no gate until it is marked ready', () => {
   const ready = withDraft('ready_for_review', false);
   assert.deepEqual(ready.jobs, everyLane);
   assert.deepEqual(ready.matrix, prMatrix);
+});
+
+test('a run that skips everything never cancels a real one, whichever starts last', () => {
+  const start = (action, draft) => {
+    const github = pullRequest(action);
+    github.event.pull_request.draft = draft;
+    return resolve(github);
+  };
+  /** The runs still going after these started in this order, as `cancel-in-progress` decides. */
+  const surviving = (runs) =>
+    runs.filter(
+      ({ group }, index) =>
+        !runs.slice(index + 1).some((later) => later.group === group && later.cancels),
+    );
+  const ready = start('ready_for_review', false);
+  /** A push delivered after the "ready for review" that followed it still says draft. */
+  const late = start('synchronize', true);
+  assert.equal(late.jobs.shards, false);
+  assert.ok(surviving([ready, late]).includes(ready));
+  assert.ok(surviving([late, ready]).includes(ready));
+  /** A real run keeps replacing the older one of its pull request, and a draft's the draft's. */
+  const pushed = start('synchronize', false);
+  assert.deepEqual(surviving([ready, pushed]), [pushed]);
+  assert.deepEqual(surviving([late, start('synchronize', true)]).length, 1);
+});
+
+/** GitHub's path filter for one changed file: the last pattern that matches it decides. */
+function starts(file, patterns = workflow.on.pull_request.paths) {
+  const matches = (pattern) =>
+    new RegExp(
+      `^${pattern
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(
+          /\*\*\/|\*\*|\*/g,
+          (star) => ({ '**/': '(?:.*/)?', '**': '.*', '*': '[^/]*' })[star],
+        )}$`,
+    ).test(file);
+  const last = patterns.findLast((pattern) => matches(pattern.replace(/^!/, '')));
+  return last !== undefined && last[0] !== '!';
+}
+
+test('only files that no browser lane reads leave the suite out, and never on dev', () => {
+  const unneeded = [
+    'api/server/index.spec.js',
+    'packages/api/src/user/erasure.spec.ts',
+    'packages/data-schemas/src/methods/token.spec.ts',
+    'e2e/golden/recordings/schedules/due-approved.json',
+    'e2e/discord/cluster.cjs',
+    'config/jest.setup.mongo.cjs',
+    'scripts/readme/lib.mjs',
+    'scripts/documents-release.test.mts',
+    '.github/readme-i18n.json',
+    '.github/scripts/target-rules.mjs',
+  ];
+  for (const file of unneeded) {
+    assert.equal(starts(file), false, file);
+    assert.equal(starts(file, workflow.on.push.paths), true, `${file} on dev`);
+  }
+  for (const file of [
+    'api/server/index.js',
+    'packages/api/src/user/erasure.ts',
+    'packages/chat/src/components/errors/registry.spec.ts',
+    'client/src/__tests__/hosts.test.tsx',
+    'client/src/locales/de/translation.json',
+    'config/jest.workers.cjs',
+    'e2e/setup/start-server.js',
+    'e2e/specs/mock/mcp-apps.spec.ts',
+    'scripts/static-checks.mts',
+    '.github/scripts/merge-gate.mjs',
+    '.github/workflows/playwright-mock.yml',
+    'package-lock.json',
+    'some-new-folder/file.ts',
+  ]) {
+    assert.equal(starts(file), true, file);
+  }
+});
+
+test('no file of the browser suite names one that leaves the suite out', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const files = spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).stdout.split('\n');
+  const { paths } = workflow.on.push;
+  const listed = new Set(files.filter((file) => file && starts(file, paths) && !starts(file)));
+  assert.ok(listed.size > 1000, `${listed.size} files`);
+  /** A folder counts too: a spec may read all of it. */
+  const folders = ['e2e/golden', 'e2e/discord', 'scripts/readme', 'config/__tests__'];
+  const readers = files.filter(
+    (file) =>
+      /^(e2e|scripts|client)\/.*\.([cm]?[jt]s|json)$/.test(file) &&
+      !file.startsWith('client/src/') &&
+      !listed.has(file),
+  );
+  readers.push('.github/workflows/playwright-mock.yml');
+  const named = readers.flatMap((reader) => {
+    /** Without the lines of a comment, which may name a unit test. */
+    const text = readFileSync(join(root, reader), 'utf8').replace(/^\s*(?:\*|\/\/|#).*$/gm, '');
+    return [...text.matchAll(/['"`\s]((?:\.{0,2}\/)*[\w@.-]+(?:\/[\w@.-]+)+)(?=['"`\s])/g)]
+      .flatMap(([, path]) => [path, join(dirname(reader), path).replaceAll('\\', '/')])
+      .map((path) => path.replace(/^(\.{1,2}\/)+/, ''))
+      .filter((path) => listed.has(path) || folders.includes(path.replace(/\/$/, '')))
+      .map((path) => `${reader}: ${path}`);
+  });
+  assert.deepEqual([...new Set(named)], []);
 });
 
 test('pull request, nightly and manual runs resolve as they did without the push trigger', () => {

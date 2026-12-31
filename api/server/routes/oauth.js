@@ -90,8 +90,8 @@ router.get(
   '/facebook',
   requirePreAuthTenantContext,
   passport.authenticate('facebook', {
-    scope: ['public_profile'],
-    profileFields: ['id', 'email', 'name'],
+    scope: ['public_profile', 'email'],
+    profileFields: ['id', 'email', 'name', 'displayName'],
     session: false,
   }),
 );
@@ -102,8 +102,8 @@ router.get(
   passport.authenticate('facebook', {
     failureRedirect: `${domains.client}/oauth/error`,
     session: false,
-    scope: ['public_profile'],
-    profileFields: ['id', 'email', 'name'],
+    scope: ['public_profile', 'email'],
+    profileFields: ['id', 'email', 'name', 'displayName'],
   }),
   setBalanceConfig,
   checkDomainAllowed,

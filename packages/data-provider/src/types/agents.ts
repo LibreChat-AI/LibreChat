@@ -40,6 +40,7 @@ export namespace Agents {
   export interface TerminalOutcome {
     createdAt: number;
     status: 'complete' | 'aborted' | 'error';
+    approvalExpired?: true;
     userMessageId: string;
     responseMessageId: string;
     clientRequestId?: string;
@@ -116,6 +117,8 @@ export namespace Agents {
     type?: ToolCallTypes.TOOL_CALL | 'tool_call';
     /** The name of the tool to be called */
     name: string;
+    /** The saved pause stopped this call before execution, at its permission gate. */
+    awaitingApproval?: true;
     /** Host-derived MCP server identity retained to disambiguate historical tool keys. */
     mcpServerName?: string;
 
@@ -640,12 +643,23 @@ export namespace Agents {
     round: number;
   }
 
+  /** The subagent whose tools ask. */
+  export interface ToolInputSubagent {
+    agent_id?: string;
+    /** The call that started it, which may itself be that of a subagent. */
+    parent_tool_call_id?: string;
+    /** The calls that led to it, from the one in the reply to `parent_tool_call_id`. */
+    path?: string[];
+  }
+
   /** Interrupt payload for tool calls that wait for an answer. */
   export interface ToolInputInterruptPayload {
     type: 'tool_input';
     /** Identifies this pause to the SDK, which takes no answer to another one. */
     id: string;
     requests: ToolInputRequest[];
+    /** Set when the calls are those of a subagent. */
+    subagent?: ToolInputSubagent;
   }
 
   /**
@@ -1239,6 +1253,12 @@ export type SdkRuntimeBinding = z.infer<typeof sdkRuntimeBindingSchema>;
 /** `a2a` is a remote A2A agent. `other` is every other runtime, also one that is configured no more. */
 export type AgentRuntimeKind = 'a2a' | 'other';
 
+/** A plugin of an agent, with the version whose contents the one who added it agreed to. */
+export interface AgentPlugin {
+  id: string;
+  version: number;
+}
+
 export type Agent = {
   _id?: string;
   id: string;
@@ -1283,6 +1303,9 @@ export type Agent = {
   /** Whether a caller's or a project's instructions are added after this agent's own. Read it
    *  with `callerMay`. */
   allow_caller_instructions?: boolean | null;
+  /** Whether the agent is told how to draw small visuals in its answers, while the `visuals`
+   *  capability is on. Unset counts as yes. */
+  visuals?: boolean | null;
   /** Per-agent opt-in for stateful code sessions (requires the app-level capability). */
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
@@ -1334,6 +1357,8 @@ export type Agent = {
   skill_authoring_enabled?: boolean;
   /** Explicit catalog exposure while skills are enabled. Missing preserves legacy semantics. */
   skills_scope?: SkillsScope;
+  /** Its skills and servers belong to the agent, for everybody who may use both. */
+  plugins?: AgentPlugin[];
   /** Subagent spawning configuration — isolated-context child agents. */
   subagents?: AgentSubagentsConfig;
   /** Memory partition: `agent` isolates memories per (user, agent); default shared pool */
@@ -1482,6 +1507,7 @@ export interface SaveOwnAgentSecretRequest extends AgentSecretRequest {
 export type TAgentsMap = Record<string, Agent | undefined>;
 
 export type AgentCreateParams = {
+  avatar_file?: File;
   sdk_runtime?: SdkRuntimeBinding | null;
   git_identity?: AgentGitIdentity;
   name?: string | null;
@@ -1518,15 +1544,20 @@ export type AgentCreateParams = {
   | 'skills_enabled'
   | 'skill_authoring_enabled'
   | 'skills_scope'
+  | 'plugins'
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
+  | 'visuals'
 >;
 
 export type AgentUpdateParams = {
+  avatar_file?: File;
+  /** Null removes the override and restores the system step limit. */
+  recursion_limit?: number | null;
   sdk_runtime?: SdkRuntimeBinding | null;
   name?: string | null;
   description?: string | null;
@@ -1555,7 +1586,6 @@ export type AgentUpdateParams = {
   | 'code_additional_workspace_ids'
   | 'repositoryInstructions'
   | 'artifacts'
-  | 'recursion_limit'
   | 'category'
   | 'support_contact'
   | 'conversation_starters'
@@ -1564,12 +1594,14 @@ export type AgentUpdateParams = {
   | 'skills_enabled'
   | 'skill_authoring_enabled'
   | 'skills_scope'
+  | 'plugins'
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
+  | 'visuals'
 >;
 
 /**

@@ -46,6 +46,8 @@ export const SystemCapabilities = {
    * has access, so a holder cannot let themselves in.
    */
   MANAGE_PROJECTS: 'manage:projects',
+  /** Reaches every plugin people added: reading, updating, sharing and removing it. */
+  MANAGE_PLUGINS: 'manage:plugins',
   READ_SHARED_LINKS: 'read:sharedlinks',
   MANAGE_SHARED_LINKS: 'manage:sharedlinks',
   /** Reserved — not yet enforced by any middleware. */
@@ -208,6 +210,7 @@ export const ResourceCapabilityMap: Record<ResourceType, SystemCapability> = {
   [ResourceType.SKILL]: SystemCapabilities.MANAGE_SKILLS,
   [ResourceType.ARTIFACT]: SystemCapabilities.MANAGE_ARTIFACTS,
   [ResourceType.PROJECT]: SystemCapabilities.MANAGE_PROJECTS,
+  [ResourceType.PLUGIN]: SystemCapabilities.MANAGE_PLUGINS,
   [ResourceType.SHARED_LINK]: SystemCapabilities.MANAGE_SHARED_LINKS,
   [ResourceType.SLACK_BOT]: SystemCapabilities.MANAGE_AGENTS,
   [ResourceType.EVENT_CONNECTION]: SystemCapabilities.MANAGE_EVENTS,
@@ -281,6 +284,7 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
       SystemCapabilities.READ_SKILLS,
       SystemCapabilities.MANAGE_ARTIFACTS,
       SystemCapabilities.MANAGE_PROJECTS,
+      SystemCapabilities.MANAGE_PLUGINS,
       SystemCapabilities.MANAGE_MCP_SERVERS,
       SystemCapabilities.MANAGE_CODE_ENVIRONMENTS,
       SystemCapabilities.MANAGE_SHARED_LINKS,

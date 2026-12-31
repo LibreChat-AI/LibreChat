@@ -141,15 +141,33 @@ async function openServer(
   let port = 0;
   const start = async () => {
     const before = log.all().length;
-    program = spawn(process.execPath, [...args, '--port', String(port)], { stdio: 'ignore' });
+    const child = spawn(process.execPath, [...args, '--port', String(port)], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    program = child;
     programs.add(program);
-    port = await until(
-      () =>
-        log
+    let output = '';
+    let ended = '';
+    const keep = (chunk: Buffer) => {
+      output = `${output}${chunk}`.slice(-16_000);
+    };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    child.once('error', (error) => (ended ||= error.message));
+    /** Unlike `exit`, it comes after the last output. */
+    child.once('close', (code, signal) => (ended ||= `ended with ${signal ?? `code ${code}`}`));
+    try {
+      port = await until(() => {
+        if (ended) throw new Error(ended);
+        return log
           .all()
           .slice(before)
-          .find(({ event }) => event === 'listening')?.port,
-    );
+          .find(({ event }) => event === 'listening')?.port;
+      });
+    } catch (error) {
+      const reason = ended || 'runs, but does not listen';
+      throw new Error(`The server "${name}" did not start: ${reason}\n${output}`, { cause: error });
+    }
   };
   await start();
   const options: MCPOptions = {
@@ -233,8 +251,6 @@ describe('MCP protocol revisions', () => {
     token?: string;
     protocol?: Protocol;
     opened: Counts;
-    /** Whether a cancelled call stops at the server. */
-    stops: boolean;
     closed: Counts;
   }[] = [];
 
@@ -245,7 +261,6 @@ describe('MCP protocol revisions', () => {
         revision: 'old',
         token,
         opened: { ...greeting, GET: 1 },
-        stops: true,
         closed: { DELETE: 1 },
       },
       {
@@ -253,7 +268,6 @@ describe('MCP protocol revisions', () => {
         revision: 'both',
         token,
         opened: { ...greeting, GET: 1 },
-        stops: false,
         closed: {},
       },
       {
@@ -261,7 +275,6 @@ describe('MCP protocol revisions', () => {
         revision: 'old',
         token,
         opened: { ...greeting, GET: 1 },
-        stops: true,
         closed: {},
       },
       {
@@ -270,7 +283,6 @@ describe('MCP protocol revisions', () => {
         token,
         protocol: 'auto',
         opened: { ...question, ...greeting, GET: 1 },
-        stops: true,
         closed: { DELETE: 1 },
       },
       {
@@ -279,7 +291,6 @@ describe('MCP protocol revisions', () => {
         token,
         protocol: 'auto',
         opened: talk,
-        stops: true,
         closed: {},
       },
       {
@@ -288,7 +299,6 @@ describe('MCP protocol revisions', () => {
         token,
         protocol: 'auto',
         opened: talk,
-        stops: true,
         closed: {},
       },
       {
@@ -297,7 +307,6 @@ describe('MCP protocol revisions', () => {
         token,
         protocol: 'auto',
         opened: { ...greeting, GET: 1 },
-        stops: true,
         closed: {},
       },
     );
@@ -308,7 +317,6 @@ describe('MCP protocol revisions', () => {
       revision: 'old',
       protocol: 'auto',
       opened: { ...question, ...greeting },
-      stops: true,
       closed: {},
     },
     ...(['both', 'new'] as const).map((revision) => ({
@@ -317,7 +325,6 @@ describe('MCP protocol revisions', () => {
       protocol: 'auto' as const,
       /** The SDK asks a program of its own before it starts the one that stays. */
       opened: { 'server/discover': 2 },
-      stops: true,
       closed: {},
     })),
   );
@@ -326,14 +333,13 @@ describe('MCP protocol revisions', () => {
       transport: 'stdio',
       revision,
       opened: greeting,
-      stops: true,
       closed: {},
     });
   }
 
   it.each(servers)(
     'works with $transport, revision: $revision, token: $token, protocol: $protocol',
-    async ({ transport, revision, token, protocol, opened, stops, closed }) => {
+    async ({ transport, revision, token, protocol, opened, closed }) => {
       const name = [transport, revision, token && 'token', protocol].filter(Boolean).join(' ');
       const { log, options, restart } = await openServer(
         name,
@@ -379,21 +385,18 @@ describe('MCP protocol revisions', () => {
         'tools/call': 1,
         ...(!isSessionless && { 'notifications/cancelled': 1 }),
       });
-      expect(log.all().some(({ event }) => event === 'stopped')).toBe(stops);
+      expect(log.all().some(({ event }) => event === 'stopped')).toBe(true);
 
       await restart();
-      if (isSessionless) {
+      if (transport === 'streamable-http' && revision !== 'old') {
         const check = async () => expect(await connection.isConnected()).toBe(true);
-        expect(await record(name, 'restart', log, check)).toEqual(question);
+        expect(await record(name, 'restart', log, check)).toEqual(isNew ? question : { ping: 1 });
         await echo();
         expect(await record(name, 'close', log, () => connection.dispose())).toEqual(closed);
         return;
       }
 
-      /**
-       * No other server is taken for the same one after a restart: the old ones forgot the session,
-       * and the stateless one still had the cancelled call open.
-       */
+      // A server restart invalidates the previous connection even after cancellation.
       let healthy = false;
       const recover = async () => {
         healthy = await connection.isConnected();

@@ -1,13 +1,21 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import {
+  createSlackInstallGenerationModel,
+  createSlackWorkspaceModel,
+  createSlackInstallModel,
+  createSlackSetupModel,
+} from '~/models/slackWorkspace';
+import { createChannelRunModel, createChannelLaneModel } from '~/models/channelRun';
 import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { createSlackUserPreferenceStorage } from './slackUserPreference';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
-import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { eraseChannelPersistenceForUser } from './channelErasure';
+import { createResponseScopeModel } from '~/models/responseScope';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
-import { createChannelRunModel } from '~/models/channelRun';
+import { createStoredResponseModel } from '~/models/response';
 import { createAgentChannelModel } from '~/models/channel';
+import { createAclEntryModel } from '~/models/aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
 import { closeResponseScopes } from './responseScope';
 import { createSlackHomeStorage } from './slackHome';
@@ -15,6 +23,21 @@ import { retireAgentChannel } from './channelScope';
 
 describe('Slack user preference and App Home storage', () => {
   const db = new mongoose.Mongoose();
+  /** Every model whose indexes the methods below wait for. */
+  const models = [
+    createSlackUserPreferenceModel(db),
+    createAgentChannelModel(db),
+    createSlackWorkspaceModel(db),
+    createSlackInstallModel(db),
+    createSlackInstallGenerationModel(db),
+    createSlackSetupModel(db),
+    createAclEntryModel(db),
+    createChannelIdentityModel(db),
+    createChannelRunModel(db),
+    createChannelLaneModel(db),
+    createResponseScopeModel(db),
+    createStoredResponseModel(db),
+  ];
   let mongo: MongoMemoryServer;
   const scoped = <T>(tenantId: string | undefined, task: () => Promise<T>) =>
     tenantStorage.run({ tenantId }, task);
@@ -22,6 +45,8 @@ describe('Slack user preference and App Home storage', () => {
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create();
     await db.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
+    /** Built once, so that no first write of a test waits for them. */
+    await Promise.all(models.map((model) => model.createIndexes()));
   });
 
   afterAll(async () => {
@@ -30,7 +55,7 @@ describe('Slack user preference and App Home storage', () => {
   });
 
   beforeEach(async () => {
-    await db.connection.dropDatabase();
+    await Promise.all(models.map((model) => model.collection.deleteMany({})));
   });
 
   it('stores, updates, clears, and cleans up preferences on channel retirement, user erasure, and workspace disconnect', async () => {

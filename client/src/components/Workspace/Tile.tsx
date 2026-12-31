@@ -24,6 +24,8 @@ export function Tile({
   image,
   title,
   description,
+  note,
+  warning = false,
   singleLine = false,
   badge,
   meta,
@@ -40,6 +42,11 @@ export function Tile({
   image?: string;
   title: string;
   description?: string;
+  /** What there is to say about the item now, on the line under its title. It takes the place of
+   *  a badge too long to stand beside the title, and leaves the description one line. */
+  note?: string;
+  /** Colors `note` as something to act on. */
+  warning?: boolean;
   /** Keeps every tile one line tall in a grid of uniform items. */
   singleLine?: boolean;
   /** A small status mark beside the chevron, carrying its own accessible name. */
@@ -50,7 +57,7 @@ export function Tile({
    *  keeps clear of them). On a tile that also opens they sit beside its target, never inside
    *  it, so each stays its own stop in the tab order. */
   actions?: ReactNode;
-  /** Padding that keeps the footer text clear of `actions`, sized to how many there are. */
+  /** Padding that keeps the tile's last line clear of `actions`, sized to how many there are. */
   actionsGutter?: string;
   to?: string;
   /** Router state carried with `to`, such as where the item was opened from. */
@@ -104,14 +111,29 @@ export function Tile({
             />
           )}
         </span>
-        {singleLine ? (
+        {note != null && (
+          <span
+            dir="auto"
+            title={note}
+            className={cn(
+              'mt-1 block truncate text-xs leading-relaxed',
+              warning ? 'text-text-warning' : 'text-text-secondary',
+            )}
+          >
+            {note}
+          </span>
+        )}
+        {singleLine || note != null ? (
           <span className="mt-1 flex min-w-0 justify-start">
             <span
               /* Clipped to one line, so the whole text shows on hover; a reader whose
                  tile offers no other way in, such as an item without edit access, still sees it. */
               dir="auto"
               title={description}
-              className="text-text-secondary max-w-full truncate text-xs leading-relaxed"
+              className={cn(
+                'text-text-secondary max-w-full truncate text-xs leading-relaxed',
+                note != null && actions != null && actionsGutter,
+              )}
             >
               {description}
             </span>

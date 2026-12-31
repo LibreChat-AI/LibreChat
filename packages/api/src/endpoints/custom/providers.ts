@@ -1,4 +1,9 @@
-import { ProviderId, resolveProviderId } from 'librechat-data-provider';
+import {
+  ProviderId,
+  resolveProviderId,
+  extractEnvVariable,
+  getCustomFileEndpoint,
+} from 'librechat-data-provider';
 
 export const providerHosts: ReadonlyArray<readonly [string, ProviderId]> = [
   ['openrouter.ai', ProviderId.openrouter],
@@ -9,6 +14,8 @@ export const providerHosts: ReadonlyArray<readonly [string, ProviderId]> = [
   ['api.mistral.ai', ProviderId.mistral],
   ['api.perplexity.ai', ProviderId.perplexity],
   ['api.together.xyz', ProviderId.together],
+  ['api.together.ai', ProviderId.together],
+  ['us-api.together.ai', ProviderId.together],
   ['api.x.ai', ProviderId.xai],
   ['api.moonshot.cn', ProviderId.moonshot],
   ['api.moonshot.ai', ProviderId.moonshot],
@@ -16,10 +23,12 @@ export const providerHosts: ReadonlyArray<readonly [string, ProviderId]> = [
   ['api.cohere.ai', ProviderId.cohere],
   ['api.fireworks.ai', ProviderId.fireworks],
   ['api-inference.huggingface.co', ProviderId.huggingface],
+  ['router.huggingface.co', ProviderId.huggingface],
   ['api.endpoints.anyscale.com', ProviderId.anyscale],
   ['apipie.ai', ProviderId.apipie],
   ['api.scaleway.ai', ProviderId.scaleway],
   ['api.shuttleai.app', ProviderId.shuttleai],
+  ['api.shuttleai.com', ProviderId.shuttleai],
   ['api.unify.ai', ProviderId.unify],
   ['helicone.ai', ProviderId.helicone],
   ['ai-gateway.vercel.sh', ProviderId.vercel],
@@ -36,7 +45,7 @@ export const providerHosts: ReadonlyArray<readonly [string, ProviderId]> = [
  * Ollama run on operator-defined hosts. They resolve by iconURL, provider or name.
  */
 
-export function providerFromBaseURL(baseURL?: string): ProviderId | undefined {
+export function providerFromBaseURL(baseURL?: string, exact = false): ProviderId | undefined {
   if (!baseURL) {
     return undefined;
   }
@@ -49,7 +58,7 @@ export function providerFromBaseURL(baseURL?: string): ProviderId | undefined {
   }
 
   for (const [candidate, provider] of providerHosts) {
-    if (host === candidate || host.endsWith(`.${candidate}`)) {
+    if (host === candidate || (!exact && host.endsWith(`.${candidate}`))) {
       return provider;
     }
   }
@@ -80,4 +89,19 @@ export function resolveEndpointProviderId({
     resolveProviderId(name) ??
     undefined
   );
+}
+
+/** The declared dialect controls media. Only direct API hosts tell us whether to
+ * extract PDFs instead of sending OpenAI inline file parts. */
+export function customFileRouting(...args: Parameters<typeof getCustomFileEndpoint>) {
+  const config = getCustomFileEndpoint(...args);
+  return {
+    endpointProvider: config?.provider,
+    pdfAsText: readsPdfAsText(config?.baseURL && extractEnvVariable(config.baseURL)),
+  };
+}
+
+export function readsPdfAsText(baseURL?: string): boolean {
+  const host = providerFromBaseURL(baseURL, true);
+  return host === ProviderId.deepseek || host === ProviderId.mistral;
 }

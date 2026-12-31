@@ -11,17 +11,18 @@ import {
   supportsGenerationProtocolV2,
   buildMinimalResumeSubmission,
   resumeStateMatchesSubmission,
+  pruneConfirmedQueuedMessages,
   getResumeBranchTargetMessageId,
   buildSubmissionFromResumeState,
   getBranchSiblingIndexesForTarget,
 } from '../../../core';
+import { useResumeAnnouncements, ACTIVE_JOB_REARM_INTERVAL_MS } from './announcements';
 import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submission';
 import { attachRunApprovalAtom, pendingApprovalActionFamily } from '../../approval';
+import { detachedRunByConvoId, queuedMessagesByConvoId } from '../../steer/queue';
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
 import { siblingIdxFamily, siblingKey } from '../../thread';
-import { detachedRunByConvoId } from '../../steer/queue';
 import { submissionStartFamily } from '../../generation';
-import { useResumeAnnouncements } from './announcements';
 import { useOwedSuccessor } from './successor';
 import { settleFinishedRun } from './finished';
 import { useChatHost } from '../../chat/host';
@@ -123,6 +124,12 @@ export function useResumeOnLoad(
   const unannouncedRef = useRef<string | null>(null);
   /** The history read asked for before attaching to a run nothing announced. */
   const precededRef = useRef<{ run: string; askedAt: number; arm: number } | null>(null);
+  /** The run whose question answers a message the history lacked, once that was read again. */
+  const gapRef = useRef<string | null>(null);
+  const gapTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  /** The run whose history read took longer than a heartbeat: it is attached to without it. */
+  const [overdueGap, setOverdueGap] = useState<string | null>(null);
+  useEffect(() => () => clearTimeout(gapTimerRef.current), []);
   const restoreResumeBranch = useCallback(
     (resumeState: Agents.ResumeState, messages: TMessage[], activeConversationId: string) => {
       const targetMessageId = getResumeBranchTargetMessageId(resumeState, messages);
@@ -229,8 +236,9 @@ export function useResumeOnLoad(
       return;
     }
 
+    const run = `${conversationId}:${streamStatus?.createdAt}`;
     // Wait for messages to load to avoid race condition where sync overwrites then DB overwrites
-    if (!messagesLoaded) {
+    if (!messagesLoaded && overdueGap !== run) {
       console.log('[ResumeOnLoad] Waiting for messages to load');
       return;
     }
@@ -343,7 +351,6 @@ export function useResumeOnLoad(
      * found has landed. A read that failed attaches nothing; the next heartbeat asks again.
      */
     if (unannouncedRef.current === conversationId) {
-      const run = `${conversationId}:${streamStatus.createdAt}`;
       const asked = precededRef.current?.run === run ? precededRef.current : null;
       const landed =
         asked != null && (cache.messagesUpdatedAt(conversationId) ?? 0) >= asked.askedAt;
@@ -356,6 +363,29 @@ export function useResumeOnLoad(
       }
       unannouncedRef.current = null;
       precededRef.current = null;
+    }
+
+    /**
+     * A run that began as the one before it ended can be found before this pane has that turn:
+     * its stream was refused, or the history was read too early to hold the answer. The run
+     * names the message its question answers, so a history without it is read again first, once.
+     * That read may bring nothing, be retried or hang: the run is attached to when it is over,
+     * and a heartbeat later at the latest. On `/c/new` no history query fills the pane, so there
+     * is nothing to read there.
+     */
+    const answered = streamStatus.resumeState?.userMessage?.parentMessageId;
+    if (
+      answered &&
+      answered !== Constants.NO_PARENT &&
+      gapRef.current !== run &&
+      conversationId === routeConversationId &&
+      getMessages()?.some((message) => message.messageId === answered) !== true
+    ) {
+      gapRef.current = run;
+      clearTimeout(gapTimerRef.current);
+      gapTimerRef.current = setTimeout(() => setOverdueGap(run), ACTIVE_JOB_REARM_INTERVAL_MS);
+      cache.invalidateMessages(conversationId);
+      return;
     }
 
     /** Still generating: a marker left for this run stays until the resume's stream delivers its
@@ -407,8 +437,14 @@ export function useResumeOnLoad(
       return streamStatus.createdAt ?? Date.now();
     });
 
-    // Build submission from resume state if available
     if (streamStatus.resumeState) {
+      if (streamStatus.resumeState.userMessage?.messageId) {
+        jotaiStore.set(queuedMessagesByConvoId(conversationId), (prev) =>
+          pruneConfirmedQueuedMessages(prev, {
+            userMessageIds: [streamStatus.resumeState!.userMessage!.messageId],
+          }),
+        );
+      }
       restoreResumeBranch(streamStatus.resumeState, messages, conversationId);
       seedSteerChips(
         conversationId,
@@ -448,6 +484,7 @@ export function useResumeOnLoad(
     }
   }, [
     conversationId,
+    routeConversationId,
     resumableEnabled,
     messagesLoaded,
     hasActiveSubmissionForThisConvo,
@@ -470,6 +507,7 @@ export function useResumeOnLoad(
     updateActiveGenerationCreatedAt,
     jotaiStore,
     externalRunArm,
+    overdueGap,
     isRetentionForced,
     startupConfigSettled,
   ]);

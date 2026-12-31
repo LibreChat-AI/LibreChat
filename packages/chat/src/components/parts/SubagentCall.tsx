@@ -1,8 +1,8 @@
 import { useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { ChevronRight, Users } from 'lucide-react';
-import { ContentTypes } from 'librechat-data-provider';
 import { Button, Shimmer, cn } from '@librechat/client';
+import { ContentTypes, SubagentNotice } from 'librechat-data-provider';
 import type {
   StoredContentPart,
   PartMetadata,
@@ -41,6 +41,7 @@ import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
 import { NestedContentContext } from '../nested';
 import { AttachmentGroup } from './Attachment';
+import NestedInputs from './input/Nested';
 import { FOLD_GLYPH_CLASS } from './rows';
 import PendingFace from './PendingFace';
 import { useToolNote } from './note';
@@ -246,9 +247,26 @@ export default function SubagentCall({
    * child can surface through its execution as an error, and the run's own
    * status is the authority on why it stopped.
    */
+  const edited =
+    runStepStatus !== 'cancelled' &&
+    (output === SubagentNotice.changed || output === SubagentNotice.sdkChanged);
+  let notice: string | undefined;
+  let details = output;
+  if (edited) {
+    notice = localize('com_ui_subagent_edited');
+    details = notice;
+  } else if (
+    runStepStatus !== 'cancelled' &&
+    typeof output === 'string' &&
+    output.endsWith(`\n\n${SubagentNotice.skipped}`)
+  ) {
+    notice = localize('com_ui_subagent_team_skipped');
+    details = `${output.slice(0, -SubagentNotice.skipped.length)}${notice}`;
+  }
   const hasError =
     runStepStatus !== 'cancelled' &&
-    (progress?.status === 'error' ||
+    (edited ||
+      progress?.status === 'error' ||
       runStepStatus === 'failed' ||
       (typeof output === 'string' && isError(output)));
   const finished = isClosed
@@ -360,7 +378,7 @@ export default function SubagentCall({
       subagentType,
       subagentIdentity,
       ...(prompt == null ? {} : { prompt }),
-      ...(backgroundHandle == null ? { legacyOutput: output } : {}),
+      ...(backgroundHandle == null ? { legacyOutput: details } : {}),
       ...(persistedContent == null ? {} : { persistedContent }),
       ...(attachments == null ? {} : { attachments }),
       ...(contentPreview == null ? {} : { contentPreview }),
@@ -388,7 +406,7 @@ export default function SubagentCall({
       initialProgress,
       isSharedConvo,
       isSubmitting,
-      output,
+      details,
       parentConversationId,
       parentMessageId,
       partIndex,
@@ -456,6 +474,7 @@ export default function SubagentCall({
           data-subagent-part-index={partIndex}
           className={cn(canOpenDetails && 'group')}
           aria-label={detachedStatusUnknown ? undefined : cardLabel}
+          aria-description={notice}
         >
           <div className="text-text-primary flex w-full min-w-0 items-center gap-2 text-sm font-medium">
             <div
@@ -537,6 +556,16 @@ export default function SubagentCall({
               {pendingText != null && titleSweeps && pendingText}
             </div>
           ) : null}
+          {notice && (
+            <span
+              className={cn(
+                'text-xs font-normal',
+                edited ? 'text-status-error' : 'text-text-secondary',
+              )}
+            >
+              {notice}
+            </span>
+          )}
         </Button>
         {showPreview ? (
           <SubagentPreview
@@ -552,6 +581,9 @@ export default function SubagentCall({
           />
         ) : null}
       </div>
+      {running && !isSharedConvo && (
+        <NestedInputs conversationId={parentConversationId} toolCallId={toolCallId} />
+      )}
 
       {!hideAttachments &&
         attachments != null &&

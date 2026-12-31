@@ -20,8 +20,10 @@ import type {
 import type { FunctionCallOutputItem, Response } from '~/agents/responses/types';
 import type { BackgroundResponseResult } from '~/agents/responses/background';
 import type { GenerationJobMetadata } from '~/types';
+import { BACKGROUND_SIGN_IN_REQUIRED_CODE } from '~/auth/background/errors';
 import { sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { responseOutputText } from '~/agents/responses/segments';
+import { NOT_STARTED_IN_TIME } from '~/agents/responses/refusal';
 import { getToolFailure } from '~/agents/failures/reason';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ownsGeneration } from '~/stream/metadata';
@@ -114,16 +116,24 @@ const transientFailures = new Set(['server_error', 'model_error', 'too_many_requ
 const passing = new Set<ChannelRunFailureCode>([
   'model_busy',
   'timed_out',
+  'not_started_in_time',
   'tool_sign_in',
   'tool_unavailable',
   'plugin_check_failed',
 ]);
 
-const reasons = new Set<string>([...CHANNEL_RUN_FAILURES, 'insufficient_quota']);
+const reasons = new Set<string>([
+  ...CHANNEL_RUN_FAILURES,
+  'insufficient_quota',
+  BACKGROUND_SIGN_IN_REQUIRED_CODE,
+]);
 
 /** The stored reason of a failed response, if this server knows it. */
-function failureReason({ status, reason }: Response): ChannelRunFailureCode | undefined {
-  return status === 'failed' && reason && reasons.has(reason) ? reason : undefined;
+function failureReason({ status, reason, error }: Response): ChannelRunFailureCode | undefined {
+  if (status !== 'failed') return undefined;
+  /** No run gave a reason: it never started. */
+  if (error?.code === NOT_STARTED_IN_TIME) return NOT_STARTED_IN_TIME;
+  return reason && reasons.has(reason) ? reason : undefined;
 }
 
 /** What an answer had to do without: the run went on although an MCP server did not load. */

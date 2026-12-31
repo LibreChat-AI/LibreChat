@@ -113,9 +113,22 @@ describe('SharePoint picker dialog', () => {
     mockPicker.status = 'error';
     render(<SharePointPickerDialog isOpen={true} onOpenChange={jest.fn()} />);
 
-    expect(screen.getByRole('alert')).toHaveTextContent('com_files_sharepoint_error');
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('com_files_sharepoint_error');
+    expect(alert).toHaveTextContent('com_files_sharepoint_error_detail');
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
 
     expect(mockPicker.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for an administrator check without offering retry when token exchange is refused', () => {
+    mockPicker.status = 'forbidden';
+    render(<SharePointPickerDialog isOpen={true} onOpenChange={jest.fn()} />);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('com_files_sharepoint_error');
+    expect(alert).toHaveTextContent('com_files_sharepoint_error_permissions');
+    expect(alert).not.toHaveTextContent('com_files_sharepoint_error_detail');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 });

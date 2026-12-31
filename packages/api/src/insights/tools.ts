@@ -1,24 +1,29 @@
-import { GraphEvents, Constants as SdkConstants } from '@librechat/agents';
+import { GraphEvents, GraphNodeKeys, Constants as SdkConstants } from '@librechat/agents';
 import {
   StepEvents,
   Tools,
   Constants,
   UNKNOWN_TOOL,
   isMemoryTool,
+  isEphemeralAgentId,
   isFailedToolOutput,
   parseCommandOutput,
+  isBlockedToolOutput,
   isMemoryFailureOutput,
 } from 'librechat-data-provider';
 import type { EventHandler, ToolExecuteResult, ToolExecuteBatchRequest } from '@librechat/agents';
-import type { ToolCause, ToolRatingEvent } from 'librechat-data-provider';
+import type { ToolCause, ToolFault, ToolRatingEvent } from 'librechat-data-provider';
 import type { RatedCall } from '~/agents/rating/evidence';
 import type { ToolRater } from '~/agents/rating/rater';
 import type { EndedCall, TurnUsage } from './record';
+import type { ActionFailure } from '~/actions/save';
 import { isInterruptedToolResult } from '~/agents/steering/tools';
+import { isAbortError, isOwnedAbortError } from '~/utils/errors';
 import { SEARCH_WORKSPACE_TOOL_NAME } from '~/agents/tools';
-import { isBlockedToolOutput } from '~/agents/hitl/blocked';
+import { isToolRefusalError } from '~/tools/approval';
+import { observeActionFailure } from '~/actions/save';
+import { isMCPToolResultError } from '~/mcp/status';
 import { workspaceCause } from '~/code/workspace';
-import { isAbortError } from '~/utils/errors';
 import { readFault } from './faults';
 
 const TIMED_OUT =
@@ -39,10 +44,11 @@ const SEARCH_FAILED = new Map<string, RegExp>([
 /** The start of a text holds every sign looked for, so a long one is never scanned whole. */
 const HEAD = 2_000;
 
-/** A result that may carry the cause its typed error gave. */
+/** A result that may carry the cause and fault its typed error gave. */
 export type CausedResult = Partial<Omit<ToolExecuteResult, 'content'>> & {
   content?: unknown;
   cause?: ToolCause;
+  fault?: ToolFault;
 };
 
 function textCause(message: string): ToolCause {
@@ -82,9 +88,15 @@ function commandCause(output: string): ToolCause | undefined {
   return result.outOfMemory ? 'failed' : 'exit';
 }
 
+function contentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((part) => (part?.type === 'text' ? String(part.text) : '')).join('\n');
+}
+
 /** Why a tool that ran answered with an error. */
 function failureCause({ cause, content, errorMessage }: CausedResult): ToolCause {
-  return cause ?? textCause(errorMessage ?? (typeof content === 'string' ? content : ''));
+  return cause ?? textCause(errorMessage ?? contentText(content));
 }
 
 function successCause(
@@ -165,7 +177,9 @@ export function trackCalls(
 
   function cause(call: Call, result: CausedResult): ToolCause | undefined {
     if (call.refused) return 'unstarted';
-    if (result.status !== 'error') return successCause(call.name, result, call.command);
+    if (result.status !== 'error') {
+      return result.cause ?? successCause(call.name, result, call.command);
+    }
     // A real failure in the same moment as a stop keeps its cause.
     const stopped = call.stopped || !call.started || isInterruptedToolResult(result);
     if (signal?.aborted === true && stopped) return abortCause(signal);
@@ -182,7 +196,7 @@ export function trackCalls(
     keep(endings, call.stepId, { cause: found, call: { name, agentId, at: new Date() } });
     usage?.tool(name, found, {
       agentId,
-      fault: readFault(found, result.errorMessage ?? result.content),
+      fault: result.fault ?? readFault(found, result.errorMessage ?? result.content),
     });
   };
 
@@ -201,7 +215,7 @@ export function trackCalls(
     stop: (id: string): void => mark(id, { stopped: true }),
     /** A replay of a background call that runs already. */
     skip: (id: string): void => void calls.delete(id),
-    report,
+    report: (result: CausedResult & { toolCallId: string }): void => report(result),
     /** The batch broke, for example while its tools were loaded. A call that runs still reports. */
     drop(): void {
       for (const [toolCallId, { started }] of calls) {
@@ -213,25 +227,130 @@ export function trackCalls(
       id: string,
       execution: Promise<CausedResult>,
       source: () => 'manual' | 'timeout' | 'shutdown' | undefined,
+      failure?: () => Pick<CausedResult, 'cause' | 'fault'> | undefined,
     ): void {
       const call = calls.get(id);
       if (!call || !usage) return;
       const { name, at } = call;
-      const end = (found?: ToolCause, text?: unknown) =>
-        usage.settle(name, found, at, { agentId, fault: readFault(found, text) });
+      const end = (found?: ToolCause, text?: unknown, fault?: ToolFault) =>
+        usage.settle(name, found, at, { agentId, fault: fault ?? readFault(found, text) });
       void execution.then(
-        (result) =>
+        (result) => {
+          const observed = failure?.();
+          const merged = observed ? { ...result, ...observed } : result;
           end(
-            result.status === 'error'
-              ? failureCause(result)
-              : successCause(name, result, call.command),
-            result.errorMessage ?? result.content,
-          ),
+            merged.status === 'error'
+              ? failureCause(merged)
+              : (merged.cause ?? successCause(name, merged, call.command)),
+            merged.errorMessage ?? merged.content,
+            merged.fault,
+          );
+        },
         (error) => {
           if (source() === 'timeout') return end('timeout');
           if (source() !== 'manual') end(errorCause(error), errorText(error));
         },
       );
+    },
+  };
+}
+
+/** Counts inner tool calls invoked by a programmatic tool-calling run for the executing agent. */
+export interface ProgramCallTracker {
+  refused(name: string, excluded?: boolean): void;
+  run<T>(
+    name: string,
+    invoke: () => Promise<T>,
+    options?: { excluded?: boolean; contentAndArtifact?: boolean },
+  ): Promise<T>;
+}
+
+function isToolMessageLike(value: unknown): value is {
+  status?: 'success' | 'error';
+  content?: unknown;
+  artifact?: unknown;
+} {
+  return (
+    value != null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    'content' in value &&
+    ('status' in value || 'tool_call_id' in value)
+  );
+}
+
+function normalizeProgramResult(value: unknown, contentAndArtifact: boolean): CausedResult {
+  if (Array.isArray(value) && value.length === 2) {
+    const [head, artifact] = value;
+    if (isToolMessageLike(head)) {
+      return {
+        status: head.status === 'error' ? 'error' : 'success',
+        content: head.content,
+        artifact: head.artifact ?? artifact,
+      };
+    }
+    if (isMCPToolResultError(value)) {
+      return { status: 'error', content: head, artifact };
+    }
+    if (contentAndArtifact) {
+      return { status: 'success', content: head, artifact };
+    }
+  }
+  if (isToolMessageLike(value)) {
+    return {
+      status: value.status === 'error' ? 'error' : 'success',
+      content: value.content,
+      artifact: value.artifact,
+    };
+  }
+  return { status: 'success', content: value };
+}
+
+/**
+ * Creates a usage recorder for inner calls made inside a program (`run_tools_with_bash` or
+ * `run_tools_with_code`). Returns `undefined` when usage recording is off.
+ */
+export function createProgramCallTracker(
+  usage: TurnUsage | undefined,
+  agentId?: string,
+  signal?: AbortSignal,
+): ProgramCallTracker | undefined {
+  if (!usage) return;
+  return {
+    refused(name: string, excluded = false): void {
+      usage.tool(excluded ? UNKNOWN_TOOL : name, 'unstarted', { agentId });
+    },
+    async run<T>(
+      name: string,
+      invoke: () => Promise<T>,
+      { excluded = false, contentAndArtifact = false } = {},
+    ): Promise<T> {
+      const storedName = excluded ? UNKNOWN_TOOL : name;
+      try {
+        let failure: ActionFailure | undefined;
+        const value = await observeActionFailure(invoke, (found) => {
+          failure = found;
+        });
+        const normalized = normalizeProgramResult(value, contentAndArtifact);
+        const found =
+          normalized.status === 'error'
+            ? failureCause(normalized)
+            : (failure?.cause ?? successCause(name, normalized, false));
+        const fault =
+          failure?.fault ?? readFault(found, normalized.errorMessage ?? normalized.content);
+        usage.tool(storedName, found, { agentId, fault });
+        return value;
+      } catch (error) {
+        if (isToolRefusalError(error)) {
+          usage.tool(storedName, 'unstarted', { agentId });
+        } else if (isOwnedAbortError(error, signal)) {
+          usage.tool(storedName, abortCause(signal!), { agentId });
+        } else {
+          const found = errorCause(error);
+          usage.tool(storedName, found, { agentId, fault: readFault(found, errorText(error)) });
+        }
+        throw error;
+      }
     },
   };
 }
@@ -285,6 +404,26 @@ function isClosedStep(data: unknown): data is { id: string } {
   return data != null && typeof data === 'object' && 'id' in data && typeof data.id === 'string';
 }
 
+function savedCaller(id: unknown): string | undefined {
+  return typeof id === 'string' && id !== '' && !isEphemeralAgentId(id) ? id : undefined;
+}
+
+function metadataAgentId(metadata: unknown): string | undefined {
+  if (metadata == null || typeof metadata !== 'object') return;
+  for (const key of ['executingAgentId', 'agentId', 'agent_id'] as const) {
+    const found = savedCaller(Reflect.get(metadata, key));
+    if (found) return found;
+  }
+  const node = Reflect.get(metadata, 'langgraph_node');
+  if (typeof node !== 'string') return;
+  if (node.startsWith(GraphNodeKeys.TOOLS)) {
+    return savedCaller(node.slice(GraphNodeKeys.TOOLS.length));
+  }
+  if (node.startsWith(GraphNodeKeys.AGENT)) {
+    return savedCaller(node.slice(GraphNodeKeys.AGENT.length));
+  }
+}
+
 /**
  * Adds the cause of a call to the event that closes its step, which the chat, a stored message and
  * the Agents API all read. The SDK runs a `subagent` call itself, so how that one ended is seen
@@ -304,7 +443,7 @@ export function reportCauses(
   if (!track) return handlers;
   const { endings, usage } = track;
 
-  const complete = (data: unknown): void => {
+  const complete = (data: unknown, callerId?: string): void => {
     if (!isCompletedStep(data)) return;
     const { id, tool_call } = data.result;
     const { name, output: answer } = tool_call;
@@ -313,8 +452,15 @@ export function reportCauses(
     // A declined call was never made.
     if (isBlockedToolOutput(output)) return;
     const cause = signal && isStopped(output, signal) ? abortCause(signal) : subagentCause(output);
-    keep(endings, id, { cause });
-    usage?.tool(name, cause);
+    const agentId = savedCaller(callerId);
+    const call: EndedCall | undefined =
+      agentId != null ? { name: String(name), agentId, at: new Date() } : undefined;
+    keep(endings, id, { cause, ...(call != null && { call }) });
+    usage?.tool(
+      String(name),
+      cause,
+      agentId != null ? { agentId, fault: readFault(cause, output) } : undefined,
+    );
   };
   const rating: RatingHandler | undefined = own;
   /** The results to rate, by step, until that step closes. */
@@ -348,7 +494,7 @@ export function reportCauses(
   if (completed) {
     reporting[GraphEvents.ON_RUN_STEP_COMPLETED] = {
       handle(event, data, metadata, graph) {
-        complete(data);
+        complete(data, metadataAgentId(metadata));
         collect(data);
         return completed.handle(event, data, metadata, graph);
       },
@@ -373,7 +519,13 @@ export function reportCauses(
     reporting[GraphEvents.ON_SUBAGENT_UPDATE] = {
       handle(event, data, metadata, graph) {
         if (!data || !('phase' in data)) return update.handle(event, data, metadata, graph);
-        if (data.phase === 'run_step_completed') complete(data.data);
+        if (data.phase === 'run_step_completed') {
+          complete(
+            data.data,
+            savedCaller('memberAgentId' in data ? data.memberAgentId : undefined) ??
+              savedCaller('subagentAgentId' in data ? data.subagentAgentId : undefined),
+          );
+        }
         const step = data.phase === 'run_step_closed' ? close(data.data) : data.data;
         const seen = step === data.data ? data : { ...data, data: step };
         return update.handle(event, seen, metadata, graph);
@@ -387,19 +539,27 @@ export function reportCauses(
 export function settleSubagent(
   usage: TurnUsage | undefined,
   execution: Promise<{ content: string }>,
-  { signal, started }: { signal: AbortSignal; started: () => boolean },
+  { signal, started, agentId }: { signal: AbortSignal; started: () => boolean; agentId?: string },
 ): void {
   if (!usage) return;
   const at = new Date();
-  const end = (cause?: ToolCause) => usage.settle(Constants.SUBAGENT, cause, at);
+  const caller = savedCaller(agentId);
+  const end = (cause?: ToolCause, text?: unknown) =>
+    usage.settle(
+      Constants.SUBAGENT,
+      cause,
+      at,
+      caller != null ? { agentId: caller, fault: readFault(cause, text) } : undefined,
+    );
   void execution.then(
     ({ content }) => {
       const cause = subagentCause(content);
-      end(cause && signal.aborted ? abortCause(signal) : cause);
+      end(cause && signal.aborted ? abortCause(signal) : cause, content);
     },
     (error) => {
       if (signal.aborted) return end(abortCause(signal));
-      end(started() ? (subagentCause(String(error?.message)) ?? 'failed') : 'unstarted');
+      const text = String(error?.message);
+      end(started() ? (subagentCause(text) ?? 'failed') : 'unstarted', text);
     },
   );
 }

@@ -63,9 +63,10 @@ export async function resolveMCPConnectionStatus(
     authorizationState = 'authorized';
   } else if (effectiveOAuth && baseConnectionState === 'connecting') {
     authorizationState = 'authorizing';
-  } else if (effectiveOAuth && baseConnectionState === 'error') {
-    authorizationState = 'error';
-  } else if (baseConnectionState === 'disconnected' && (effectiveOAuth || runtimeOAuthCandidate)) {
+  } else if (
+    (effectiveOAuth && baseConnectionState === 'error') ||
+    (baseConnectionState === 'disconnected' && (effectiveOAuth || runtimeOAuthCandidate))
+  ) {
     // check if server is actively being reconnected
     if (dependencies.isReconnecting(userId, serverName)) {
       connectionStateSource = 'authorization';
@@ -78,35 +79,36 @@ export async function resolveMCPConnectionStatus(
         serverName,
       );
 
-      if (hasFailedFlow) {
-        connectionStateSource = 'authorization';
-        requiresOAuth = true;
-        finalConnectionState = 'error';
-        authorizationState = 'error';
-      } else if (hasActiveFlow) {
+      if (hasActiveFlow) {
         connectionStateSource = 'authorization';
         requiresOAuth = true;
         finalConnectionState = 'connecting';
         authorizationState = 'authorizing';
       } else {
         const authorization = await dependencies.hasAuthorization(userId, serverName, config);
-        if (authorization === undefined) {
+        if (authorization?.signInEnded && !authorization.authorized) {
+          // A confirmed expiry takes precedence over a transport or flow error.
+          signInEnded = true;
+          requiresOAuth = true;
+          finalConnectionState = 'disconnected';
+          connectionStateSource = 'authorization';
+          authorizationState = 'needs_authorization';
+        } else if (hasFailedFlow || baseConnectionState === 'error') {
+          if (hasFailedFlow) connectionStateSource = 'authorization';
+          requiresOAuth = true;
+          finalConnectionState = 'error';
+          authorizationState = 'error';
+        } else if (authorization === undefined) {
           return {
             ...getMCPUnavailableStatus(config, effectiveOAuth),
             ...(configurationState && { configurationState }),
           };
-        }
-        if (authorization.authorized) {
+        } else if (authorization.authorized) {
           connectionStateSource = 'authorization';
           /** OAuth readiness is durable even when this pod has no live connection. */
           requiresOAuth = true;
           finalConnectionState = 'connected';
           authorizationState = 'authorized';
-        } else if (authorization.signInEnded) {
-          signInEnded = true;
-          /** The stored sign-in shows that the server asks for one, even if its config does not say so. */
-          requiresOAuth = true;
-          authorizationState = 'needs_authorization';
         }
       }
     }

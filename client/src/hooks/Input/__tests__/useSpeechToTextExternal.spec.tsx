@@ -16,7 +16,7 @@ import store from '~/store';
 
 type SpeechMutationOptions = {
   onSuccess?: (data: { text: string }) => void;
-  onError?: () => void;
+  onError?: (error?: unknown) => void;
 };
 const mockProcessAudio = jest.fn();
 const mockShowToast = jest.fn();
@@ -228,6 +228,34 @@ describe('useSpeechToTextExternal', () => {
     window.requestAnimationFrame = originalRequestAnimationFrame;
     window.cancelAnimationFrame = originalCancelAnimationFrame;
     await changeLanguageSafely('en');
+  });
+
+  it('keeps discarded audio out of the next recording when final events arrive late', async () => {
+    const { result, setText } = setup();
+    await start(() => result.current.externalStartRecording(1));
+    const first = FakeMediaRecorder.instances[0];
+    first.holdStop = true;
+    act(() => result.current.externalAbortRecording());
+
+    await start(() => result.current.externalStartRecording(2));
+    const second = FakeMediaRecorder.instances[1];
+    const kept = new Blob(['second']);
+    act(() => {
+      second.emitData(kept);
+      first.emitData(new Blob(['discarded']));
+      first.deliverStop();
+    });
+    const uploads = () =>
+      mockProcessAudio.mock.calls.map(([form]: [FormData]) => (form.get('audio') as File).size);
+    expect(uploads()).toEqual([]);
+    expect(result.current.isListening).toBe(true);
+
+    act(() => result.current.externalStopRecording());
+    expect(second.state).toBe('inactive');
+    expect(uploads()).toEqual([kept.size]);
+    const [, callbacks] = mockProcessAudio.mock.calls[0];
+    act(() => callbacks.onSuccess({ text: 'second' }));
+    expect(setText).toHaveBeenCalledWith('second', 2);
   });
 
   it('records with a mime type the browser reports as supported', async () => {
@@ -499,6 +527,80 @@ describe('useSpeechToTextExternal', () => {
     expect(setText).not.toHaveBeenCalled();
     expect(onTranscriptionSettled).toHaveBeenCalledTimes(1);
     expect(toastsShown()).toEqual([
+      { message: textOf('com_ui_speech_transcription_failed'), status: 'error' },
+    ]);
+  });
+
+  it('shows the calm no-speech warning without touching composer text or auto-sending on empty transcript responses', async () => {
+    jest.useFakeTimers();
+    const { result, setText, onTranscriptionComplete, onTranscriptionSettled } = setup({
+      autoSendText: 0,
+    });
+    const recordAndUpload = async () => {
+      await start(result.current.externalStartRecording);
+      const recorder = FakeMediaRecorder.instances.at(-1)!;
+      act(() => recorder.emitData(new Blob(['take'], { type: 'audio/webm' })));
+      act(() => result.current.externalStopRecording());
+      return mockProcessAudio.mock.calls.at(-1)?.[1];
+    };
+
+    const first = await recordAndUpload();
+    act(() =>
+      first?.onError?.({
+        response: {
+          status: 400,
+          data: { code: 'EMPTY_EXTRACTED_TEXT', message: 'com_error_files_no_readable_text' },
+        },
+      }),
+    );
+
+    const second = await recordAndUpload();
+    act(() => second?.onSuccess?.({ text: '   ' }));
+    act(() => jest.runAllTimers());
+
+    expect(setText).not.toHaveBeenCalled();
+    expect(onTranscriptionComplete).not.toHaveBeenCalled();
+    expect(onTranscriptionSettled).toHaveBeenCalledTimes(2);
+    expect(result.current.isLoading).toBe(false);
+    expect(toastsShown()).toEqual([
+      { message: textOf('com_ui_speech_no_speech'), status: 'warning' },
+      { message: textOf('com_ui_speech_no_speech'), status: 'warning' },
+    ]);
+  });
+
+  it('maps actionable STT refusal responses to localized error toasts and keeps generic 400 failures as errors', async () => {
+    const { result } = setup();
+    const submitError = async (error: unknown) => {
+      await start(result.current.externalStartRecording);
+      const recorder = FakeMediaRecorder.instances.at(-1)!;
+      act(() => recorder.emitData(new Blob(['take'], { type: 'audio/webm' })));
+      act(() => result.current.externalStopRecording());
+      act(() => mockProcessAudio.mock.calls.at(-1)?.[1]?.onError?.(error));
+    };
+
+    await submitError({
+      response: {
+        status: 413,
+        data: { code: 'STT_AUDIO_TOO_LARGE', message: 'raw provider text' },
+      },
+    });
+    await submitError({
+      response: { status: 429, data: { message: 'Too many STT requests. Try again later' } },
+    });
+    await submitError({
+      response: {
+        status: 415,
+        data: { code: 'STT_UNSUPPORTED_AUDIO', message: 'raw provider text' },
+      },
+    });
+    await submitError({
+      response: { status: 400, data: { code: 'STT_AUDIO_REJECTED', message: 'raw provider text' } },
+    });
+
+    expect(toastsShown()).toEqual([
+      { message: textOf('com_ui_speech_audio_too_large'), status: 'error' },
+      { message: textOf('com_ui_speech_busy'), status: 'error' },
+      { message: textOf('com_ui_speech_audio_unsupported'), status: 'error' },
       { message: textOf('com_ui_speech_transcription_failed'), status: 'error' },
     ]);
   });

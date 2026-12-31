@@ -49,6 +49,9 @@ const { filterFilesByAgentAccess } = require('~/server/services/Files/permission
 const {
   getSkillToolDeps,
   getSkillDbMethods,
+  findPluginSkillIds,
+  findPluginServers,
+  addAgentPlugins,
   buildAgentToolContext,
   resolveMemoryAvailability,
   enrichLoadedToolsWithAgentContext,
@@ -75,6 +78,7 @@ const {
   createDeadBackgroundToolClaimRecovery,
 } = require('./backgroundCompletion');
 const { getLogStores } = require('~/cache');
+const { getFlowStateManager } = require('~/config');
 const db = require('~/models');
 
 /** Agents a run loads as subagents or graph members; a marketplace-disabled copy reads as missing. */
@@ -168,6 +172,7 @@ const initializeClientWithProvider = async ({
     listSkillsByAccess: skillDbMethods.listSkillsByAccess,
     listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
     getSkillByName: skillDbMethods.getSkillByName,
+    addAgentPlugins,
     provisionToCodeEnv,
     provisionToVectorDB,
     checkSessionsAlive,
@@ -242,6 +247,7 @@ const initializeClientWithProvider = async ({
             }),
             ...(runContext?.unattended === true && { unattended: true }),
           }),
+        keptCalls: getFlowStateManager(getLogStores(CacheKeys.FLOWS)),
         enrichLoaded: ({ result, ctx }) => enrichLoadedToolsWithAgentContext({ result, req, ctx }),
         getActionObserver: () => req._agentEventActionObserver,
         getDetachedActions: () => req._agentEventDetachedActionLifecycle,
@@ -316,6 +322,8 @@ const initializeClientWithProvider = async ({
         getSkillByName: skillDbMethods.getSkillByName,
         canCreate: () => getSkillToolDeps().canCreateSkill({ req }),
         findAccessible: findAccessibleResources,
+        findPlugins: findPluginSkillIds,
+        findPluginServers,
         prime: (input) => primeInvokedSkillsForProfiles({ req, ...input, ...getSkillToolDeps() }),
       },
       resolveToolRoleGrants: () =>

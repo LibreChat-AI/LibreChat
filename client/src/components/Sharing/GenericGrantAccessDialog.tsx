@@ -47,6 +47,7 @@ export default function GenericGrantAccessDialog({
   disabled = false,
   buttonClassName,
   compact = false,
+  showPeople = false,
   isLinked = false,
   canSharePublic: sharePublic,
   children,
@@ -57,6 +58,7 @@ export default function GenericGrantAccessDialog({
   onOpenChange,
   triggerRef,
   sharedWith,
+  onMakeOwner,
 }: {
   resourceDbId?: string | null;
   resourceId?: string | null;
@@ -69,6 +71,7 @@ export default function GenericGrantAccessDialog({
   buttonClassName?: string;
   /** Draws the trigger as one of a bar's quiet actions. */
   compact?: boolean;
+  showPeople?: boolean;
   /** Anyone can open it with a public link. The trigger says so, whoever else has access. */
   isLinked?: boolean;
   /**
@@ -91,6 +94,8 @@ export default function GenericGrantAccessDialog({
   /** How many it is shared with besides its owner, where the caller knows. The list of them is then
    *  loaded when the dialog opens, and not for the button. */
   sharedWith?: number;
+  /** Offered for each person it is already shared with, where a resource has a single owner. */
+  onMakeOwner?: (member: TPrincipal, triggerRef: React.RefObject<HTMLElement>) => void;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -376,6 +381,22 @@ export default function GenericGrantAccessDialog({
   const wide = listed.some((share) =>
     (share.name?.trim() || share.email?.trim() || '').includes('@'),
   );
+  const makeOwner = (share: TPrincipal) =>
+    onMakeOwner &&
+    share.type === PrincipalType.USER &&
+    !isOwner(share) &&
+    currentShares.some((saved) => principalKey(saved) === principalKey(share))
+      ? {
+          label: localize('com_ui_project_make_owner'),
+          description: localize(
+            submitButtonActive
+              ? 'com_ui_project_owner_save_first'
+              : 'com_ui_project_role_owner_desc',
+          ),
+          disabled: submitButtonActive,
+          onClick: (triggerRef: React.RefObject<HTMLElement>) => onMakeOwner(share, triggerRef),
+        }
+      : undefined;
   let searchPlaceholder = localize('com_ui_search_people_or_groups');
   if (typeFilter?.length === 1 && typeFilter[0] === PrincipalType.USER) {
     searchPlaceholder = localize('com_ui_search_people');
@@ -392,6 +413,16 @@ export default function GenericGrantAccessDialog({
               title={shareTitle}
               audience={audience}
               compact={compact}
+              showPeople={showPeople}
+              people={
+                showPeople &&
+                permissionsData &&
+                !currentIsPublic &&
+                currentShares.length > 0 &&
+                currentShares.every((share) => share.type === PrincipalType.USER && !!share.id)
+                  ? new Set(currentShares.map((share) => share.id)).size
+                  : undefined
+              }
               disabled={disabled}
               className={buttonClassName}
             />
@@ -474,6 +505,7 @@ export default function GenericGrantAccessDialog({
                     resourceType={resourceType}
                     onRoleChange={(id, newRole) => handleRoleChange(id, newRole)}
                     canGrant={canGrant}
+                    roleAction={makeOwner}
                     showInsightsAccess={canEditAgentInsights}
                     onInsightsAccessChange={handleInsightsChange}
                   />

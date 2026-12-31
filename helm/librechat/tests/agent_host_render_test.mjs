@@ -92,6 +92,8 @@ try {
   assert.deepEqual(find(docs, 'ConfigMap', `${HOST}-configenv`).data, {
     APP_TITLE: 'Runs',
     EXTRA: '1',
+    EXTRACTION_TOKEN_FILE: '/run/extraction/client/token',
+    EXTRACTION_URL: 'http://127.0.0.1:8000',
   });
   assert.deepEqual(host.envFrom, [
     { configMapRef: { name: `${HOST}-configenv` } },
@@ -155,7 +157,12 @@ try {
   );
   assert.ok(policy.egress.every(({ to }) => to.length > 0));
   assert.deepEqual(policy.egress[2].to, [fromReplica]);
-  assert.ok(policy.egress[3].to[0].ipBlock.except.includes('169.254.0.0/16'));
+  /* The same list as in the policy of the MCP programs, whose test checks what is in it. */
+  const programs = objects(on, { mcpPrograms: { enabled: true, tokenSecret: { name: 'token' } } });
+  assert.deepEqual(
+    policy.egress[3].to,
+    find(programs, 'NetworkPolicy', `${LIBRECHAT}-mcp-programs`).spec.egress[1].to,
+  );
 
   const other = objects(on, {
     service: { containerPort: 3090 },

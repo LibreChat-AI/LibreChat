@@ -465,7 +465,13 @@ test('the companion workflow reports a context only for a suite that did not sta
   const none = simulate(workflow, pullRequest('opened'), { outputs: { plan: { contexts: '[]' } } });
   assert.deepEqual(ran(none), ['plan']);
   const failed = simulate(workflow, pullRequest('opened'), { forced: { plan: 'failure' } });
-  assert.deepEqual(skipped(failed).sort(), ['placeholder', 'supersede']);
+  assert.deepEqual(skipped(failed).sort(), ['placeholder', 'supersede', 'unneeded']);
+  /** A browser suite that did not start is told apart from one that passed. */
+  const unneeded = simulate(workflow, pullRequest('opened'), {
+    outputs: { plan: { contexts: '["frontend","e2e"]' } },
+  });
+  assert.deepEqual(ran(unneeded).sort(), ['placeholder', 'plan', 'unneeded']);
+  assert.equal(workflow.jobs.unneeded.name, 'Browser tests not needed');
   const queued = simulate(workflow, mergeGroup());
   assert.deepEqual(ran(queued), ['supersede']);
   assert.deepEqual(supersede.permissions, { contents: 'read', actions: 'write' });
@@ -511,6 +517,19 @@ test('plan reports the suites GitHub did not start and waits for late runs', asy
     SUITES.map((suite) => suite.context),
   );
   assert.deepEqual(sleeps, [10_000, 10_000]);
+
+  /** From 300 files on, the path filters may have missed one: `e2e` stays missing. */
+  const few = await plan({ started: started(docsOnly), sleep, files: 299 });
+  assert.ok(few.includes('e2e'));
+  const many = await plan({ started: started(docsOnly), sleep, files: 300 });
+  assert.deepEqual(
+    many,
+    few.filter((context) => context !== 'e2e'),
+  );
+  assert.equal(
+    workflows['merge-gate.yml'].jobs.plan.steps.at(-1).env.CHANGED_FILES,
+    '${{ github.event.pull_request.changed_files }}',
+  );
 
   Object.keys(polls).forEach((key) => delete polls[key]);
   const late = { 'backend-review.yml': [false, true], 'static-checks.yml': false };

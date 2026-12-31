@@ -11,7 +11,7 @@ import {
   sendMessageAndWaitForCompletion,
 } from '../helpers';
 import { openAgentBuilder } from '../agents.helpers';
-import { openChatHistory } from './sidebar';
+import { clickRowMenu, openChatHistory } from './sidebar';
 
 /** The endpoint whose runs call a tool, which is where a run takes a steer. */
 export const PROVIDER_C = { label: 'Mock Provider C', model: 'mock-model-c' };
@@ -71,8 +71,7 @@ export async function openBeside(
   await startChat(page, uniqueLabel(`${prefix}-current`));
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
-  await row.hover();
-  await row.getByRole('button', { name: 'Conversation menu options' }).click();
+  await clickRowMenu(row);
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await expect(sideChat).toContainText(replyText(earlier), { timeout: 30_000 });

@@ -11,8 +11,12 @@ import type { RunSecretDependencies } from './secret';
 import type { RunFindDependencies } from './find';
 import type { RunTicketClaims } from './ticket';
 import type { RunSecrets } from './context';
+import { createPrivateTextCipher, createUserTextCipher } from '~/protection/private/crypto';
+import { createOwnerTextFactory, createTextKeyReader, deriveRunKeys } from './keys';
 import { createServerKeyReader, digestServerTarget } from '../credentials/server';
+import { createUserTextKeys, derivePurposeKey } from '~/protection/private/keys';
 import { getRunSecrets, nameRunProject, withRunTicket } from './context';
+import { createMemoryTextKeys } from '~/protection/private/keys.helper';
 import { AgentCredentialError } from '~/agents/credentials/errors';
 import { createAgentSecretReader } from '../credentials/store';
 import { createRunSecrets, RUN_SECRET_PATH } from './secret';
@@ -24,7 +28,6 @@ import { generateRagToken } from '~/crypto/jwt';
 import { createRunQueueRouter } from './queue';
 import { createRunAsker } from './question';
 import { mintRunTicket } from './ticket';
-import { deriveRunKeys } from './keys';
 
 jest.mock('@librechat/data-schemas', () => {
   /** The package reads its key while it loads, so a made-up one has to be there before. */
@@ -62,6 +65,7 @@ const deps = {
     findCodingSecrets: mocked<RunSecretDependencies['db']['findCodingSecrets']>(),
   },
   readValue: mocked<RunSecretDependencies['readValue']>(),
+  findTextKey: mocked<RunSecretDependencies['findTextKey']>(),
   readAgentSecret: mocked<RunSecretDependencies['readAgentSecret']>(),
   readServerKey: mocked<RunSecretDependencies['readServerKey']>(),
   resolveServers: mocked<RunSecretDependencies['resolveServers']>(),
@@ -78,6 +82,7 @@ const automate = mocked<RunAutomationDependencies['automate']>();
 const ended = new Map<string, number>();
 let server: Server;
 let secrets: RunSecrets;
+let asker: ReturnType<typeof createRunAsker>;
 let metadata: IAction['metadata'];
 
 beforeAll(async () => {
@@ -99,7 +104,7 @@ beforeAll(async () => {
     '/api/agents/host',
     createRunQueueRouter({
       settings: () => settings,
-      service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn() },
+      service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn(), fillPlace: jest.fn() },
       signingSecret: () => signing,
       tickets: {
         read: async (id) => ended.get(id),
@@ -108,6 +113,7 @@ beforeAll(async () => {
         claimRenewal: jest.fn(),
       },
       signIn: {
+        isBanned: async () => false,
         issue: jest.fn(),
         exchange: jest.fn(),
         limited: jest.fn(),
@@ -131,7 +137,8 @@ beforeAll(async () => {
   server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   target.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  secrets = createRunSecrets(createRunAsker(settings));
+  asker = createRunAsker(settings);
+  secrets = createRunSecrets(asker);
   metadata = {
     domain: 'api.example.test',
     auth: { type: AuthTypeEnum.OAuth, token_exchange_method: null },
@@ -209,6 +216,134 @@ describe('what a run asks the web process to open', () => {
     });
   });
 });
+
+describe("the person's own key for stored texts", () => {
+  const own = Buffer.alloc(32, 0x5c);
+
+  it.each(['responses', 'schedules'] as const)(
+    "is the ticket's user's, for %s, and asked for once in a run",
+    async (purpose) => {
+      deps.findTextKey.mockResolvedValue(own);
+      const store = { getUserTextKey: jest.fn(), addUserTextKey: jest.fn() };
+      const read = createTextKeyReader(store);
+      const lent = createRunSecrets(asker);
+      const keys = await withRunTicket(
+        mintRunTicket(api, signing).ticket,
+        () => Promise.all([read('someone-else', purpose), lent.textKey(purpose)]),
+        { secrets: lent },
+      );
+      expect(keys).toEqual([own, own]);
+      expect(deps.findTextKey.mock.calls).toEqual([['user-1', purpose]]);
+      expect(store.getUserTextKey).not.toHaveBeenCalled();
+    },
+  );
+
+  it('opens what is stored for the user in a process without the key of the deployment', async () => {
+    const deployment = 'ab'.repeat(32);
+    const binding = () => ['kind', 'place'];
+    const shared = createPrivateTextCipher(deployment).seal('shared', binding());
+    const personal = createUserTextCipher(own).seal('personal', binding());
+    deps.findTextKey.mockResolvedValue(own);
+    const store = { getUserTextKey: jest.fn(), addUserTextKey: jest.fn() };
+    const kept = process.env.CREDS_KEY;
+    delete process.env.CREDS_KEY;
+    try {
+      const lent = {
+        secrets: createRunSecrets(asker),
+        grant: { keys: deriveRunKeys(deployment, 'tenant-1'), settings: new Map<string, string>() },
+      };
+      const open = (values: string[]) =>
+        withRunTicket(
+          mintRunTicket(chat, signing).ticket,
+          async () => {
+            const text = await createOwnerTextFactory('schedules', store)('user-1')?.unlock(values);
+            return values.map((value) => text?.open(value, binding));
+          },
+          lent,
+        );
+      await expect(open([shared])).resolves.toEqual(['shared']);
+      expect(deps.findTextKey).not.toHaveBeenCalled();
+      await expect(open([shared, personal])).resolves.toEqual(['shared', 'personal']);
+      expect(store.getUserTextKey).not.toHaveBeenCalled();
+    } finally {
+      process.env.CREDS_KEY = kept;
+    }
+  });
+
+  it("is read by the web process itself from the person's record, and never made there", async () => {
+    const store = createMemoryTextKeys();
+    const add = jest.spyOn(store, 'addUserTextKey');
+    const key = await createUserTextKeys({
+      store,
+      getKey: () => process.env.CREDS_KEY ?? '',
+    }).ensure('user-1');
+    const read = createTextKeyReader(store);
+    await expect(read('user-1', 'responses')).resolves.toEqual(derivePurposeKey(key, 'responses'));
+    await expect(read('user-2', 'responses')).resolves.toBeUndefined();
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('is nothing where the person has none, and is asked for again', async () => {
+    const lent = createRunSecrets(asker);
+    deps.findTextKey.mockResolvedValueOnce(undefined).mockResolvedValueOnce(own);
+    const ask = () => run(() => lent.textKey('responses'));
+    await expect(ask()).resolves.toBeUndefined();
+    await expect(ask()).resolves.toEqual(own);
+  });
+
+  it('fails where the web process cannot read it now, without the reason, and is asked for again', async () => {
+    const lent = createRunSecrets(asker);
+    deps.findTextKey.mockRejectedValueOnce(new Error('mongodb://name:password@db'));
+    const ask = () => run(() => lent.textKey('responses'));
+    const failure = await ask().catch((error: Error) => error);
+    expect(String(failure)).toContain('token_unavailable');
+    expect(String(failure)).not.toContain('password');
+    deps.findTextKey.mockResolvedValueOnce(own);
+    await expect(ask()).resolves.toEqual(own);
+  });
+
+  it('is not given for a purpose that does not exist, nor to a run that has ended', async () => {
+    const want = { kind: 'textKey', purpose: 'messages' };
+    await expect(run(() => asker(RUN_SECRET_PATH, { want }))).rejects.toMatchObject({
+      code: 'invalid_token_request',
+    });
+    const { ticket, ticketId } = mintRunTicket(api, signing);
+    ended.set(ticketId, Date.now() - 1001);
+    await expect(
+      withRunTicket(ticket, () => createRunSecrets(asker).textKey('responses')),
+    ).rejects.toMatchObject({ code: 'run_ended' });
+    expect(deps.findTextKey).not.toHaveBeenCalled();
+  });
+});
+
+it.each(['tool', 'server', 'command'])(
+  'applies the disabled agent secrets setting to a %s',
+  async (kind) => {
+    deps.getConfig.mockResolvedValue({
+      config: {},
+      endpoints: { agents: { capabilities: [] } },
+    });
+    const agentId = 'agent-1';
+    const server = {
+      type: 'streamable-http',
+      url: 'https://files.example.test',
+      requiresOAuth: false,
+    } as const;
+    deps.resolveServers.mockResolvedValue({ files: server });
+    deps.readServerKey.mockResolvedValue({ KEY: 'demo' });
+    deps.readAgentSecret.mockResolvedValue({ KEY: 'demo' });
+    deps.db.listAgentSecrets.mockResolvedValue([
+      { agentId, name: 'SHOP', hosts: [], uses: { coding: true }, setBy: 'editor' },
+    ]);
+    const result = run(async (ask) => {
+      if (kind === 'tool') return ask.agentValues({ agentId, tool: 'flux' });
+      if (kind === 'server')
+        return ask.serverValues({ agentId, server: 'files', target: digestServerTarget(server) });
+      return ask.commands.list(agentId);
+    });
+    await expect(result).rejects.toMatchObject({ code: 'secrets_disabled' });
+  },
+);
 
 describe('the key of an agent for a tool', () => {
   const question = { agentId: 'agent-1', tool: 'flux' };

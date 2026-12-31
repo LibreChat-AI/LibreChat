@@ -1,11 +1,10 @@
-// client/src/hooks/Audio/useTTSBrowser.ts
 import { useRef, useEffect, useState } from 'react';
 import { useRecoilState, useRecoilValue } from 'recoil';
-import { parseTextParts } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import useTextToSpeechBrowser from '~/hooks/Input/useTextToSpeechBrowser';
 import usePauseGlobalAudio from '~/hooks/Audio/usePauseGlobalAudio';
 import useAudioRef from '~/hooks/Audio/useAudioRef';
+import { spokenText } from '~/hooks/Audio/spoken';
 import { logger } from '~/utils';
 import store from '~/store';
 
@@ -59,12 +58,7 @@ const useTTSBrowser = (props?: TUseTextToSpeech) => {
     isMouseDownRef.current = true;
     timerRef.current = window.setTimeout(() => {
       if (isMouseDownRef.current) {
-        const messageContent = content ?? '';
-        const parsedMessage =
-          typeof messageContent === 'string'
-            ? messageContent
-            : parseTextParts(messageContent, true);
-        generateSpeech(parsedMessage);
+        generateSpeech(spokenText(content));
       }
     }, 1000);
   };
@@ -81,10 +75,7 @@ const useTTSBrowser = (props?: TUseTextToSpeech) => {
       cancelSpeech();
       pauseGlobalAudio();
     } else {
-      const messageContent = content ?? '';
-      const parsedMessage =
-        typeof messageContent === 'string' ? messageContent : parseTextParts(messageContent, true);
-      generateSpeech(parsedMessage);
+      generateSpeech(spokenText(content));
     }
   };
 

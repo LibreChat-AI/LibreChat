@@ -160,6 +160,11 @@ describe('AskPopover', () => {
     );
   });
 
+  it('says that nothing was sent while no agent can run', () => {
+    render(<Host initial={view({ errored: true, unavailable: true })} />);
+    expect(screen.getByRole('alert')).toHaveTextContent(/nothing was sent/);
+  });
+
   it('renders a batch through the host card, with Escape wired to move it to the chat', () => {
     const ask = view({
       liveAsk: {

@@ -142,8 +142,25 @@ function relayRefusal(
   done: () => void,
 ): void {
   const chunks: Buffer[] = [];
-  answer.on('data', (chunk: Buffer) => chunks.push(chunk));
+  let size = 0;
+  function collect(chunk: Buffer): void {
+    size += chunk.length;
+    if (size <= REFUSAL_BYTES) {
+      chunks.push(chunk);
+      return;
+    }
+    // A longer answer belongs to the run. Put the prefix back and stream it as usual.
+    answer.pause();
+    answer.off('data', collect);
+    answer.unshift(chunk);
+    if (chunks.length) answer.unshift(Buffer.concat(chunks));
+    begin(answer, res);
+    res.flushHeaders();
+    answer.pipe(res);
+  }
+  answer.on('data', collect);
   answer.once('end', () => {
+    if (size > REFUSAL_BYTES) return done();
     const body = Buffer.concat(chunks);
     const other = isOtherVersion(body.toString());
     if (other) logger.warn('[agent host] A run waits until both processes run the same release');
@@ -213,7 +230,7 @@ export function sendRun(
     upstream.once('response', (answer) => {
       onAnswer?.(answer.headers);
       const refused =
-        answer.statusCode === 503 && Number(answer.headers['content-length']) <= REFUSAL_BYTES;
+        answer.statusCode === 503 && Number(answer.headers['content-length'] ?? 0) <= REFUSAL_BYTES;
       if (refused) relayRefusal(answer, res, protocol, resolve);
       else relay(answer, res, resolve);
     });

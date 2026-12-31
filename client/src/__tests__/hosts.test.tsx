@@ -15,6 +15,7 @@ jest.mock('librechat-data-provider', () => {
     ...actual,
     dataService: {
       ...actual.dataService,
+      getAIEndpoints: () => Promise.resolve({}),
       getSubagentControlReceipt: (...args: unknown[]) => mockReadControl(...args),
     },
   };

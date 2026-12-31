@@ -327,6 +327,10 @@ const textualApplicationTypes = new Set([
 export const isAnthropicTextDocumentType = (mimeType?: string): boolean =>
   mimeType != null && (mimeType.startsWith('text/') || textualApplicationTypes.has(mimeType));
 
+/** Types that a Bedrock model is sent, apart from images: its document formats, and text as text. */
+export const isBedrockDocumentOrTextType = (mimeType?: string): boolean =>
+  isBedrockDocumentType(mimeType) || isAnthropicTextDocumentType(mimeType);
+
 /**
  * MIME types the Anthropic Messages API document path can send to the model
  * (mirrors `isBedrockDocumentType`): PDF via base64, textual types via a
@@ -607,6 +611,19 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
 
 export const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
 
+/** What the file picker offers for Bedrock besides images. */
+export const bedrockAccept: string = [
+  ...new Set([
+    'text/*',
+    ...bedrockDocumentExtensions.split(','),
+    ...Object.entries(codeTypeMapping)
+      .filter(
+        ([name, type]) => !extensionlessCodeNames.has(name) && isBedrockDocumentOrTextType(type),
+      )
+      .flatMap(([name, type]) => [`.${name}`, type]),
+  ]),
+].join(',');
+
 function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
 }
@@ -676,7 +693,7 @@ export const DEFAULT_PPTX_METAFILE_LIMITS = {
 } as const;
 
 export const fileConfig = {
-  retainedFileCleanup: false,
+  retainedFileCleanup: true,
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
   vectorUploadSettleHours: 24,
@@ -789,6 +806,33 @@ export const pdfPageCountSchema = z.object({
 
 export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
 export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
+
+/** An address of a server, without credentials, path or query. */
+const isOrigin = (value: string): boolean => {
+  try {
+    const { protocol, username, password, pathname, search, hash } = new URL(value);
+    return /^https?:$/.test(protocol) && pathname === '/' && !(username + password + search + hash);
+  } catch {
+    return false;
+  }
+};
+
+/** Where uploaded documents are read instead of in the LibreChat server. */
+export const extractionServiceSchema = z
+  .object({
+    url: z
+      .string()
+      .refine(isOrigin, 'Use an address such as http://extraction:8000')
+      .default('http://extraction:8000'),
+    /** The file with the token of the service. */
+    tokenFile: z.string().min(1).default('/run/extraction/token'),
+    /** The longest wait for an answer, with the up to 30 s in which a document waits its turn. */
+    deadlineMs: z.number().int().min(1_000).max(600_000).default(95_000),
+  })
+  .strict();
+
+export type ExtractionServiceConfig = z.input<typeof extractionServiceSchema>;
+export type TExtractionServiceConfig = z.output<typeof extractionServiceSchema>;
 
 export const IMAGE_WATERMARK_POSITIONS = [
   'top-left',
@@ -1025,7 +1069,7 @@ export const fileConfigSchema = z.object({
         }, 'Provide a canonical HTTPS origin without a path, credentials or query.'),
     )
     .optional(),
-  /** Enable only after every replica and rollback target reads retained file destinations. */
+  /** Set false to keep files with vector or code copies. */
   retainedFileCleanup: z.boolean().optional(),
   /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
   deletionRetryLimit: z.number().int().positive().optional(),
@@ -1042,6 +1086,7 @@ export const fileConfigSchema = z.object({
   skills: skillFileConfigSchema.optional(),
   pptxMetafile: pptxMetafileConfigSchema.optional(),
   pdfPageCount: pdfPageCountSchema.optional(),
+  extractionService: extractionServiceSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),
@@ -1286,6 +1331,11 @@ export const knownMimeUniverse: readonly string[] = Array.from(
     ...documentMimeExtensions.map(([mimeType]) => mimeType),
     ...mimeAcceptCategories.flatMap((category) => category.samples),
   ]),
+);
+
+/** The known types that `isBedrockDocumentOrTextType` takes. */
+export const bedrockMimeTypes: readonly string[] = knownMimeUniverse.filter((type) =>
+  isBedrockDocumentOrTextType(type),
 );
 
 const categoryOf = (mimeType: string): MimeUploadCategory => {

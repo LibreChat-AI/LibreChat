@@ -127,6 +127,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
           },
           automaticReplay: { type: Boolean, enum: [false] },
           skipped: { type: Boolean, enum: [true] },
+          signedOut: { type: Boolean, enum: [true] },
           status: {
             type: String,
             required: true,

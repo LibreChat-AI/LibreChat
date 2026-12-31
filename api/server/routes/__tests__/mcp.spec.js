@@ -4453,6 +4453,34 @@ describe('MCP Routes', () => {
       expect(mockResolveAllMcpConfigs).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['get', '/api/mcp/connection/status'],
+      ['get', '/api/mcp/connection/status/test-server'],
+      [
+        'get',
+        '/api/mcp/test-server/oauth/initiate?userId=test-user-id&flowId=test-user-id:test-server',
+      ],
+      ['get', '/api/mcp/oauth/tokens/test-user-id:test-server'],
+      ['post', '/api/mcp/test-server/oauth/bind'],
+      ['get', '/api/mcp/oauth/status/test-user-id:test-server'],
+    ])('refuses %s %s with 403 when user lacks MCP_SERVERS.USE', async (method, path) => {
+      mockMCPUseAllowed = false;
+      const response = await request(app)[method](path);
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'Forbidden: Insufficient permissions' });
+    });
+
+    it('keeps cancel and external OAuth callback working without MCP_SERVERS.USE', async () => {
+      mockMCPUseAllowed = false;
+      require('~/config').getFlowStateManager.mockReturnValue({
+        getFlowState: jest.fn().mockResolvedValue(null),
+      });
+      expect((await request(app).post('/api/mcp/oauth/cancel/test-server')).status).toBe(200);
+      expect(
+        (await request(app).get('/api/mcp/test-server/oauth/callback?error=access_denied')).status,
+      ).toBe(302);
+    });
+
     it('delegates catalog loading and renders the returned tools', async () => {
       const { Constants } = require('librechat-data-provider');
       const pluginKey = `search${Constants.mcp_delimiter}user-server`;

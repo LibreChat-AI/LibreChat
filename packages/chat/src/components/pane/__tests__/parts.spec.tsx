@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import { Profiler, StrictMode, useEffect } from 'react';
+import { ContentTypes } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
@@ -96,14 +97,17 @@ function send(text: string) {
   fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
 }
 
-/** The markup without the ids React numbers by position in the tree, which say nothing. */
+/** The markup without what says nothing: the ids React numbers by position in the tree, those a new
+ *  message is given, and the times, since two drawings can fall in different seconds. */
 const markup = () => {
   const ids = new Map<string, string>();
-  return document.body.innerHTML.replace(/:r[0-9a-z]+:/g, (id) => {
-    const known = ids.get(id) ?? `id-${ids.size}`;
-    ids.set(id, known);
-    return known;
-  });
+  return document.body.innerHTML
+    .replace(/<time [^>]*>[^<]*/g, '<time>')
+    .replace(/:r[0-9a-z]+:|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, (id) => {
+      const known = ids.get(id) ?? `id-${ids.size}`;
+      ids.set(id, known);
+      return known;
+    });
 };
 
 const draws = async (view: (chat: ChatController) => ReactElement): Promise<string[]> => {
@@ -337,19 +341,9 @@ describe('a host', () => {
     expect(all).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the unfinished notice on a stopped blank reply in the panel', async () => {
-    routes['GET /api/messages/saved-chat'] = {
-      body: [
-        prompt,
-        {
-          ...reply,
-          text: '',
-          content: [],
-          unfinished: true,
-          error: false,
-        },
-      ],
-    };
+  const stopped = { ...reply, unfinished: true, error: false, finish_reason: 'cancelled' };
+  const opened = async (last: TMessage) => {
+    routes['GET /api/messages/saved-chat'] = { body: [prompt, last] };
     const chat = createChatController({ defaultTarget: spec });
     render(
       <ChatPanelRoot {...connection} chat={chat}>
@@ -362,9 +356,41 @@ describe('a host', () => {
     );
     await ready(chat);
     act(() => void chat.open('saved-chat'));
+    await screen.findByText(prompt.text);
+  };
 
+  it.each([
+    ['no parts', { text: '', content: [] }],
+    ['plain text', { text: '', content: undefined }],
+  ] satisfies [string, Partial<TMessage>][])(
+    'keeps the row of a reply stopped before its first word, saved with %s',
+    async (_label, body) => {
+      await opened({ ...stopped, ...body });
+      expect(await screen.findByText('com_ui_stopped')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_ui_regenerate' })).toBeInTheDocument();
+    },
+  );
+
+  it('shows the unfinished notice on a blank reply that nobody is known to have stopped', async () => {
+    await opened({ ...stopped, text: '', content: [], finish_reason: undefined });
     const alerts = await screen.findAllByRole('alert');
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toHaveTextContent('com_ui_response_incomplete');
   });
+
+  it.each([
+    ['text', { content: undefined }],
+    ['parts', { text: '', content: [{ type: ContentTypes.TEXT, text: 'North led.' }] }],
+  ] satisfies [string, Partial<TMessage>][])(
+    'ends a reply of %s that the reader stopped with what was written',
+    async (_label, body) => {
+      await opened({ ...stopped, ...body });
+      expect(await screen.findByText('North led.')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      cleanup();
+      await opened({ ...stopped, ...body, finish_reason: undefined });
+      expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_response_incomplete');
+    },
+  );
 });

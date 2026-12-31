@@ -14,6 +14,7 @@ export interface AgentUploadTarget {
   agentProvider: string | undefined;
   endpointType: EModelEndpoint | string | undefined;
   useResponsesApi: boolean | undefined;
+  pdfAsText?: boolean;
 }
 
 /**
@@ -94,5 +95,10 @@ export default function useAgentUploadTarget(
     agentsMap,
   ]);
 
-  return { agentProvider, endpointType, useResponsesApi };
+  return {
+    agentProvider,
+    endpointType,
+    useResponsesApi,
+    pdfAsText: endpointsConfig?.[agentProvider ?? endpoint ?? '']?.pdfAsText,
+  };
 }

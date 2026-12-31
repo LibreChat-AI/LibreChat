@@ -339,7 +339,7 @@ describe('ExpandedPanel', () => {
       expect(active).toHaveAttribute('aria-pressed', 'false');
     });
 
-    describe('on the artifacts page', () => {
+    describe('on a page beside a panel', () => {
       const createArtifactLinks = (onClick = jest.fn()): NavLink[] => [
         ...createLinks(),
         {
@@ -363,6 +363,25 @@ describe('ExpandedPanel', () => {
           );
         },
       );
+
+      it.each([
+        ['/workspace/projects', 'projects'],
+        ['/workspace/projects/6931f0c2', 'projects'],
+        ['/workspace/automations/activity', 'automations'],
+        ['/workspace/automations/activity?schedule=new', 'automations'],
+        ['/workspace/automations/activity?subscription=new', 'automations'],
+        ['/skills/new', 'skills'],
+        ['/prompts/new', 'prompts'],
+      ])('marks the page instead of the panel left open beside it on %s', (route, id) => {
+        const [chats, artifacts] = createArtifactLinks();
+        renderPanel({ route, links: [chats, { ...artifacts, id }] });
+
+        expect(screen.getByTestId(`nav-panel-${id}`)).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAttribute(
+          'aria-pressed',
+          'false',
+        );
+      });
 
       it('still folds the open panel away from its own entry', () => {
         const { onCollapse } = renderPanel({
@@ -555,6 +574,30 @@ describe('ExpandedPanel', () => {
       expect(accountWrapper).toHaveClass('shrink-0');
       expect(accountWrapper).not.toHaveClass('mt-auto');
       expect(accountWrapper?.previousElementSibling).toHaveClass('shrink-0', 'empty:hidden');
+    });
+
+    it('announces waiting chats on the Chats rail entry only when the chat list is hidden', () => {
+      harness.client.setQueryData([QueryKeys.activeJobs], {
+        activeJobIds: ['chat-1'],
+        waitingJobIds: ['chat-1'],
+      });
+
+      const collapsed = renderPanel({ expanded: false });
+      expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAccessibleName(
+        'com_ui_chats, com_a11y_chats_waiting_section',
+      );
+      collapsed.unmount();
+
+      const expandedView = renderPanel({ expanded: true, initialPanel: DEFAULT_PANEL });
+      expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAccessibleName('com_ui_chats');
+      expandedView.unmount();
+
+      renderPanel({
+        expanded: false,
+        workspace: true,
+        route: `/workspace/${DEFAULT_PANEL}`,
+      });
+      expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAccessibleName('com_ui_chats');
     });
   });
 });

@@ -37,6 +37,17 @@ export class Code {
     return list(at(seen, 'execs')).map((exec) => list(at(exec, 'fileNames')).map(String));
   }
 
+  /** Each execution's code, and how its request ended: `answered`, `dropped` or not yet. */
+  async runs(): Promise<{ code: string; ended?: string }[]> {
+    const seen = await (await fetch(`${this.origin}/__debug/uploads`)).json();
+    const execs = at(seen, 'execs');
+    if (!Array.isArray(execs)) return [];
+    return execs.map((exec) => {
+      const ended = at(exec, 'ended');
+      return { code: String(at(exec, 'code')), ...(ended != null && { ended: String(ended) }) };
+    });
+  }
+
   /** The token that each execution was signed in with, oldest first. */
   async bearers(): Promise<unknown[]> {
     const seen = await (await fetch(`${this.origin}/__debug/uploads`)).json();
@@ -45,7 +56,7 @@ export class Code {
   }
 
   async stop(): Promise<void> {
-    if (!this.child || this.child.exitCode != null) return;
+    if (!this.child || this.child.exitCode != null || this.child.signalCode != null) return;
     const ended = once(this.child, 'exit');
     this.child.kill();
     await ended;

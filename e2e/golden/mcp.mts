@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { toNodeHandler } from '@modelcontextprotocol/node';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { Server, createMcpHandler, inputRequired } from '@modelcontextprotocol/server';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { Gate, Timeline } from './timeline.mts';
@@ -17,7 +19,7 @@ export interface Call {
 
 const PREFIX = 'x-golden-';
 const SERVERS = new Set([
-  ...['plain', 'bound', 'parented', 'locked', 'exchanged'],
+  ...['plain', 'bound', 'parented', 'locked', 'exchanged', 'traded'],
   ...['valued', 'keyed', 'renewed', 'placed'],
 ]);
 /** What `/token` hands out and `/locked` then accepts. */
@@ -31,10 +33,11 @@ const PICTURE =
  * - `/plain`: no values from the run in its headers
  * - `/bound` and `/parented`: headers made from the request (see `config.mts`)
  * - `/locked`: answers 401 without the token that `/token` gives for a sign-in
- * - `/exchanged` and `/keyed`: take any token and note it in `bearers`
+ * - `/exchanged` and `/keyed`: take any token but the `refused` ones and note it in `bearers`
  * - `/valued`: a header made from a value the person saved
  * - `/placed`: an address made from one
  * - `/renewed`: answers 401 without the latest token that `/grant` gave, until `expire`
+ * - `/asking`: speaks only the revision in which a tool can ask the person something
  */
 export class Mcp {
   calls: Call[] = [];
@@ -50,12 +53,15 @@ export class Mcp {
   holdTool: Gate | undefined;
   /** What `/exchanged` and `/keyed` were sent as authorization. */
   bearers: string[] = [];
+  /** Tokens that `/exchanged` and `/keyed` answer with 401. */
+  refused = new Set<string>();
   /** How `/grant` was asked for tokens. */
   grants: string[] = [];
   private latest: string | undefined;
   private granted = 0;
   /** Servers that answer as if they were gone. */
   down = new Set<string>();
+  private asking = createAsking();
   private sessions = new Map<
     string,
     { server: string; transport: StreamableHTTPServerTransport }
@@ -93,6 +99,7 @@ export class Mcp {
   clear(): void {
     this.calls = [];
     this.bearers = [];
+    this.refused.clear();
     this.hold = undefined;
     this.together = 0;
     this.waiting = [];
@@ -131,20 +138,33 @@ export class Mcp {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
       return;
     }
-    if (!SERVERS.has(name) || this.down.has(name)) {
+    if ((name !== 'asking' && !SERVERS.has(name)) || this.down.has(name)) {
       req.resume();
       res.writeHead(404).end();
       return;
     }
 
-    if (name === 'exchanged' || name === 'keyed')
-      this.bearers.push(req.headers.authorization ?? '');
+    if (['exchanged', 'traded', 'keyed'].includes(name)) {
+      const bearer = req.headers.authorization ?? '';
+      if (this.refused.has(bearer)) {
+        req.resume();
+        res.writeHead(401, { 'WWW-Authenticate': 'Bearer error="invalid_token"' }).end();
+        return;
+      }
+      this.bearers.push(bearer);
+    }
     const body = req.method === 'POST' ? await readJson(req) : undefined;
     this.note(name, req, body);
     if (this.hold) await this.hold.opened;
     if (this.together > 0 && at(body, 'method') === 'tools/call')
       await this.meet(JSON.stringify(at(body, 'params')));
     if (at(body, 'method') === 'tools/call') await this.holdTool?.opened;
+    if (name === 'asking') {
+      if (at(body, 'params', 'name') !== 'insist') return this.asking(req, res, body);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: at(body, 'id'), result: QUESTION }));
+      return;
+    }
 
     const header = req.headers['mcp-session-id'];
     let transport = typeof header === 'string' ? this.sessions.get(header)?.transport : undefined;
@@ -200,6 +220,64 @@ export class Mcp {
     this.calls.push({ server, method, ...(tool && { tool, args: params.arguments }), headers });
     this.timeline.add('mcp', tool ? `${server} ${tool}` : `${server} ${method}`);
   }
+}
+
+const QUESTION = inputRequired({
+  inputRequests: {
+    name: inputRequired.elicit({
+      message: 'Who are you?',
+      requestedSchema: { type: 'object', properties: { name: { type: 'string' } } },
+    }),
+  },
+});
+
+const BOOKING = inputRequired({
+  inputRequests: {
+    table: inputRequired.elicit({
+      message: 'Who comes, and when?',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          day: { type: 'string', format: 'date', title: 'Day' },
+          people: { type: 'integer', minimum: 1, maximum: 12, title: 'People' },
+          place: { type: 'string', enum: ['Inside', 'Terrace'], title: 'Where to sit' },
+          note: { type: 'string', title: 'Note' },
+        },
+        required: ['day', 'people', 'place'],
+      },
+    }),
+  },
+});
+
+/**
+ * `ask` and `insist` ask who the person is. The SDK refuses the question of `ask` where the call
+ * does not say that somebody can answer. `insist` asks all the same, which is answered above,
+ * without it. `book` returns what it was answered.
+ */
+function createAsking() {
+  const inputSchema = { type: 'object' as const, properties: {} };
+  const handler = createMcpHandler(
+    () => {
+      const info = { name: 'golden-asking', version: '1.0.0' };
+      const server = new Server(info, { capabilities: { tools: {} } });
+      server.setRequestHandler('tools/list', () => ({
+        tools: ['ask', 'insist', 'book'].map((name) => ({
+          name,
+          description: `Asks the person something (${name}).`,
+          inputSchema,
+        })),
+      }));
+      server.setRequestHandler('tools/call', ({ params }, { mcpReq }) => {
+        if (params.name !== 'book') return QUESTION;
+        const answers = mcpReq.inputResponses;
+        if (!answers) return BOOKING;
+        return { content: [{ type: 'text', text: `Booked with ${JSON.stringify(answers)}` }] };
+      });
+      return server;
+    },
+    { legacy: 'reject' },
+  );
+  return toNodeHandler(handler);
 }
 
 function tools(name: string): McpServer {

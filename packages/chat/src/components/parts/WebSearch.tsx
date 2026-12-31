@@ -416,7 +416,7 @@ export default function WebSearch({
                 <div
                   className={classes(
                     toolPanelSpacingClassName,
-                    'border-border-light mt-1.5 max-h-[17.5rem] overflow-y-auto rounded-lg border',
+                    'border-border-light rounded-theme-call mt-1.5 max-h-[17.5rem] overflow-y-auto border',
                   )}
                 >
                   {allSources.map((source, i) => {

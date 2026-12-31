@@ -17,6 +17,15 @@ describe('delete files response', () => {
     });
   });
 
+  it('includes trashedFileIds when files moved to Trash', () => {
+    expect(buildDeleteFilesResponse({ trashedFileIds: ['file-1'] }, 'Unlinked')).toEqual({
+      message: 'Unlinked',
+      deletedFileIds: [],
+      failedFileIds: [],
+      trashedFileIds: ['file-1'],
+    });
+  });
+
   it('names the partial failure so a 200 is not read as a clean delete', () => {
     expect(
       buildDeleteFilesResponse(
@@ -41,9 +50,14 @@ describe('delete files response', () => {
 
 type TestFile = { file_id: string; filename: string };
 
-const input = (file_id: string, owner: string | null): AgentResourceFileInput<TestFile> => ({
+const input = (
+  file_id: string,
+  owner: string | null,
+  trashedAt?: Date | null,
+): AgentResourceFileInput<TestFile> => ({
   file_id,
   owner,
+  ...(trashedAt !== undefined && { trashedAt }),
   file: { file_id, filename: `${file_id}.txt` },
 });
 
@@ -52,7 +66,7 @@ describe('partition agent resource files', () => {
   const owned = input('owned', userId);
   const foreign = input('foreign', 'user-2');
 
-  it('makes an attached file the caller owns a candidate for the delete pass', () => {
+  it('makes an attached active file the caller owns a candidate for Trash', () => {
     expect(
       partitionAgentResourceFiles({
         requestedFileIds: ['owned'],
@@ -79,19 +93,35 @@ describe('partition agent resource files', () => {
     });
   });
 
-  it('only unlinks an attached file whose metadata record is gone', () => {
+  it('only unlinks an attached file already in Trash or missing metadata', () => {
     expect(
       partitionAgentResourceFiles({
-        requestedFileIds: ['missing'],
-        attachedFileIds: ['missing'],
-        files: [],
+        requestedFileIds: ['trashed', 'missing'],
+        attachedFileIds: ['trashed', 'missing'],
+        files: [input('trashed', userId, new Date())],
         toolResource: 'file_search',
         userId,
       }),
     ).toEqual({
       ownedFiles: [],
-      unlinkOnlyFiles: [{ tool_resource: 'file_search', file_id: 'missing' }],
+      unlinkOnlyFiles: [
+        { tool_resource: 'file_search', file_id: 'trashed' },
+        { tool_resource: 'file_search', file_id: 'missing' },
+      ],
     });
+  });
+
+  it('selects the caller’s own record when another user shares the same file_id', () => {
+    const callerRecord = input('shared-id', userId);
+    expect(
+      partitionAgentResourceFiles({
+        requestedFileIds: ['shared-id'],
+        attachedFileIds: ['shared-id'],
+        files: [input('shared-id', 'user-2'), callerRecord, input('shared-id', 'user-3')],
+        toolResource: 'context',
+        userId,
+      }),
+    ).toEqual({ ownedFiles: [callerRecord], unlinkOnlyFiles: [] });
   });
 
   it('does not treat an ownerless record as the caller’s', () => {
@@ -139,19 +169,20 @@ describe('partition agent resource files', () => {
 
 describe('delete agent resource files', () => {
   const userId = 'user-1';
+  const tenantId = 'tenant-1';
 
-  const makeDeps = (sharedFileIds: string[] = [], calls: string[] = []) => ({
-    getSharedResourceFileIds: jest.fn().mockResolvedValue(sharedFileIds),
+  const makeDeps = (usedFileIds: string[] = [], calls: string[] = []) => ({
     removeAgentResourceFiles: jest.fn().mockImplementation(() => {
       calls.push('unlink');
       return Promise.resolve(undefined);
     }),
-    deleteFiles: jest.fn().mockImplementation((files: TestFile[]) => {
-      calls.push('destroy');
-      return Promise.resolve({
-        deletedFileIds: files.map((file) => file.file_id),
-        failedFileIds: [],
-      });
+    getUsedFileIds: jest.fn().mockImplementation(() => {
+      calls.push('checkUsed');
+      return Promise.resolve(usedFileIds);
+    }),
+    trashFile: jest.fn().mockImplementation(() => {
+      calls.push('trash');
+      return Promise.resolve(true);
     }),
   });
 
@@ -163,117 +194,141 @@ describe('delete agent resource files', () => {
     deleteAgentResourceFiles(
       {
         agentId: 'agent_1',
-        agentObjectId: '65f000000000000000000001',
         toolResource: 'file_search',
         requestedFileIds: files.map((file) => file.file_id),
         attachedFileIds: attachedFileIds ?? files.map((file) => file.file_id),
         files,
         userId,
+        tenantId,
       },
       deps,
     );
 
-  it('destroys a file this agent was the last to reference', async () => {
+  it('only unlinks a file already in Trash even when this agent is its last holder', async () => {
     const deps = makeDeps();
+    const file = { ...input('trashed', userId), trashedAt: new Date() };
+    const result = await run([file], deps);
+    expect(deps.removeAgentResourceFiles).toHaveBeenCalledWith({
+      agent_id: 'agent_1',
+      files: [{ tool_resource: 'file_search', file_id: 'trashed' }],
+    });
+    expect(deps.getUsedFileIds).not.toHaveBeenCalled();
+    expect(deps.trashFile).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      unlinkedFileIds: ['trashed'],
+      trashedFileIds: [],
+    });
+  });
+
+  it('unlinks before checking references, then moves an unused owned file to Trash', async () => {
+    const calls: string[] = [];
+    const deps = makeDeps([], calls);
     const result = await run([input('owned', userId)], deps);
 
-    expect(deps.deleteFiles).toHaveBeenCalledWith([{ file_id: 'owned', filename: 'owned.txt' }]);
-    expect(deps.removeAgentResourceFiles).not.toHaveBeenCalled();
+    expect(calls).toEqual(['unlink', 'checkUsed', 'trash']);
+    expect(deps.removeAgentResourceFiles).toHaveBeenCalledWith({
+      agent_id: 'agent_1',
+      files: [{ tool_resource: 'file_search', file_id: 'owned' }],
+    });
+    expect(deps.getUsedFileIds).toHaveBeenCalledWith(['owned'], tenantId);
+    expect(deps.trashFile).toHaveBeenCalledWith(
+      { userId, tenantId, fileId: 'owned' },
+      expect.any(Date),
+      expect.any(Date),
+      expect.any(Date),
+    );
     expect(result).toEqual({
-      outcome: { deletedFileIds: ['owned'], failedFileIds: [] },
-      unlinkedFileIds: [],
-      destroyedFileIds: ['owned'],
+      unlinkedFileIds: ['owned'],
+      trashedFileIds: ['owned'],
     });
   });
 
-  it('excludes the agent by a globally unique identity, not its logical id', async () => {
-    const deps = makeDeps();
-    await run([input('owned', userId)], deps);
-
-    expect(deps.getSharedResourceFileIds).toHaveBeenCalledWith({
-      file_ids: ['owned'],
-      excludeAgentObjectId: '65f000000000000000000001',
-      excludeToolResource: 'file_search',
-    });
-  });
-
-  it('keeps a file another agent still references, unlinking it here only', async () => {
+  it('keeps an owned file that anything else still references, unlinking it only', async () => {
     const deps = makeDeps(['shared']);
     const result = await run([input('shared', userId)], deps);
 
-    expect(deps.deleteFiles).not.toHaveBeenCalled();
     expect(deps.removeAgentResourceFiles).toHaveBeenCalledWith({
       agent_id: 'agent_1',
       files: [{ tool_resource: 'file_search', file_id: 'shared' }],
     });
+    expect(deps.trashFile).not.toHaveBeenCalled();
     expect(result).toEqual({
-      outcome: null,
       unlinkedFileIds: ['shared'],
-      destroyedFileIds: [],
+      trashedFileIds: [],
     });
   });
 
-  it('destroys the last-reference file and unlinks the shared one in the same request', async () => {
+  it('moves the unused file to Trash and keeps the used one in the same request', async () => {
     const deps = makeDeps(['shared']);
     const result = await run([input('shared', userId), input('owned', userId)], deps);
 
-    expect(deps.deleteFiles).toHaveBeenCalledWith([{ file_id: 'owned', filename: 'owned.txt' }]);
     expect(deps.removeAgentResourceFiles).toHaveBeenCalledWith({
       agent_id: 'agent_1',
-      files: [{ tool_resource: 'file_search', file_id: 'shared' }],
+      files: [
+        { tool_resource: 'file_search', file_id: 'shared' },
+        { tool_resource: 'file_search', file_id: 'owned' },
+      ],
     });
-    expect(result.unlinkedFileIds).toEqual(['shared']);
-    expect(result.destroyedFileIds).toEqual(['owned']);
+    expect(result).toEqual({
+      unlinkedFileIds: ['shared', 'owned'],
+      trashedFileIds: ['owned'],
+    });
   });
 
-  it('unlinks a file the caller does not own without asking to destroy it', async () => {
+  it('unlinks a foreign file without checking references or moving it to Trash', async () => {
     const deps = makeDeps();
     const result = await run([input('foreign', 'user-2')], deps);
 
-    expect(deps.getSharedResourceFileIds).not.toHaveBeenCalled();
-    expect(deps.deleteFiles).not.toHaveBeenCalled();
     expect(deps.removeAgentResourceFiles).toHaveBeenCalledWith({
       agent_id: 'agent_1',
       files: [{ tool_resource: 'file_search', file_id: 'foreign' }],
     });
-    expect(result.outcome).toBeNull();
+    expect(deps.getUsedFileIds).not.toHaveBeenCalled();
+    expect(deps.trashFile).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      unlinkedFileIds: ['foreign'],
+      trashedFileIds: [],
+    });
   });
 
   it('touches nothing when the tool resource holds none of the requested files', async () => {
     const deps = makeDeps();
     const result = await run([input('owned', userId)], deps, []);
 
-    expect(deps.getSharedResourceFileIds).not.toHaveBeenCalled();
     expect(deps.removeAgentResourceFiles).not.toHaveBeenCalled();
-    expect(deps.deleteFiles).not.toHaveBeenCalled();
-    expect(result).toEqual({ outcome: null, unlinkedFileIds: [], destroyedFileIds: [] });
+    expect(deps.getUsedFileIds).not.toHaveBeenCalled();
+    expect(deps.trashFile).not.toHaveBeenCalled();
+    expect(result).toEqual({ unlinkedFileIds: [], trashedFileIds: [] });
   });
 
-  it('destroys before removing any reference, so a failed destroy leaves the file attached', async () => {
-    const calls: string[] = [];
-    const deps = makeDeps(['shared'], calls);
-    await run([input('shared', userId), input('owned', userId)], deps);
-
-    expect(calls).toEqual(['destroy', 'unlink']);
-  });
-
-  it('reports what the delete pass deleted rather than what it was handed', async () => {
+  it('moves no file to Trash if unlinking fails', async () => {
     const deps = makeDeps();
-    deps.deleteFiles.mockResolvedValue({
-      deletedFileIds: ['owned'],
-      failedFileIds: ['other-owned'],
-    });
-    const result = await run([input('owned', userId), input('other-owned', userId)], deps);
+    deps.removeAgentResourceFiles.mockRejectedValueOnce(new Error('db write failed'));
 
-    expect(result.destroyedFileIds).toEqual(['owned']);
+    await expect(run([input('owned', userId)], deps)).rejects.toThrow('db write failed');
+    expect(deps.getUsedFileIds).not.toHaveBeenCalled();
+    expect(deps.trashFile).not.toHaveBeenCalled();
   });
 
-  it('passes a partial delete outcome back to the caller', async () => {
+  it('still completes the unlink when moving to Trash fails, leaving the file in the library', async () => {
     const deps = makeDeps();
-    deps.deleteFiles.mockResolvedValue({ deletedFileIds: [], failedFileIds: ['owned'] });
+    deps.getUsedFileIds.mockRejectedValueOnce(new Error('scan unavailable'));
+
     const result = await run([input('owned', userId)], deps);
 
-    expect(result.outcome).toEqual({ deletedFileIds: [], failedFileIds: ['owned'] });
-    expect(deps.removeAgentResourceFiles).not.toHaveBeenCalled();
+    expect(result).toEqual({ unlinkedFileIds: ['owned'], trashedFileIds: [] });
+    expect(deps.trashFile).not.toHaveBeenCalled();
+  });
+
+  it('reports only files whose Trash move actually succeeded', async () => {
+    const deps = makeDeps();
+    deps.trashFile.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const result = await run([input('moved', userId), input('locked', userId)], deps);
+
+    expect(result).toEqual({
+      unlinkedFileIds: ['moved', 'locked'],
+      trashedFileIds: ['moved'],
+    });
   });
 });

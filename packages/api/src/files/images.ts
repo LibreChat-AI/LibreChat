@@ -2,18 +2,15 @@ import path from 'path';
 import { v4 } from 'uuid';
 import { inferMimeType } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type {
-  ImageGenerationResolution,
-  ImageGenerationSetting,
-  PreparedImageBuffer,
-  ResizeImageOptions,
-} from './resize';
+import type { ImageGenerationSetting, PreparedImageBuffer, ResizeImageOptions } from './resize';
 import type { DeleteStoredFile, StoredUploadCleanup } from './orphan';
+import type { ImageGenerationResolution } from './resolution';
 import type { ProviderImage } from './credentials';
 import { prepareGeneratedImage, prepareUploadedImageBuffer } from './resize';
 import { getGeneratedFileDeliveryFields } from './upload/routing';
 import { withStoredUploadCleanup } from './orphan';
 import { requestUiLanguage } from './watermark';
+import { prefixFileName } from '~/utils/files';
 import { generatedImageNames } from './format';
 
 export interface ImagePersistenceUser {
@@ -244,11 +241,12 @@ export async function uploadImageBuffer<TFile = unknown>(
       setting: appConfig?.fileConfig?.imageGeneration,
       toolName,
       uiLanguage: requestUiLanguage(req),
+      resized: resize,
     },
   ));
 
   const resolvedFileId = file_id ?? '';
-  const storageFileName = `${resolvedFileId}-${filename}`;
+  const storageFileName = prefixFileName(`${resolvedFileId}-`, filename ?? '');
   const deliveryMimeType = type || (filename ? inferMimeType(filename, '') : '');
 
   return persistStoredImage({

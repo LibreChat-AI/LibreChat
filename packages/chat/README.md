@@ -230,6 +230,30 @@ const host = createMessagePartsHost({ markdownExtensions: () => extensions });
 Return the same object until the additions change. A host that runs code composes the package's
 block: `CodeBlock` takes the run button as `renderRun` and what the runs printed as `output`.
 
+### Visuals
+
+A fenced block of the language `visual` is drawn as part of the reply. It holds one JSON object: a
+`kind` (`line`, `area`, `bar`, `compare`, `flow`, `timeline` or `calculator`), a `title`, a `summary`
+of one sentence, and the values of its kind:
+
+````md
+```visual
+{"v":1,"kind":"bar","title":"Costs","summary":"Hosting costs most.","unit":"$",
+ "x":["Hosting","Mail"],"series":[{"name":"2026","values":[1200,300]}]}
+```
+````
+
+`v` is the version of the format. The host needs nothing for it, and a page without a visual loads no
+code for one. A calculator's formulas are read by the package and never run as code. The series of an
+`area` overlap and are never stacked, so it does not show the parts of a whole. A number that was
+replaced by a marker such as `[PHONE_1]` leaves a gap, and the values and the table say "hidden".
+
+A block is shown in words, its sentence and a table of its values, where it cannot be drawn: when its
+version or kind is unknown, when it was cut off, or when it holds more than `VISUAL_LIMITS` allows. A
+block with nothing to read stays code. For a surface that draws no visuals, `visualsToText(markdown)`
+puts those words in place of each block, as a copied reply has them, and `visualsToSpeech(markdown)`
+puts the sentence alone.
+
 To build a renderer of your own, the pieces are exported: `markdownElements` and
 `markdownPreviewElements` (the elements, in the shape `react-markdown` takes), `MarkdownBlocks`,
 `MarkdownErrorBoundary`, the plugin lists `BASE_REMARK`, `MATH_REMARK` and `replyRemark`, and
@@ -373,6 +397,31 @@ picks the columns and a type, and the reader can change them; drawing is up to t
 arrive as text, as ClickHouse writes large ones that way. `queryActions` is drawn with the query,
 and with the output where that is shown as plain text.
 
+`clickHouseToolLabel` gives the rows of those tools words of their own, such as "Running SELECT
+query" and "Ran SELECT query" in place of `run_select_query`. Pass it as the `toolLabel` of the parts
+host's tool calls:
+
+```tsx
+import { useMemo } from 'react';
+import { clickHouseToolLabel } from '@librechat/chat/clickhouse';
+import { createMessagePartsHost, MessagePartsHostProvider } from '@librechat/chat/react';
+
+const base = createMessagePartsHost();
+const host = createMessagePartsHost({
+  useToolCallChrome: () => {
+    const chrome = base.useToolCallChrome();
+    return useMemo(() => ({ ...chrome, toolLabel: clickHouseToolLabel }), [chrome]);
+  },
+});
+
+<MessagePartsHostProvider host={host}>{panel}</MessagePartsHostProvider>;
+```
+
+`toolLabel` is asked for each tool of an MCP server, with the tool's name, the server's and
+`localize`, and returns `{ name, running, completed }` or nothing. A function of the host's can
+answer for its own servers. The row of a call, the header of a group and the line of a running
+activity say these words; what the model wrote as the call's intent still comes first.
+
 For other servers, or with something of the host's around the card, use `ClickHouseToolCard` in a
 body of your own. It loads and falls back by itself:
 
@@ -503,7 +552,8 @@ A prompt, and a reply stored as plain text, have no content parts: the row draws
 `MessageBody`. A prompt keeps its line breaks, or renders as light markdown when the reader turned
 that on (`useUserTextPreferences`), and collapses when long if the reader asked for that; a
 reply's text is markdown, with any thinking it carries drawn apart. A failed message draws its
-error card, and a reply that stopped early says so once it is no longer generating.
+error card, and a reply that ended early by itself says so once it is no longer generating. One that a
+person stopped ends with what was written.
 
 A host with a body of its own names it with `renderMessageBody` on the messages host. Editing a
 message needs the host's editor, `renderMessageEditor`; without one a message asked to edit reads
@@ -663,7 +713,7 @@ npm run build:data-provider
 npm run build:client-package
 cd packages/chat
 npm pack
-npm publish ./librechat-chat-0.1.0-next.23.tgz --access public --tag next
+npm publish ./librechat-chat-0.1.0-next.26.tgz --access public --tag next
 ```
 
 After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
@@ -711,7 +761,7 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 | `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatFailureCause`, `ChatAction`, `ChatDisclosure`                                                                                                                                                                |
 | `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `@librechat/chat/clickhouse`     | `ClickHouseToolCard`, `clickHouseToolInfo`, `isClickHouseServer`, `ClickHouseToolCardProps`, `ClickHouseToolInfoOptions`, `ClickHouseChartProps`, `ClickHouseQueryActionsProps`, `ChartConfig`, `ChartType`                                                                                                                                                                                                                                                                                                      |
+| `@librechat/chat/clickhouse`     | `ClickHouseToolCard`, `clickHouseToolInfo`, `clickHouseToolLabel`, `isClickHouseServer`, `ClickHouseToolCardProps`, `ClickHouseToolInfoOptions`, `ClickHouseChartProps`, `ClickHouseQueryActionsProps`, `ChartConfig`, `ChartType`                                                                                                                                                                                                                                                                               |
 | `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 For a chat, use `ChatPanel` or its parts. `ChatPanelRoot` holds a `ChatRoot` of its own, so use
@@ -728,6 +778,9 @@ after installing the candidate over the previous published `next`, when one exis
 
 | Chat            | LibreChat server                                                 | React / React DOM          | TypeScript                                         |
 | --------------- | ---------------------------------------------------------------- | -------------------------- | -------------------------------------------------- |
+| `0.1.0-next.26` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.25` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.24` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.23` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.22` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.21` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
@@ -892,7 +945,7 @@ elements between them, render the parts yourself. This is `ChatPanel`, written o
 | `ChatPanelPicker`   | The menu of what the next turn runs against                                                                                         | `options`: your own choices, above the agents; `describe`: a line and an icon for an agent; `children`: rows at its end |
 | `ChatPanelLink`     | One row of your own in the picker's menu or the history, with their look and keyboard                                               | `label`, `icon`, `onSelect`                                                                                             |
 | `ChatPanelThread`   | The open chat: its saved messages, a running reply and its recovery, the branches                                                   | `children`                                                                                                              |
-| `ChatPanelLanding`  | Your own content for a new chat, above the composer, gone once the first turn runs. It scrolls in a short panel. Not in `ChatPanel` | `children`                                                                                                              |
+| `ChatPanelLanding`  | Your own content for a new chat, above the composer, gone once one message is sent. It scrolls in a short panel. Not in `ChatPanel` | `children`                                                                                                              |
 | `ChatPanelMessages` | The messages, their toolbars and the scrolling                                                                                      | `actions` and `scrollButton`, as `messageActions` and `showScrollButton`; `children`: the next two parts                |
 | `ChatPanelAction`   | A button of your own in each message's toolbar, after LibreChat's. Not in `ChatPanel`                                               | `label`, `icon`, `when`, `onSelect`                                                                                     |
 | `ChatPanelFork`     | Branching the chat into a new one, in the menu of each message's toolbar. Not in `ChatPanel`                                        | None                                                                                                                    |
@@ -905,6 +958,7 @@ elements between them, render the parts yourself. This is `ChatPanel`, written o
 - Render `ChatPanelHistory` only if you want the panel to list chats; without it nothing reads the
   list. The same holds for `ChatPanelPicker` and the list of agents, except that the names of a
   chat's replies come from that list too.
+- An agent in the picker shows its own picture unless `describe` returns an `icon` for it, or `null`.
 - Render one `ChatPanelThread`. A second one would open the same chat twice.
 - Keep the root mounted while parts come and go. Unmounting it, or the thread, closes the panel's
   connection to a running reply, not the reply itself; the next panel on the same `chat` picks it up.

@@ -1,13 +1,13 @@
 import { useLayoutEffect } from 'react';
 import { TriangleAlert } from 'lucide-react';
-import { Button, RetryableError } from '@librechat/client';
+import { RetryableError } from '@librechat/client';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
+import { canRetryError, retryAction } from '~/hooks/useLoadFailure';
 import { usePanelShown } from '~/Providers/ActivePanelContext';
 import { isTransientError } from '~/utils/errors';
 import { useLocalize } from '~/hooks';
 import ErrorCard from './ErrorCard';
 import useAnchor from './anchor';
-import Refresh from './Refresh';
 import { cn } from '~/utils';
 
 interface LoadErrorProps {
@@ -37,6 +37,7 @@ export default function LoadError({
   retryDelaysMs,
 }: LoadErrorProps) {
   const { error, isRetrying, retry } = failure;
+  const canRetry = canRetryError(error);
   const localize = useLocalize();
   const ref = useAnchor<HTMLDivElement>(!beside);
   /** A panel out of sight does not keep asking. */
@@ -82,30 +83,14 @@ export default function LoadError({
         <ErrorCard
           className={cn('shrink-0', className)}
           message={title}
-          actions={
-            /* The wrapper dims a retry in flight. The button itself is never `disabled`, which
-               would drop the focus it holds while it asks. */
-            <span className={cn('flex shrink-0', isRetrying && 'pointer-events-none opacity-50')}>
-              <Button
-                id={id}
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={retry}
-                aria-disabled={isRetrying}
-                aria-busy={isRetrying}
-              >
-                <Refresh spinning={isRetrying} />
-                {localize('com_ui_retry')}
-              </Button>
-            </span>
-          }
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'), id ? { id } : undefined)}
         />
       ) : (
         <RetryableError
           icon={TriangleAlert}
           title={title}
-          onRetry={retry}
+          onRetry={canRetry ? retry : undefined}
           isRetrying={isRetrying}
           autoRetry={shown && isTransientError(error)}
           retryDelaysMs={retryDelaysMs}

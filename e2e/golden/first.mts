@@ -6,11 +6,13 @@ import { performance } from 'node:perf_hooks';
 import type { Document } from 'mongodb';
 import type { Client, Stream } from './client.mts';
 import type { Attempt } from './provider.mts';
+import type { Route } from './remote.mts';
 import type { Json } from './json.mts';
 import type { Row, Verdict } from './rule.mts';
 import type { Name, Pair, Seat } from './seats.mts';
 import { calibrated, RULE, verdict } from './rule.mts';
 import { Case, Harness } from './harness.mts';
+import { ask, PATHS } from './remote.mts';
 import { Gate } from './timeline.mts';
 import { MODELS } from './config.mts';
 import { seats } from './seats.mts';
@@ -22,6 +24,9 @@ import { Chat } from './chat.mts';
  *
  *   node e2e/golden/first.mts --builds <folder> [--calibrate] [--runs 1000] [--block 10] [--warm 20]
  *     [--rounds 20] [--delays 0,5] [--scenes plain,setup,long] [--out result.json]
+ *
+ * The scenes `completions` and `responses` start a run on that API route instead of in chat, for a
+ * change that only such runs meet.
  *
  * The folder holds two installed and built checkouts, `before` and `after`, and for `--calibrate`
  * also `same`, a copy of `after`. They are moved during the run, so npm's links between the
@@ -95,7 +100,8 @@ interface Sample {
 type Next = () => Promise<Json>;
 /** Throws unless the model's request shows the scene, so that a mistake cannot look fast. */
 type Check = (attempt: Attempt) => void;
-type Scene = (harness: Harness) => Promise<{ next: Next; check?: Check }>;
+/** `route` is the API route that starts the runs, for a scene outside the chat. */
+type Scene = (harness: Harness) => Promise<{ next: Next; check?: Check; route?: Route }>;
 
 /** One agent, no tools. */
 const plain: Scene = async (harness) => {
@@ -220,21 +226,37 @@ const long: Scene = async (harness) => {
   };
 };
 
-const SCENE_BY_NAME: Record<string, Scene> = { plain, setup, long };
+/** One agent, no tools, asked through the API. Its answer is stored, so it reaches a chat too. */
+const remote =
+  (route: Route): Scene =>
+  async (harness) => {
+    const agent = await new Case(harness).agent('main');
+    return { route, next: async () => ask(route, agent, 'Hi', { store: true, stream: true }) };
+  };
+
+const SCENE_BY_NAME: Record<string, Scene> = {
+  plain,
+  setup,
+  long,
+  completions: remote('completions'),
+  responses: remote('responses'),
+};
 const unknown = SCENES.filter((name) => !(name in SCENE_BY_NAME));
 if (unknown.length) {
-  console.error(`Unknown scenes: ${unknown.join(', ')}. Use plain, setup or long.`);
+  console.error(
+    `Unknown scenes: ${unknown.join(', ')}. Use ${Object.keys(SCENE_BY_NAME).join(', ')}.`,
+  );
   process.exit(2);
 }
 
-/** Starts the run on one server, follows it as a browser does, and times both points. */
-async function measure(harness: Harness, side: Side, body: Json): Promise<Sample> {
-  const { timeline, provider, owner } = harness;
-  timeline.clear();
-  const hold = new Gate();
-  provider.script(MODELS.main, { text: ['Done'], hold });
+/** Text for the caller of either API route. */
+const isRemoteText = (data: unknown): boolean =>
+  at(data, 'type') === 'response.output_text.delta' ||
+  Boolean(at(data, 'choices', 0, 'delta', 'content'));
+
+/** Starts a chat run and follows it as a browser does. The model answers once it is followed. */
+async function follow({ provider, owner }: Harness, side: Side, body: Json): Promise<Stream> {
   provider.followed = new Gate();
-  const start = performance.now();
   const reply = await side.client.send('/api/agents/chat/agents', {
     token: owner.token,
     headers: PROTOCOL,
@@ -247,15 +269,31 @@ async function measure(harness: Harness, side: Side, body: Json): Promise<Sample
     generationCreatedAt: String(at(reply.body, 'generationCreatedAt')),
   });
   const conversation = text(reply.body, 'conversationId');
-  const stream: Stream = await side.client.stream(
-    `/api/agents/chat/stream/${conversation}?${query}`,
-    {
-      token: owner.token,
-      headers: PROTOCOL,
-      step: 'stream',
-    },
-  );
+  const stream = await side.client.stream(`/api/agents/chat/stream/${conversation}?${query}`, {
+    token: owner.token,
+    headers: PROTOCOL,
+    step: 'stream',
+  });
   provider.followed.open();
+  return stream;
+}
+
+/** Starts the run on one server, and times both points. */
+async function measure(harness: Harness, side: Side, body: Json, route?: Route): Promise<Sample> {
+  const { timeline, provider, owner } = harness;
+  timeline.clear();
+  const hold = new Gate();
+  provider.script(MODELS.main, { text: ['Done'], hold });
+  const start = performance.now();
+  const stream = await (route
+    ? side.client.stream(PATHS[route], {
+        token: owner.key,
+        body,
+        step: 'stream',
+        isText: isRemoteText,
+      })
+    : follow(harness, side, body));
+  if (stream.status >= 300) throw new Error(`${side.name}: ${stream.status}`);
   const model = await timeline.time('provider', MODELS.main, 1, 60_000);
   const first = await timeline.time('client', 'stream first text', 1, 60_000);
   hold.open();
@@ -268,7 +306,8 @@ async function measure(harness: Harness, side: Side, body: Json): Promise<Sample
 async function idle(harness: Harness, client: Client): Promise<void> {
   for (;;) {
     const active = await client.expect('/api/agents/chat/active', { token: harness.owner.token });
-    if (at(active, 'activeJobIds', 0) === undefined) return;
+    const answering = Object.keys(Object(at(active, 'answering')));
+    if (at(active, 'activeJobIds', 0) === undefined && answering.length === 0) return;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
@@ -381,7 +420,7 @@ async function measureScenes(delayMs: number, pair: Pair, names: string[]): Prom
   try {
     const rows: Row[] = [];
     for (const name of names) {
-      const { next, check } = await SCENE_BY_NAME[name](harness);
+      const { next, check, route } = await SCENE_BY_NAME[name](harness);
       const samples: Samples = { before: [], after: [] };
       for (let r = 0; r < ROUNDS; r++) {
         const runs = Math.floor(RUNS / ROUNDS) + (r < RUNS % ROUNDS ? 1 : 0);
@@ -394,7 +433,7 @@ async function measureScenes(delayMs: number, pair: Pair, names: string[]): Prom
             /** A few runs on each side first, which load what the first run of a server loads. */
             for (const side of sides)
               for (let warm = 0; warm < WARM; warm++) {
-                await measure(harness, side, await next());
+                await measure(harness, side, await next(), route);
                 check?.(harness.provider.attempts[harness.provider.attempts.length - 1]);
               }
             for (let done = 0; done < runs; done += BLOCK) {
@@ -402,7 +441,7 @@ async function measureScenes(delayMs: number, pair: Pair, names: string[]): Prom
               const order = (done / BLOCK) % 2 === 0 ? sides : [...sides].reverse();
               for (const side of order) {
                 for (let run = 0; run < Math.min(BLOCK, runs - done); run++) {
-                  these[side.name].push(await measure(harness, side, await next()));
+                  these[side.name].push(await measure(harness, side, await next(), route));
                 }
               }
             }

@@ -1931,6 +1931,33 @@ describe('agent event terminal outcomes', () => {
     );
   });
 
+  it('counts a refused call with a function as not run', async () => {
+    const settleAgentTriggerHandlingOutcome = jest.fn().mockResolvedValue(true);
+    const handler = createAgentEventTerminalHandler({ settleAgentTriggerHandlingOutcome });
+    const step = completedToolStep();
+    if (step.stepDetails.type !== 'tool_calls') throw new Error('Expected tool evidence');
+    const call = {
+      id: 'call-1',
+      type: 'function',
+      function: {
+        name: 'submit_move_mcp_speed-chess',
+        arguments: { gameId: 'game-1' },
+        output: 'Blocked: Denied by policy',
+      },
+    } as Agents.AgentToolCall;
+    step.stepDetails.tool_calls = [call];
+
+    await handler(
+      'conversation-1',
+      job({ agentEventExpectedAction: { toolName: 'submit_move' } }),
+      [step],
+    );
+
+    expect(settleAgentTriggerHandlingOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'completed_no_action' }),
+    );
+  });
+
   it.each(['legacy', 'function'] as const)(
     'does not treat a failed %s foreground call as applied',
     async (shape) => {

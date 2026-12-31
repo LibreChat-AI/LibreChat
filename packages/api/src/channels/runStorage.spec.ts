@@ -22,6 +22,7 @@ import type {
   ChannelRunStorage,
   ChannelRunEnrollment,
   ChannelRunRecord,
+  IUser,
 } from '@librechat/data-schemas';
 import {
   buildPendingBackgroundResponse,
@@ -36,7 +37,7 @@ import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createResponseRetirement } from '~/agents/responses/retirement';
 import { createBackgroundResponsesHost } from '~/agents/responses/host';
 import { createAgentTriggerService } from '~/agents/triggers/service';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { createKeylessText } from '~/protection/private/keys.helper';
 import { createAgentRunEnvelope } from '~/agents/envelope';
 import { createChannelRunHandlers } from './runs';
 
@@ -361,12 +362,13 @@ describe('Responses execution binding', () => {
       const execute = jest.fn(async () => ({ status: 'started' as const }));
       const queue = createBackgroundResponseQueue({
         refuse: async () => {},
+        findUser: async () => ({ role: 'USER' }) as IUser,
         storage: responses,
         enqueue: async (...args) => {
           await service.enqueue(...args);
           throw new Error('Queue acknowledgement lost');
         },
-        authorize: async () => true,
+        authorize: async () => ({ acknowledgementTimeoutMs: 1000 }),
         execute,
       });
       const attached = await responses.attachDelivery(
@@ -587,7 +589,7 @@ describe('Responses execution binding', () => {
     app.post('/runs/:runId/bind', handlers.bindResponse);
     const responses = createBackgroundResponseService({
       storage: createResponseStorage(mongoose),
-      getFileCipher: () => createPrivateTextCipher('ab'.repeat(32)),
+      getOwnerText: createKeylessText,
       authorize: async () => true,
       resolveContinuation: async () => ({
         conversationId: 'conversation',

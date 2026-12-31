@@ -4,7 +4,12 @@ import type { MCPAppCspLimits, TMCPAppOperationLimits } from 'librechat-data-pro
 import type { PluginAuthMethods, TokenMethods } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
 import type { IncomingMessage, ServerResponse } from 'http';
-import type { MCPAppAllowlists, MCPAppsProxyManager, AuthenticatedMCPAppUser } from '../apps';
+import type {
+  ConfirmAppTool,
+  MCPAppAllowlists,
+  MCPAppsProxyManager,
+  AuthenticatedMCPAppUser,
+} from '../apps';
 import type { CheckTool, ToolRequest } from '~/exhibit/live/approve';
 import type { UpstreamTokenProvider } from '../oauth/obo';
 import type { SafeErrorMetadata } from '~/utils/errors';
@@ -29,6 +34,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { createTurnUsage } from '~/insights/record';
 import { assertMCPAppResultFits } from './budget';
 import { buildSandboxResponse } from '../sandbox';
+import { isShortNameTaken } from './scope';
 
 interface MCPAppsBody {
   serverName?: unknown;
@@ -56,6 +62,7 @@ type MCPAppsRequest = Request<object, object, MCPAppsBody> & {
 };
 
 interface Logger {
+  info(message: string): void;
   error(message: string, error?: unknown): void;
 }
 
@@ -220,7 +227,10 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
     error: unknown,
     options: Omit<AppProxyOptions, 'proxy'>,
   ) => {
-    if (options.logExpectedErrors || !isDeniedAppRequest(error)) {
+    if (error instanceof ToolRefusedError) {
+      /** The rules did their work, so this is no error of the server. */
+      dependencies.logger.info(`[${options.label}] Not run: ${error.message}`);
+    } else if (options.logExpectedErrors || !isDeniedAppRequest(error)) {
       dependencies.logger.error(`[${options.label}] Error:`, describeError(error));
     }
     if (!canWriteResponse(response)) {
@@ -393,13 +403,24 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
     proxy: async (manager, context, body, { request, signal }) => {
       const { toolName, arguments: input } = body;
       const args = input ?? {};
+      let confirmTool: ConfirmAppTool | undefined;
       if (typeof toolName === 'string' && isArguments(args)) {
-        const call = { server: context.serverName, tool: toolName, args };
-        if ((await dependencies.checkTool(request, call, signal)) === 'deny') {
-          throw new ToolRefusedError('The rules of this server do not allow this tool.');
-        }
+        const origin = manager.getAppOrigin(context);
+        const call = { server: context.serverName, tool: toolName, args, origin };
+        const check = async (catalog: readonly string[]) => {
+          if ((await dependencies.checkTool(request, { ...call, catalog }, signal)) === 'deny') {
+            throw new ToolRefusedError('The rules of this server do not allow this tool.');
+          }
+        };
+        /** Before anything connects, as if no other tool of the server had this one's short name. */
+        await check([toolName]);
+        confirmTool = async (catalog) => {
+          if (isShortNameTaken(call, catalog)) {
+            await check(catalog);
+          }
+        };
       }
-      return callAppTool(manager, context, toolName, input);
+      return callAppTool(manager, context, toolName, input, confirmTool);
     },
   });
 

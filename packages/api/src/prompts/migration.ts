@@ -48,7 +48,7 @@ export async function checkPromptPermissionsMigration({
   try {
     const db = mongoose.connection.db;
     if (db) {
-      await ensureRequiredCollectionsExist(db);
+      await ensureRequiredCollectionsExist(db, 'check');
     }
 
     const [ownerRole, viewerRole, editorRole] = await Promise.all([
@@ -77,7 +77,8 @@ export async function checkPromptPermissionsMigration({
         : Promise.resolve(null),
       AclEntry.distinct('resourceId', {
         resourceType: ResourceType.PROMPTGROUP,
-        principalType: PrincipalType.USER,
+        // Any entry means it was migrated. Naming every type keeps the index in use.
+        principalType: { $in: Object.values(PrincipalType) },
       }),
     ]);
     const globalPromptGroupIds = new Set<string>(

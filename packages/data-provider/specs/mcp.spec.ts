@@ -86,6 +86,26 @@ describe('MCPOptionsSchema', () => {
       expect(result.success).toBe(true);
     });
 
+    it('accepts an audience for the standard token exchange, from the deployment only', () => {
+      const server = { type: 'streamable-http', url: 'https://mcp-server.com/http' };
+      const obo = { grant_type: 'token-exchange', audience: 'mcp-files' };
+      const accepts = (config: object) => MCPOptionsSchema.safeParse(config).success;
+      const acceptsFromUser = (config: object) =>
+        MCPServerUserInputSchema.safeParse(config).success;
+
+      expect(MCPOptionsSchema.parse({ ...server, obo })).toMatchObject({ obo });
+      expect(accepts({ ...server, obo: { ...obo, resource: server.url, scopes: 'read' } })).toBe(
+        true,
+      );
+      expect(accepts({ ...server, obo: { grant_type: 'token-exchange' } })).toBe(false);
+      expect(accepts({ ...server, obo: { scopes: 'read', audience: 'mcp-files' } })).toBe(false);
+      expect(accepts({ ...server, obo: { ...obo, grant_type: 'jwt-bearer' } })).toBe(false);
+
+      expect(acceptsFromUser({ ...server, obo: { scopes: 'read' } })).toBe(true);
+      expect(acceptsFromUser({ ...server, obo })).toBe(false);
+      expect(acceptsFromUser({ ...server, obo: { ...obo, scopes: 'read' } })).toBe(false);
+    });
+
     it('should reject obo on WebSocket transport', () => {
       const result = MCPOptionsSchema.safeParse({
         type: 'websocket',

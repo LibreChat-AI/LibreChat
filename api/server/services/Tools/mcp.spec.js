@@ -1157,6 +1157,7 @@ describe('reinitMCPServer — OAuth attempt lifetime', () => {
       serverConfig,
     });
 
+    expect(mockDiscoverServerTools).toHaveBeenCalledWith(expect.objectContaining({ serverConfig }));
     expect(result).toMatchObject({
       success: true,
       oauthRequired: true,

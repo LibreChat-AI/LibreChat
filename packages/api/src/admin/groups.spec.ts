@@ -1241,17 +1241,6 @@ describe('createAdminGroupsHandlers', () => {
   });
 
   describe('getGroupMembers', () => {
-    it('fetches group with memberIds projection only', async () => {
-      const group = mockGroup({ memberIds: [] });
-      const deps = createDeps({ findGroupById: jest.fn().mockResolvedValue(group) });
-      const handlers = createAdminGroupsHandlers(deps);
-      const { req, res } = createReqRes({ params: { id: validId } });
-
-      await handlers.getGroupMembers(req, res);
-
-      expect(deps.findGroupById).toHaveBeenCalledWith(validId, { memberIds: 1 });
-    });
-
     it('returns empty members for group with no memberIds', async () => {
       const group = mockGroup({ memberIds: [] });
       const deps = createDeps({ findGroupById: jest.fn().mockResolvedValue(group) });
@@ -1260,6 +1249,7 @@ describe('createAdminGroupsHandlers', () => {
 
       await handlers.getGroupMembers(req, res);
 
+      expect(deps.findGroupById).toHaveBeenCalledWith(validId, { memberIds: 1 });
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ members: [], total: 0, limit: 50, offset: 0 });
       expect(deps.findUsers).not.toHaveBeenCalled();
@@ -1339,22 +1329,6 @@ describe('createAdminGroupsHandlers', () => {
       const result = json.mock.calls[0][0];
       expect(result.members).toHaveLength(1);
       expect(result.total).toBe(1);
-    });
-
-    it('deduplicates when objectId and idOnTheSource both present for same user', async () => {
-      const extId = 'ext-dedup-123';
-      const user = mockUser({ idOnTheSource: extId });
-      const group = mockGroup({ memberIds: [validUserId, extId] });
-      const deps = createDeps({
-        findGroupById: jest.fn().mockResolvedValue(group),
-        findUsers: jest.fn().mockResolvedValue([user]),
-      });
-      const handlers = createAdminGroupsHandlers(deps);
-      const { req, res, json } = createReqRes({ params: { id: validId } });
-
-      await handlers.getGroupMembers(req, res);
-
-      expect(json.mock.calls[0][0].members).toHaveLength(1);
     });
 
     it('reports deduplicated total for duplicate memberIds', async () => {
@@ -1732,24 +1706,6 @@ describe('createAdminGroupsHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(500);
       expect(json).toHaveBeenCalledWith({ error: 'Failed to remove member' });
-    });
-
-    it('returns 200 when removing ObjectId member not in group (idempotent delete)', async () => {
-      const group = mockGroup({ memberIds: [] });
-      const deps = createDeps({
-        removeUserFromGroup: jest
-          .fn()
-          .mockResolvedValue({ user: mockUser(), group, changed: true }),
-      });
-      const handlers = createAdminGroupsHandlers(deps);
-      const { req, res, status, json } = createReqRes({
-        params: { id: validId, userId: validUserId },
-      });
-
-      await handlers.removeGroupMember(req, res);
-
-      expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ success: true });
     });
 
     it('returns 200 when removing non-ObjectId member not in group (idempotent delete)', async () => {

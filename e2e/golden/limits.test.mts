@@ -1,6 +1,8 @@
-import { golden as record, setup } from './harness.mts';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Case, golden as record, setup } from './harness.mts';
 import { arrived, ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
-import type { Case, Seen } from './harness.mts';
+import type { Seen } from './harness.mts';
 import type { Route } from './remote.mts';
 import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
@@ -299,4 +301,56 @@ async function next(route: Route, body: Json, key: string): Promise<Reply> {
     if (reply.status !== 429 || tries === 10) return reply;
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
+}
+
+/** Asks for a slow tool, has the balance end while it runs, and returns what was held meanwhile. */
+async function runsOut(route: Route, isBackground: boolean) {
+  harness.provider.clear();
+  const run = new Case(harness);
+  const agent = await run.agent('main', {
+    tools: ['echo_mcp_plain'],
+    tool_options: { echo_mcp_plain: { run_in_background: true } },
+  });
+  const args = { value: 'one', ...(isBackground && { run_in_background: true }) };
+  const call = { tools: [{ name: 'echo_mcp_plain', args }] };
+  const asked = new Gate();
+  run.script('main', { ...call, wait: asked }, ...(isBackground ? [{ text: ['It runs. '] }] : []), {
+    text: ['Done'],
+  });
+  /* Its own key: one may start 20 runs a minute here. */
+  const key = await remote.key();
+  await left(10_000_000);
+  harness.timeline.clear();
+  const hold = new Gate();
+  harness.mcp.holdTool = hold;
+  const answer = remote.post(route, ask(route, agent, LONG), key);
+  /* Read during the first call, whose cost is taken off what the run holds. */
+  await harness.timeline.reached('provider', 'golden-main');
+  const reserved = await held();
+  asked.open();
+  /* The model has answered as far as it can: only the tool is left. */
+  await harness.timeline.reached('provider', 'golden-main', isBackground ? 2 : 1);
+  await harness.store.settled(async () => (await harness.store.fresh('transactions')).length > 0);
+  await balance(0);
+  hold.open();
+  const { status, body } = await answer;
+  harness.mcp.holdTool = undefined;
+  assert.deepEqual(harness.provider.left(), []);
+  await left(10_000_000);
+  return { status, reserved, isAnswered: JSON.stringify(body).includes('Done') };
+}
+
+/** The credits that runs hold now. */
+async function held(): Promise<number[]> {
+  const [row] = await harness.store.db.collection('balances').find().toArray();
+  const reservations = at(row, 'reservations');
+  return Array.isArray(reservations) ? reservations.map((one) => Number(at(one, 'amount'))) : [];
+}
+
+for (const route of ROUTES) {
+  test(`${route}: a balance that ends while a tool runs in the background`, async () => {
+    const foreground = await runsOut(route, false);
+    assert.equal(foreground.reserved.length, 1);
+    assert.deepEqual(await runsOut(route, true), foreground);
+  });
 }

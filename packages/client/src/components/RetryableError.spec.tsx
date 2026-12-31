@@ -103,11 +103,13 @@ describe('RetryableError', () => {
     );
 
     const button = screen.getByRole('button', { name: 'Retrying' });
+    button.focus();
     expect(button).not.toBeDisabled();
     expect(button).toHaveAttribute('aria-disabled', 'true');
     expect(button).toHaveAttribute('aria-busy', 'true');
     fireEvent.click(button);
     fireEvent.click(button);
+    expect(button).toHaveFocus();
     expect(onRetry).not.toHaveBeenCalled();
     expect(screen.getByRole('status')).toHaveTextContent('Retrying');
   });

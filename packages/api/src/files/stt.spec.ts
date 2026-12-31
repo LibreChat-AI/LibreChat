@@ -1,11 +1,14 @@
 import { Readable } from 'node:stream';
 import { logger } from '@librechat/data-schemas';
+import type { Response } from 'express';
 import {
   resolveSTTLanguage,
+  handleSTTServiceError,
   sanitizeSTTExtraParams,
   prepareOpenAISTTRequest,
   getValidatedLanguageCode,
 } from './stt';
+import { EmptyExtractedTextError } from './upload/errors';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -110,6 +113,52 @@ describe('STT OpenAI request preparation', () => {
   });
 
   describe('prepareOpenAISTTRequest', () => {
+    it.each([undefined, '', '   ', null, ' gpt-transcribe '])(
+      'defaults model %p to gpt-transcribe when url is omitted or empty',
+      (model) => {
+        const audio = Buffer.from('audio');
+        for (const url of [undefined, '', '  ']) {
+          const [, data] = prepareOpenAISTTRequest({ url, model, language: 'pl-PL' }, audio);
+          expect(data).toEqual({ file: audio, model: 'gpt-transcribe', languages: ['pl'] });
+        }
+      },
+    );
+
+    it.each(['', '   '])('preserves string model %p on a custom URL', (model) => {
+      const audio = Buffer.from('audio');
+      const [, data] = prepareOpenAISTTRequest({ ...baseSchema, model, language: 'pl-PL' }, audio);
+      expect(data).toEqual({ file: audio, model, language: 'pl' });
+    });
+
+    it.each([undefined, null])('rejects missing or null model %p on a custom URL', (model) => {
+      const audio = Buffer.from('audio');
+      expect(() => prepareOpenAISTTRequest({ ...baseSchema, model }, audio)).toThrow('model');
+    });
+
+    it.each(['gpt-transcribe', 'gpt-transcribe-2026-03-01'])(
+      'sends the client language as a list for %s and omits it for auto-detection',
+      (model) => {
+        const audio = Buffer.from('audio');
+        const schema = {
+          ...baseSchema,
+          model,
+          extraParams: { language: 'fr', languages: 'de', 'languages[]': 'es' },
+        };
+        const [, data] = prepareOpenAISTTRequest({ ...schema, language: 'pl' }, audio, 'en-US');
+        expect(data).toEqual({ file: audio, model, languages: ['en'] });
+        expect(prepareOpenAISTTRequest(schema, audio)[1]).toEqual({ file: audio, model });
+      },
+    );
+
+    it.each(['whisper-1', 'gpt-4o-transcribe', 'gpt-live-transcribe', 'vendor/gpt-transcribe'])(
+      'keeps the singular language for %s',
+      (model) => {
+        const audio = Buffer.from('audio');
+        const [, data] = prepareOpenAISTTRequest({ ...baseSchema, model }, audio, 'en-US');
+        expect(data).toEqual({ file: audio, model, language: 'en' });
+      },
+    );
+
     it('uses the default OpenAI URL when schema url is omitted', () => {
       const stream = Readable.from(Buffer.from('audio'));
       const [url, data, headers] = prepareOpenAISTTRequest(
@@ -243,5 +292,135 @@ describe('STT OpenAI request preparation', () => {
         'x-end-user': 'user@example.com',
       });
     });
+  });
+});
+
+describe('handleSTTServiceError', () => {
+  const createResponse = () => {
+    const res = {
+      status: jest.fn(),
+      json: jest.fn(),
+      sendStatus: jest.fn(),
+    };
+    res.status.mockReturnValue(res);
+    return res as unknown as Response & {
+      status: jest.Mock;
+      json: jest.Mock;
+      sendStatus: jest.Mock;
+    };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('answers 400 with a stable code and no error log when the transcript is empty', () => {
+    const res = createResponse();
+
+    handleSTTServiceError(
+      new EmptyExtractedTextError('STT service returned no readable text'),
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({
+      code: 'EMPTY_EXTRACTED_TEXT',
+      message: 'com_error_files_no_readable_text',
+    });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('maps speech service refusals to 4xx codes without leaking provider text and keeps other failures as 500', () => {
+    const secret = 'PRIVATE-PROVIDER-TEXT sk-secret-key';
+
+    const refusals: Array<{ status: number; data: unknown; code: string; message: string }> = [
+      {
+        status: 400,
+        data: { error: { message: secret } },
+        code: 'STT_AUDIO_REJECTED',
+        message: 'com_ui_speech_transcription_failed',
+      },
+      {
+        status: 400,
+        data: secret,
+        code: 'STT_AUDIO_REJECTED',
+        message: 'com_ui_speech_transcription_failed',
+      },
+      {
+        status: 413,
+        data: { error: { message: secret } },
+        code: 'STT_AUDIO_TOO_LARGE',
+        message: 'com_ui_speech_audio_too_large',
+      },
+      {
+        status: 415,
+        data: secret,
+        code: 'STT_UNSUPPORTED_AUDIO',
+        message: 'com_ui_speech_audio_unsupported',
+      },
+      {
+        status: 429,
+        data: { error: { message: secret } },
+        code: 'STT_RATE_LIMITED',
+        message: 'com_ui_speech_busy',
+      },
+    ];
+
+    for (const entry of refusals) {
+      jest.clearAllMocks();
+      const res = createResponse();
+      const error = Object.assign(new Error(secret), {
+        response: { status: entry.status, data: entry.data },
+      });
+
+      handleSTTServiceError(error, res);
+
+      expect(res.status).toHaveBeenCalledWith(entry.status);
+      expect(res.json).toHaveBeenCalledWith({ code: entry.code, message: entry.message });
+      expect(logger.error).toHaveBeenCalledWith(
+        `[STT] An error occurred while processing the audio (status ${entry.status}):`,
+        { type: 'Error', status: entry.status },
+      );
+      expect(JSON.stringify(res.json.mock.calls)).not.toContain(secret);
+      expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(secret);
+    }
+
+    const internalCases: Array<{
+      error: Error;
+      expectedMessage: string;
+      expectedLog: Record<string, unknown>;
+    }> = [
+      {
+        error: Object.assign(new Error(secret), { response: { status: 401, data: secret } }),
+        expectedMessage: '[STT] An error occurred while processing the audio (status 401):',
+        expectedLog: { type: 'Error', status: 401 },
+      },
+      {
+        error: Object.assign(new Error(secret), { response: { status: 500, data: secret } }),
+        expectedMessage: '[STT] An error occurred while processing the audio (status 500):',
+        expectedLog: { type: 'Error', status: 500 },
+      },
+      {
+        error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }),
+        expectedMessage: '[STT] An error occurred while processing the audio (timeout):',
+        expectedLog: { type: 'Error', reason: 'timeout' },
+      },
+      {
+        error: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        expectedMessage: '[STT] An error occurred while processing the audio (unreachable):',
+        expectedLog: { type: 'Error', reason: 'unreachable' },
+      },
+    ];
+
+    for (const entry of internalCases) {
+      jest.clearAllMocks();
+      const res = createResponse();
+
+      handleSTTServiceError(entry.error, res);
+
+      expect(res.sendStatus).toHaveBeenCalledWith(500);
+      expect(logger.error).toHaveBeenCalledWith(entry.expectedMessage, entry.expectedLog);
+      expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(secret);
+    }
   });
 });

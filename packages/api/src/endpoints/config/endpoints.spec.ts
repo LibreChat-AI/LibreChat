@@ -306,6 +306,8 @@ describe('createEndpointsConfigService', () => {
                 },
                 capabilities: [AgentCapabilities.execute_code],
                 maxSubagents: 20,
+                recursionLimit: 100,
+                maxRecursionLimit: 80,
               },
             },
           }),
@@ -315,7 +317,11 @@ describe('createEndpointsConfigService', () => {
       const result = await getEndpointsConfig(fakeReq());
 
       expect(result?.[EModelEndpoint.agents]?.allowedProviders).toEqual(['openAI', 'anthropic']);
-      expect(result?.[EModelEndpoint.agents]?.maxSubagents).toBe(20);
+      expect(result?.[EModelEndpoint.agents]).toMatchObject({
+        maxSubagents: 20,
+        recursionLimit: 100,
+        maxRecursionLimit: 80,
+      });
       expect(result?.[EModelEndpoint.agents]).not.toHaveProperty('sdkRuntimes');
     });
 

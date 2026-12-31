@@ -32,7 +32,8 @@
  * answers them or `DELETE /documents`, standing in for a hung RAG API; reset or `{ stall: false }` clears it.
  *
  * `POST /__debug/embed` with `{ mode }` makes `POST /embed` go wrong after the file arrived:
- * `fail` answers 200 with `status: false`, `drop` closes the connection and `hang` never answers.
+ * `fail` answers 200 with `status: false`, `drop` closes the connection, `hang` never answers and
+ * `refuse` answers 400 for files whose name contains `refused`, embedding the others.
  * Reset or an empty mode clears it.
  */
 
@@ -60,7 +61,7 @@ const probes = [];
  *  @type {Array<{ file_id: string; entity_id: string; owner: string; filename: string }>} */
 const stored = [];
 let stallQueries = false;
-/** @type {'' | 'fail' | 'drop' | 'hang'} */
+/** @type {'' | 'fail' | 'drop' | 'hang' | 'refuse'} */
 let embedMode = '';
 /** @type {string[]} */
 const deleted = [];
@@ -143,6 +144,10 @@ async function handleEmbed(req, res) {
     return;
   }
   if (embedMode === 'hang') {
+    return;
+  }
+  if (embedMode === 'refuse' && files[0]?.filename.includes('refused')) {
+    sendJson(res, 400, { detail: 'Error during file processing' });
     return;
   }
   stored.push({

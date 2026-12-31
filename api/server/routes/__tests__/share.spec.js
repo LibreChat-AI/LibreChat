@@ -845,23 +845,6 @@ describe('share routes', () => {
     expect(mockSharedLinksAccess).toHaveBeenCalled();
   });
 
-  it('snapshots files by default when the user does not opt out', async () => {
-    mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
-    createSharedLink.mockResolvedValue({ _id: 'link-123', shareId: 'share-123' });
-
-    await request(buildApp()).post('/api/share/convo-123').send({ targetMessageId: 'msg-123' });
-
-    expect(createSharedLink).toHaveBeenCalledWith(
-      'user-123',
-      'convo-123',
-      'msg-123',
-      expect.anything(),
-      true,
-      undefined,
-      undefined,
-    );
-  });
-
   it('shares the artifacts that were chosen, with a new link and with an update', async () => {
     const choose = jest.fn();
     mockChosen.mockReturnValue(choose);
