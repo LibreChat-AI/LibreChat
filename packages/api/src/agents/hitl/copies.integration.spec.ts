@@ -3,11 +3,12 @@ import { tool } from '@librechat/agents/langchain/tools';
 import { agentsEndpointSchema } from 'librechat-data-provider';
 import { GraphEvents, HookRegistry, executeHooks } from '@librechat/agents';
 import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
-import type { HookCallback } from '@librechat/agents';
+import type { CodeEnvFile, HookCallback } from '@librechat/agents';
 import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
 import { registerPluginHooks } from '~/agents/hooks/runtime';
 import { setPluginHookSource } from '~/agents/hooks/source';
 import { createToolExecuteHandler } from '../handlers';
+import { isCodeFileToolName } from '~/agents/tools';
 import { applyReadRulesToCopies } from './copies';
 import { createRun } from '../run';
 
@@ -22,6 +23,8 @@ interface Turn {
   hooks?: Parameters<typeof createRun>[0]['resolvedToolApprovalHooks'];
   /** Whether a person follows the run and can answer. */
   attended?: boolean;
+  /** Files that reach the sandbox only when a call needs them. */
+  waiting?: CodeEnvFile[];
 }
 
 let threads = 0;
@@ -33,13 +36,16 @@ function startTurn({
   rules,
   hooks,
   attended = false,
+  waiting = [],
 }: Turn) {
   const ran: unknown[] = [];
+  const given: unknown[] = [];
   const thread_id = `copies-${threads++}`;
   const build = async () => {
     const write = tool(
-      async (input) => {
+      async (input, config) => {
         ran.push(input);
+        given.push(config.toolCall?._injected_files);
         return 'saved';
       },
       { name, description: 'Writes an artifact', schema },
@@ -61,6 +67,7 @@ function startTurn({
       customHandlers: {
         [GraphEvents.ON_TOOL_EXECUTE]: createToolExecuteHandler({
           loadTools: async () => ({ loadedTools: [write] }),
+          provisionFiles: async (names) => (names.some(isCodeFileToolName) ? waiting : []),
         }),
       },
       agents: [
@@ -92,6 +99,7 @@ function startTurn({
   const started = build();
   return {
     ran,
+    given,
     async play() {
       const run = await started;
       await run.processStream({ messages: [new HumanMessage('Make a page')] }, config);
@@ -158,6 +166,22 @@ describe('a person who follows the run', () => {
     const resumed = await turn.answer({ type: 'approve' });
     expect(resumed.getInterrupt()).toBeUndefined();
     expect(turn.ran).toHaveLength(1);
+  });
+
+  it('gets the files into the copy that was approved after the pause', async () => {
+    const file: CodeEnvFile = {
+      id: 'file-1',
+      name: 'a.txt',
+      kind: 'user',
+      resource_id: 'user-1',
+      storage_session_id: 'session-1',
+    };
+    const turn = startTurn({ attended: true, rules, waiting: [file] });
+    await turn.play();
+    expect(turn.given).toEqual([]);
+
+    await turn.answer({ type: 'approve' });
+    expect(turn.given).toEqual([[file]]);
   });
 
   it('is told so in the question when only reading is asked about', async () => {
