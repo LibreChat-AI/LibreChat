@@ -1,6 +1,6 @@
 import type { AgentInputs } from '@librechat/agents';
 
-/** How to write the `visual` block that `@librechat/chat` draws (`packages/chat/src/core/visual`).
+/** How to write the `visual` block that `@librechat/chat` draws (`packages/data-provider/src/visual`).
  *  Every chat carries it, so each sentence has to earn its tokens. */
 export const visualsPrompt = `# Visuals
 You can draw one small visual in an answer where it says more than words: a trend, a comparison, a process, dates, or a result with numbers to try. Draw more only if asked, and none for a simple fact, a short list, code, or content to keep or edit.
