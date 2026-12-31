@@ -21,17 +21,12 @@ function viewed(name: string, id = name): TAttachment {
     filename: `${id}-${name}`,
     originalName: name,
     filepath: `/images/user-1/${id}-${name}`,
-    user: 'user-1',
-    object: 'file',
-    embedded: false,
-    usage: 0,
-    bytes: 1385,
     width: 1600,
     height: 900,
     messageId: 'message-1',
     toolCallId: 'call-1',
     viewed: true,
-  };
+  } as TAttachment;
 }
 
 const show = (ui: ReactElement) =>

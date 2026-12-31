@@ -656,7 +656,7 @@ const READ_FILE_DEF: LCTool = Object.freeze({
 
 /** The SDK sends a picture with the next model request only. */
 const PICTURE_ONCE_INSTRUCTIONS =
-  'You see a picture only in the step right after reading it; later only its line of text remains. Read it again to look again, and read two pictures in the same turn to compare them.';
+  'You see a picture only in the step right after reading it; later only its line of text remains. Read it again to look again, and read two pictures in the same turn to compare them. If one is omitted because they were too large together, read it by itself.';
 
 const CODE_READ_FILE_DESCRIPTION = `Read a known code-sandbox file. Text is line-numbered and truncates around 256KB; png, jpeg, gif, and webp images return as visual content. ${PICTURE_ONCE_INSTRUCTIONS}
 
