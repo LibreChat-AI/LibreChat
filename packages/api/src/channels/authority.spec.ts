@@ -75,6 +75,10 @@ let retireCredential: jest.Mock<Promise<void>, [ChannelRunRecord]>;
 let app: express.Express;
 let fakeNow: number | undefined;
 let interactive: Pick<BackgroundResponsesHost, 'readInteractiveReview' | 'submitInteractiveReview'>;
+const getAgentName = jest.fn(
+  async (id: string, _tenantId: string | undefined, _viewer: { userId: string }) =>
+    id === 'agent_planner' ? 'Planner' : undefined,
+);
 const tenantId = 'tenant-channel-authority';
 const token = 'test-channel-service-bearer-32-characters';
 const scoped = (work: () => Promise<void>) => () => tenantStorage.run({ tenantId }, work);
@@ -213,7 +217,7 @@ beforeEach(async () => {
   };
   const runs = createChannelRunHandlers({
     now: () => fakeNow ?? Date.now(),
-    interactive,
+    interactive: { ...interactive, getAgentName },
     responseCredential,
     retireCredential,
     storage,
@@ -1189,6 +1193,25 @@ it.each(['per_user', 'shared'] as const)(
         intentId: 'saved-native-intent',
         decision: { actionId: 'native-action', answer: 'Private saved answer' },
       };
+      const asks = (agent_id: string) =>
+        jest.mocked(interactive.readInteractiveReview).mockResolvedValueOnce({
+          ...savedView,
+          pendingAction: {
+            actionId: 'native-action',
+            expiresAt: Date.now() + 60000,
+            payload: { type: 'tool_input', id: 'batch', requests: [], subagent: { agent_id } },
+          },
+        });
+      asks('agent_planner');
+      const nested = await post(`${base}/review`).send(body).expect(200);
+      expect(nested.body.askingAgent).toBe('Planner');
+      expect(getAgentName).toHaveBeenCalledWith('agent_planner', tenantId, {
+        userId: users[0].id,
+      });
+      asks('agent_hidden');
+      const hidden = await post(`${base}/review`).send(body).expect(200);
+      expect(hidden.body).not.toHaveProperty('askingAgent');
+      expect(view.body).not.toHaveProperty('askingAgent');
       jest.mocked(interactive.readInteractiveReview).mockImplementation(async () => ({
         ...savedView,
         pendingDecision,
