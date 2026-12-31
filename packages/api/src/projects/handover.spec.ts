@@ -1,12 +1,29 @@
+import express from 'express';
+import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
+import request from 'supertest';
+import { Readable } from 'node:stream';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels, projectFileRefs } from '@librechat/data-schemas';
-import { AccessRoleIds, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
+import {
+  AccessRoleIds,
+  FileContext,
+  FileSources,
+  PrincipalType,
+  ResourceType,
+  SystemRoles,
+} from 'librechat-data-provider';
 import type { AllMethods, IChatProject, RecordAuditEntryInput } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ProjectHandOverDeps, ProjectHandOverHandlers } from './handover';
 import { canOpenProject, checkProjectAccess, projectReaderFor } from './access';
+import { createS3ImageHandler, createS3ImageResolver } from '~/cdn/s3-images';
+import { createImageAuthorizationMiddleware } from '~/images/authorization';
+import { createFileResponder } from '~/files/serve';
+import { createProjectChatHandlers } from './chats';
+import { createProjectHandlers } from './handlers';
 import { createProjectHandOver } from './handover';
+import { canReadFile } from '~/files/access';
 
 jest.setTimeout(60_000);
 
@@ -776,4 +793,226 @@ describe('at the same moment', () => {
     spy.mockRestore();
     expect(projectFileRefs(await stored())).toEqual([{ file_id: 'late', user: eva }]);
   });
+
+  it.each([false, true])(
+    'preserves S3 picture access parity across /images, file download, and project routes after handover (leave=%s)',
+    async (leave) => {
+      const s3Env = { AWS_BUCKET_NAME: 'test-bucket', AWS_REGION: 'us-east-1' };
+      const base = 'https://test-bucket.s3.us-east-1.amazonaws.com';
+      const sig = '?X-Amz-Date=20250101T000000Z&X-Amz-Expires=120&X-Amz-Signature=expired';
+      const olgaFile = 'olga-pic__photo.png';
+      const evaFile = 'eva-pic__photo.png';
+      const olgaKey = `images/${olga}/${olgaFile}`;
+      const evaKey = `images/${eva}/${evaFile}`;
+
+      const [olgaPic, evaPic] = await Promise.all([
+        mongoose.models.File.create({
+          file_id: 'olga-pic',
+          user: olga,
+          filename: 'olga-pic.png',
+          filepath: `${base}/${olgaKey}${sig}`,
+          storageKey: olgaKey,
+          type: 'image/png',
+          bytes: 14,
+          embedded: true,
+          source: FileSources.s3,
+          context: FileContext.message_attachment,
+        }),
+        mongoose.models.File.create({
+          file_id: 'eva-pic',
+          user: eva,
+          filename: 'eva-pic.png',
+          filepath: `${base}/${evaKey}${sig}`,
+          storageKey: evaKey,
+          type: 'image/png',
+          bytes: 14,
+          embedded: true,
+          source: FileSources.s3,
+          context: FileContext.message_attachment,
+        }),
+      ]);
+
+      await projects().updateOne(
+        { _id: new mongoose.Types.ObjectId(projectId) },
+        {
+          $set: {
+            file_ids: ['olga-pic', 'eva-pic'],
+            contributed: [{ file_id: 'eva-pic', user: eva }],
+          },
+        },
+      );
+
+      const chat = await addChat(olga, 'Shared picture chat');
+      await mongoose.models.Message.create({
+        messageId: id(),
+        conversationId: chat.conversationId,
+        user: olga,
+        text: 'Picture attached',
+        isCreatedByUser: true,
+        files: [
+          {
+            file_id: 'olga-pic',
+            filepath: olgaPic.filepath,
+            filename: 'olga-pic.png',
+            type: 'image/png',
+            source: FileSources.s3,
+          },
+        ],
+      });
+      const shared = await methods.shareProjectChat({
+        author: olga,
+        projectId,
+        conversationId: chat.conversationId,
+        files: true,
+      });
+      expect(shared.ok).toBe(true);
+      if (!shared.ok) return;
+      const sharedChatId = shared.value.chatId;
+
+      expect((await handOver({ leave })).status).toBe(200);
+      expect((await stored()).user).toBe(milo);
+
+      const fileAccessDeps = {
+        getAgents: methods.getAgents,
+        getResourcePermissionsMap: async ({
+          userId,
+          role,
+          resourceType,
+          resourceIds,
+        }: {
+          userId: string;
+          role?: string;
+          resourceType: ResourceType;
+          resourceIds: Array<string | { toString(): string }>;
+        }) =>
+          methods.getEffectivePermissionsForResources(
+            await methods.getUserPrincipals({ userId, role }),
+            resourceType,
+            resourceIds.map(String),
+          ),
+      };
+
+      const serveFile = createFileResponder({
+        cleanFileName: (name) => name,
+        getContentDisposition: (name, disposition) => `${disposition}; filename="${name}"`,
+        getStrategyFunctions: () => ({
+          getDownloadStream: async (_req, filepath) => Readable.from([`bytes:${filepath}`]),
+        }),
+      });
+      const projectHandlers = createProjectHandlers({ ...methods, serveFile });
+      const chatHandlers = createProjectChatHandlers({
+        ...methods,
+        getFiles: (filter: object) => methods.getFiles(filter, null, {}),
+        getUserNames: async () => new Map(),
+        getAppConfig: async () => undefined,
+        continueChat: jest.fn(),
+        serveFile,
+      });
+
+      const prevSecret = process.env.JWT_REFRESH_SECRET;
+      const prev2fa = process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+      process.env.JWT_REFRESH_SECRET = 'handover-s3-secret';
+      process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'false';
+
+      try {
+        const app = express();
+        app.use(
+          '/images',
+          createImageAuthorizationMiddleware(
+            { secureImageLinks: true },
+            {
+              getS3Images: createS3ImageResolver({ env: s3Env }),
+              getS3Files: methods.getS3Files,
+              canReadFile: (viewer, file) => canReadFile(viewer, file, fileAccessDeps),
+              isTrashedImagePath: methods.isTrashedImagePath,
+              parseCookies: (header) =>
+                Object.fromEntries(header.split(';').map((part) => part.trim().split('=', 2))),
+              isOpenIdReuseEnabled: () => false,
+              isBanned: async () => false,
+              getBasePath: () => '',
+              findSession: async () => ({ _id: 'session' }),
+              getUserById: methods.getUserById,
+              getAgent: methods.getAgent,
+              getImageConfig: async () => ({ secureImageLinks: true }),
+              getUserPrincipals: methods.getUserPrincipals,
+              hasCapabilityForPrincipals: methods.hasCapabilityForPrincipals,
+              hasPermission: methods.hasPermission,
+            },
+          ),
+          createS3ImageHandler({
+            env: s3Env,
+            getClient: () => ({
+              send: async () => ({
+                Body: Readable.from([Buffer.from('S3_IMAGE_BYTES')]),
+                ContentLength: 14,
+              }),
+            }),
+          }),
+        );
+        app.get('/projects/:projectId/files/:fileId', async (req, res) => {
+          await projectHandlers.openProjectFile(
+            Object.assign(req, {
+              user: { id: String(req.headers.user), role: SystemRoles.USER },
+            }) as never,
+            res,
+          );
+        });
+        app.get('/projects/:projectId/chats/:chatId/files/:fileId', async (req, res) => {
+          await chatHandlers.openFile(
+            Object.assign(req, {
+              user: { id: String(req.headers.user), role: SystemRoles.USER },
+            }) as never,
+            res,
+          );
+        });
+
+        const cookieFor = (userId: string) =>
+          `refreshToken=${jwt.sign({ id: userId }, 'handover-s3-secret', { expiresIn: '1h' })}`;
+
+        const expectedProjectStatus = (actor: string) => {
+          if (actor === milo || actor === eva) return 200;
+          if (actor === olga) return leave ? 404 : 200;
+          return 404;
+        };
+
+        for (const actor of [olga, milo, eva, adam]) {
+          const expected = expectedProjectStatus(actor);
+          expect(
+            (await request(app).get(`/projects/${projectId}/files/olga-pic`).set('user', actor))
+              .status,
+          ).toBe(expected);
+          expect(
+            (await request(app).get(`/projects/${projectId}/files/eva-pic`).set('user', actor))
+              .status,
+          ).toBe(expected);
+          expect(
+            (
+              await request(app)
+                .get(`/projects/${projectId}/chats/${sharedChatId}/files/olga-pic`)
+                .set('user', actor)
+            ).status,
+          ).toBe(expected);
+
+          for (const [ownerId, fileName, fileDoc] of [
+            [olga, olgaFile, olgaPic],
+            [eva, evaFile, evaPic],
+          ] as const) {
+            const downloadAllowed = await canReadFile(
+              { id: actor, role: SystemRoles.USER },
+              { file_id: fileDoc.file_id, user: ownerId },
+              fileAccessDeps,
+            );
+            const imageRes = await request(app)
+              .get(`/images/${ownerId}/${fileName}`)
+              .set('Cookie', cookieFor(actor));
+            expect(downloadAllowed).toBe(actor === ownerId);
+            expect(imageRes.status).toBe(downloadAllowed ? 200 : 403);
+          }
+        }
+      } finally {
+        process.env.JWT_REFRESH_SECRET = prevSecret;
+        process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = prev2fa;
+      }
+    },
+  );
 });
