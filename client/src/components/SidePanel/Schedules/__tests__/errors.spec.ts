@@ -306,3 +306,11 @@ it('counts a server that was down as back only once it answers', () => {
     isServerBack({ ...signIn, reason: 'consent_expired' }, { state: 'connected', canUse: true }),
   ).toBe(false);
 });
+
+it.each([
+  ['start_after_end', 'com_ui_schedule_start_after_end'],
+  ['max_runs_used', 'com_ui_schedule_max_runs_used'],
+])('says what is wrong with the timing for %s', (code, label) => {
+  const error = Object.assign(new Error('refused'), { response: { status: 400, data: { code } } });
+  expect(scheduleMCPErrorMessage(error, (key) => key)).toBe(label);
+});

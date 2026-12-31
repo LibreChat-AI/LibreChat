@@ -21,6 +21,8 @@ import {
   TooltipAnchor,
 } from '@librechat/client';
 import type { ScheduleFrequency, TSchedule } from 'librechat-data-provider';
+import type { ComponentProps } from 'react';
+import type { BoundField } from '~/components/SidePanel/Schedules/Bounds';
 import type { SaveState } from '~/components/Workspace/Page/Status';
 import {
   LeaveHistoryGuard,
@@ -54,6 +56,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import Consent from '~/components/SidePanel/Schedules/Consent';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import Bounds from '~/components/SidePanel/Schedules/Bounds';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { activityHref } from '~/components/Workspace/paths';
 import BackButton from '~/components/SidePanel/BackButton';
@@ -81,6 +84,18 @@ const PLACEHOLDER: TSchedule = {
   createdAt: '',
   updatedAt: '',
 };
+
+function BoundLabel({ id, label, children }: ComponentProps<BoundField>) {
+  const page = useWorkspace();
+  return (
+    <div data-agent-field={page ? '' : undefined} className="flex flex-col gap-1">
+      <Label id={id} variant="secondary">
+        {label}
+      </Label>
+      {children}
+    </div>
+  );
+}
 
 interface SchedulePanelEditorProps {
   /** Stored schedule when editing, or undefined when creating. */
@@ -695,20 +710,12 @@ function SchedulePanelBody({
                   )}
                 />
               </div>
-              {cadence.canEnd && (
-                <div data-agent-field={page ? '' : undefined} className="flex flex-col gap-1">
-                  <Label id="schedule-panel-end-label" variant="secondary">
-                    {localize('com_ui_schedule_ends')}
-                  </Label>
-                  <DateField
-                    f={f}
-                    id="schedule-panel-end"
-                    name="endDate"
-                    labelledBy="schedule-panel-end-label"
-                    describedBy={cadence.endError ? 'schedule-panel-cadence-message' : undefined}
-                  />
-                </div>
-              )}
+              <Bounds
+                f={f}
+                prefix="schedule-panel"
+                messageId="schedule-panel-cadence-message"
+                Field={BoundLabel}
+              />
               {problem != null ? (
                 <p
                   id="schedule-panel-cadence-message"
