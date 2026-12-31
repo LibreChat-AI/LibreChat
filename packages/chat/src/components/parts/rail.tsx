@@ -6,10 +6,14 @@ import {
   useLayoutEffect,
   useSyncExternalStore,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { cn } from '@librechat/client';
 import { CircleMinus } from 'lucide-react';
 import type { ReactNode, RefObject } from 'react';
 import { ROW_GLYPH_SLOT, FOLD_GLYPH_SELECTOR } from './rows';
+import { LANDED } from '../../react/travel';
+import { onFrame } from '../travel/trip';
+import { seatOf } from '../travel/page';
 
 /**
  * Whether a fold's rail is under the pointer. The rail lives in the panel and
@@ -167,9 +171,14 @@ function useBranchCenters(railRef: RefObject<HTMLButtonElement>) {
       measure();
     });
     children.observe(panel, { childList: true });
+    /** A request that moves to or from its call slides the rows below it. */
+    const unfollow = onFrame((call) => seatOf(panel, call) != null && flushSync(measure));
+    document.addEventListener(LANDED, measure);
     return () => {
       resize.disconnect();
       children.disconnect();
+      unfollow();
+      document.removeEventListener(LANDED, measure);
     };
   }, [railRef]);
   return centers;

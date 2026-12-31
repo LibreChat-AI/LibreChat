@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import { createContext, useContext } from 'react';
+import { Provider, createStore } from 'jotai';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { MessageScrollingInput } from '../useMessageScrolling';
@@ -34,6 +35,8 @@ jest.mock('../messageLayout', () => ({
 
 import useMessageScrolling from '../useMessageScrolling';
 import { reconcileMessageContentLayout } from '../messageLayout';
+import { heldActionsAtom } from '../../seats';
+import { setMoving } from '../../travel';
 
 const mockReconcileMessageContentLayout = reconcileMessageContentLayout as jest.Mock;
 
@@ -236,6 +239,48 @@ describe('useMessageScrolling resize reconciliation', () => {
      *  scrollIntoView helper, so an answer arriving a few pixels at a time flows
      *  instead of lurching once every throttle window. */
     expect(scrollable.scrollTop).toBe(800);
+  });
+
+  describe('with a request above the message field', () => {
+    const renderAtEnd = (requests: string[]) => {
+      const store = createStore();
+      store.set(heldActionsAtom, requests);
+      render(
+        <Provider store={store}>
+          <ScrollingHarness />
+        </Provider>,
+      );
+      const scrollable = screen.getByTestId('scrollable');
+      const size = (name: 'scrollHeight' | 'clientHeight', value: number) =>
+        Object.defineProperty(scrollable, name, { value, configurable: true });
+      size('scrollHeight', 1000);
+      size('clientHeight', 400);
+      resize('scrollable');
+      scrollable.scrollTop = 600;
+      return { scrollable, size };
+    };
+    /** As in the browser: only what changed its size is told. */
+    const resize = (part: 'scrollable' | 'content') => {
+      const entry = { target: screen.getByTestId(part), contentRect: { width: 500 } };
+      act(() => MockResizeObserver.last()?.callback([entry as never], {} as ResizeObserver));
+    };
+
+    it('keeps the end of the chat in view when the request takes its room', () => {
+      const { scrollable, size } = renderAtEnd(['action-1']);
+      size('clientHeight', 250);
+      resize('scrollable');
+      expect(scrollable.scrollTop).toBe(750);
+    });
+
+    it('leaves the chat where a moving request puts it', () => {
+      const { scrollable, size } = renderAtEnd(['action-1']);
+      setMoving(true);
+      scrollable.scrollTop = 420;
+      size('scrollHeight', 1100);
+      resize('content');
+      setMoving(false);
+      expect(scrollable.scrollTop).toBe(420);
+    });
   });
 
   it('leaves the view where it is while a response grows with following off', () => {

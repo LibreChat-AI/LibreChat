@@ -254,7 +254,10 @@ export default function MessagesView({
   const overlayConversationId = conversationId ?? Constants.NEW_CONVO;
   const nav = renderNav?.({ conversationId: treeConversationId, scrollableRef });
   return (
-    <div className="relative flex-1 overflow-hidden overflow-y-auto">
+    <div
+      className="relative flex-1 overflow-hidden overflow-y-auto"
+      data-chat-view={primary ? '' : undefined}
+    >
       {/* `NAV_CLEARANCE` keys off this mark, so controls give way only where a rail is drawn and
           its box reaches the column. */}
       <div className="relative h-full" data-message-nav={nav == null ? undefined : ''}>
@@ -269,8 +272,9 @@ export default function MessagesView({
           )}
           onScroll={debouncedHandleScroll}
           ref={scrollableRef}
+          data-chat-scroll=""
         >
-          <div ref={contentRef} className="flex flex-col pt-14 pb-9">
+          <div ref={contentRef} data-chat-content="" className="flex flex-col pt-14 pb-9">
             {messagesTree === null || messagesTree?.length === 0 ? (
               <div
                 className={cn(

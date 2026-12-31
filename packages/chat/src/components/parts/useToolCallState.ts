@@ -15,6 +15,7 @@ import { useToolPause } from '../../react/parts/pause';
 import useRowHandoff from '../../react/parts/handoff';
 import useExpandCollapse from './useExpandCollapse';
 import { isError } from '../../core/parts/output';
+import { SeatContext } from '../../react/seats';
 import { useFailedReveal } from './reveal';
 
 export interface ToolCallState {
@@ -127,10 +128,13 @@ export default function useToolCallState({
     (phase === 'completed' || (generatedLabel && phase === 'failed')) &&
     !keepRow &&
     !(keepLabelRow && !generatedLabel);
-  const showCode = bare || expanded;
+  /** A request that waits for this call stands under its row. The row opens and closes that, and
+   *  the call's own details, which say the same, stay closed. */
+  const seat = useContext(SeatContext);
+  const showCode = seat == null ? bare || expanded : seat.open;
   /** A bare panel is open without the reader expanding it, so it asks for the stored part too. */
   useToolContentRequest(bare);
-  const { style: expandStyle, ref: expandRef } = useExpandCollapse(showCode);
+  const { style: expandStyle, ref: expandRef } = useExpandCollapse(seat == null && showCode);
   const rowRef = useRowHandoff(bare);
   const revealBareFailure = useCallback(
     (claimFocus: () => boolean) => {
@@ -144,12 +148,16 @@ export default function useToolCallState({
   );
   useFailedReveal(bare && phase === 'failed', revealBareFailure);
   const toggleCode = useCallback(() => {
+    if (seat != null) {
+      seat.toggle();
+      return;
+    }
     const next = !showCode;
     setExpansionOverride(next);
     if (next) {
       onExpand?.();
     }
-  }, [onExpand, setExpansionOverride, showCode]);
+  }, [onExpand, seat, setExpansionOverride, showCode]);
 
   return {
     showCode,

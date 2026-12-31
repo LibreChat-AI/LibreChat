@@ -1,4 +1,5 @@
 import { memo, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
+import { useAtomValue } from 'jotai';
 import { createPortal } from 'react-dom';
 import { ChevronUp, ChevronDown } from 'lucide-react';
 import { ContentTypes, withoutFilePlaceholders } from 'librechat-data-provider';
@@ -16,6 +17,8 @@ import { withoutMarkers } from '../../core/markdown/markers';
 import { parseWakeupMessage } from '../../core/parts/wakeup';
 import { useMessagesHost } from '../../react/messages/host';
 import { useChatContext } from '../../react/chat/context';
+import { standingQuestionsAtom } from '../../react/joint';
+import { NAV_YIELD } from '../parts/rows';
 
 type MessageEntry = {
   id: string;
@@ -487,6 +490,7 @@ function MessageNav({
   const scrollTokenRef = useRef(0);
   const scrollMarginRef = useRef(0);
   const navRef = useRef<HTMLElement>(null);
+  const standing = useAtomValue(standingQuestionsAtom);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const suppressClickRef = useRef(false);
   const isDraggingRef = useRef(false);
@@ -1832,6 +1836,7 @@ function MessageNav({
       className={cn(
         'group/nav pointer-events-none absolute inset-e-2 top-1/2 z-40 hidden max-h-[min(24rem,calc(100%-2rem))]',
         '-translate-y-1/2 flex-col items-end gap-1.5 px-1.5 py-2 md:flex',
+        standing > 0 && NAV_YIELD,
       )}
     >
       <button
