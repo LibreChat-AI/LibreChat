@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { defineConfig } from 'tsdown';
 
+// `packages/api/tsdown.config.mjs` has the same list: change both.
 const isMarkdownParserDependency = (id) =>
   /^(?:mdast-util-|micromark(?:-|$)|decode-named-character-reference$|devlop$|longest-streak$|unist-util-|zwitch$|character-(?:entities|reference)(?:-|$)|parse-entities$|stringify-entities$|is-(?:alphanumerical|alphabetical|decimal|hexadecimal)$|ccount$|markdown-table$|escape-string-regexp$)/.test(
     id,
