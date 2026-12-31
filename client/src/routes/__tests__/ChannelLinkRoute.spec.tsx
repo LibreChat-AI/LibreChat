@@ -5,8 +5,9 @@ import userEvent from '@testing-library/user-event';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { request, channelConfigSchema, dataService } from 'librechat-data-provider';
+import { request, channelConfigSchema, dataService, QueryKeys } from 'librechat-data-provider';
 import type { ChannelLinkView } from 'librechat-data-provider';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import ChannelLinkRoute from '../ChannelLinkRoute';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
@@ -60,11 +61,12 @@ function authenticated(value = true) {
 function savedTicket() {
   return JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
 }
-function renderRoute() {
+function renderRoute(seed?: (client: QueryClient) => void) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
+  seed?.(client);
   const tree = () => (
     <QueryClientProvider client={client}>
       <RecoilRoot
@@ -569,3 +571,28 @@ test('keeps the centered loading view until the ticket preview resolves so the c
   ).toBeInTheDocument();
   expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
 });
+
+test.each(['config', 'terms'] as const)(
+  'surfaces a failed %s refetch over cached policy data and recovers on retry',
+  async (failed) => {
+    authenticated();
+    window.history.replaceState({}, '', `/channels/link#${ticket}`);
+    const cachedConfig = { interface: { termsOfService: { modalAcceptance: true } } };
+    const cachedTerms = { termsAccepted: true, termsAcceptedAt: '2030-01-01' };
+    jest.mocked(dataService.getStartupConfig).mockResolvedValue(cachedConfig as never);
+    jest.mocked(dataService.getUserTerms).mockResolvedValue(cachedTerms);
+    if (failed === 'config') {
+      jest.mocked(dataService.getStartupConfig).mockRejectedValueOnce(new Error('stale config'));
+    } else {
+      jest.mocked(dataService.getUserTerms).mockRejectedValueOnce(new Error('stale terms'));
+    }
+    renderRoute((client) => {
+      client.setQueryData(startupConfigKey(true), cachedConfig);
+      client.setQueryData([QueryKeys.userTerms], cachedTerms);
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_load_error');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByText('U1')).toBeInTheDocument();
+  },
+);

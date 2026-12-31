@@ -8,8 +8,8 @@ import { activityHref } from '~/components/Workspace/paths';
 import { isProvider } from '~/components/Events/pending';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
+import { useQueryFailure } from '~/hooks/useLoadFailure';
 import { useGetStartupConfig } from '~/data-provider';
-import useLoadFailure from '~/hooks/useLoadFailure';
 import { useLocalize, usePageTitle } from '~/hooks';
 import Event from '~/components/Automations/Event';
 import LoadError from '~/components/ui/LoadError';
@@ -39,7 +39,7 @@ function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boo
 export default function Automations() {
   const startup = useGetStartupConfig();
   const { data: config, isSuccess } = startup;
-  const configFailure = useLoadFailure(startup);
+  const configFailure = useQueryFailure(startup);
   const localize = useLocalize();
   const mobile = useDrawerViewport();
   usePageTitle(localize('com_ui_automations'));

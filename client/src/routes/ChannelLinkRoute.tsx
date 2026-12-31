@@ -5,7 +5,7 @@ import { apiBaseUrl, dataService, buildLoginRedirectUrl } from 'librechat-data-p
 import type { ChannelIdentityResult, ChannelConsentView } from 'librechat-data-provider';
 import { discardExpiredLink, fromFragment, readLinkTicket } from '~/utils/linkTicket';
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
-import useLoadFailure, { joinFailures, retryAction } from '~/hooks/useLoadFailure';
+import { joinFailures, retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { linkTicketKey, rememberLink, takeLink } from '~/utils/redirect';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import Link, { resumable } from '~/components/Channels/Link';
@@ -120,8 +120,8 @@ function OwnedLink({
     [onResult],
   );
   const { config, terms, requiresTerms, termsReady } = policy;
-  const configFailure = useLoadFailure(config, principalKey);
-  const termsFailure = useLoadFailure(terms, principalKey);
+  const configFailure = useQueryFailure(config, principalKey);
+  const termsFailure = useQueryFailure(terms, principalKey);
   const policyFailure = joinFailures(configFailure, requiresTerms ? termsFailure : null);
   const awaitingTerms =
     policyFailure == null && requiresTerms && terms.data?.termsAccepted === false;
