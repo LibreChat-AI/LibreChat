@@ -68,7 +68,7 @@ async function installFixture(page: Page, fail: boolean) {
   };
   const conversationRe = escapeRegExp(conversationId);
   const downloadRe = new RegExp(
-    `/api/files/download/${escapeRegExp(downloadUser)}/${escapeRegExp(fileId)}(?:\\?.*)?$`,
+    `/api/files/download/${escapeRegExp(encodeURIComponent(downloadUser))}/${escapeRegExp(fileId)}(?:\\?.*)?$`,
   );
 
   await page.route(new RegExp(`/api/convos/${conversationRe}(?:\\?.*)?$`), (route: Route) =>
