@@ -276,6 +276,21 @@ describe('streamSpeech', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
+  it('ends without speech when the answer is only a drawing that has no words', async () => {
+    const { res, http } = listener();
+    const synthesize = speaker();
+    const text =
+      '```visual\n{"kind":"bar","x":["Mail"],"series":[{"name":"2026","values":[3]}]}\n```';
+    const { poll, reads } = message({ text, complete: true });
+
+    await streamSpeech({ res: http, poll, signal: new AbortController().signal, synthesize });
+
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(res.writableEnded).toBe(true);
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
   it('reads nothing and asks for no speech once the client already left', async () => {
     const { res, http } = listener();
     const synthesize = speaker();
