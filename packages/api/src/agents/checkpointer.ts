@@ -34,6 +34,7 @@ import {
 } from './checkpoints/saver';
 import { LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY } from './checkpoints/storage';
 import { resolveCheckpointerConfig } from './checkpoints/config';
+import { dropSeenPictures } from './checkpoints/pictures';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export {
@@ -411,7 +412,9 @@ export class LazyMongoSaver extends OwnedMongoSaver {
     checkpoint: Checkpoint,
     metadata: CheckpointMetadata,
   ): Promise<RunnableConfig> {
-    return this.noteUnstored(config, () => this.store(config, checkpoint, metadata));
+    return this.noteUnstored(config, () =>
+      this.store(config, dropSeenPictures(checkpoint), metadata),
+    );
   }
 
   private async noteUnstored<T>(config: RunnableConfig, write: () => Promise<T>): Promise<T> {

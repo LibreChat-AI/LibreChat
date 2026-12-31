@@ -274,6 +274,7 @@ export function createRepositoryInstructionLoader(): RepositoryInstructionLoader
     });
     if (
       result.operation !== 'read_file' ||
+      'encoding' in result ||
       Buffer.byteLength(result.content) !== descriptor.bytes ||
       createHash('sha256').update(result.content).digest('hex') !== descriptor.sha256 ||
       result.truncated !== descriptor.truncated

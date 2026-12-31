@@ -29,6 +29,7 @@ import {
   renderAttachmentKey,
 } from './attachmentTypes';
 import { ARTIFACT_ROW_NAV_SPACING, NAV_CLEARANCE, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
+import ViewedPictures, { isViewedPicture } from './ViewedPictures';
 import { renderImage as defaultRenderImage } from '../renderers';
 import FileContainer from '../composer/files/FileContainer';
 import { attachmentFileKey } from '../../core/attachments';
@@ -602,6 +603,9 @@ export default function Attachment({ attachment }: { attachment?: TAttachment })
   if (isDroppedFileAttachment(attachment)) {
     return <DroppedFileRow attachment={attachment} />;
   }
+  if (isViewedPicture(attachment)) {
+    return <ViewedPictures pictures={[attachment]} />;
+  }
   if (isImageAttachment(attachment)) {
     return <ImageAttachment attachment={attachment} />;
   }
@@ -627,6 +631,7 @@ function AttachmentGroupBody({ attachments: source }: { attachments?: TAttachmen
 
   const fileAttachments: TAttachment[] = [];
   const imageAttachments: TAttachment[] = [];
+  const viewedPictures: TAttachment[] = [];
   const textAttachments: TAttachment[] = [];
   const droppedAttachments: TAttachment[] = [];
   /* Pending-preview chips share this row with their future selves.
@@ -645,6 +650,10 @@ function AttachmentGroupBody({ attachments: source }: { attachments?: TAttachmen
       return;
     }
     if (isInternalSandboxArtifact(attachment)) {
+      return;
+    }
+    if (isViewedPicture(attachment)) {
+      viewedPictures.push(attachment);
       return;
     }
     if (isImageAttachment(attachment)) {
@@ -748,6 +757,7 @@ function AttachmentGroupBody({ attachments: source }: { attachments?: TAttachmen
           ))}
         </div>
       )}
+      {viewedPictures.length > 0 && <ViewedPictures pictures={viewedPictures} />}
       {imageAttachments.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center">
           {imageAttachments.map((attachment, index) => (

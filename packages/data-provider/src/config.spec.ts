@@ -1414,6 +1414,17 @@ describe('attached code environment user config schema', () => {
     },
   );
 
+  it.each([
+    [{ maxReadImageBytes: 1, maxReadImageDimension: 200 }, true],
+    [{ maxReadImageBytes: 10 * 1024 * 1024, maxReadImageDimension: 8000 }, true],
+    [{ maxReadImageBytes: 0 }, false],
+    [{ maxReadImageBytes: 10 * 1024 * 1024 + 1 }, false],
+    [{ maxReadImageDimension: 199 }, false],
+    [{ maxReadImageDimension: 8001 }, false],
+  ])('checks the limits for pictures %j', (limits, accepted) => {
+    expect(codeEnvironmentUserConfigSchema.safeParse({ limits }).success).toBe(accepted);
+  });
+
   it.each([1, 200, 500])('accepts a default read window of %i lines', (defaultReadFileLines) => {
     expect(codeEnvironmentUserConfigSchema.parse({ limits: { defaultReadFileLines } })).toEqual({
       limits: { defaultReadFileLines },

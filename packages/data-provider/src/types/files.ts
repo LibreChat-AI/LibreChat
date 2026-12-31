@@ -31,6 +31,8 @@ export enum FileContext {
   execute_code = 'execute_code',
   execute_code_snapshot = 'execute_code_snapshot',
   image_generation = 'image_generation',
+  /** A copy of a picture that an agent looked at, kept to show it in the chat. */
+  viewed_image = 'viewed_image',
   /** Stored file context; no new output uses it. */
   assistants_output = 'assistants_output',
   message_attachment = 'message_attachment',

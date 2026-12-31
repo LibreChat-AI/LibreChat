@@ -227,6 +227,8 @@ export type MessagePartsImageProps = {
   height?: number;
   /** The stored file the picture is, which lets its window offer to edit an area of it. */
   fileId?: string;
+  /** A small preview of a fixed height instead of the picture in the width of the text. */
+  thumbnail?: boolean;
 };
 
 /** A link to a file the run produced, which a markdown `/mnt/data/...` reference resolved to. */

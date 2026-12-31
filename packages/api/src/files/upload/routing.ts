@@ -220,6 +220,7 @@ const GENERATED_FILE_CONTEXTS = new Set<string>([
   FileContext.execute_code_snapshot,
   FileContext.run_artifact,
   FileContext.image_generation,
+  FileContext.viewed_image,
   FileContext.assistants_output,
 ]);
 
@@ -274,6 +275,10 @@ export function getGeneratedFileDeliveryFields(params: {
 }): { llmDeliveryPath?: TDefaultLLMDeliveryPath } {
   if (!isGeneratedFileContext(params.context)) {
     return {};
+  }
+  /* The model saw it when the agent read it, and the original stays where it was. */
+  if (params.context === FileContext.viewed_image) {
+    return { llmDeliveryPath: 'none' };
   }
   return { llmDeliveryPath: resolveGeneratedFileDeliveryPath(params) };
 }

@@ -12,6 +12,7 @@ import type {
   StatefulCodeEnvironment,
   TAgentsEndpoint,
 } from 'librechat-data-provider';
+import type { WorkspaceReadFileFeature } from '~/code/picture';
 import type { WorkspaceEditFileFeature } from '~/code/edits';
 import type { CommandSecretName } from './secrets/types';
 import type { WorkerPrincipalType } from '~/code/worker';
@@ -77,6 +78,8 @@ export interface CodeExecutionContext {
     maxCommandTimeoutMs?: number;
     /** Edit features the worker negotiated with the Code API. Omitted by older workers. */
     editFileFeatures?: WorkspaceEditFileFeature[];
+    /** Read features the worker negotiated with the Code API. Omitted by older workers. */
+    readFileFeatures?: WorkspaceReadFileFeature[];
     /** The worker negotiated detached commands and the environment has not opted out. */
     detachedCommands?: boolean;
     /** The worker can use sealed secrets and the environment has not opted out. */

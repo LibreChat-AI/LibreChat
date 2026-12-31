@@ -1368,6 +1368,8 @@ export type TAttachmentMetadata = {
   stepId?: string;
   /** Why a remote agent's returned file was not stored. */
   droppedReason?: A2ADroppedFileReason;
+  /** The copy of a picture that an agent looked at, shown small beside its steps. */
+  viewed?: true;
   workspaceChange?: WorkspaceChange;
   [Tools.memory]?: MemoryArtifact;
   [Tools.ui_resources]?: UIResource[];

@@ -6,6 +6,7 @@ import type { ImageGenerationSetting, PreparedImageBuffer, ResizeImageOptions } 
 import type { DeleteStoredFile, StoredUploadCleanup } from './orphan';
 import type { ImageGenerationResolution } from './resolution';
 import type { ProviderImage } from './credentials';
+import type { PictureSize } from './pictures';
 import { prepareGeneratedImage, prepareUploadedImageBuffer } from './resize';
 import { getGeneratedFileDeliveryFields } from './upload/routing';
 import { withStoredUploadCleanup } from './orphan';
@@ -95,6 +96,8 @@ export interface SaveBase64ImageParams {
   editedFrom?: string;
   /** Its stored bytes, named as the parent in the signed record. */
   parent?: Buffer;
+  /** The size of a finished copy, which is stored as it is: not resized, marked or signed. */
+  size?: PictureSize;
 }
 
 export interface SaveBase64ImageDeps<TFile = unknown> extends ImagePersistenceDeps<TFile> {
@@ -283,6 +286,7 @@ export async function saveBase64Image<TFile = unknown>(
     provider,
     editedFrom,
     parent,
+    size,
   }: SaveBase64ImageParams,
   deps: SaveBase64ImageDeps<TFile>,
 ): Promise<TFile> {
@@ -292,22 +296,27 @@ export async function saveBase64Image<TFile = unknown>(
   const file_id = _file_id ?? createId();
   const { buffer: inputBuffer, type: declaredType } = base64ToBuffer(url);
 
-  const image = await prepareGeneratedImage(inputBuffer, {
-    setting: resolution ?? appConfig?.fileConfig?.imageGeneration,
-    configuredSetting: appConfig?.fileConfig?.imageGeneration,
-    endpoint,
-    toolName,
-    provider,
-    parent,
-    resize: deps.resizeImageBuffer,
-  });
+  const image = size
+    ? { ...size, buffer: inputBuffer, bytes: inputBuffer.length, type: declaredType }
+    : await prepareGeneratedImage(inputBuffer, {
+        setting: resolution ?? appConfig?.fileConfig?.imageGeneration,
+        configuredSetting: appConfig?.fileConfig?.imageGeneration,
+        endpoint,
+        toolName,
+        provider,
+        parent,
+        resize: deps.resizeImageBuffer,
+      });
   /** Sharp re-encodes what it resizes, so the bytes being saved are not necessarily in the
    * format the data URL declared: an SVG arrives here and is rasterized to PNG. Kept bytes may
    * be mislabeled by their producer too. The record has to describe the bytes, because
    * `file.type` is handed to providers verbatim as `media_type` (Anthropic), `inlineData.mimeType`
    * (Google), and the `data:` prefix (OpenAI). */
   const type = image.type ?? declaredType;
-  const { filename, key } = generatedImageNames(file_id, _filename, deps.getExtension(type));
+  const names = generatedImageNames(file_id, _filename, deps.getExtension(type));
+  const { filename } = names;
+  /** A finished copy can be stored again under its id, by another name but in the same place. */
+  const key = size ? `${file_id}${path.extname(filename)}` : names.key;
   const source = deps.getFileStrategy(appConfig, { isImage: true });
   const { saveBuffer } = deps.getStrategyFunctions(source);
 

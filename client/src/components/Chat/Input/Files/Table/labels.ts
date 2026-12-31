@@ -13,6 +13,7 @@ const contexts: Partial<Record<string, TranslationKeys>> = {
   [FileContext.avatar]: 'com_ui_avatar',
   [FileContext.unknown]: 'com_ui_unknown',
   [FileContext.image_generation]: 'com_ui_image_gen',
+  [FileContext.viewed_image]: 'com_files_viewed_image',
   [FileContext.message_attachment]: 'com_ui_attachment',
   [FileContext.run_artifact]: 'com_ui_published_file',
   [FileContext.execute_code]: 'com_files_code_workspace',
