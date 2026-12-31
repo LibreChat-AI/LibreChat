@@ -301,6 +301,17 @@ describe('when a picture cannot be shown', () => {
     expect(result.errorMessage).toContain('smaller copy');
   });
 
+  it.each(['EXECUTION_ABORTED', 'ASSIGNMENT_EXPIRED'])(
+    'a connection too slow for the picture is named (%s)',
+    async (code) => {
+      answer = () => refuse(code);
+      const result = await read('workspace/a.png');
+
+      expect(result.errorMessage).toContain('in time');
+      expect(result.errorMessage).toContain('smaller copy');
+    },
+  );
+
   it('a half-written file is called incomplete', async () => {
     const png = await picture(400, 300, true).png().toBuffer();
     answer = send(png.subarray(0, png.length / 2), 'image/png');

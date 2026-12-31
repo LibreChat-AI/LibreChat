@@ -2156,6 +2156,12 @@ async function handleSandboxImageRead(
   return { toolCallId: tc.id, status: 'success', ...buildPictureResult(filePath, picture.value) };
 }
 
+/** The worker gave up on sending a picture, or its time ran out before it could say so. */
+const LATE_PICTURE_CODES: ReadonlySet<string> = new Set([
+  'EXECUTION_ABORTED',
+  'ASSIGNMENT_EXPIRED',
+]);
+
 /**
  * Shows a picture from an attached workspace. Returns `null` when the worker found that the file
  * is no picture, whatever its name says, so that the caller can read it as text.
@@ -2206,6 +2212,12 @@ async function handleWorkspacePictureRead(
         return errorResult(
           tc,
           `The picture "${displayPath}" is over the ${limits.maxBytes}-byte limit for viewing. Make a smaller copy with a command and read that one.`,
+        );
+      }
+      if (error.upstreamCode && LATE_PICTURE_CODES.has(error.upstreamCode)) {
+        return errorResult(
+          tc,
+          `The connected computer could not send the picture "${displayPath}" in time. Make a smaller copy with a command and read that one.`,
         );
       }
       throw explainWorkspacePathRejection(error, 'read', displayPath);
