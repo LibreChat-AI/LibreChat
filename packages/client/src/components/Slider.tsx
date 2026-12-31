@@ -2,8 +2,24 @@ import * as React from 'react';
 import * as SliderPrimitive from '@radix-ui/react-slider';
 import { cn, disabledFillClasses } from '~/utils';
 
+const looks = {
+  default: {
+    track: 'h-2 bg-surface-tertiary',
+    range: 'bg-surface-inverted',
+    thumb:
+      'h-5 w-5 border-2 border-surface-inverted bg-surface-inverted after:absolute after:inset-0 after:m-auto after:size-1.5 after:rounded-full after:bg-text-inverted',
+  },
+  /** Thin and in the first chart color, for a value inside a drawing. */
+  chart: {
+    track: 'h-1 bg-border-medium',
+    range: 'bg-series-1',
+    thumb: 'size-4 bg-series-1 after:absolute after:-inset-2',
+  },
+} as const;
+
 type SliderProps = React.ComponentPropsWithoutRef<typeof SliderPrimitive.Root> & {
   className?: string;
+  look?: keyof typeof looks;
   onDoubleClick?: () => void;
   'aria-describedby'?: string;
   'aria-valuetext'?: string;
@@ -18,6 +34,7 @@ const Slider: React.ForwardRefExoticComponent<SliderProps & React.RefAttributes<
     (
       {
         className,
+        look = 'default',
         onDoubleClick,
         'aria-labelledby': ariaLabelledBy,
         'aria-label': ariaLabel,
@@ -40,15 +57,16 @@ const Slider: React.ForwardRefExoticComponent<SliderProps & React.RefAttributes<
       >
         <SliderPrimitive.Track
           {...{
-            className: 'relative h-2 w-full grow overflow-hidden rounded-full bg-surface-tertiary',
+            className: cn('relative w-full grow overflow-hidden rounded-full', looks[look].track),
           }}
         >
-          <SliderPrimitive.Range {...{ className: 'absolute h-full bg-surface-inverted' }} />
+          <SliderPrimitive.Range {...{ className: cn('absolute h-full', looks[look].range) }} />
         </SliderPrimitive.Track>
         <SliderPrimitive.Thumb
           {...{
             className: cn(
-              'relative block h-5 w-5 rounded-full border-2 border-surface-inverted bg-surface-inverted ring-offset-surface-primary after:absolute after:inset-0 after:m-auto after:size-1.5 after:rounded-full after:bg-text-inverted transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-control focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50',
+              'relative block rounded-full ring-offset-surface-primary transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-control focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50',
+              looks[look].thumb,
               disabledFillClasses,
             ),
             'aria-labelledby': ariaLabelledBy,

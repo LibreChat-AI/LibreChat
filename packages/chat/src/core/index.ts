@@ -35,6 +35,7 @@ export * from './activity';
 export * from './code';
 export * from './markdown';
 export * from './clipboard';
+export * from './visual';
 export {
   buildFilesByName,
   resolveInlineMedia,
