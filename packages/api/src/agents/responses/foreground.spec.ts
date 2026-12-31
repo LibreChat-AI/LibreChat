@@ -40,6 +40,7 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { buildResponseInputChain, resolveResponseContinuation } from './persistence';
 import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { createMappedPdf } from '~/files/documents/__tests__/maps.helper';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createKeylessText } from '~/protection/private/keys.helper';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
@@ -1074,23 +1075,27 @@ it.each([
   }),
 );
 
-it('preserves an authorized document on the retained owner row and rechecks trash before replay', async () => {
+it.each(['text/plain', 'application/pdf'])('rechecks %s on replay', async (type) => {
   await scoped(async () => {
     const expiredAt = new Date(Date.now() + 3600000);
+    const pdf = type === 'application/pdf';
+    const bytes = pdf ? createMappedPdf() : Buffer.from('works');
     const fileId = new mongoose.Types.ObjectId().toString();
     await mongoose.models.File.collection.insertOne({
       file_id: fileId,
       user: new mongoose.Types.ObjectId(owner.userId),
       tenantId: owner.tenantId,
-      filename: 'note.txt',
-      type: 'text/plain',
-      bytes: 5,
+      filename: pdf ? 'report.pdf' : 'note.txt',
+      type,
+      bytes: bytes.length,
+      llmDeliveryPath: 'text',
+      pdfGaps: pdf ? { total: 4, missing: 1, ranges: [[2, 2]] } : undefined,
       filepath: fileId,
       source: 'local',
       trashedAt: null,
     });
     const config = { provider: 'anthropic', endpoint: 'anthropic' };
-    const read = jest.fn(async () => Readable.from(['works']));
+    const read = jest.fn(async () => Readable.from([bytes]));
     const host = {
       getOwnerText,
       req: { config: {} } as ServerRequest,
@@ -1129,6 +1134,8 @@ it('preserves an authorized document on the retained owner row and rechecks tras
       'responseFileReplay',
     );
     const durable = (await db.getMessages(filter, '+responseFileReplay'))?.[0];
+    expect(durable?.files?.[0]).toMatchObject({ file_id: fileId });
+    expect(durable?.files?.[0]).not.toHaveProperty('pdfGaps');
     expect(durable?.responseFileReplay).toMatch(/^v1:/);
     expect(durable?.expiredAt).toEqual(expiredAt);
     const previous = await loadForegroundResponseHistory(

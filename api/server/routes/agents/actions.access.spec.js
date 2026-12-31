@@ -450,6 +450,27 @@ describe('Action writes and agent-mediated MCP access', () => {
     expect(await mongoose.models.Action.countDocuments({ agent_id: agent.id })).toBe(0);
   });
 
+  it('answers 404 only when neither the agent nor the database knows the Action', async () => {
+    const remove = (id) => request(app).delete(`/api/agents/actions/${agent.id}/${id}`);
+    const before = await db.getAgent({ id: agent.id });
+    const unknown = await remove('unknown');
+    expect(unknown.status).toBe(404);
+    expect(unknown.body).toEqual({ message: 'Action not found' });
+    expect((await db.getAgent({ id: agent.id })).versions).toEqual(before.versions);
+
+    const listed = await createOAuthAction();
+    await mongoose.models.Action.deleteOne({ _id: listed._id });
+    expect((await remove(listed.action_id)).status).toBe(200);
+    expect((await db.getAgent({ id: agent.id })).actions).toEqual([]);
+    expect((await remove(listed.action_id)).status).toBe(404);
+
+    const stored = await createOAuthAction();
+    await mongoose.models.Agent.updateOne({ id: agent.id }, { $set: { actions: [], tools: [] } });
+    expect((await remove(stored.action_id)).status).toBe(200);
+    expect(await mongoose.models.Action.countDocuments({ agent_id: agent.id })).toBe(0);
+    expect((await remove(stored.action_id)).status).toBe(404);
+  });
+
   it('does not delete an Action after a conflicting agent write', async () => {
     expect((await postAction('https://api.example.test')).status).toBe(200);
     const action = await mongoose.models.Action.findOne({ agent_id: agent.id });

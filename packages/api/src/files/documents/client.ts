@@ -10,6 +10,8 @@ import type { TExtractionServiceConfig, TPptxMetafileConfig } from 'librechat-da
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
 import type { LookupFunction } from 'node:net';
 import type { OfficeHtmlBucket } from './html';
+import type { DocumentText } from './pages';
+import { joinPdfPages } from './pages';
 
 /** A text of 15 MB can take more than twice its size as JSON. */
 const MAX_RESPONSE_BYTES = 64 * megabyte;
@@ -26,9 +28,12 @@ const answer = z.object({
   operation: z.string(),
   inputSha256: z.string(),
 });
-const textAnswer = answer.extend({
-  segments: z.array(z.object({ kind: z.enum(['page', 'document']), text: z.string() })).min(1),
-});
+const textAnswer = z.union([
+  answer.extend({
+    segments: z.array(z.object({ kind: z.enum(['page', 'document']), text: z.string() })).min(1),
+  }),
+  answer.extend({ segments: z.undefined().optional(), text: z.string() }),
+]);
 const previewAnswer = answer.extend({ html: z.string().min(1) });
 const pagesAnswer = answer.extend({ pages: z.number().int().positive() });
 const errorAnswer = z.object({ error: z.object({ code: z.string() }) });
@@ -67,7 +72,7 @@ export class ExtractionError extends Error {
 }
 
 export interface ExtractionClient {
-  text(input: Buffer, mimeType: string, signal?: AbortSignal): Promise<string>;
+  text(input: Buffer, mimeType: string, signal?: AbortSignal): Promise<DocumentText>;
   preview(
     input: Buffer,
     bucket: OfficeHtmlBucket,
@@ -239,8 +244,15 @@ export function createExtractionClient({
         throw new ExtractionError('UNSUPPORTED_FORMAT');
       }
       const headers = { 'X-Extraction-Format': format };
-      const { segments } = await run('text', textAnswer, input, headers, signal);
-      return segments.map(({ kind, text }) => (kind === 'page' ? `${text}\n` : text)).join('');
+      const result = await run('text', textAnswer, input, headers, signal);
+      const { segments } = result;
+      if (!segments) return { text: result.text };
+      if (format === 'pdf' && segments.every(({ kind }) => kind === 'page')) {
+        return joinPdfPages(segments.map(({ text }) => text));
+      }
+      return {
+        text: segments.map(({ kind, text }) => (kind === 'page' ? text + '\n' : text)).join(''),
+      };
     },
     async preview(input, bucket, { metafileLimits, offline } = {}, signal) {
       const headers = {

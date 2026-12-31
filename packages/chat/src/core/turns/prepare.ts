@@ -164,6 +164,7 @@ export function failedTurnMessages(
 export function rerunTurnMessages(
   { submission }: SubmittedTurn,
   response: TMessage | undefined,
+  requestMessage?: Partial<TMessage> | null,
 ): TMessage[] | undefined {
   const { regenerateMessages, initialResponse } = submission;
   if (submission.isRegenerate !== true || regenerateMessages == null) {
@@ -173,6 +174,7 @@ export function rerunTurnMessages(
     return regenerateMessages.filter((message) => message.messageId !== initialResponse?.messageId);
   }
   return mergeRegenerateFinalMessages({
+    requestMessage,
     messages: regenerateMessages,
     responseMessage: response,
     initialResponseId: initialResponse?.messageId,

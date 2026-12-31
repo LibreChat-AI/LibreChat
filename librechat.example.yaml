@@ -923,7 +923,8 @@ registration:
 #     openai:
 #       url: ''
 #       apiKey: '${STT_API_KEY}'
-#       model: ''
+#       model: 'gpt-transcribe' # OpenAI default. Set a model for custom URLs.
+#       # OpenAI retires whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe and gpt-4o-transcribe-diarize on February 26, 2027.
 #       language: 'en' # optional ISO-639-1 / locale fallback (e.g. 'pl', 'en-US') when client sends none (OpenAI only)
 #       extraParams: # optional primitive key-value pairs forwarded to OpenAI-compatible STT endpoints (OpenAI only)
 #         vad_filter: true

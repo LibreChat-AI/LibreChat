@@ -1,6 +1,7 @@
 const multer = require('multer');
 const express = require('express');
 const {
+  formLimits,
   inspectContent,
   createPlaybackHandler,
   extractStoredMessageContent,
@@ -13,7 +14,7 @@ const { getVoices, streamAudio, textToSpeech } = require('~/server/services/File
 const { distributedLock } = require('~/cache');
 
 const router = express.Router();
-const upload = multer();
+const upload = multer({ limits: formLimits() });
 
 router.post(
   '/manual',

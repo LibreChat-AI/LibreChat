@@ -180,10 +180,12 @@ export const startedAsNewConversation = ({
 
 export const mergeRegenerateFinalMessages = ({
   messages,
+  requestMessage,
   responseMessage,
   initialResponseId,
 }: {
   messages: TMessage[];
+  requestMessage?: Partial<TMessage> | null;
   responseMessage: TMessage;
   initialResponseId?: string | null;
 }): TMessage[] => {
@@ -201,7 +203,8 @@ export const mergeRegenerateFinalMessages = ({
       continue;
     }
 
-    finalMessages.push(message);
+    const files = requestMessage?.messageId === message.messageId ? requestMessage.files : null;
+    finalMessages.push(files?.some((f) => f.pdfGaps) ? { ...message, files } : message);
   }
 
   if (!inserted) {

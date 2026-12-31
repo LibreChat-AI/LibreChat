@@ -10,7 +10,15 @@ export function useDuplicateAgent() {
   const { showToast } = useToastContext();
 
   return useDuplicateAgentMutation({
-    onSuccess: () => {
+    onSuccess: ({ instructionsPromptOmitted }) => {
+      if (instructionsPromptOmitted) {
+        showToast({
+          message: localize('com_ui_agent_duplicated_without_prompt'),
+          status: 'warning',
+          duration: 10000,
+        });
+        return;
+      }
       showToast({
         message: localize('com_ui_agent_duplicated'),
         status: 'success',

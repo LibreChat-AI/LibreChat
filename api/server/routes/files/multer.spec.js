@@ -11,6 +11,7 @@ const { Readable } = require('stream');
 const {
   ErrorController,
   removeStagedUpload,
+  MAX_FORM_FIELDS,
   agentUpload,
   agentFormLimit,
 } = require('@librechat/api');
@@ -741,6 +742,48 @@ describe('Multer Configuration', () => {
         loggerError.mockRestore();
         done();
       });
+    });
+
+    it('accepts the largest form the app sends and refuses one with too many fields', async () => {
+      const app = express();
+      const upload = await createMulterInstance({ fileConfig: {} });
+      app.use((req, res, next) => {
+        req.user = mockReq.user;
+        req.config = mockReq.config;
+        next();
+      });
+      app.post('/upload', upload.single('file'), (req, res) => res.json(req.body));
+      app.use(ErrorController);
+      const send = (names) => {
+        const form = request(app).post('/upload').attach('file', Buffer.from('image'), 'plant.png');
+        return names.reduce((sent, name) => sent.field(name, 'value'), form);
+      };
+      const largest = [
+        'endpoint',
+        'endpointType',
+        'useResponsesApi',
+        'file_id',
+        'conversationId',
+        'isTemporary',
+        'width',
+        'height',
+        'agent_id',
+        'tool_resource',
+        'message_file',
+        'tool_resource',
+        'execute_code',
+        'version',
+      ];
+      const many = (count) => Array.from({ length: count }, (_, index) => `field${index}`);
+
+      const accepted = await send(largest).expect(200);
+      expect(Object.keys(accepted.body)).toHaveLength(new Set(largest).size);
+      await send(many(MAX_FORM_FIELDS)).expect(200);
+      fs.rmSync(path.join(tempDir, 'temp'), { recursive: true, force: true });
+
+      const refused = await send(many(MAX_FORM_FIELDS + 1)).expect(400);
+      expect(refused.body).toEqual({ message: 'Too many form fields' });
+      expect(fs.readdirSync(path.join(tempDir, 'temp', mockReq.user.id))).toEqual([]);
     });
 
     it('accepts agent text up to the JSON limit and clears uploads after a refusal', async () => {
