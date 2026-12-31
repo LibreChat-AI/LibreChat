@@ -1,5 +1,5 @@
 import { Keyv } from 'keyv';
-import { credentialCache, sealCache } from './sealed';
+import { credentialCache, onceCache, sealCache } from './sealed';
 import { createSealer } from '~/crypto/sealer';
 
 const sealerOf = (key: string) => {
@@ -60,4 +60,28 @@ it('puts nothing into a shared store without a key', async () => {
 
   expect(create).not.toHaveBeenCalled();
   expect(await cache.get('person')).toEqual({ access_token: 'exchanged' });
+});
+
+describe('onceCache', () => {
+  it.each([
+    ['sealed', sealerOf('key')],
+    ['plain', undefined],
+  ])('gives a %s value to one of several callers', async (_case, sealer) => {
+    const store = new Keyv();
+    const cache = onceCache<{ token: string }>(store, sealer);
+    await cache.set('id', { token: 'provider' }, 1000);
+    expect(JSON.stringify([...(store.store as Map<string, string>)]).includes('provider')).toBe(
+      sealer == null,
+    );
+    expect(await cache.get('id')).toEqual({ token: 'provider' });
+    const taken = await Promise.all([cache.take('id'), cache.take('id'), cache.take('id')]);
+    expect(taken.filter(Boolean)).toEqual([{ token: 'provider' }]);
+    expect(await cache.get('id')).toBeUndefined();
+  });
+
+  it('gives out nothing that was sealed with another key', async () => {
+    const store = new Keyv();
+    await onceCache(store, sealerOf('key')).set('id', { token: 'provider' }, 1000);
+    expect(await onceCache(store, sealerOf('other')).take('id')).toBeUndefined();
+  });
 });

@@ -832,11 +832,15 @@ interface:
 #   requireEmailMatch: false
 
 # Two-factor credential lifetimes in seconds (positive integers).
+# externalSignIn: accounts with two-factor on enter their code after Google, OpenID, SAML and the
+# other outside sign-ins too. `false` leaves the second step to the provider.
+# `npm run disable-2fa` lists these accounts, and turns two-factor off for an email you add.
 # twoFactor:
 #   setupTtlSeconds: 600
 #   acknowledgementTtlSeconds: 300
 #   finalizationTtlSeconds: 300
 #   loginChallengeTtlSeconds: 300
+#   externalSignIn: true
 
 # Passkey (WebAuthn) enrollment limits.
 # Omitted, perUserMax falls back to MAX_PASSKEYS_PER_USER, then 20.

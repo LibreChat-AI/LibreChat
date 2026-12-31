@@ -10,6 +10,7 @@ const {
   standardCache,
   isSharedCache,
   credentialCache,
+  credentialStore,
   sealSessionStore,
   violationCache,
   userPrincipalsCache,
@@ -98,6 +99,11 @@ const namespaces = {
     CacheKeys.ADMIN_OAUTH_EXCHANGE,
     Time.THIRTY_SECONDS,
   ),
+  [CacheKeys.EXTERNAL_SIGN_IN]: credentialStore(CacheKeys.EXTERNAL_SIGN_IN, Time.FIVE_MINUTES, {
+    create: standardCache,
+    isShared: isSharedCache,
+    sealer,
+  }),
   [CacheKeys.PASSKEY_CHALLENGE]: standardCache(CacheKeys.PASSKEY_CHALLENGE, Time.FIVE_MINUTES),
   [CacheKeys.AGENT_LINKED_INSTRUCTIONS]: standardCache(
     CacheKeys.AGENT_LINKED_INSTRUCTIONS,
