@@ -21,7 +21,7 @@ const resourceSegment = /^[A-Z][A-Za-z0-9]*$/;
 const readOnlyAction = new Set(['Read', 'ReadBasic']);
 const readOnlyQualifier = new Set(['All', 'Shared']);
 const elevatedScope =
-  /(?:Write|Manage|FullControl|Send|Create|Delete|Update|Invite|Execute|AccessAsUser|Selected)/i;
+  /(?:Write|Manage(?!ment|d)|FullControl|Send|Create|Delete|Update(?!s)|Invite|Execute|AccessAsUser|Selected)/i;
 const itemId = /^[A-Za-z0-9_!.-]{1,512}$/;
 const sharePointHost = /^[a-z0-9-]+\.sharepoint\.com$/i;
 const downloadHost = /^(?:[a-z0-9-]+\.sharepoint\.com|[a-z0-9-]+\.files\.1drv\.com)$/i;
