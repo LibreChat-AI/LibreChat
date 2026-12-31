@@ -143,6 +143,7 @@ it('installs the channel owner-review URL with the owning review page', () => {
       interactive: {
         readInteractiveReview: expect.any(Function),
         submitInteractiveReview: expect.any(Function),
+        readAgentName: expect.any(Function),
       },
     }),
   );

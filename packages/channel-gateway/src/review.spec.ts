@@ -784,6 +784,36 @@ describe('the form of a tool that asks', () => {
     ]);
   });
 
+  test('names the subagent that asks', async () => {
+    const { backend, slack, flow } = setup();
+    backend.mockResolvedValueOnce(open(ref(), { askingAgent: 'Planner' }));
+    const control = JSON.stringify({ runId: 'run', revision: 'r1' });
+    await flow.control('channel_run_review', control, interaction(), bundle);
+    expect(shown(slack)[0].view.blocks[0].text.text).toBe('Planner: travel is asking');
+  });
+
+  test.each<[string, 'submit' | 'decline', string]>([
+    ['answer', 'submit', 'Answer received.'],
+    ['"Decline"', 'decline', 'You declined to answer.'],
+  ])('confirms an %s in the thread the form was opened from', async (_, way, text) => {
+    const { backend, slack, flow } = setup();
+    const reference = { ...ref(), channelId: 'D1' };
+    backend
+      .mockResolvedValueOnce(open(reference))
+      .mockResolvedValueOnce(open(reference))
+      .mockResolvedValueOnce(receipt());
+    const control = JSON.stringify({ runId: 'run', revision: 'r1' });
+    const from = { ...interaction(), channelId: 'D1', threadTs: '123.456' };
+    await flow.control('channel_run_review', control, from, bundle);
+    const opened = JSON.parse(shown(slack)[0].view.private_metadata);
+    /** Slack names neither the channel nor the thread when a window is sent. */
+    if (way === 'submit') await flow.submit(sent(opened), bundle);
+    else await decline(flow, opened);
+    const said = slack.mock.calls.find(([url]) => String(url).endsWith('chat.postMessage'));
+    const body = new URLSearchParams(String(said?.[1]?.body));
+    expect(Object.fromEntries(body)).toMatchObject({ channel: 'D1', thread_ts: '123.456', text });
+  });
+
   test('sends what was filled in and closes', async () => {
     const { backend, flow } = setup();
     const reference = ref();

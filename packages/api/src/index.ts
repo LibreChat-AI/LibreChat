@@ -240,6 +240,7 @@ export * from './channels/home';
 export * from './channels/applicationPolicy';
 export * from './channels/applicationAuthority';
 export * from './channels/slackProfile';
+export * from './channels/names';
 export * from './channels/runs';
 export * from './channels/provenance';
 export * from './channels/authority';

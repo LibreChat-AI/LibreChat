@@ -38,6 +38,8 @@ const MAX_OPTION_LABEL = 75;
 
 const plain = (text: string): PlainTextElement => ({ type: 'plain_text', text });
 const choices = ['Yes', 'No'].map((label, index) => ({ text: plain(label), value: `${index}` }));
+/** Slack cannot empty radio buttons again, so an optional yes or no has a choice for that. */
+const noAnswer = { text: plain('No answer'), value: `${choices.length}` };
 const blockId = (...indexes: number[]): string => `input_${indexes.join('_')}`;
 const seconds = (time: string): number => Math.floor(Date.parse(time) / 1000);
 
@@ -117,13 +119,16 @@ function createControl(field: ToolInputField): InputBlock['element'] | undefined
         ...(field.max != null && { max_value: String(field.max) }),
         ...(isSuggested && { initial_value: String(field.default) }),
       };
-    case 'boolean':
+    case 'boolean': {
+      const suggested = field.default == null ? undefined : choices[field.default ? 0 : 1];
+      const initial = suggested ?? (field.required ? undefined : noAnswer);
       return {
         ...base,
         type: 'radio_buttons',
-        options: choices,
-        ...(field.default != null && { initial_option: choices[field.default ? 0 : 1] }),
+        options: field.required ? choices : [...choices, noAnswer],
+        ...(initial && { initial_option: initial }),
       };
+    }
     case 'select':
     case 'multiselect': {
       if (
@@ -158,13 +163,17 @@ function createControl(field: ToolInputField): InputBlock['element'] | undefined
   }
 }
 
-/** The questions of tools as a window, or nothing where Slack cannot show all of them in full. */
-export function createInputBlocks(payload: Payload): SlackBlocks | null {
+/**
+ * The questions of tools as a window, or nothing where Slack cannot show all of them in full.
+ * `agent` is the subagent whose tools ask, left out where the heading has no room for it.
+ */
+export function createInputBlocks(payload: Payload, agent?: string): SlackBlocks | null {
   const blocks: SlackBlocks = [];
   for (const [i, { request }] of payload.requests.entries()) {
     const heading = `${request.server} is asking`;
     if (heading.length > MAX_HEADER) return null;
-    blocks.push({ type: 'header', text: plain(heading) });
+    const full = agent ? `${agent}: ${heading}` : heading;
+    blocks.push({ type: 'header', text: plain(full.length > MAX_HEADER ? heading : full) });
     for (const [j, question] of request.questions.entries()) {
       /** A link is shown to its owner on the page only. */
       if (question.kind !== 'form' || question.message.length > MAX_SECTION) return null;
@@ -215,6 +224,7 @@ function readValue(
       return text ? Number(text) : undefined;
     }
     case 'boolean':
+      if (!field.required && entry.selected_option?.value === noAnswer.value) return undefined;
       return entry.selected_option && ([true, false][Number(entry.selected_option.value)] ?? null);
     case 'select':
       return (

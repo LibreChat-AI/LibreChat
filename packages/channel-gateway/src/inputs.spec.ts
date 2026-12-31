@@ -103,6 +103,28 @@ describe('createInputBlocks', () => {
     ]);
   });
 
+  it('names the subagent whose tool asks, where the heading has room for it', () => {
+    const heading = (agent: string) =>
+      createInputBlocks(payload(form(number())), agent)?.find(({ type }) => type === 'header');
+    expect(heading('Planner')).toMatchObject({ text: { text: 'Planner: travel is asking' } });
+    expect(heading('a'.repeat(140))).toMatchObject({ text: { text: 'travel is asking' } });
+  });
+
+  it('offers "No answer" for an optional yes or no, chosen where nothing is suggested', () => {
+    const choices = (...labels: string[]) => labels.map((label) => ({ text: { text: label } }));
+    const choice: ToolInputField = { ...base, kind: 'boolean' };
+    const optional = choices('Yes', 'No', 'No answer');
+    expect(control(choice)).toMatchObject({
+      element: { options: optional, initial_option: { text: { text: 'No answer' } } },
+    });
+    expect(control({ ...choice, default: true })).toMatchObject({
+      element: { options: optional, initial_option: { text: { text: 'Yes' } } },
+    });
+    const required = control({ ...choice, required: true });
+    expect(required).toMatchObject({ element: { options: choices('Yes', 'No') } });
+    expect(required).not.toHaveProperty('element.initial_option');
+  });
+
   it('leaves out a suggestion the field itself would refuse', () => {
     const shown = control(text({ format: 'date', default: 'tomorrow' }));
     expect(shown).toMatchObject({ element: { type: 'datepicker' } });
@@ -182,6 +204,16 @@ describe('readInputs', () => {
     });
   });
 
+  it('sends nothing for "No answer", and refuses it where one is required', () => {
+    const entry = { selected_option: { value: '2' } };
+    expect(read({ ...base, kind: 'boolean', default: true }, entry)).toEqual({
+      inputs: { call: { replies: { q: { action: 'accept', content: {} } } } },
+    });
+    expect(read({ ...base, kind: 'boolean', required: true }, entry)).toEqual({
+      errors: { input_0_0_0: 'Choose one of the options.' },
+    });
+  });
+
   it.each<[string, ToolInputField, ReviewValue]>([
     ['Enter an email address.', text({ format: 'email' }), { value: 'ada' }],
     [
@@ -207,7 +239,7 @@ describe('readInputs', () => {
     [
       'Choose one of the options.',
       { ...base, kind: 'boolean' },
-      { selected_option: { value: '2' } },
+      { selected_option: { value: '3' } },
     ],
   ])('says "%s"', (sentence, field, entry) => {
     expect(read(field, entry)).toEqual({ errors: { input_0_0_0: sentence } });

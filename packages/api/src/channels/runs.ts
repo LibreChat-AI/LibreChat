@@ -63,6 +63,8 @@ export interface ChannelRunDependencies {
       responseId: string,
     ) => Promise<ResponseReviewView | null>;
     submitInteractiveReview: ResponseDecisionSubmission;
+    /** The name of an agent, if the person may see it. */
+    readAgentName?: (agentId: string, userId: string) => Promise<string | undefined>;
   };
   responseCredential?: (run: ChannelRunRecord) => Promise<string>;
   /** Deletes the run's key once the run is cancelled and no Response was stored for it. */
@@ -822,10 +824,15 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         view.pendingAction?.actionId === run.snapshot.pendingAction.actionId
           ? view.pendingAction
           : undefined;
+      const asking =
+        pending?.payload.type === 'tool_input' ? pending.payload.subagent?.agent_id : undefined;
+      const askingAgent =
+        asking && (await deps.interactive?.readAgentName?.(asking, run.principal.userId));
       res.json({
         url: url.toString(),
         actionId: run.snapshot.pendingAction.actionId,
         ...(pending ? { pendingAction: pending } : {}),
+        ...(askingAgent ? { askingAgent } : {}),
         ...(pending && view?.pendingDecision ? { pendingDecision: view.pendingDecision } : {}),
       });
     }),
