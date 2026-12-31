@@ -179,6 +179,29 @@ describe('what a person approved for later calls', () => {
     ]);
   });
 
+  it('is stored for the tool of a plugin that they allowed for good', async () => {
+    const ofPlugin = { ...grant('web_search', { serverName: undefined, authKind: 'other' }) };
+    const forCall = { agentId: 'agent-1', group: 'web_search', grants: [ofPlugin], always: true };
+    const job = paused();
+    getJob.mockResolvedValue({
+      metadata: {
+        ...job.metadata,
+        pendingAction: { ...job.metadata.pendingAction, pluginToolBindings: { four: forCall } },
+      },
+    });
+    const yes = { tool_call_id: 'four', decision: 'approve' };
+    const store = async (decision: object) =>
+      within(await readApproved(resume({ decisions: [decision] })), () =>
+        approvals.rememberToolApprovalGrants(scope, [ofPlugin]),
+      );
+    await expect(store(yes)).rejects.toMatchObject({ code: 'approval_not_allowed' });
+    expect(db.rememberToolApprovalGrants).not.toHaveBeenCalled();
+    await store({ ...yes, scope: 'always' });
+    expect(db.rememberToolApprovalGrants).toHaveBeenCalledWith(owned, [
+      expect.objectContaining({ toolName: 'web_search', scope: 'always' }),
+    ]);
+  });
+
   it.each([
     ['refused', [bindings.two]],
     ['changed', [bindings.three]],

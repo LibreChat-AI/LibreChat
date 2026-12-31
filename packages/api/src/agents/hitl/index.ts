@@ -15,6 +15,7 @@ export * from './askUserQuestionTool';
 export * from './answers';
 export * from './byom';
 export * from './modes';
+export * from './packaged';
 export * from './controller';
 export * from './metadata';
 export * from './capture';

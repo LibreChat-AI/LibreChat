@@ -88,6 +88,8 @@ export type DeploymentSkill = {
   isPublic: boolean;
   /** From the operator's folders: there for everybody, without an access check. */
   deployment: boolean;
+  /** The plugin somebody added that it comes with, by the name people see. */
+  plugin?: { id: string; name: string };
   files: DeploymentSkillFile[];
   createdAt: Date;
   updatedAt: Date;
@@ -134,6 +136,7 @@ type AlwaysApplySkillRow = {
   name: string;
   body: string;
   author: Types.ObjectId | string;
+  plugin?: DeploymentSkill['plugin'];
   source?: string;
   allowedTools?: string[];
   deployment?: boolean;
@@ -1264,6 +1267,7 @@ function toAlwaysApplyRow(skill: DeploymentSkill): AlwaysApplySkillRow {
     name: skill.name,
     body: skill.body,
     author: skill.author,
+    plugin: skill.plugin,
     source: skill.source,
     deployment: skill.deployment,
     updatedAt: skill.updatedAt,

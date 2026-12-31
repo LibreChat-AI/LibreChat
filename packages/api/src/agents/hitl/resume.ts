@@ -464,10 +464,14 @@ export function findDisallowedDecisions(
 ): string[] {
   const allowedByToolCallId = new Map<string, Set<Agents.ToolApprovalDecisionType>>();
   const allowAlwaysIds = new Set<string>();
+  const pluginToolIds = new Set<string>();
   for (const config of payload.review_configs) {
     allowedByToolCallId.set(config.tool_call_id, new Set(config.allowed_decisions));
     if (config.allow_always === true) {
       allowAlwaysIds.add(config.tool_call_id);
+    }
+    if (config.plugin_tool?.always === true) {
+      pluginToolIds.add(config.tool_call_id);
     }
   }
   return resolutions
@@ -479,11 +483,8 @@ export function findDisallowedDecisions(
         return false;
       }
       // A remembered approval is valid only where the pause itself offered it.
-      return !(
-        r.scope === 'session' &&
-        r.decision === 'approve' &&
-        allowAlwaysIds.has(r.tool_call_id)
-      );
+      const offered = r.scope === 'session' ? allowAlwaysIds : pluginToolIds;
+      return r.decision !== 'approve' || !offered.has(r.tool_call_id);
     })
     .map((r) => r.tool_call_id);
 }

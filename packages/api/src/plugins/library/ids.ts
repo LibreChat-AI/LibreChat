@@ -18,5 +18,8 @@ export const pluginSkillId = (
   return PREFIX + hash.slice(0, 16);
 };
 
+/** What a person's choices about the tools of a plugin are stored under. */
+export const pluginGrantOwner = (pluginId: string): string => `plugin:${pluginId}`;
+
 export const isPluginSkillId = (id: { toString(): string }): boolean =>
   id.toString().startsWith(PREFIX);

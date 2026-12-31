@@ -39,6 +39,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { fetchPackage, readPackage } from './read';
 import { newGrants, summarize } from './contents';
 import { toPluginServers } from './servers';
+import { pluginGrantOwner } from './ids';
 import { needsDownload } from './source';
 import { pluginLimits } from './limits';
 
@@ -78,6 +79,7 @@ export interface PluginServiceDeps {
     | 'getEffectivePermissions'
     | 'countUserPlugins'
     | 'deletePluginInstall'
+    | 'deletePluginToolGrants'
     | 'listPluginInstalls'
     | 'listRetiredPlugins'
     | 'listPluginVersions'
@@ -662,6 +664,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     },
 
     async removeInstall({ user }, id) {
+      await db.deletePluginToolGrants(pluginGrantOwner(id), user.id);
       const removed = await db.deletePluginInstall(user.id, id);
       return removed ? { ok: true, value: null } : failed('not_found');
     },

@@ -39,6 +39,11 @@ schema.index(
   { unique: true },
 );
 schema.index({ user: 1, tenantId: 1, binding: 1, conversationId: 1 });
+/** Finds what everybody chose about a plugin as it is deleted. Those of agents stay out of it. */
+schema.index(
+  { agentId: 1 },
+  { partialFilterExpression: { agentId: { $gte: 'plugin:', $lt: 'plugin;' } } },
+);
 
 export function createToolApprovalGrantModel(
   mongoose: typeof import('mongoose'),

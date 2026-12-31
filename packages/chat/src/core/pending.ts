@@ -151,6 +151,7 @@ function tagApprovalOnPart(
         remember_unavailable: reviewConfig?.remember_unavailable,
         description: request.description,
         ...(reviewConfig?.allow_always === true && { allow_always: true }),
+        ...(reviewConfig?.plugin_tool && { plugin_tool: reviewConfig.plugin_tool }),
       },
     };
     changed = true;

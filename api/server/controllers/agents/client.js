@@ -51,6 +51,7 @@ const {
   resolveRecursionLimit,
   toClientPendingAction,
   captureRunPendingAction,
+  describePluginToolHooks,
   computeAgentRequestFingerprint,
   computeLegacyAgentRequestFingerprint,
   getRunDiscoveredTools,
@@ -3885,11 +3886,13 @@ class AgentClient extends BaseClient {
         this.options.sessionReads,
         showsApprovalCard(this.options.req),
       );
+      const pluginToolHooks = describePluginToolHooks(topLevelAgents);
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
         ownerApproval: runGrant?.mayAsk === true,
         skillLearning: skillLearning?.layer,
+        pluginTools: pluginToolHooks.length > 0,
         asks: sessionSendApprovalAsks(
           resolveRunApproval({
             config: agentsEConfig,
@@ -3919,6 +3922,7 @@ class AgentClient extends BaseClient {
         ),
         ...approvalHooks(runGrant),
         ...(skillLearning?.admission ?? []),
+        ...pluginToolHooks,
         ...sessionReads.hooks,
       ];
       const askUserQuestionAdminDisabled = isAskUserQuestionAdminDisabled(appConfig);

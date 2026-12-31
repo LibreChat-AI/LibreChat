@@ -107,6 +107,7 @@ export async function readSkills(
           version: stored.number,
           source: PLUGIN_SKILL_SOURCE,
           authorName: stored.displayName ?? stored.name,
+          plugin: { id: stored.pluginId, name: stored.displayName ?? stored.name },
           isPublic: false,
           deployment: false,
           sourceMetadata: {

@@ -203,6 +203,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
                     remember_unavailable: config.remember_unavailable,
                     description: preview.description,
                     allow_always: config.allow_always === true,
+                    plugin_tool: config.plugin_tool,
                   },
                   toolCallId: request.tool_call_id,
                   args: request.arguments,

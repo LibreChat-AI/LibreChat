@@ -1,4 +1,4 @@
-import { useId, useContext, useEffect, useMemo } from 'react';
+import { Fragment, useId, useContext, useEffect, useMemo } from 'react';
 import { useAtom } from 'jotai';
 import { cn, Button, useLocalize, TextareaAutosize } from '@librechat/client';
 import {
@@ -55,6 +55,13 @@ const DECISION_LABEL: Record<DecisionType, TranslationKeys> = {
   reject: 'com_ui_reject',
   edit: 'com_ui_edit',
   respond: 'com_ui_respond',
+};
+
+/** An answer about a plugin's tool lasts longer than the one call, so its buttons say so. */
+const PLUGIN_TOOL_LABEL: Record<DecisionType, TranslationKeys> = {
+  ...DECISION_LABEL,
+  approve: 'com_ui_approve_for_answer',
+  reject: 'com_ui_approval_decline',
 };
 
 /** Pretty-print tool args as JSON for the `edit` textarea seed. */
@@ -123,7 +130,13 @@ export default function ToolApproval({
   const conversationId = useContext(ChatContext)?.conversation?.conversationId;
   const composerPresents = useComposerPresentsApproval(conversationId, actionId);
   const deferToComposer = surface === 'thread' && composerPresents;
-  const canAllowAlways = approval.allow_always === true && allowedDecisions.includes('approve');
+  const pluginTool = approval.plugin_tool;
+  const canAllowAlways =
+    (pluginTool?.always ?? approval.allow_always) === true && allowedDecisions.includes('approve');
+  const alwaysScope = pluginTool ? 'always' : 'session';
+  const labels = pluginTool ? PLUGIN_TOOL_LABEL : DECISION_LABEL;
+  /** Calls that are one question share what the person selects. */
+  const draftId = pluginTool?.group ?? toolCallId;
   const {
     registerToolCall,
     unregisterToolCall,
@@ -153,26 +166,26 @@ export default function ToolApproval({
       : seedArgs(args);
   const [texts, setApprovalText] = useAtom(approvalTextAtom);
   const notes = texts[actionId];
-  const decisionDraft = getDecisionDraft(actionId, toolCallId) ?? {
+  const decisionDraft = getDecisionDraft(actionId, draftId) ?? {
     active: initialDecision?.decision ?? null,
-    allowAlways: canAllowAlways && initialDecision?.scope === 'session',
+    allowAlways: canAllowAlways && initialDecision?.scope === alwaysScope,
     editText: notes?.[`${toolCallId}:editText`] ?? initialEditText,
     responseText:
       notes?.[`${toolCallId}:responseText`] ??
       (initialDecision?.decision === 'respond' ? (initialDecision.responseText ?? '') : ''),
     reason:
-      notes?.[`${toolCallId}:reason`] ??
+      notes?.[`${draftId}:reason`] ??
       (initialDecision?.decision === 'reject' ? (initialDecision.reason ?? '') : ''),
   };
   const { active, editText, responseText, reason } = decisionDraft;
   const allowAlways = canAllowAlways && active === 'approve' && decisionDraft.allowAlways === true;
   const updateDecisionDraft = (updates: Partial<typeof decisionDraft>) =>
-    setDecisionDraft(actionId, toolCallId, { ...decisionDraft, ...updates });
+    setDecisionDraft(actionId, draftId, { ...decisionDraft, ...updates });
   const typeDecisionText = (field: 'editText' | 'responseText' | 'reason', value: string) => {
     updateDecisionDraft({ [field]: value });
     setApprovalText((texts) => ({
       ...texts,
-      [actionId]: { ...texts[actionId], [`${toolCallId}:${field}`]: value },
+      [actionId]: { ...texts[actionId], [`${draftId}:${field}`]: value },
     }));
   };
 
@@ -216,7 +229,7 @@ export default function ToolApproval({
       setDecision(actionId, toolCallId, {
         tool_call_id: toolCallId,
         decision: 'approve',
-        ...(allowAlways && { scope: 'session' }),
+        ...(allowAlways && { scope: alwaysScope }),
       });
       return;
     }
@@ -256,6 +269,7 @@ export default function ToolApproval({
   }, [
     active,
     allowAlways,
+    alwaysScope,
     editText,
     responseText,
     reason,
@@ -373,6 +387,25 @@ export default function ToolApproval({
     <p className="text-text-secondary text-sm">{safeDescription}</p>
   );
 
+  const alwaysButton = canAllowAlways && (
+    <Button
+      size="compact"
+      variant={toggle}
+      disabled={locked}
+      aria-pressed={allowAlways}
+      aria-describedby={allowAlwaysHintId}
+      onClick={() =>
+        updateDecisionDraft({
+          active: allowAlways ? null : 'approve',
+          allowAlways: !allowAlways,
+        })
+      }
+    >
+      <CheckCheck className="size-3.5" aria-hidden="true" />
+      {localize('com_ui_approve_always')}
+    </Button>
+  );
+
   if (!hasDecisions) {
     return null;
   }
@@ -419,52 +452,46 @@ export default function ToolApproval({
             )}
           </p>
         )}
+        {pluginTool && (
+          <p className="text-text-secondary text-xs wrap-anywhere">
+            {pluginTool.plugin
+              ? localize('com_ui_approval_plugin_tool', { 0: pluginTool.plugin })
+              : localize('com_ui_approval_plugin_tool_unnamed')}
+          </p>
+        )}
         <div className="flex flex-wrap gap-1.5">
           {allowedDecisions.map((decision) => {
             const Icon = DECISION_ICON[decision];
             const pressed = active === decision && (decision !== 'approve' || !allowAlways);
             return (
-              <Button
-                key={decision}
-                size="compact"
-                variant={toggle}
-                disabled={locked}
-                aria-pressed={pressed}
-                aria-describedby={available ? undefined : unavailableId}
-                onClick={() =>
-                  updateDecisionDraft({ active: pressed ? null : decision, allowAlways: false })
-                }
-              >
-                <Icon className="size-3.5" aria-hidden="true" />
-                {localize(DECISION_LABEL[decision])}
-              </Button>
+              <Fragment key={decision}>
+                <Button
+                  size="compact"
+                  variant={toggle}
+                  disabled={locked}
+                  aria-pressed={pressed}
+                  aria-describedby={available ? undefined : unavailableId}
+                  onClick={() =>
+                    updateDecisionDraft({ active: pressed ? null : decision, allowAlways: false })
+                  }
+                >
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  {localize(labels[decision])}
+                </Button>
+                {pluginTool && decision === 'approve' && alwaysButton}
+              </Fragment>
             );
           })}
-          {canAllowAlways && (
-            <Button
-              size="compact"
-              variant={toggle}
-              disabled={locked}
-              aria-pressed={allowAlways}
-              aria-describedby={allowAlwaysHintId}
-              onClick={() =>
-                updateDecisionDraft({
-                  active: allowAlways ? null : 'approve',
-                  allowAlways: !allowAlways,
-                })
-              }
-            >
-              <CheckCheck className="size-3.5" aria-hidden="true" />
-              {localize('com_ui_approve_always')}
-            </Button>
-          )}
+          {!pluginTool && alwaysButton}
         </div>
         {canAllowAlways && (
           <p
             id={allowAlwaysHintId}
             className={cn('text-text-secondary text-xs', !allowAlways && 'sr-only')}
           >
-            {localize('com_ui_approve_always_hint')}
+            {localize(
+              pluginTool ? 'com_ui_approval_plugin_always_hint' : 'com_ui_approve_always_hint',
+            )}
           </p>
         )}
       </div>

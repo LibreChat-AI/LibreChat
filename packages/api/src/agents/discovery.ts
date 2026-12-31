@@ -154,6 +154,8 @@ export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = Ser
   backgroundToolsAvailable?: InitializeAgentParams['backgroundToolsAvailable'];
   /** Forwarded like the gate above. */
   backgroundEndsWithRun?: InitializeAgentParams['backgroundEndsWithRun'];
+  /** Forwarded like the gate above. */
+  asksForPluginTools?: InitializeAgentParams['asksForPluginTools'];
   /**
    * Run-level `tool_intents` capability gate. Forwarded verbatim so a
    * handoff/connected agent's opted-in tools get the injected `intent` param,
@@ -345,6 +347,7 @@ export async function initializeLoadedAgent(
         recordLinkedPromptUsage: params.recordLinkedPromptUsage,
         backgroundToolsAvailable: params.backgroundToolsAvailable,
         backgroundEndsWithRun: params.backgroundEndsWithRun,
+        asksForPluginTools: params.asksForPluginTools,
         toolIntentsAvailable: params.toolIntentsAvailable,
         visualsAvailable: params.visualsAvailable,
         statefulSessionsAvailable: params.statefulSessionsAvailable,

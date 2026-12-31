@@ -115,6 +115,31 @@ function toolApprovalHookCanApply(
     : pluginHookSource.hasHooks();
 }
 
+export interface ToolRules {
+  isAllowed: (toolName: string) => boolean;
+  canLast: (toolName: string) => boolean;
+}
+
+/**
+ * What the policy says about a tool that a run asks about by itself: whether the operator allows it
+ * by name, and whether the policy leaves its later calls alone, so that one answer can last. A hook
+ * that wants to ask about a call still does.
+ */
+export function createToolRules(
+  policy: TToolApprovalPolicy | undefined,
+  aliases: readonly MCPToolAlias[] = [],
+): ToolRules {
+  const isAsked = (toolName: string): boolean =>
+    getEquivalentToolNames(toolName, aliases).some((name) =>
+      matchesToolApprovalPatterns(policy?.ask, name),
+    );
+  return {
+    isAllowed: (toolName) =>
+      !isAsked(toolName) && matchesToolApprovalPatterns(policy?.allow, toolName, true),
+    canLast: (toolName) => policy?.mode === 'bypass' && !isAsked(toolName),
+  };
+}
+
 /**
  * The approval policy a run actually evaluates: `deny`/`ask`/`allow` healed against the
  * tools' other MCP key spellings, then the conversation's remembered tools folded in as

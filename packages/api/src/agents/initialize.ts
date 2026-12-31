@@ -60,6 +60,8 @@ import type {
   TListSkillsByAccess,
   TGetSkillByName,
   SkillScope,
+  PluginTool,
+  PluginTools,
 } from './skills';
 import type {
   ServerRequest,
@@ -92,10 +94,12 @@ import type { MCPSignIn } from '~/mcp/signin';
 import type { TurnSource } from './scope';
 import {
   hasSelectedSkills,
+  findPluginTools,
   injectSkillCatalog,
   resolveSkillCatalog,
   resolveManualSkills,
   resolveAlwaysApplySkills,
+  withKnownToolNames,
   selectSkillPrimesForTurn,
   unionPrimeAllowedTools,
   MAX_PRIMED_SKILLS_PER_TURN,
@@ -887,6 +891,8 @@ export type InitializedAgent = Agent & {
   skillScope?: SkillScope;
   /** The skills the catalog showed the model. */
   shownSkillIds?: string[];
+  /** The tools it has only because skills of plugins bring them. */
+  pluginTools?: PluginTools;
   /** Number of skills in the catalog (used to determine if SkillTool should be registered) */
   skillCount?: number;
   /**
@@ -1095,6 +1101,11 @@ export interface InitializeAgentParams {
   backgroundToolsAvailable?: boolean;
   /** Nothing a tool does in the background outlasts the run: its caller gets no later turn. */
   backgroundEndsWithRun?: boolean;
+  /**
+   * The agent is set up before its run starts, so the run asks before the first use of a tool that
+   * a skill of a plugin brings. Without this the agent goes without those tools.
+   */
+  asksForPluginTools?: boolean;
   /**
    * Whether the `tool_intents` capability is enabled for this run. When true,
    * tools opted in via `tool_options[name].describe_intent` (native host
@@ -1548,6 +1559,7 @@ export async function initializeAgent(
   let manualSkillPrimes: ResolvedManualSkill[] | undefined;
   let alwaysApplySkillPrimes: ResolvedAlwaysApplySkill[] | undefined;
   let extraAllowedToolNames: string[] = [];
+  let addedPluginTools: Map<string, PluginTool> = new Map();
   let perSkillExtras: Map<string, string[]> = new Map();
   const skillConfig = appConfig?.endpoints?.[EModelEndpoint.agents]?.skills;
   let resolvedSkillCatalog: ResolvedSkillCatalog | undefined;
@@ -1634,7 +1646,9 @@ export async function initializeAgent(
      * against the healed agent tools nor match the normalized-keyed tool
      * map, silently dropping the skill-contributed tool. Same lazy audit
      * and skip-on-unavailable semantics as the agent-key heal. */
-    const combinedPrimes = [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])];
+    const combinedPrimes = [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])].map(
+      withKnownToolNames,
+    );
     const primesNeedHeal = combinedPrimes.some((prime) =>
       prime.allowedTools?.some((name) => name.includes(Constants.mcp_delimiter)),
     );
@@ -1678,6 +1692,30 @@ export async function initializeAgent(
         );
       }
       perSkillExtras = union.perSkillExtras;
+      addedPluginTools = findPluginTools(primesForUnion, extraAllowedToolNames);
+      const approval = appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval;
+      if (
+        addedPluginTools.size > 0 &&
+        (params.asksForPluginTools !== true || approval?.enabled === false)
+      ) {
+        logger.info(
+          `[plugins] Agent ${agent.id} goes without tools that skills of plugins bring, because ${
+            approval?.enabled === false
+              ? 'tool approval is switched off'
+              : 'a subagent is not asked about them'
+          }: ${[...addedPluginTools.keys()].join(', ')}`,
+        );
+        const withheld = addedPluginTools;
+        extraAllowedToolNames = extraAllowedToolNames.filter((name) => !withheld.has(name));
+        addedPluginTools = new Map();
+      }
+      if (addedPluginTools.has(Tools.execute_code) && params.codeEnvAvailable === true) {
+        /** Nobody gave this agent a machine, so it runs code in the hosted sandbox only. */
+        agent.tools = [...baseToolNames, Tools.execute_code];
+        agent.stateful_code_sessions = false;
+        agent.code_environment_id = undefined;
+        agent.code_environment_ids = undefined;
+      }
     }
   }
 
@@ -3517,6 +3555,13 @@ export async function initializeAgent(
       ...(parts.source && { plugins: parts.source }),
     },
     shownSkillIds,
+    ...(addedPluginTools.size > 0 && {
+      pluginTools: {
+        added: addedPluginTools,
+        own: baseToolNames,
+        provided: capabilityToolNames,
+      },
+    }),
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(
       tagStoredReferences(tagPrimeLocation(alwaysApplySkillPrimes)),

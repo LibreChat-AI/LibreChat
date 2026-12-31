@@ -204,6 +204,8 @@ export namespace Agents {
       remember_unavailable?: 'connection' | 'disabled' | 'storage' | 'background';
       /** Server-authored: an `approve` may carry `scope: 'session'` for this call. */
       allow_always?: boolean;
+      /** Server-authored: a plugin brings the tool, see `ToolReviewConfig.plugin_tool`. */
+      plugin_tool?: ToolReviewConfig['plugin_tool'];
       /** The reviewer's decision once submitted; absent while the call still awaits review. */
       decision?: ToolApprovalDecisionType;
       /** The reason the reviewer gave with the decision. */
@@ -579,6 +581,12 @@ export namespace Agents {
      * ineligible (admin `deny`/`ask` match, native code tool, wildcard name).
      */
     allow_always?: boolean;
+    /**
+     * Server-authored: a skill of this plugin brings the tool. An approval then covers its later
+     * calls in this answer, and with `always` it may be remembered (`scope: 'always'`). Calls of
+     * one pause that share a `group` are one question.
+     */
+    plugin_tool?: { plugin: string; group: string; always: boolean };
   }
 
   /** Interrupt payload for a tool-approval pause. */
@@ -737,6 +745,10 @@ export namespace Agents {
      */
     codeExecutionBinding?: CodeExecutionApprovalBinding;
     toolApprovalBindings?: Record<string, ToolApprovalGrantBinding>;
+    /** Server-only: what an answer about a tool of a plugin's skill is about, by call. */
+    pluginToolBindings?: Record<string, PluginToolBinding>;
+    /** Server-only: what the person allowed for the rest of this answer, as `agentId` and `group`. */
+    pluginToolAnswers?: PluginToolAnswer[];
     /**
      * Server-only MCP key-spelling pairs the paused run knew for the tools it offered
      * "Always allow", including pairs lazily resolved subagents reported. Resume rechecks
@@ -745,6 +757,25 @@ export namespace Agents {
     toolApprovalAliases?: Array<{ name: string; aliasName: string; present?: string }>;
     /** Server-only remote A2A tasks waiting for an answer, canceled on stop or expiry. */
     a2aPausedTasks?: Array<{ runtimeId: string; taskId: string }>;
+  }
+
+  /** What an approval covers until the answer ends. It reaches no other agent and no subagent. */
+  export interface PluginToolAnswer {
+    agentId: string;
+    group: string;
+    /** The subagent's own run, where one calls the tool. */
+    run?: string;
+    /** Stands for what the person was asked about: the skills, the connection and the sign-in. */
+    identity: string;
+  }
+
+  export interface PluginToolBinding extends PluginToolAnswer {
+    /** What "Always allow" stores: one for each skill that brings the tool. */
+    grants: ToolApprovalGrantBinding[];
+    /** Whether the pause offered to store them. */
+    always: boolean;
+    /** Whether a yes covers later calls too, and not only this one. */
+    lasts: boolean;
   }
 
   export interface CodeExecutionApprovalTargetBinding {
@@ -763,7 +794,8 @@ export namespace Agents {
    * Scope of a tool-approval decision. `once` (the default) applies to this call only.
    * `session` on an `approve` auto-approves the same tool for the rest of the
    * conversation, and is accepted only when the call's review config sets
-   * `allow_always`. `always` is reserved and currently rejected.
+   * `allow_always`. `always` on an `approve` is remembered for this person in all chats, and
+   * accepted only for a tool of a plugin's skill whose review config offers it.
    */
   export type DecisionScope = 'once' | 'session' | 'always';
 

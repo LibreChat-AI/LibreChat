@@ -74,6 +74,13 @@ test('per-chat approval survives a rebuilt reader without crossing chats or user
   ).toBe(false);
 });
 
+test('choices about a plugin are found by the small index for them', async () => {
+  const plan = await mongoose.models.ToolApprovalGrant.find({
+    agentId: { $eq: 'plugin:a', $gte: 'plugin:', $lt: 'plugin;' },
+  }).explain('queryPlanner');
+  expect(JSON.stringify(plan)).toContain('"indexName":"agentId_1"');
+});
+
 test('persistent approval crosses chats but a schema-binding change does not', async () => {
   await storage.rememberToolApprovalGrants(scope, [{ ...grant, scope: 'always' }]);
   expect(
