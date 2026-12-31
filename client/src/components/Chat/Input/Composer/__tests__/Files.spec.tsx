@@ -195,7 +195,7 @@ describe('FileGrid', () => {
     mockFiles = undefined;
     mockQueryState = { isLoading: false, isError: true };
     renderGrid();
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_error_connection');
+    expect(screen.getByRole('alert')).toHaveTextContent('com_files_load_error');
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(mockRefetch).toHaveBeenCalledTimes(1);
   });
@@ -211,7 +211,7 @@ describe('FileGrid', () => {
     act(() => {
       window.dispatchEvent(new Event('online'));
     });
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_error_connection');
+    expect(screen.getByRole('alert')).toHaveTextContent('com_files_load_error');
     onLine.mockRestore();
   });
 

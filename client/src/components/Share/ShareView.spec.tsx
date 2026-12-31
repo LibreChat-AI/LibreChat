@@ -1,7 +1,7 @@
 import { useContext } from 'react';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import { ConversationFilesContext } from '~/Providers/MediaContext';
 import { ShareHeader, SharedLinkUnavailable } from './ShareView';
@@ -87,34 +87,11 @@ describe('ShareHeader', () => {
 });
 
 describe('SharedLinkUnavailable', () => {
-  it('lets the viewer retry a broken shared-link load', () => {
-    const onRetry = jest.fn();
+  it('shows the unavailable message without offering Retry for missing or expired links', () => {
+    render(<SharedLinkUnavailable message="Shared link not found" />);
 
-    render(
-      <SharedLinkUnavailable
-        message="Shared link not found"
-        retryLabel="Retry"
-        isRetrying={false}
-        onRetry={onRetry}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-
-    expect(onRetry).toHaveBeenCalledTimes(1);
-  });
-
-  it('disables retry while the shared link is refetching', () => {
-    render(
-      <SharedLinkUnavailable
-        message="Shared link not found"
-        retryLabel="Retry"
-        isRetrying={true}
-        onRetry={jest.fn()}
-      />,
-    );
-
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled();
+    expect(screen.getByText('Shared link not found')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
   });
 });
 

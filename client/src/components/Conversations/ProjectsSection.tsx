@@ -18,6 +18,7 @@ import { ChevronDown, Ellipsis, Pencil, Trash2, Users } from 'lucide-react';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Button,
+  ErrorCard,
   EmptyState,
   Skeleton,
   Spinner,
@@ -49,6 +50,7 @@ import ProjectSettingsDialog from '~/components/Projects/ProjectSettingsDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import useLoadFailure, { retryAction } from '~/hooks/useLoadFailure';
 import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import { ProjectIcon } from '~/components/Projects/icon';
@@ -165,10 +167,12 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
   const waitingIds = useMemo(() => waitingChats(activeJobsData), [activeJobsData]);
   /** Collapse keeps its children mounted, so without this every project row in
    *  the sidebar would fetch its chats on load whether or not it is open. */
-  const { data, isLoading, isError, refetch } = useConversationsInfiniteQuery(
+  const chatsQuery = useConversationsInfiniteQuery(
     { projectId, sortBy: 'updatedAt', sortDirection: 'desc' },
     { staleTime: 30000, cacheTime: 300000, enabled: expanded },
   );
+  const { data, isLoading } = chatsQuery;
+  const failure = useLoadFailure(chatsQuery, projectId);
 
   const conversations = useMemo<TConversation[]>(
     () =>
@@ -186,6 +190,27 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
     return null;
   }
 
+  /** Chats scopes itself to chats outside any project, so a project whose own list failed
+   *  says so and offers a retry rather than reading as empty. */
+  if (failure != null && conversations.length === 0) {
+    const errorStatus = getProjectErrorStatus(failure.error);
+    return (
+      <div className="py-1" data-testid={`project-chats-error-${projectId}`} role="alert">
+        <ErrorCard
+          inline
+          quiet
+          message={localize('com_ui_chats_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={
+            errorStatus === 403 || errorStatus === 404
+              ? undefined
+              : retryAction(failure, localize('com_ui_retry'))
+          }
+        />
+      </div>
+    );
+  }
+
   if (isLoading && conversations.length === 0) {
     const skeletonRows =
       typeof conversationCount === 'number' ? Math.max(0, Math.min(3, conversationCount)) : 3;
@@ -201,23 +226,6 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
             ))}
           </>
         )}
-      </div>
-    );
-  }
-
-  /** Chats scopes itself to chats outside any project, so a project whose own list failed
-   *  says so and offers a retry rather than reading as empty. */
-  if (isError && conversations.length === 0) {
-    return (
-      <div
-        className="text-text-secondary flex items-center gap-1 py-1.5 ps-2 text-xs"
-        data-testid={`project-chats-error-${projectId}`}
-        role="alert"
-      >
-        <span>{localize('com_ui_chats_load_error')}</span>
-        <Button type="button" variant="ghost" size="sm" onClick={() => refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
       </div>
     );
   }
@@ -619,10 +627,13 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const routeProjectId = projectIdFromPath(location.pathname);
   const highlightedProjectId = routeProjectId ?? conversationProjectId;
 
-  const { data, error, isError, isFetching, isLoading, refetch } = useProjectsInfiniteQuery(
+  const projectsQuery = useProjectsInfiniteQuery(
     { sortBy: 'lastConversationAt', sortDirection: 'desc', limit: 25 },
     { enabled: isAuthenticated, staleTime: 30000, cacheTime: 300000 },
   );
+  const { data, isError, isLoading } = projectsQuery;
+  const sessionPrincipal = isAuthenticated ? getSessionPrincipal() : undefined;
+  const failure = useLoadFailure(projectsQuery, sessionPrincipal);
 
   const projects = useMemo(() => listedProjects(data), [data]);
 
@@ -648,7 +659,6 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const hasNextServerPage = (data?.pages[data.pages.length - 1]?.nextCursor ?? null) != null;
   const hasMore = projects.length > visibleProjects.length || hasNextServerPage;
 
-  const sessionPrincipal = isAuthenticated ? getSessionPrincipal() : undefined;
   const cachedHint = useMemo(() => readProjectsHint(sessionPrincipal), [sessionPrincipal]);
 
   useEffect(() => {
@@ -713,6 +723,29 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   );
 
   const renderProjectsBody = () => {
+    if (failure != null && projects.length === 0) {
+      const errorStatus = getProjectErrorStatus(failure.error);
+      return (
+        <div className="py-1" data-testid="projects-section-error" role="alert">
+          <ErrorCard
+            inline
+            quiet
+            message={
+              errorStatus === 403
+                ? localize('com_ui_projects_permission_error')
+                : localize('com_ui_projects_load_error')
+            }
+            manualRetryFailed={failure.manualRetryFailed}
+            action={
+              errorStatus === 403 || errorStatus === 404
+                ? undefined
+                : retryAction(failure, localize('com_ui_retry'))
+            }
+          />
+        </div>
+      );
+    }
+
     if (isLoading && projects.length === 0) {
       if (cachedHint != null && cachedHint.count > 0) {
         return (
@@ -734,32 +767,6 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       return (
         <div role="status" aria-label={localize('com_ui_loading')}>
           <EmptyState icon={Spinner} title={localize('com_ui_loading')} />
-        </div>
-      );
-    }
-
-    if (isError && projects.length === 0) {
-      const errorStatus = getProjectErrorStatus(error);
-      return (
-        <div
-          className="text-text-secondary min-h-theme-button-sm flex flex-wrap items-center gap-1 ps-2 text-xs"
-          data-testid="projects-section-error"
-          role="alert"
-        >
-          <span>
-            {errorStatus === 403
-              ? localize('com_ui_projects_permission_error')
-              : localize('com_ui_projects_load_error')}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={isFetching}
-            onClick={() => void refetch?.()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
         </div>
       );
     }

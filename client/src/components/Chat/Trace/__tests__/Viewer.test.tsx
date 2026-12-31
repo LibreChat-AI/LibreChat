@@ -1116,4 +1116,38 @@ describe('Trace Viewer', () => {
       ).toBeInTheDocument();
     });
   });
+
+  it('supports keyboard Retry with refresh hint after failure, clears on conversation change, and omits Retry on 404', async () => {
+    jest
+      .spyOn(dataService, 'getConversationTraceRecords')
+      .mockRejectedValueOnce(axiosError(504, 'timeout'))
+      .mockRejectedValueOnce(axiosError(504, 'timeout'))
+      .mockResolvedValueOnce({ records });
+    const { rerender, client, onClose } = renderViewer();
+
+    const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
+    retry.focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Try refreshing the page'),
+    );
+    const retryAgain = await screen.findByRole('button', { name: 'com_ui_retry' });
+    expect(retryAgain).toHaveFocus();
+
+    await userEvent.keyboard('{Enter}');
+    expect(await recordRow('llm')).toBeInTheDocument();
+
+    jest
+      .spyOn(dataService, 'getConversationTraceRecords')
+      .mockRejectedValueOnce(axiosError(404, 'not_found'));
+    rerender(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Viewer conversationId="convo-2" onClose={onClose} />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_trace_error_not_found');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  });
 });

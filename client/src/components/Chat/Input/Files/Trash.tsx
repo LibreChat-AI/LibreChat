@@ -4,17 +4,21 @@ import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { getFileType } from '@librechat/chat/components';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { ArchiveRestore, Ellipsis, Trash2 } from 'lucide-react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, EmptyState, DropdownPopup, FileIcon } from '@librechat/client';
 import type { TrashedFile, TrashPurgeFailure } from 'librechat-data-provider';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import useFileTrash from '~/hooks/Files/useFileTrash';
+import LoadError from '~/components/ui/LoadError';
 import { formatFileSize, cn } from '~/utils';
 import { useLocalize } from '~/hooks';
 import Confirm from './Table/Confirm';
 import { displayName } from './name';
 import Loading from './Loading';
+
+const TRASH_QUERY_KEY = [QueryKeys.trashedFiles] as const;
 
 /** A file whose deletion started stays listed past its deadline, until it is really gone. */
 const isListed = (file: TrashedFile, now: number) =>
@@ -22,9 +26,8 @@ const isListed = (file: TrashedFile, now: number) =>
 
 export default function Trash() {
   const localize = useLocalize();
-  const client = useQueryClient();
   const query = useInfiniteQuery(
-    [QueryKeys.trashedFiles],
+    TRASH_QUERY_KEY,
     ({ pageParam }) => dataService.getTrashedFiles(pageParam),
     {
       getNextPageParam: (page) => page.nextCursor ?? undefined,
@@ -35,6 +38,8 @@ export default function Trash() {
           : false,
     },
   );
+  const loadFailure = useLoadFailure(query, undefined, TRASH_QUERY_KEY);
+  const staleFailure = useStaleFailure(query, undefined, TRASH_QUERY_KEY);
   const scroll = useRef<HTMLElement>(null);
   const restore = useFileTrash('restoreFile');
   const purge = useFileTrash('purgeFile');
@@ -95,15 +100,9 @@ export default function Trash() {
     return () => window.clearTimeout(timer);
   }, [next, clock]);
   if (!visible) {
-    if (query.isError)
-      return (
-        <Alert variant="error">
-          {localize('com_files_load_error')}{' '}
-          <Button variant="outline" onClick={() => void query.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
-      );
+    if (loadFailure != null) {
+      return <LoadError title={localize('com_files_load_error')} failure={loadFailure} />;
+    }
     return <Loading />;
   }
   const isEmpty = !visible.length && !hasNextPage;
@@ -238,23 +237,22 @@ export default function Trash() {
         <span role="status" aria-live="polite" className="sr-only">
           {(query.data?.pages.length ?? 0) > 1 && localize('com_files_trash_loaded', { count })}
         </span>
-        {isError && <Alert variant="error">{localize('com_files_load_error')}</Alert>}
-        {(hasNextPage || isError) && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isFetching}
-            onClick={() => {
-              const fetch = client.getQueryState([QueryKeys.trashedFiles])?.fetchMeta;
-              if (isError && fetch?.fetchMore?.direction !== 'forward') {
-                void query.refetch();
-              } else {
-                void fetchNextPage({ cancelRefetch: false });
-              }
-            }}
-          >
-            {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
-          </Button>
+        {staleFailure != null && (
+          <div className="p-2">
+            <LoadError beside title={localize('com_files_load_error')} failure={staleFailure} />
+          </div>
+        )}
+        {hasNextPage && staleFailure == null && (
+          <div className="flex justify-center py-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isFetching}
+              onClick={() => void fetchNextPage({ cancelRefetch: false })}
+            >
+              {localize('com_ui_load_more')}
+            </Button>
+          </div>
         )}
         {target && isListed(target, now) && (
           <Confirm

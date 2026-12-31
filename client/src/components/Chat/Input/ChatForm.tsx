@@ -2,9 +2,9 @@ import { memo, Fragment, useRef, useMemo, useEffect, useState, Suspense, useCall
 import { useRecoilValue } from 'recoil';
 import { createPortal } from 'react-dom';
 import { useAtom, useStore, useAtomValue } from 'jotai';
-import { Button, DialogLayer } from '@librechat/client';
 import { isInlineablePastedText } from '@librechat/chat';
 import { useNavigate, useParams } from 'react-router-dom';
+import { DialogLayer, ErrorCard } from '@librechat/client';
 import { PastedTextDialog, composerHintId } from '@librechat/chat/components';
 import {
   Constants,
@@ -90,6 +90,7 @@ import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
 import useHandsFree from '~/hooks/Input/useHandsFree';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import PlaygroundChip from '../Playground/Bar';
 import TextareaHeader from './TextareaHeader';
@@ -1039,20 +1040,32 @@ const ChatForm = memo(function ChatForm({
       ) : (
         <ComposerFieldPlaceholder />
       )}
-      {target.failed && (
-        <p role="alert" className="text-text-secondary px-5 pb-2 text-sm">
-          {localize(targetFailureKey(target))}{' '}
-          <Button
-            type="button"
-            variant="hyperlink"
-            size="bare"
-            className="inline"
-            onClick={target.retry}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </p>
-      )}
+      {(target.failed || target.failure != null) &&
+        (() => {
+          let fallbackError: unknown = null;
+          if (target.denied) {
+            fallbackError = { status: 403 };
+          } else if (target.missing) {
+            fallbackError = { status: 404 };
+          }
+          return (
+            <div className="px-5 pb-2">
+              <ErrorCard
+                inline
+                message={localize(targetFailureKey(target))}
+                manualRetryFailed={target.failure?.manualRetryFailed}
+                action={retryAction(
+                  target.failure ?? {
+                    error: fallbackError,
+                    isRetrying: false,
+                    retry: target.retry,
+                  },
+                  localize('com_ui_retry'),
+                )}
+              />
+            </div>
+          );
+        })()}
       {/* Mounted for the composer's lifetime: a live region that appears with its text already
           in it is often not announced. */}
       <div role="status" className="text-text-secondary text-sm">

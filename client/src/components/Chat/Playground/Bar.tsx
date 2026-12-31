@@ -2,11 +2,12 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { FlaskConical } from 'lucide-react';
 import { useBeforeUnload } from 'react-router-dom';
 import { useAtom, useStore, useSetAtom } from 'jotai';
-import { Button, OGDialog, OGDialogTemplate } from '@librechat/client';
+import { Button, ErrorCard, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { BlockerFunction } from 'react-router-dom';
 import { LeaveHistoryGuard, useRegisterRouterBlocker } from '~/components/Workspace/Page/guard';
 import { playgroundSession, exitPlayground, hasUnsavedChanges } from './state';
 import { playgroundReason, usePlaygroundState } from './usePlayground';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLiveAnnouncer } from '~/Providers';
 import HeaderChip from '../Input/HeaderChip';
 import { useLocalize } from '~/hooks';
@@ -16,7 +17,9 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
   const [session] = useAtom(playgroundSession);
   const exit = useSetAtom(exitPlayground);
   const open = !!session && session.conversationId === conversationId;
-  const { data, isError, refetch } = usePlaygroundState(conversationId, open);
+  const stateQuery = usePlaygroundState(conversationId, open);
+  const { data, isFetching, refetch } = stateQuery;
+  const failure = useQueryFailure(stateQuery, conversationId ?? undefined);
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (open && document.activeElement === document.body) closeRef.current?.focus();
@@ -40,14 +43,30 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
         disabled={session?.saving}
         onClose={exit}
       />
-      {(data?.reason || isError) && (
+      {data?.reason && (
         <div className="flex items-center justify-between gap-2 px-3 py-2">
-          {data?.reason && <span>{localize(playgroundReason(data.reason))}</span>}
-          {(isError || data?.reason === 'conversation_busy') && (
-            <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
+          <span>{localize(playgroundReason(data.reason))}</span>
+          {data.reason === 'conversation_busy' && failure == null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isFetching}
+              onClick={() => void refetch({ cancelRefetch: false })}
+            >
               {localize('com_ui_retry')}
             </Button>
           )}
+        </div>
+      )}
+      {failure != null && (
+        <div className="px-3 py-2">
+          <ErrorCard
+            inline
+            message={localize('com_ui_playground_load_error')}
+            manualRetryFailed={failure.manualRetryFailed}
+            action={retryAction(failure, localize('com_ui_retry'))}
+          />
         </div>
       )}
       {open && (session.saving || hasUnsavedChanges(session)) && <Discard />}

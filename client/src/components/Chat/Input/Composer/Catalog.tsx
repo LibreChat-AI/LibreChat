@@ -1,9 +1,17 @@
-import React, { useId, useRef, useMemo, useState, useEffect } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useId,
+  useRef,
+  useMemo,
+  useState,
+  useEffect,
+} from 'react';
 import {
   Label,
-  Button,
   Radio,
   OGDialog,
+  ErrorCard,
   FilterInput,
   ResultsStatus,
   OGDialogTitle,
@@ -13,13 +21,18 @@ import {
 import type { TFile } from 'librechat-data-provider';
 import type { AgentItem, ItemFilter } from '~/components/SidePanel/Agents/Tools/items/types';
 import type { PaletteEntry } from '~/hooks/Input/usePaletteEntries';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { TranslationKeys } from '~/hooks';
 import type { FileView } from './Files';
 import MarketplaceCatalog from '~/components/SidePanel/Agents/Tools/MarketplaceCatalog';
 import { matchesView } from '~/components/SidePanel/Agents/Tools/items/filtering';
 import { itemKey } from '~/components/SidePanel/Agents/Tools/items/selectors';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize, useToolFavorites } from '~/hooks';
 import FileGrid, { FILE_VIEWS } from './Files';
+
+/** Skills failure passed from the app composer bar without changing the `@librechat/chat` palette contract. */
+export const SkillsFailureContext = createContext<LoadFailure | null | undefined>(undefined);
 
 export type CatalogSection = 'skill' | 'mcp' | 'files';
 
@@ -98,15 +111,25 @@ function EntryGrid({
   query,
   view,
   retry,
+  skillsFailure,
 }: {
   section: 'skill' | 'mcp';
   entries: PaletteEntry[];
   query: string;
   view: View;
   retry?: () => void;
+  skillsFailure?: LoadFailure | null;
 }) {
   const localize = useLocalize();
   const { favoriteKeys, toggle } = useToolFavorites();
+  const fallbackFailure = useQueryFailure(
+    {
+      isError: section === 'skill' && skillsFailure === undefined && retry != null,
+      refetch: retry,
+    },
+    section,
+  );
+  const failure = section === 'skill' ? (skillsFailure ?? fallbackFailure) : null;
 
   const { items, selectedIds, byKey } = useMemo(() => {
     const nextItems: AgentItem[] = [];
@@ -133,14 +156,16 @@ function EntryGrid({
   return (
     <>
       <ResultsStatus query={query} count={items.length} />
-      {retry && (
-        <div role="status">
-          <Button variant="outline" size="sm" onClick={retry}>
-            {localize('com_ui_composer_retry_skills')}
-          </Button>
-        </div>
+      {failure != null && (
+        <ErrorCard
+          inline
+          className="mb-3"
+          message={localize('com_ui_skills_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
-      {(!retry || items.length > 0) && (
+      {(failure == null || items.length > 0) && (
         <MarketplaceCatalog
           items={items}
           selectedIds={selectedIds}
@@ -262,6 +287,7 @@ export default function Catalog({
   returnFocusRef,
 }: CatalogProps) {
   const localize = useLocalize();
+  const skillsFailure = useContext(SkillsFailureContext);
   const [search, setSearch] = useState(section === 'files' ? initialSearch : '');
   const [view, setView] = useState<View>('marketplace');
   const [fileView, setFileView] = useState<FileView>('all');
@@ -335,6 +361,7 @@ export default function Catalog({
           ) : (
             <EntryGrid
               retry={current === 'skill' ? retrySkills : undefined}
+              skillsFailure={current === 'skill' ? skillsFailure : undefined}
               section={current}
               entries={entries}
               query={query}

@@ -6,6 +6,7 @@ import { useRowPullRequestQuery } from '~/data-provider/PullRequest';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import useDocumentDirection from '~/hooks/useDocumentDirection';
 import { TONE_DOT_CLASS, presentPullRequest } from './status';
+import { useStaleFailure } from '~/hooks/useLoadFailure';
 import { summarizePullRequest } from './summary';
 import useRowHover from './useRowHover';
 import PullRequestPanel from './Panel';
@@ -58,8 +59,9 @@ function PullRequestRowMark({
     hideTimeout: 150,
   });
   const open = Ariakit.useStoreState(store, 'open');
-  const { data, isError, refetch } = useRowPullRequestQuery(conversationId);
-  const pullRequest = data?.pullRequest;
+  const query = useRowPullRequestQuery(conversationId);
+  const failure = useStaleFailure(query, conversationId);
+  const pullRequest = query.data?.pullRequest;
   const described = pullRequest != null;
 
   /* The row is not focusable, so a card it opened hands focus back to the icon on close, and
@@ -124,8 +126,7 @@ function PullRequestRowMark({
       <PullRequestPanel
         store={store}
         pullRequest={pullRequest}
-        refreshFailed={isError}
-        onRetry={() => void refetch()}
+        failure={failure}
         finalFocus={finalFocus}
         flip={flip}
         getAnchorRect={

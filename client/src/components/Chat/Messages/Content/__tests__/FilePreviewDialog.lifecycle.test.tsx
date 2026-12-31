@@ -57,6 +57,7 @@ jest.mock('~/data-provider', () => ({
   revokeDownloadURL: (url: string) => mockRevoke(url),
 }));
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   OGDialog: ({ open, children }: React.PropsWithChildren<{ open: boolean }>) =>
     open ? <div>{children}</div> : null,
   OGDialogContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
@@ -65,8 +66,6 @@ jest.mock('@librechat/client', () => ({
   Button: ({ children, onClick }: React.PropsWithChildren<{ onClick: () => void }>) => (
     <button onClick={onClick}>{children}</button>
   ),
-  Radio: jest.requireActual('@librechat/client').Radio,
-  Shimmer: jest.requireActual('@librechat/client').Shimmer,
 }));
 
 const pdf = () => new Blob(['%PDF-1.7\n%original bytes']);
@@ -281,8 +280,23 @@ describe('FilePreviewDialog lifecycle', () => {
       );
       expect(screen.getByText('com_ui_exhibit_shared_gone')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /com_ui_download/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
     },
   );
+
+  it('omits Retry on HTTP 404 and clears a preview error when switching files', () => {
+    mockPreviewError = { status: 404 };
+    const textOnly = { ...props, fileSource: 'text', deliveryPath: 'text' as const };
+    const view = render(<FilePreviewDialog {...textOnly} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_exhibit_shared_gone');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
+
+    mockPreviewError = false;
+    mockPreview = { file_id: 'f2', status: 'ready', text: 'second file text' };
+    view.rerender(<FilePreviewDialog {...textOnly} fileId="f2" fileName="second.pdf" />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('second file text')).toBeInTheDocument();
+  });
 
   it('labels only XML subtypes as XML in the display type', () => {
     const localize = ((key: string) => key) as Parameters<typeof getDisplayType>[0];

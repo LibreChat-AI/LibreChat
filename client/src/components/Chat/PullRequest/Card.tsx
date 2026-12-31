@@ -1,8 +1,10 @@
 import { memo } from 'react';
 import { ExternalLink, Gitlab } from 'lucide-react';
-import { Button, Chip, GithubIcon, TooltipAnchor } from '@librechat/client';
+import { Chip, ErrorCard, GithubIcon, TooltipAnchor } from '@librechat/client';
 import type { PullRequestProvider, TConversationPullRequest } from 'librechat-data-provider';
 import type { ComponentType } from 'react';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { presentPullRequest } from './status';
 import { useLocalize } from '~/hooks';
 import PullRequestIcon from './Icon';
@@ -17,18 +19,12 @@ const PROVIDER_ICONS: Record<PullRequestProvider, ComponentType> = {
 type CardProps = {
   pullRequest: TConversationPullRequest;
   /** A refresh failed; the last known pull request stays visible with a way to retry. */
-  refreshFailed?: boolean;
-  onRetry?: () => void;
+  failure?: LoadFailure | null;
   /** The layer the card lives in, so its tooltip is not painted behind it. */
   portalElement?: HTMLElement | null;
 };
 
-function PullRequestCard({
-  pullRequest,
-  refreshFailed = false,
-  onRetry,
-  portalElement,
-}: CardProps) {
+function PullRequestCard({ pullRequest, failure, portalElement }: CardProps) {
   const localize = useLocalize();
   const view = presentPullRequest(pullRequest);
   const openLabel = localize(view.openKey);
@@ -81,15 +77,13 @@ function PullRequestCard({
           {localize('com_ui_pr_checks', { 0: localize(view.checksKey) })}
         </Chip>
       </div>
-      {refreshFailed && (
-        <div role="status" className="text-status-warning flex items-center gap-2 text-xs">
-          <span>{localize('com_ui_pr_refresh_failed')}</span>
-          {onRetry != null && (
-            <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-              {localize('com_ui_retry')}
-            </Button>
-          )}
-        </div>
+      {failure != null && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_pr_refresh_failed')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
     </div>
   );
