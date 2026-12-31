@@ -69,14 +69,22 @@ const embeds = z
 
 export type EmbedArgs = z.output<typeof embeds>;
 
+/** In the field itself, because some models take its name for the place of the page. */
+const ENTRY =
+  'Path of the file that opens first, such as index.html. A file name, never the content of the page: that goes in files.';
+
 /** Small fields come first, so that a card can show them while the content is still written. */
 export const createArtifactSchema = z
   .object({
     title,
     kind: z.enum(['html', 'document', 'diagram']),
     description: z.string().max(2_000).optional(),
-    entry: path.optional(),
-    files: files.optional(),
+    entry: path
+      .optional()
+      .describe(`${ENTRY} Can be left out if there is an index.html or only one file.`),
+    files: files
+      .optional()
+      .describe('Every file of the artifact, each with its path and its whole content.'),
     copy_of: z.object({ artifact_id: id, version: number }).strict().optional(),
   })
   .strict();
@@ -93,10 +101,12 @@ export const updateArtifactSchema = z
     shared_with: audience.optional(),
     reason: z.string().max(200).optional(),
     title: title.optional(),
-    entry: path.optional(),
+    entry: path.optional().describe(`${ENTRY} Leave it out to keep the current one.`),
     edits: z.array(edit).min(1).optional(),
     remove: z.array(path).min(1).max(1_000).optional(),
-    files: files.optional(),
+    files: files
+      .optional()
+      .describe('Files to add or to replace, each with its path and its whole content.'),
   })
   .strict();
 

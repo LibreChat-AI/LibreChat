@@ -1884,6 +1884,24 @@ describe('an agent that has the marker', () => {
     expect(JSON.stringify(errors.mock.calls)).not.toContain('secret');
   });
 
+  it('is told in the fields themselves that entry is a path and files have the content', async () => {
+    for (const enabled of [false, true]) {
+      settings = { ...settings, react: { enabled } };
+      const { toolRegistry } = await offer(member());
+      for (const name of ['create_artifact', 'update_artifact']) {
+        expect(toolRegistry.get(name)?.parameters).toMatchObject({
+          properties: {
+            entry: { type: 'string', description: expect.stringContaining('never the content') },
+            files: {
+              type: 'array',
+              description: expect.stringContaining('its path and its whole content'),
+            },
+          },
+        });
+      }
+    }
+  });
+
   it('is told of React only where it can be built', async () => {
     const kindsIn = ({ toolDefinitions }: { toolDefinitions: LCTool[] }) =>
       JSON.stringify(toolDefinitions).match(/"enum":\["html"[^\]]*\]/g);
