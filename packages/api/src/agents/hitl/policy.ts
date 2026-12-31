@@ -56,6 +56,11 @@ export interface ToolApprovalPolicyLayers {
    */
   skillLearning?: boolean;
   /**
+   * Some agent in the run has a tool only because a skill of a plugin brings it. A hook asks
+   * before its first use, so this turns the policy on as `sessionReads` does.
+   */
+  pluginTools?: boolean;
+  /**
    * Tools that ask before each call whatever the endpoint's mode, such as the Agent
    * Builder's write tools (`getAgentBuilderApprovalAsks`). They turn the policy on, in
    * `bypass` mode for every other tool, when the endpoint did not; an endpoint
@@ -99,7 +104,8 @@ export function resolveToolApprovalPolicy(
       ? { ...layers.endpoint, enabled: true, mode: 'bypass' as const }
       : layers.endpoint;
   const asks = layers.asks ?? [];
-  if ((asks.length === 0 && layers.sessionReads !== true) || policy?.enabled === false) {
+  const hooked = layers.sessionReads === true || layers.pluginTools === true;
+  if ((asks.length === 0 && !hooked) || policy?.enabled === false) {
     return policy;
   }
   if (isHITLEnabled(policy)) {
@@ -1062,6 +1068,8 @@ export function toClientPendingAction(
     heldCredits: _heldCredits,
     codeExecutionBinding: _codeExecutionBinding,
     toolApprovalBindings: _toolApprovalBindings,
+    pluginToolBindings: _pluginToolBindings,
+    pluginToolAnswers: _pluginToolAnswers,
     toolApprovalAliases: _toolApprovalAliases,
     a2aPausedTasks: _a2aPausedTasks,
     ...clientSafe

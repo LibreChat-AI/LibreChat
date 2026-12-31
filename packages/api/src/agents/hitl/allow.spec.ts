@@ -2,6 +2,7 @@ import { Constants, executeHooks, createToolPolicyHook } from '@librechat/agents
 import type { Agents, TToolApprovalPolicy } from 'librechat-data-provider';
 import type { HookRegistry } from '@librechat/agents';
 import {
+  createToolRules,
   isToolAllowAlwaysEligible,
   collectToolApprovalAllows,
   recordToolApprovalAllows,
@@ -49,6 +50,20 @@ const payloadFor = (...names: string[]): Agents.ToolApprovalInterruptPayload =>
   buildToolApprovalPayload(
     names.map((name, index) => ({ name, arguments: {}, tool_call_id: `call-${index}` })),
   );
+
+describe('createToolRules', () => {
+  it('lets an answer last only where the policy does not ask about each call', () => {
+    const rules = (policy: TToolApprovalPolicy) => {
+      const { isAllowed, canLast } = createToolRules(policy);
+      return [isAllowed(GITHUB_SEARCH), canLast(GITHUB_SEARCH)];
+    };
+    expect(rules({ enabled: true, mode: 'bypass' })).toEqual([false, true]);
+    expect(rules({ enabled: true })).toEqual([false, false]);
+    expect(rules({ enabled: true, allow: [GITHUB_SEARCH] })).toEqual([true, false]);
+    const both = { allow: [GITHUB_SEARCH], ask: ['mcp:github:*'] };
+    expect(rules({ enabled: true, mode: 'bypass', ...both })).toEqual([false, false]);
+  });
+});
 
 describe('server enforcement of conversation tool allows', () => {
   it('auto-approves only the exact remembered tool, not a same-named tool from another server', async () => {

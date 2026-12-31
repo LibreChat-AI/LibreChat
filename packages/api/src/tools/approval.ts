@@ -197,6 +197,11 @@ export function withToolApprovalExecution<T>(execution: ToolApprovalExecution, i
   return executionContext.run(execution, invoke);
 }
 
+/** The session a tool runs in, for one that has to add to it. */
+export function getToolApprovalExecution(): ToolApprovalExecution | undefined {
+  return executionContext.getStore();
+}
+
 const programChecks = new AsyncLocalStorage<{ signal?: AbortSignal } | undefined>();
 
 /** The bridge checks sandbox IDs before and after each call. Only the invocation owns a review. */

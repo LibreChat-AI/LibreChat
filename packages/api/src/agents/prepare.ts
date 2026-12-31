@@ -305,6 +305,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     visualsAvailable: access.visualsAvailable,
     backgroundToolsAvailable: access.backgroundToolsAvailable,
     backgroundEndsWithRun: run.backgroundEndsWithRun,
+    asksForPluginTools: true,
     statefulSessionsAvailable: access.statefulSessionsAvailable,
     allowedStatefulCodeEnvironments: resolveAllowedStatefulCodeEnvironments(
       agentsConfig?.statefulCodeSessions?.allowedEnvironments,

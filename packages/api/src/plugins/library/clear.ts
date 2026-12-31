@@ -1,5 +1,6 @@
 import type {
   AppConfig,
+  AllMethods,
   AgentMethods,
   PluginMethods,
   PluginToPrune,
@@ -9,6 +10,7 @@ import type {
 import type { ArtifactStore } from '~/exhibit/store';
 import type { ClearSignIns } from './signins';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { pluginGrantOwner } from './ids';
 import { pluginLimits } from './limits';
 
 export interface PluginCleanerDeps {
@@ -26,7 +28,8 @@ export interface PluginCleanerDeps {
     | 'clearPluginVersion'
     | 'setPluginPruning'
   > &
-    Pick<AgentMethods, 'listAgentPluginNumbers'>;
+    Pick<AgentMethods, 'listAgentPluginNumbers'> &
+    Pick<AllMethods, 'deletePluginToolGrants'>;
   store: Pick<ArtifactStore, 'remove'>;
   clearSignIns: ClearSignIns;
   loadConfig: () => Promise<AppConfig | undefined>;
@@ -192,6 +195,7 @@ export function createPluginCleaner(deps: PluginCleanerDeps): () => Promise<void
     for (const { pluginId } of await db.listRetiredPlugins(BATCH)) {
       try {
         if (await clearFiles(pluginId)) {
+          await db.deletePluginToolGrants(pluginGrantOwner(pluginId));
           await db.purgePlugin(pluginId);
           continue;
         }

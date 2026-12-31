@@ -189,6 +189,8 @@ export function createRemoteSubagentHost<TContext>(
           signal,
           getEndpointModels,
           loadTools: loadToolsForSignal(signal),
+          /** Only an agent that is there as the run starts is asked about them. */
+          asksForPluginTools: false,
         },
         { db, initializeAgent },
       ),

@@ -14,6 +14,7 @@ const {
   selectMCPUpstreamTokenProvider,
   loadToolDefinitions,
   orderMCPServerNames,
+  withMCPAgentContext,
   createMCPToolApprovalMetadata,
   GenerationJobManager,
   loadAgentActionSets,
@@ -755,7 +756,8 @@ async function loadToolDefinitionsWrapper({
         serverName,
         config: serverConfig,
         user: req.user,
-        body: runtimeRequestBody,
+        /** As the loaded tool, which has the agent's id in the body. */
+        body: withMCPAgentContext(runtimeRequestBody, agent.id),
         customUserVars,
       }),
   });

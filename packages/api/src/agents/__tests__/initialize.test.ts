@@ -1,7 +1,9 @@
 import { Types } from 'mongoose';
 import { HumanMessage } from '@langchain/core/messages';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
+import { pluginSkillId } from '~/plugins/library/ids';
 import { createTurnUsage } from '~/insights/record';
+import { getPluginTool } from '~/agents/skills';
 import { injectSkillPrimes } from '../skills';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
@@ -4194,6 +4196,86 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
     expect(definedNames).toEqual(
       expect.arrayContaining(['web_search', 'execute_code', 'read_file']),
     );
+  });
+
+  describe('from the skill of a plugin', () => {
+    const setUp = async (
+      more: Partial<Parameters<typeof initializeAgent>[0]>,
+      toolApproval?: object,
+      brought = 'web_search',
+    ) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      agent.tools = ['calculator'];
+      if (brought === AgentCapabilities.schedule) {
+        req.user = { id: 'user-1', role: 'USER' } as never;
+        const permissions = { SCHEDULES: { USE: true, CREATE: true } };
+        db.getRoleByName = jest.fn().mockResolvedValue({ permissions });
+        loadTools.mockResolvedValue({
+          tools: [],
+          toolContextMap: {},
+          toolRegistry: new Map(),
+          toolDefinitions: [],
+          hasDeferredTools: false,
+          scheduleToolsEnabled: true,
+        });
+      }
+      req.config = { ...req.config, endpoints: { agents: { toolApproval } } } as typeof req.config;
+      const { Types } = await import('mongoose');
+      const skillId = new Types.ObjectId(pluginSkillId({ pluginId: 'kit', since: 1 }, 'hint'));
+      const getSkillByName = buildGetSkillByName(
+        'hint',
+        ['calculator', brought],
+        skillId,
+        req.user!.id,
+      );
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          accessibleSkillIds: [skillId],
+          manualSkills: ['hint'],
+          ...more,
+        },
+        { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+      );
+      return { tools: loadTools.mock.calls[0][0].tools, skillId: String(skillId), result };
+    };
+
+    it('are marked for a run that asks about them, without the own ones', async () => {
+      const { tools, skillId, result } = await setUp({ asksForPluginTools: true });
+      expect(tools).toEqual(['calculator', 'web_search']);
+      expect([...(result.pluginTools?.added ?? [])]).toEqual([
+        ['web_search', { group: 'web_search', plugin: '', skills: [{ id: skillId }] }],
+      ]);
+      expect(result.pluginTools?.own).toEqual(['calculator']);
+    });
+
+    it('are marked with all tools that a capability consists of', async () => {
+      const asks = { asksForPluginTools: true };
+      const { result } = await setUp(asks, undefined, AgentCapabilities.schedule);
+      const names = result.toolDefinitions?.map(({ name }) => name) ?? [];
+      expect(names).toEqual(expect.arrayContaining(['create_schedule', 'list_schedules']));
+      const { pluginTools } = result;
+      for (const name of ['create_schedule', 'list_schedules', 'cancel_schedule']) {
+        expect(pluginTools && getPluginTool(pluginTools, name)).toMatchObject({ group: name });
+      }
+      expect(pluginTools && getPluginTool(pluginTools, 'calculator')).toBeUndefined();
+    });
+
+    it.each([
+      ['a subagent', {}, undefined],
+      ['approval that is switched off', { asksForPluginTools: true }, { enabled: false }],
+    ])('are left out for %s, and the log says so', async (_name, more, toolApproval) => {
+      const info = jest.spyOn(logger, 'info');
+      const { tools, result } = await setUp(more, toolApproval);
+      expect(tools).toEqual(['calculator']);
+      expect(result.pluginTools).toBeUndefined();
+      expect(info).toHaveBeenCalledWith(expect.stringMatching(/goes without .*: web_search$/));
+    });
   });
 
   it('does not call loadTools twice when the skill declares no allowed-tools', async () => {

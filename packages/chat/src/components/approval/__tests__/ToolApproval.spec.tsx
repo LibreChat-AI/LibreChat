@@ -212,6 +212,52 @@ describe('ToolApproval', () => {
     expect(decisions()).toEqual([]);
   });
 
+  test('asks once for all calls of a tool that a plugin brings, and names the plugin', () => {
+    const plugin_tool = { plugin: 'Harbor Tools', group: 'call-1', always: true };
+    renderCards(
+      <>
+        {['call-1', 'call-2'].map((id) => (
+          <ToolApproval
+            key={id}
+            approval={{ ...approval(), plugin_tool }}
+            toolCallId={id}
+            args={{}}
+          />
+        ))}
+        <DecisionProbe />
+      </>,
+    );
+    const [first, second] = screen.getAllByTestId('tool-approval').map((card) => within(card));
+    expect(first.getByText('The plugin Harbor Tools brings this tool.')).toBeVisible();
+    const buttons = second.getAllByRole('button').map((button) => button.textContent);
+    expect(buttons).toEqual(['Allow for this answer', 'Always allow', 'Decline']);
+
+    fireEvent.click(second.getByRole('button', { name: 'Allow for this answer' }));
+    expect(decisions()).toEqual([
+      { tool_call_id: 'call-1', decision: 'approve' },
+      { tool_call_id: 'call-2', decision: 'approve' },
+    ]);
+    expect(first.getByRole('button', { name: 'Submit 2 decisions' })).toBeEnabled();
+
+    const always = first.getByRole('button', { name: 'Always allow' });
+    expect(always).toHaveAccessibleDescription(
+      'The plugin can then use this tool without asking in all your chats.',
+    );
+    fireEvent.click(always);
+    expect(decisions()).toEqual([
+      { tool_call_id: 'call-1', decision: 'approve', scope: 'always' },
+      { tool_call_id: 'call-2', decision: 'approve', scope: 'always' },
+    ]);
+  });
+
+  test('offers no lasting choice for a tool of a plugin where it cannot be kept', () => {
+    const plugin_tool = { plugin: '', group: 'call-1', always: false };
+    const both = { ...approval(), allow_always: true, plugin_tool };
+    renderCards(<ToolApproval approval={both} toolCallId="call-1" args={{}} />);
+    expect(screen.getByText('A plugin brings this tool.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Always allow' })).not.toBeInTheDocument();
+  });
+
   test('enables Submit immediately after Approve is the first decision (#14390)', () => {
     renderCards(<ToolApproval approval={approval()} toolCallId="call-1" args={{ a: 1 }} />);
 

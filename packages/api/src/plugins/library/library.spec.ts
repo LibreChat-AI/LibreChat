@@ -36,6 +36,7 @@ import { FlowStateManager } from '~/flow/manager';
 import { createPluginService } from './service';
 import { createSignInCleaner } from './signins';
 import { createPluginCleaner } from './clear';
+import { pluginGrantOwner } from './ids';
 
 const COMMIT = 'a'.repeat(40);
 const NEXT = 'b'.repeat(40);
@@ -228,7 +229,9 @@ afterEach(async () => {
   jest.clearAllMocks();
   uninstall.mockImplementation(deleteSignIn);
   await Promise.all(
-    [...records, 'Token', 'Agent'].map((name) => mongoose.models[name].deleteMany({})),
+    [...records, 'Token', 'Agent', 'ToolApprovalGrant'].map((name) =>
+      mongoose.models[name].deleteMany({}),
+    ),
   );
   await fs.rm(root, { recursive: true, force: true });
   await fs.mkdir(root);
@@ -937,6 +940,41 @@ describe('removing', () => {
     await clear();
     expect(await rows()).toEqual([0, 0, 0, 0]);
     expect(await stored()).toEqual([]);
+  });
+
+  it('takes the choices about its tools along, and no others', async () => {
+    const [owner, reader] = [caller(), caller()];
+    const plugin = await add(owner);
+    await share(plugin.id, reader);
+    const join = async () =>
+      value(await service().saveInstall(reader, plugin.id, { enabled: true, accept: 1 }));
+    const holders = async () =>
+      (await mongoose.models.ToolApprovalGrant.find({}).sort({ _id: 1 }).lean()).map(
+        ({ user, agentId }) => `${user} ${agentId}`,
+      );
+    const choose = async ({ user }: PluginCaller, agentId: string) =>
+      db.rememberToolApprovalGrants({ userId: user.id, conversationId: 'chat' }, [
+        {
+          agentId,
+          toolName: 'skill:web_search',
+          instanceName: 'web_search',
+          scope: 'always',
+          authKind: 'other',
+          oauthEpoch: null,
+          binding: `${user.id}-${agentId}`,
+        },
+      ]);
+    const ofPlugin = pluginGrantOwner(plugin.id);
+    await join();
+    await choose(owner, ofPlugin);
+    await choose(reader, 'agent_1');
+    await choose(reader, ofPlugin);
+    value(await service().removeInstall(reader, plugin.id));
+    const [byOwner, aboutAgent] = [`${owner.user.id} ${ofPlugin}`, `${reader.user.id} agent_1`];
+    expect(await holders()).toEqual([byOwner, aboutAgent]);
+    value(await service().remove(owner, plugin.id));
+    await clear();
+    expect(await holders()).toEqual([aboutAgent]);
   });
 
   it('keeps the records until the file is gone', async () => {

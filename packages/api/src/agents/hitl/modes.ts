@@ -921,4 +921,28 @@ export function describeRememberedToolApprovals(
 export interface ReviewedToolApprovals {
   bindings?: Record<string, ToolApprovalGrantBinding>;
   decisions: readonly Agents.ToolApprovalResolution[];
+  /** About tools that skills of plugins bring. */
+  pluginTools?: {
+    bindings?: readonly Agents.PluginToolBinding[];
+    /** What was allowed for this answer at an earlier pause. */
+    answers?: readonly Agents.PluginToolAnswer[];
+  };
+}
+
+/** What a run that goes on is told about the pause and the decisions of the person. */
+export function toReviewedToolApprovals(
+  action: Pick<
+    Agents.PendingAction,
+    'toolApprovalBindings' | 'pluginToolBindings' | 'pluginToolAnswers'
+  >,
+  decisions: readonly Agents.ToolApprovalResolution[] | undefined,
+): ReviewedToolApprovals {
+  const { pluginToolBindings, pluginToolAnswers } = action;
+  return {
+    bindings: action.toolApprovalBindings,
+    decisions: decisions ?? [],
+    ...((pluginToolBindings ?? pluginToolAnswers) && {
+      pluginTools: { bindings: pluginToolBindings, answers: pluginToolAnswers },
+    }),
+  };
 }

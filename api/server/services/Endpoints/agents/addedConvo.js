@@ -216,6 +216,7 @@ const processAddedConvo = async ({
         modelSpec: selectedModelSpec,
         allowedProviders,
         accessibleSkillIds: scopedSkillIds,
+        asksForPluginTools: true,
         pluginServers: resolveAgentScopedSkillIds({
           agent: addedAgent,
           accessibleSkillIds: pluginServers,

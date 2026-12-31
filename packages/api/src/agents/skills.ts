@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { formatSkillCatalog, SkillToolDefinition, ReadFileToolDefinition } from '@librechat/agents';
 import {
+  Constants,
   SkillsScope,
   isEphemeralAgentId,
   resolveAgentSkillsScope,
@@ -21,6 +22,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { CommandSecretsDescription } from '~/code/command';
 import type { CodeFileLocation } from '~/files/code/priming';
+import type { DeploymentSkill } from '~/skills/deployment';
 import type { StoredReferences } from '~/skills/codeEnv';
 import type { CodeExecutionContext } from './execution';
 import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
@@ -29,6 +31,8 @@ import { ContextPartKeys, contributeContext } from './systemParts';
 import { recordConfiguredInstructions } from './instructionTail';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
+import { toolkitParent } from '~/tools/toolkits/mapping';
+import { isPluginSkillId } from '~/plugins/library/ids';
 import { mapWithConcurrency } from '~/utils/promise';
 import { logAxiosError } from '~/utils';
 
@@ -1250,6 +1254,8 @@ export function buildAgentEventActorSkillMessages(
     });
 }
 
+type SkillPlugin = NonNullable<DeploymentSkill['plugin']>;
+
 export interface ResolveManualSkillsParams {
   /** Skill names the user invoked (via `$` popover or `always-apply`). */
   names: string[];
@@ -1270,6 +1276,7 @@ export interface ResolveManualSkillsParams {
     body: string;
     version?: number;
     author: Types.ObjectId | string;
+    plugin?: SkillPlugin;
     deployment?: boolean;
     fileCount?: number;
     /** Structured SKILL.md metadata retained for model-bound policy checks. */
@@ -1337,6 +1344,7 @@ export interface ResolvedSkillPrime {
   allowedTools?: string[];
   /** Where the skill's definition came from; only `inline` skills are editable in place. */
   source?: SkillSource;
+  plugin?: SkillPlugin;
   /** Id of the skill's author, as a string. */
   author?: string;
   /** The author's learning mode; absent means the admin default. */
@@ -1485,6 +1493,7 @@ export async function resolveManualSkills(
           fileCount: skill.fileCount,
           frontmatter: skill.frontmatter,
           source: skill.source,
+          ...(skill.plugin && { plugin: skill.plugin }),
           author: skill.author.toString(),
         };
         const allowedTools = resolveSkillTools({
@@ -1527,6 +1536,7 @@ export interface ResolveAlwaysApplySkillsParams {
       name: string;
       body: string;
       author: Types.ObjectId | string;
+      plugin?: SkillPlugin;
       frontmatter?: Record<string, unknown>;
       allowedTools?: string[];
       version?: number;
@@ -1666,6 +1676,7 @@ export async function resolveAlwaysApplySkills(
         fileCount: skill.fileCount,
         frontmatter: skill.frontmatter,
         source: skill.source,
+        ...(skill.plugin && { plugin: skill.plugin }),
         author: skill.author.toString(),
       };
       const allowedTools = resolveSkillTools({ ...activation, allowedTools: skill.allowedTools });
@@ -2135,6 +2146,8 @@ export function buildSkillPrimeContentParts(
 }
 
 export interface SkillPrimeWithTools {
+  _id?: { toString(): string };
+  plugin?: SkillPlugin;
   /** Skill name — used for log attribution only. */
   name: string;
   /** Author-declared `allowed-tools` from frontmatter, if any. */
@@ -2170,6 +2183,71 @@ export interface UnionPrimeAllowedToolsResult {
    * asked for the missing tool.
    */
   perSkillExtras: Map<string, string[]>;
+}
+
+/** A tool that an agent has in this turn only because skills of plugins bring it. */
+export interface PluginTool {
+  /** What one answer of the person covers. */
+  group: string;
+  /** The plugin's name, as people see it. */
+  plugin: string;
+  /** The skills that bring it. Their ids change when an update needs a new agreement. */
+  skills: { id: string; pluginId?: string }[];
+}
+
+/** The entries of an agent that skills of plugins added, and those it has itself. */
+export interface PluginTools {
+  added: ReadonlyMap<string, PluginTool>;
+  own: readonly string[];
+  /** The tools behind an entry that names a capability, such as `schedule`. */
+  provided?: ReadonlyMap<string, readonly string[]>;
+}
+
+/**
+ * Those of the added entries that come in through skills of plugins alone, which the person is asked
+ * about first. One that another skill brings too, such as one of their own, is not among them.
+ */
+export function findPluginTools(
+  primes: readonly SkillPrimeWithTools[],
+  addedToolNames: readonly string[],
+): Map<string, PluginTool> {
+  const found = new Map<string, PluginTool>();
+  for (const name of addedToolNames) {
+    const bringing = primes.filter(({ allowedTools }) => allowedTools?.includes(name));
+    const skills = bringing.flatMap(({ _id, plugin }) =>
+      _id && isPluginSkillId(_id) ? [{ id: String(_id), pluginId: plugin?.id }] : [],
+    );
+    if (skills.length > 0 && skills.length === bringing.length) {
+      found.set(name, { group: name, skills, plugin: bringing[0].plugin?.name ?? '' });
+    }
+  }
+  return found;
+}
+
+const ALL_TOOLS_OF = `${Constants.mcp_all}${Constants.mcp_delimiter}`;
+
+/**
+ * Whether a tool of a run comes in through skills of plugins alone. One entry can stand for several
+ * tools: a toolkit brings its other tools along, a capability the tools it consists of, and an
+ * entry for all tools of a server each of them, also those that a sign-in adds later. Only a
+ * toolkit is one question; the others can do very different things.
+ */
+export function getPluginTool(
+  { added, own, provided }: PluginTools,
+  toolName: string,
+): PluginTool | undefined {
+  const names = [toolName, toolkitParent[toolName]];
+  const covers = (entry: string): boolean =>
+    names.includes(entry) ||
+    provided?.get(entry)?.includes(toolName) === true ||
+    (entry.startsWith(ALL_TOOLS_OF) &&
+      toolName.endsWith(`${Constants.mcp_delimiter}${entry.slice(ALL_TOOLS_OF.length)}`));
+  const entry = [...added.keys()].find(covers);
+  if (entry === undefined || own.some(covers)) {
+    return undefined;
+  }
+  const tool = added.get(entry);
+  return tool && !names.includes(entry) ? { ...tool, group: toolName } : tool;
 }
 
 /**

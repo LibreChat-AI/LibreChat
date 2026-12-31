@@ -1,3 +1,4 @@
+import type { Agent } from 'librechat-data-provider';
 import type { RemoteSubagentsDeps, RemoteSubagentsParams } from './discovery';
 import type { InitializedAgent } from '~/agents/initialize';
 import type { MCPManager } from '~/mcp/MCPManager';
@@ -45,6 +46,27 @@ async function select(apiKeyMCPStrict: boolean, onMCPLoad?: jest.Mock) {
 }
 
 describe('createRemoteSubagentHost', () => {
+  it('sets a child up without the tools of plugins that only the run as it starts asks about', async () => {
+    const initializeAgent = jest.fn(async () => ({ id: 'child' }));
+    const host = createRemoteSubagentHost(
+      {
+        req: { user: { id: 'owner' } },
+        connected: { asksForPluginTools: true, primaryConfig: { id: 'main' } },
+        getEndpointModels: async () => ({ openAI: ['scripted'] }),
+      } as unknown as RemoteSubagentsParams<object>,
+      {
+        initializeAgent,
+        loadToolsForSignal: () => jest.fn(),
+      } as unknown as RemoteSubagentsDeps<object>,
+    );
+    const child = { id: 'child', provider: 'openAI', model: 'scripted' } as Agent;
+    await host.initializeAgent(child, new AbortController().signal);
+    expect(initializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ agent: child, asksForPluginTools: false }),
+      undefined,
+    );
+  });
+
   it('refuses a child that went without an MCP server when the run is strict', async () => {
     const { req, selected, applyContextToAgent } = await select(true);
     await expect(selected).rejects.toBeInstanceOf(PreflightError);
