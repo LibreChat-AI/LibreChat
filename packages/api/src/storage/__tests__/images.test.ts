@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import type { ImageServiceDeps } from '~/storage/images';
 import type { SaveBufferFn } from '~/storage/types';
 import type { ServerRequest } from '~/types';
+import { InvalidImageError } from '~/files/upload/errors';
 import { ImageService } from '~/storage/images';
 
 jest.mock('fs', () => {
@@ -179,7 +180,11 @@ describe('ImageService', () => {
           file_id: 'file-456',
           endpoint: 'openAI',
         }),
-      ).rejects.toThrow('unsupported image format');
+      ).rejects.toMatchObject({
+        name: InvalidImageError.name,
+        message: 'com_error_files_invalid_image',
+        userErrorStatusCode: 422,
+      });
 
       expect(fs.promises.unlink).toHaveBeenCalledWith('/tmp/upload-123.jpg');
     });

@@ -60,6 +60,8 @@ jest.mock('@librechat/api', () => ({
     return require('@librechat/api').getBlockedUninspectableFileField(filters, ['transcript']);
   }),
   handleSTTServiceError: jest.requireActual('@librechat/api').handleSTTServiceError,
+  extractSTTResponseText: jest.requireActual('@librechat/api').extractSTTResponseText,
+  assertUsableSTTTranscript: jest.requireActual('@librechat/api').assertUsableSTTTranscript,
   removeStagedUpload: jest.requireActual('@librechat/api').removeStagedUpload,
 }));
 jest.mock('librechat-data-provider', () => ({
@@ -718,5 +720,40 @@ describe('STT OpenAI language fallback and extraParams integration', () => {
     const payload = axios.post.mock.calls[0][1];
     expect(payload.language).toBe('pl');
     expect(payload.vad_filter).toBe(true);
+  });
+
+  it('treats an empty string transcript from silent audio as empty text instead of missing data', async () => {
+    axios.post.mockResolvedValueOnce({ status: 200, data: { text: '' } });
+    const service = new STTService();
+
+    const text = await service.sttRequest('openai', baseOpenAISchema, {
+      audioBuffer: Buffer.from('silence'),
+      audioFile: { originalname: 'silent.wav', mimetype: 'audio/wav', size: 7 },
+    });
+
+    expect(text).toBe('');
+  });
+
+  it('returns 400 com_error_files_no_readable_text from processSpeechToText for silent audio', async () => {
+    axios.post.mockResolvedValueOnce({ status: 200, data: { text: '   ' } });
+    const service = new STTService();
+    const res = createResponse();
+
+    await service.processSpeechToText(createRequest(baseOpenAISchema, ''), res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({ message: 'com_error_files_no_readable_text' });
+  });
+
+  it('still throws Missing data when the STT response omits the text field', async () => {
+    axios.post.mockResolvedValueOnce({ status: 200, data: {} });
+    const service = new STTService();
+
+    await expect(
+      service.sttRequest('openai', baseOpenAISchema, {
+        audioBuffer: Buffer.from('audio'),
+        audioFile: { originalname: 'clip.wav', mimetype: 'audio/wav', size: 5 },
+      }),
+    ).rejects.toThrow('Missing data in response from the STT API');
   });
 });

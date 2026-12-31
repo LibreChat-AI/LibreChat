@@ -96,8 +96,12 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: { id: 'user-1' } }),
   useOnline: jest.requireActual('~/hooks/useOnline').default,
   useToolFavorites: () => ({ favoriteKeys: new Set(), toggle: jest.fn() }),
-  useLocalize: () => (key: string, options?: { count?: number; name?: string }) => {
+  useLocalize: () => (key: string, options?: Record<string, string | number | undefined>) => {
     const translations: Record<string, string> = {
+      com_error_files_empty: 'Empty files are not allowed.',
+      com_error_files_document_parser_limit: `This file exceeds the ${options?.[0] ?? ''} MB document parser limit. Try a shorter document.`,
+      com_error_files_document_unreadable:
+        "This document can't be read. It may be password-protected, damaged or too large.",
       com_error_files_upload: 'An error occurred while uploading the file.',
       com_error_files_upload_canceled: 'The file upload was canceled.',
       com_ui_add: 'Add',
@@ -288,6 +292,43 @@ describe('ProjectResources', () => {
     } finally {
       mockStartupConfig = undefined;
     }
+  });
+
+  it('refuses an empty file before uploading and localizes server error keys with params', async () => {
+    mockUploadMutateAsync
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { message: 'com_error_files_document_unreadable' } },
+      })
+      .mockRejectedValueOnce({
+        response: {
+          status: 413,
+          data: { message: 'com_error_files_document_parser_limit', messageParams: { 0: 15 } },
+        },
+      });
+    renderResources();
+    const input = screen.getByTestId('project-upload-input');
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File([], 'empty.txt', { type: 'text/plain' }),
+          new File(['bad'], 'locked.pdf', { type: 'application/pdf' }),
+          new File(['big'], 'huge.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+
+    expect(await screen.findByText('Empty files are not allowed.')).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "This document can't be read. It may be password-protected, damaged or too large.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'This file exceeds the 15 MB document parser limit. Try a shorter document.',
+      ),
+    ).toBeInTheDocument();
+    expect(mockUploadMutateAsync).toHaveBeenCalledTimes(2);
   });
 
   it('says the project changed, not that it is full, when the attach lost a revision race', async () => {

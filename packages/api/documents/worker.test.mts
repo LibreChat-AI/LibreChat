@@ -207,12 +207,23 @@ test('refuses with a code what the server refuses', async () => {
     ['Locked'],
     `/ID [<00> <00>] /Encrypt << /Filter /Standard /V 1 /R 2 /O <${entry}> /U <${entry}> /P -4 >> `,
   );
+  const manySlides = new JSZip();
+  for (let i = 1; i <= 501; i++) {
+    manySlides.file(`ppt/slides/slide${i}.xml`, `<p:sld><a:p><a:r><a:t>Slide ${i}</a:t></a:r></a:p></p:sld>`);
+  }
+  const tooManySlidesPptx = await manySlides.generateAsync({ type: 'nodebuffer' });
+  const bombOdtZip = new JSZip();
+  bombOdtZip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' });
+  bombOdtZip.file('content.xml', 'x'.repeat(51 * 1024 * 1024), { compression: 'DEFLATE' });
+  const bombOdt = await bombOdtZip.generateAsync({ type: 'nodebuffer' });
   const cases = [
     { name: 'locked.pdf', input: locked, code: 'ENCRYPTED_DOCUMENT' },
     { name: 'blank.pdf', input: createPdf(['']), code: 'EMPTY_OUTPUT' },
     { name: 'broken.pdf', input: Buffer.from('not a PDF'), code: 'INVALID_DOCUMENT' },
     { name: 'broken.docx', input: Buffer.from('not a ZIP'), code: 'INVALID_DOCUMENT' },
     { name: 'large.docx', input: Buffer.alloc(15 * 1024 * 1024 + 1), code: 'INPUT_LIMIT' },
+    { name: 'too-many-slides.pptx', input: tooManySlidesPptx, code: 'STRUCTURE_LIMIT' },
+    { name: 'bomb.odt', input: bombOdt, code: 'DECOMPRESSION_LIMIT' },
     {
       name: 'empty.docx',
       input: await readFile(path.join(FIXTURES, 'empty.docx')),

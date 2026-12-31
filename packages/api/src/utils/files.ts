@@ -12,6 +12,8 @@ import {
   UnsupportedTextEncodingError,
   DocumentReadError,
   DocumentServiceError,
+  InvalidImageError,
+  UploadRefusalError,
 } from '~/files/upload/errors';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
@@ -131,9 +133,16 @@ export function resolveUploadErrorMessage(
     error instanceof EmptyExtractedTextError ||
     error instanceof DocumentReadError ||
     error instanceof DocumentServiceError ||
+    error instanceof InvalidImageError ||
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;
+  }
+  if (error instanceof UploadRefusalError) {
+    if (error.userMessage) {
+      return error.userMessage;
+    }
+    return redactDetails ? (error.redactedMessage ?? error.message) : redactKeys(error.message);
   }
   /* The Code API adapter wraps this one; its own message names server settings for the log. */
   if (
@@ -188,6 +197,16 @@ export function resolveUploadErrorStatus(error: unknown): number {
   return 500;
 }
 
+/** Resolves safe interpolation parameters for a localized file upload error key. */
+export function resolveUploadErrorParams(
+  error: unknown,
+): Record<string, string | number> | undefined {
+  if (error instanceof UploadRefusalError && error.userMessage && error.userMessageParams) {
+    return error.userMessageParams;
+  }
+  return undefined;
+}
+
 /** Writes a file upload error over SSE or HTTP JSON, preserving 401 OpenID reauth responses. */
 export function sendUploadErrorResponse({
   error,
@@ -203,9 +222,11 @@ export function sendUploadErrorResponse({
   metadata?: { temp_file_id?: string; tool_resource?: string };
 }): void {
   const code = resolveUploadErrorStatus(error);
+  const messageParams = resolveUploadErrorParams(error);
   if (sseStream) {
     sseStream.sendError({
       message,
+      ...(messageParams && { messageParams }),
       code,
       temp_file_id: metadata?.temp_file_id,
       tool_resource: metadata?.tool_resource,
@@ -216,7 +237,7 @@ export function sendUploadErrorResponse({
   if (sendOpenIDReauthResponse(error, res)) {
     return;
   }
-  res.status(code).json({ message });
+  res.status(code).json({ message, ...(messageParams && { messageParams }) });
 }
 
 /**

@@ -1,6 +1,7 @@
 import yauzl from 'yauzl';
 import { SaxesParser } from 'saxes';
 import { megabyte } from 'librechat-data-provider';
+import { UploadRefusalError } from '../upload/errors';
 import { quote } from './table';
 
 /**
@@ -12,7 +13,7 @@ const PPTX_MAX_ENTRY_SIZE = 50 * megabyte;
 
 /** Cap on the number of slides we'll read — pathological decks bail early. The preview
  *  stops there; text extraction refuses the deck rather than drop slides unseen. */
-const PPTX_MAX_SLIDES = 500;
+export const PPTX_MAX_SLIDES: number = 500;
 
 const PRESENTATION = 'ppt/presentation.xml';
 const RELATIONSHIPS = 'ppt/_rels/presentation.xml.rels';
@@ -110,9 +111,16 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
           readStream.on('data', (chunk: Buffer) => {
             totalBytes += chunk.byteLength;
             if (totalBytes > PPTX_MAX_ENTRY_SIZE) {
+              const limitMB = PPTX_MAX_ENTRY_SIZE / megabyte;
               readStream.destroy(
-                new Error(
-                  `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${PPTX_MAX_ENTRY_SIZE / megabyte}MB decompressed limit`,
+                new UploadRefusalError(
+                  `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${limitMB}MB decompressed limit. Try a shorter presentation.`,
+                  413,
+                  {
+                    code: 'DECOMPRESSION_LIMIT',
+                    userMessage: 'com_error_files_presentation_decompressed_limit',
+                    userMessageParams: { 0: limitMB },
+                  },
                 ),
               );
               return;
@@ -356,7 +364,15 @@ export async function readSlides(buffer: Buffer): Promise<PptxSlide[]> {
 export async function pptxToText(buffer: Buffer): Promise<string> {
   const parts = await extractPptxParts(buffer);
   if (parts.truncated) {
-    throw new Error(`Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`);
+    throw new UploadRefusalError(
+      `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`,
+      413,
+      {
+        code: 'STRUCTURE_LIMIT',
+        userMessage: 'com_error_files_presentation_slide_limit',
+        userMessageParams: { 0: PPTX_MAX_SLIDES },
+      },
+    );
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
   const order = slideOrder(parts) ?? [...xml.keys()];

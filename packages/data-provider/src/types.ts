@@ -312,6 +312,7 @@ export type TError = {
   response?: {
     data?: {
       message?: string;
+      messageParams?: Record<string, string | number>;
       code?: string;
     };
     status?: number;

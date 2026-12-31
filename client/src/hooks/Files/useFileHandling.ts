@@ -120,8 +120,21 @@ const UPLOAD_WARNING_KEYS: Readonly<Record<string, TranslationKeys>> = {
 };
 
 const noop = () => {};
+
+const formatFileError = (filename: string | undefined, reason: string): string =>
+  filename && !reason.includes(filename) ? `${filename}: ${reason}` : reason;
+
+const safeDecodeFilename = (name: string): string => {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+};
+
 type UploadRecovery = UploadLifecycleCallbacks & {
   status: 'staged' | 'uploading' | 'settled' | 'canceled';
+  filename?: string;
   dispose?: () => void;
   dismissWarning?: () => void;
   body?: FormData;
@@ -579,13 +592,22 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           }));
         }
         const serverMessage = error?.response?.data?.message;
+        const messageParams = error?.response?.data?.messageParams;
+        const uploadedFile = body.get('file');
+        const filename =
+          uploadLifecycle.filename ??
+          (uploadedFile instanceof File ? safeDecodeFilename(uploadedFile.name) : undefined);
         if (error?.code === 'ERR_CANCELED') {
           setError('com_error_files_upload_canceled');
         } else if (serverMessage) {
           /** The server sends either a translation key or its own plain-text message */
-          pushError(localize(serverMessage as TranslationKeys) || serverMessage);
+          const reason =
+            (messageParams
+              ? localize(serverMessage as TranslationKeys, messageParams)
+              : localize(serverMessage as TranslationKeys)) || serverMessage;
+          pushError(formatFileError(filename, reason));
         } else {
-          setError('com_error_files_upload');
+          pushError(formatFileError(filename, localize('com_error_files_upload')));
         }
         uploadLifecycle?.onError?.(file_id);
       },
@@ -794,7 +816,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       const recovery = takeUploadRecovery(extendedFile.file_id);
       recovery?.dispose?.();
       recovery?.onError?.(extendedFile.file_id);
-      setError('com_error_files_process');
+      const filename = extendedFile.filename ?? extendedFile.file?.name;
+      pushError(formatFileError(filename, localize('com_error_files_invalid_image')));
     };
     img.src = preview;
   };
@@ -916,6 +939,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         usesAssignedId && assignedRecovery
           ? assignedRecovery
           : { ...uploadLifecycle, status: 'staged', composerIndex: index };
+      recovery.filename = originalFile.name;
       uploadErrorCallbacks.set(file_id, recovery);
       let currentPreview: string | undefined;
       let ownedFile = originalFile;
@@ -1071,11 +1095,11 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         if (recovery.status === 'canceled') continue;
         failUploadRecovery(file_id)?.dispose?.();
         console.log('file handling error', error);
-        if (error instanceof Error && error.message.includes('HEIC')) {
-          setError('com_error_heic_conversion');
-        } else {
-          setError('com_error_files_process');
-        }
+        const reason =
+          error instanceof Error && error.message.includes('HEIC')
+            ? localize('com_error_heic_conversion')
+            : localize('com_error_files_process');
+        pushError(formatFileError(originalFile.name, reason));
       }
     }
 

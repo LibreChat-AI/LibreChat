@@ -1042,5 +1042,52 @@ describe('Multer Configuration', () => {
         },
       );
     });
+
+    it('rejects a disabled direct endpoint with 403 instead of 415 unsupported type', (done) => {
+      const { mergeFileConfig } = require('librechat-data-provider');
+      const disabledConfig = mergeFileConfig({
+        endpoints: {
+          openAI: { disabled: true },
+        },
+      });
+      const fileFilter = createFileFilter(disabledConfig);
+      mockReq.body = { endpoint: 'openAI' };
+
+      fileFilter(
+        mockReq,
+        { ...mockFile, originalname: 'notes.txt', mimetype: 'text/plain' },
+        (err, accepted) => {
+          expect(accepted).toBe(false);
+          expect(err).toMatchObject({
+            statusCode: 403,
+            body: { message: 'com_ui_attach_error_disabled' },
+          });
+          done();
+        },
+      );
+    });
+
+    it('maps LIMIT_FILE_SIZE through wrapFileUploadMiddleware to 413', async () => {
+      const { wrapFileUploadMiddleware } = require('@librechat/api');
+      const app = express();
+      const upload = await createMulterInstance({
+        fileConfig: { serverFileSizeLimit: 8 / (1024 * 1024) },
+      });
+      app.use((req, res, next) => {
+        req.user = mockReq.user;
+        req.config = mockReq.config;
+        next();
+      });
+      app.post('/upload', wrapFileUploadMiddleware(upload.single('file')), (_req, res) =>
+        res.sendStatus(200),
+      );
+      const response = await request(app)
+        .post('/upload')
+        .field('endpoint', 'openAI')
+        .attach('file', Buffer.from('this exceeds eight bytes'), 'big.txt');
+
+      expect(response.status).toBe(413);
+      expect(response.body).toEqual({ message: 'com_error_files_server_size_limit' });
+    });
   });
 });

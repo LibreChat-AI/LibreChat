@@ -1,10 +1,4 @@
-import {
-  EmptyExtractedTextError,
-  CodeUploadsNotConfiguredError,
-  UnsupportedProviderFileError,
-  UnsupportedProviderAudioError,
-  UnsupportedTextEncodingError,
-} from '~/files/upload/errors';
+import type { Response } from 'express';
 import {
   capFileName,
   prefixFileName,
@@ -13,7 +7,19 @@ import {
   flattenArtifactPath,
   replaceFileExtension,
   resolveUploadErrorMessage,
+  resolveUploadErrorParams,
+  resolveUploadErrorStatus,
+  sendUploadErrorResponse,
 } from './files';
+import {
+  EmptyExtractedTextError,
+  InvalidImageError,
+  UploadRefusalError,
+  CodeUploadsNotConfiguredError,
+  UnsupportedProviderFileError,
+  UnsupportedProviderAudioError,
+  UnsupportedTextEncodingError,
+} from '~/files/upload/errors';
 import { wrapCodeApiUploadError } from './axios';
 
 jest.mock('node:crypto', () => {
@@ -546,6 +552,75 @@ describe('resolveUploadErrorMessage', () => {
       ).toBe('com_error_files_no_readable_text');
     },
   );
+  it.each([false, true])('preserves the localized invalid image error (redaction=%s)', (redact) => {
+    const error = new InvalidImageError();
+    expect(resolveUploadErrorStatus(error)).toBe(422);
+    expect(resolveUploadErrorMessage(error, undefined, redact)).toBe(
+      'com_error_files_invalid_image',
+    );
+  });
+  it('returns UploadRefusalError userMessage independently of redaction and falls back to redactedMessage', () => {
+    const localized = new UploadRefusalError('File uploads are disabled for openAI endpoint', 403, {
+      userMessage: 'com_ui_attach_error_disabled',
+    });
+    expect(resolveUploadErrorStatus(localized)).toBe(403);
+    expect(resolveUploadErrorMessage(localized, undefined, false)).toBe(
+      'com_ui_attach_error_disabled',
+    );
+    expect(resolveUploadErrorMessage(localized, undefined, true)).toBe(
+      'com_ui_attach_error_disabled',
+    );
+
+    const contextual = new UploadRefusalError(
+      'Files of type application/octet-stream cannot be saved to an agent on their own.',
+      415,
+      { redactedMessage: 'File type cannot be saved to an agent on its own' },
+    );
+    expect(resolveUploadErrorStatus(contextual)).toBe(415);
+    expect(resolveUploadErrorMessage(contextual, undefined, false)).toBe(
+      'Files of type application/octet-stream cannot be saved to an agent on their own.',
+    );
+    expect(resolveUploadErrorMessage(contextual, undefined, true)).toBe(
+      'File type cannot be saved to an agent on its own',
+    );
+    expect(resolveUploadErrorParams(contextual)).toBeUndefined();
+
+    const parameterized = new UploadRefusalError('File exceeds 15MB parser limit', 413, {
+      userMessage: 'com_error_files_document_parser_limit',
+      userMessageParams: { 0: 15 },
+    });
+    expect(resolveUploadErrorParams(parameterized)).toEqual({ 0: 15 });
+
+    const json = jest.fn();
+    const res = { status: jest.fn(() => ({ json })) } as unknown as Response;
+    sendUploadErrorResponse({
+      error: parameterized,
+      res,
+      message: resolveUploadErrorMessage(parameterized),
+    });
+    expect(res.status).toHaveBeenCalledWith(413);
+    expect(json).toHaveBeenCalledWith({
+      message: 'com_error_files_document_parser_limit',
+      messageParams: { 0: 15 },
+    });
+
+    const sendError = jest.fn();
+    sendUploadErrorResponse({
+      error: parameterized,
+      res,
+      sseStream: { sendError },
+      message: resolveUploadErrorMessage(parameterized),
+      metadata: { temp_file_id: 'tmp-1' },
+    });
+    expect(sendError).toHaveBeenCalledWith({
+      message: 'com_error_files_document_parser_limit',
+      messageParams: { 0: 15 },
+      code: 413,
+      temp_file_id: 'tmp-1',
+      tool_resource: undefined,
+      display_to_user: true,
+    });
+  });
   it.each([false, true])(
     'localizes a missing Code Interpreter without naming server settings (redaction=%s)',
     (redact) => {

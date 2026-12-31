@@ -11,7 +11,9 @@ import type { RequestUser } from '~/types';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from '~/utils/oidc';
 import { getBlockedUninspectableFileField } from '~/protection/files';
 import { addConfiguredHeaders, getSafeErrorMetadata } from '~/utils';
+import { EmptyExtractedTextError } from './upload/errors';
 import { resolveConfigSecret } from '~/admin/secrets';
+import { hasUsableExtractedText } from './extract';
 
 const DEFAULT_OPENAI_STT_URL = 'https://api.openai.com/v1/audio/transcriptions';
 
@@ -177,9 +179,40 @@ export function getBlockedUninspectableSTTErrorField(
   return getBlockedUninspectableFileField(filters, ['transcript']);
 }
 
-/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for STT failures. */
+/**
+ * Validates an STT HTTP response and returns the trimmed transcript text (which may be empty).
+ */
+export function extractSTTResponseText(response: {
+  status?: number;
+  data?: { text?: unknown } | null;
+}): string {
+  if (response.status !== 200) {
+    throw new Error('Invalid response from the STT API');
+  }
+  if (!response.data || typeof response.data.text !== 'string') {
+    throw new Error('Missing data in response from the STT API');
+  }
+  return response.data.text.trim();
+}
+
+/**
+ * Ensures an STT transcript contains usable text, throwing `EmptyExtractedTextError` (HTTP 400)
+ * when blank or missing.
+ */
+export function assertUsableSTTTranscript(text: unknown): string {
+  if (typeof text !== 'string' || !hasUsableExtractedText(text)) {
+    throw new EmptyExtractedTextError('STT service returned no readable text');
+  }
+  return text;
+}
+
+/** Sends a 401 reauth response, 400 for empty transcripts, or logs and replies 500 for STT failures. */
 export function handleSTTServiceError(error: unknown, res: Response): void {
   if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  if (error instanceof EmptyExtractedTextError) {
+    res.status(error.userErrorStatusCode).json({ message: error.message });
     return;
   }
   logger.error('[STT] An error occurred while processing the audio:', getSafeErrorMetadata(error));
