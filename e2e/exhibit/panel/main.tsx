@@ -165,6 +165,8 @@ function Viewed() {
 
 const message = { messageId: 'reply', conversationId: 'chat', isExpanded: false };
 
+const noSize = () => {};
+
 /** A message with visuals that a model has drawn. The test writes them into the address. */
 function Drawn() {
   const [pages] = useState<string[]>(() => JSON.parse(decodeURIComponent(location.hash.slice(1))));
@@ -178,6 +180,7 @@ function Drawn() {
               html={html}
               title="Drawing"
               size={html.length}
+              onSize={noSize}
               describe={(hidden) => <p className={hidden ? 'sr-only' : ''}>What it shows.</p>}
             />
           ))}

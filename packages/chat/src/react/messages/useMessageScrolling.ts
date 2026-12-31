@@ -8,6 +8,7 @@ import { reconcileMessageContentLayout } from './messageLayout';
 import { LANDED, chatHeight, isMoving } from '../travel';
 import useScrollToRef from './useScrollToRef';
 import { heldActionsAtom } from '../seats';
+import { LATE } from './late';
 
 /** What the list's scrolling follows: the rendered thread, its conversation, the pane's
  *  submission state and the viewer's auto-scroll preference. */
@@ -144,7 +145,8 @@ export default function useMessageScrolling({
   const suppressNextResizeFollowRef = useRef(false);
   /** Until when the thread's height belongs to a panel the reader has just opened or closed. */
   const foldingUntilRef = useRef(0);
-  /** Until when post-submission terminal growth still belongs to the turn that just settled. */
+  /** Until when post-submission terminal growth still belongs to the turn that just settled, or to
+   *  something in the thread that comes late. */
   const settlingUntilRef = useRef(0);
   /** The finger that last scrolled the thread: where it is, and whether it has moved up through the
    *  thread (down the screen) since it came down. It outlives the touch, whose momentum still
@@ -595,6 +597,16 @@ export default function useMessageScrolling({
     }
     return () => observer.disconnect();
   }, [reconcileContainerResize, reconcileContentResize, rememberResting]);
+
+  /** A frame that shows a page has its height only once that has loaded, which no window after the
+   *  reply is sure to cover. */
+  useEffect(() => {
+    const expect = () => {
+      settlingUntilRef.current = performance.now() + settleWindow;
+    };
+    document.addEventListener(LATE, expect);
+    return () => document.removeEventListener(LATE, expect);
+  }, []);
 
   /** Where a move left the reader is where they chose to be, as after any press in the thread. */
   useEffect(() => {

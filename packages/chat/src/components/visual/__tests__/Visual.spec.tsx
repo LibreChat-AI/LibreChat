@@ -8,6 +8,7 @@ import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { VISUAL_LIMITS } from '../../../core/visual';
+import { LATE } from '../../../react/messages/late';
 import MarkdownLite from '../../markdown/Lite';
 import Markdown from '../../markdown/Markdown';
 
@@ -315,6 +316,10 @@ describe('a visual that the model draws itself', () => {
     expect(screen.getByTestId('frame')).toHaveTextContent('They turn.');
     expect(screen.getByRole('figure', { name: 'Gears' })).toBeInTheDocument();
     expect(container.querySelector('script')).toBeNull();
+    const late = jest.fn();
+    document.addEventListener(LATE, late, { once: true });
+    renderVisual.mock.calls[0][0].onSize();
+    expect(late).toHaveBeenCalledTimes(1);
   });
 
   it('waits for the end of the reply', () => {

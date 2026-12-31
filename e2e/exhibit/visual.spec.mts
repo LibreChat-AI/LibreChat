@@ -65,6 +65,14 @@ test('runs its scripts as one, with their handlers and names that a browser keep
   await expect(drawing.locator('output')).toHaveText('Turns: 2');
 });
 
+test('runs where the browser has no hash function, as on plain http', async ({ page: tab }) => {
+  await tab.addInitScript(() => Object.defineProperty(crypto, 'subtle', { value: undefined }));
+  const drawing = await open(tab, [
+    `<output></output><script>document.querySelector('output').textContent = 'Grüße, 世界 🌍';</script>`,
+  ]);
+  await expect(drawing.locator('output')).toHaveText('Grüße, 世界 🌍');
+});
+
 test('scrolls inside where it is higher than it may be', async ({ page: tab }) => {
   const drawing = await open(tab, ['<div style="height:3000px">High</div>']);
   await expect(drawing.locator('div')).toBeVisible();

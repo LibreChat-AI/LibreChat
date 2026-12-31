@@ -29,9 +29,12 @@ const positionOf = (box: Element): number => {
 function Drawing({
   html,
   title,
+  onSize,
   describe,
   settings,
-}: Pick<MessagePartsVisualProps, 'html' | 'title' | 'describe'> & { settings: TCustomVisuals }) {
+}: Pick<MessagePartsVisualProps, 'html' | 'title' | 'onSize' | 'describe'> & {
+  settings: TCustomVisuals;
+}) {
   const { url, maxHeight, silentMs, maxPerAnswer } = settings;
   const localize = useLocalize();
   const { conversationId, messageId } = useMessageContext();
@@ -73,6 +76,7 @@ function Drawing({
     }
     setHeight(0);
     let removeNote = () => {};
+    let hasSize = false;
     const link = connectVisual(
       frame.current,
       { url, html, title, maxHeight, silentMs },
@@ -80,7 +84,13 @@ function Drawing({
         onStart: () => {
           removeNote = leaveNote(key.current, link.hasStood);
         },
-        onHeight: setHeight,
+        onHeight: (next) => {
+          if (!hasSize) {
+            hasSize = true;
+            onSize();
+          }
+          setHeight(next);
+        },
         onSteady: () => removeNote(),
         onFailed: () => setPhase('failed'),
         onClosed: () => setPhase('held'),
@@ -90,7 +100,7 @@ function Drawing({
       removeNote();
       link.disconnect();
     };
-  }, [phase, isAway, url, html, title, maxHeight, silentMs]);
+  }, [phase, isAway, url, html, title, maxHeight, silentMs, onSize]);
 
   /** The button goes, so the focus stays with what it was for. */
   const start = useCallback(() => {
@@ -124,7 +134,7 @@ function Drawing({
           <div
             role="status"
             aria-label={localize('com_ui_visual_drawing')}
-            className="bg-surface-secondary absolute inset-0 animate-pulse rounded-xl motion-reduce:animate-none"
+            className="bg-surface-tertiary absolute inset-0 animate-pulse rounded-xl motion-reduce:animate-none"
           />
         )}
         {isRunning && (

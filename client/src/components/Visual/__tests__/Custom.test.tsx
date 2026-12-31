@@ -77,6 +77,7 @@ async function open(frame = frames()[0], origin = 'https://artifacts.example.com
   return { message, target, port, say, live };
 }
 
+const onSize = jest.fn();
 const show = (count = 1, size = 100) =>
   render(
     <MessageContext.Provider
@@ -89,6 +90,7 @@ const show = (count = 1, size = 100) =>
             html={HTML}
             title="Gears"
             size={size}
+            onSize={onSize}
             describe={(hidden) => <p>{hidden ? 'beside' : 'instead'}</p>}
           />
         ))}
@@ -118,13 +120,44 @@ describe('a visual that the model has drawn itself', () => {
       method: 'visual/draw',
       params: { html: HTML, title: 'Gears', maxHeight: 500 },
     });
+    expect(onSize).not.toHaveBeenCalled();
     say('visual/height', 240);
     expect(frames()[0].parentElement).toHaveStyle({ height: '240px' });
     say('visual/height', 9_000);
     expect(frames()[0].parentElement).toHaveStyle({ height: '500px' });
     say('visual/height', 'tall');
     expect(frames()[0].parentElement).toHaveStyle({ height: '500px' });
+    expect(onSize).toHaveBeenCalledTimes(1);
     expect(screen.getByText('beside')).toBeInTheDocument();
+  });
+
+  it('does not wait for the font, and hands it over once it is there', async () => {
+    const font = new ArrayBuffer(8);
+    let arrive = (_answer: object) => {};
+    global.fetch = jest.fn(
+      () => new Promise((resolve) => (arrive = resolve)),
+    ) as unknown as typeof fetch;
+    await jest.isolateModulesAsync(async () => {
+      const { connectVisual } = await import('../bridge');
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      const onClosed = jest.fn();
+      const link = connectVisual(
+        frame,
+        { url: URL, html: HTML, maxHeight: 500, silentMs: 3_000 },
+        { onClosed, onStart() {}, onHeight() {}, onSteady() {}, onFailed() {} },
+      );
+      const { message, port, say, live } = await open(frame);
+      expect(message.params.html).toBe(HTML);
+      say('visual/height', 200);
+      live();
+      await wait(20_000);
+      expect(onClosed).not.toHaveBeenCalled();
+      arrive({ ok: true, arrayBuffer: async () => font });
+      await settle();
+      expect(port.heard).toHaveBeenCalledWith({ method: 'visual/context', params: { font } });
+      link.disconnect();
+      frame.remove();
+    });
   });
 
   it('is given to nobody else', async () => {

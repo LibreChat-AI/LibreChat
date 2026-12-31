@@ -14,6 +14,7 @@ import type { VisualKind } from '../../core/visual';
 import type { LazyImport } from '../../react/lazy';
 import type { DrawingProps } from './Drawing';
 import { VISUAL_LANGUAGE, describeVisual, readVisual, visualWords } from '../../core/visual';
+import { announceLate } from '../../react/messages/late';
 import { useMessagePartsHost } from '../../react/host';
 import { Boundary } from '../clickhouse/Boundary';
 import { useLazyImport } from '../../react/lazy';
@@ -66,7 +67,7 @@ function Placeholder({ kind }: { kind?: VisualKind }) {
       role="status"
       aria-label={localize('com_ui_visual_drawing')}
       className={cn(
-        'bg-surface-secondary animate-pulse rounded-xl motion-reduce:animate-none',
+        'bg-surface-tertiary animate-pulse rounded-xl motion-reduce:animate-none',
         kind === 'line' || kind === 'area' ? 'h-64' : 'h-20',
       )}
     />
@@ -132,7 +133,7 @@ export default function Visual({ children }: { children: ReactNode }): ReactElem
       text && <VisualText {...text} title={undefined} hidden={hidden} />;
     body = (
       <Boundary resetKey={source} onError={report} fallback={describe(false)}>
-        {renderVisual({ html, title, size: source.length, describe })}
+        {renderVisual({ html, title, size: source.length, describe, onSize: announceLate })}
       </Boundary>
     );
   } else if (text) {

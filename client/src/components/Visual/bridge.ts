@@ -8,7 +8,7 @@ const COLORS: Readonly<Record<string, string>> = {
   '--text': '--text-primary',
   '--soft-text': '--text-secondary',
   '--line': '--border-medium',
-  '--soft': '--surface-secondary',
+  '--soft': '--surface-tertiary',
   '--accent': '--series-1',
   ...Object.fromEntries(
     Array.from({ length: 8 }, (_, index) => [`--s${index + 1}`, `--series-${index + 1}`]),
@@ -131,7 +131,7 @@ export function connectVisual(
     }
   };
 
-  const greet = async ({ source, origin, data }: MessageEvent<Said | undefined>) => {
+  const greet = ({ source, origin, data }: MessageEvent<Said | undefined>) => {
     const isPage = source === frame.contentWindow && origin === new URL(url).origin;
     if (port || !isPage || data?.method !== 'visual/hello') {
       return;
@@ -139,16 +139,18 @@ export function connectVisual(
     const channel = new MessageChannel();
     port = channel.port1;
     port.onmessage = hear;
-    const loaded = await loadFont();
-    if (isDone) {
-      return;
-    }
     silent = 0;
     lastTick = performance.now();
     wasVisible = isVisible();
     events.onStart();
-    const params = { ...readContext(), html, title, maxHeight, font: loaded };
+    const params = { ...readContext(), html, title, maxHeight };
     frame.contentWindow?.postMessage({ method: 'visual/draw', params }, origin, [channel.port2]);
+    /** Not waited for: until it is there, the visual has the font of the system. */
+    void loadFont().then((loaded) => {
+      if (loaded && !isDone) {
+        channel.port1.postMessage({ method: 'visual/context', params: { font: loaded } });
+      }
+    });
   };
 
   /**

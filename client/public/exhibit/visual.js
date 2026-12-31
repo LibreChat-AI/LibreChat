@@ -135,10 +135,58 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
     host.postMessage({ ready: true }, '*');
   };
 
-  const hashOf = async (text) => {
-    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-    return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(bytes)))}'`;
+  /** The first 32 bits after the point of the roots of the first primes, which SHA-256 starts from. */
+  const PRIMES = [];
+  for (let number = 2; PRIMES.length < 64; number++) {
+    if (PRIMES.every((prime) => number % prime)) {
+      PRIMES.push(number);
+    }
+  }
+  const fractionOf = (root) => ((root % 1) * 2 ** 32) | 0;
+  const START = PRIMES.slice(0, 8).map((prime) => fractionOf(prime ** (1 / 2)));
+  const ROUNDS = PRIMES.map((prime) => fractionOf(prime ** (1 / 3)));
+  const turn = (word, by) => (word >>> by) | (word << (32 - by));
+
+  /**
+   * SHA-256, as the policy of a page names its scripts. Browsers have their own on https only, and
+   * LibreChat also runs on plain http. A wrong one would show at once: the script would not run.
+   */
+  const digest = (text) => {
+    const bytes = new TextEncoder().encode(text);
+    const blocks = new DataView(new ArrayBuffer(((bytes.length + 72) >> 6) << 6));
+    new Uint8Array(blocks.buffer).set(bytes);
+    blocks.setUint8(bytes.length, 0x80);
+    blocks.setUint32(blocks.byteLength - 4, bytes.length * 8);
+    const state = [...START];
+    for (let at = 0; at < blocks.byteLength; at += 64) {
+      const words = ROUNDS.map((_, i) => (i < 16 ? blocks.getInt32(at + i * 4) : 0));
+      let [a, b, c, d, e, f, g, h] = state;
+      for (let i = 0; i < 64; i++) {
+        if (i > 15) {
+          const [near, far] = [words[i - 15], words[i - 2]];
+          words[i] =
+            (words[i - 16] +
+              words[i - 7] +
+              (turn(near, 7) ^ turn(near, 18) ^ (near >>> 3)) +
+              (turn(far, 17) ^ turn(far, 19) ^ (far >>> 10))) |
+            0;
+        }
+        const first =
+          h +
+          (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) +
+          ((e & f) ^ (~e & g)) +
+          ROUNDS[i] +
+          words[i];
+        const second = (turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        [a, b, c, d, e, f, g, h] = [(first + second) | 0, a, b, c, (d + first) | 0, e, f, g];
+      }
+      [a, b, c, d, e, f, g, h].forEach((word, i) => {
+        state[i] = (state[i] + word) | 0;
+      });
+    }
+    return state.flatMap((word) => [24, 16, 8, 0].map((by) => (word >>> by) & 255));
   };
+  const hashOf = (text) => `'sha256-${btoa(String.fromCharCode(...digest(text)))}'`;
 
   /** Moves what stands in `onclick` and the like into code: an attribute has no hash. */
   const takeHandlers = (page) => {
@@ -163,7 +211,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
    * Makes a page of what the model wrote. Its scripts become one, at the end and in a block, so that
    * each sees what the others declare, and none stumbles over a name that browsers keep, like `top`.
    */
-  const build = async (html, { theme, colors }) => {
+  const build = (html, { theme, colors }) => {
     const page = new DOMParser().parseFromString(html, 'text/html');
     page.querySelectorAll('meta,base,link').forEach((element) => element.remove());
     page.querySelectorAll('[autofocus]').forEach((element) => element.removeAttribute('autofocus'));
@@ -174,7 +222,9 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
 
     const add = (parent, text) => {
       const script = page.createElement('script');
-      script.textContent = guard + text.replace(/<(?=\/script|!--)/gi, '\\x3c');
+      /** Line ends as the browser reads them: this file has others where Git writes those of Windows. */
+      const lines = text.replace(/\r\n?/g, '\n');
+      script.textContent = guard + lines.replace(/<(?=\/script|!--)/gi, '\\x3c');
       parent.append(script);
       return hashOf(script.textContent);
     };
@@ -182,10 +232,10 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
     const style = page.createElement('style');
     const values = Object.entries(colors).map(([name, value]) => `${name}:${value}`);
     style.textContent = `:root{color-scheme:${theme};${values.join(';')}}${BASE}`;
-    const hashes = await Promise.all([
+    const hashes = [
       add(head, `(${own})()`),
       ...(code.trim() ? [add(page.body, `{${code}\n}`)] : []),
-    ]);
+    ];
     const policy = page.createElement('meta');
     policy.httpEquiv = 'Content-Security-Policy';
     policy.content = `script-src ${hashes.join(' ')}`;
@@ -205,9 +255,9 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
     }
   };
 
-  const draw = async ({ html, title, ...context }) => {
+  const draw = ({ html, title, ...context }) => {
     paint(context);
-    const source = await build(String(html), context);
+    const source = build(String(html), context);
     frame = document.createElement('iframe');
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.referrerPolicy = 'no-referrer';
@@ -247,7 +297,12 @@ table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;font-weight:400
         paint(params);
       }
     };
-    draw(data.params).catch(() => port.postMessage({ method: 'visual/failed' }));
+    try {
+      draw(data.params);
+    } catch (error) {
+      console.error(error);
+      port.postMessage({ method: 'visual/failed' });
+    }
   });
   parent.postMessage({ method: 'visual/hello' }, '*');
 })();

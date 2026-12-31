@@ -205,6 +205,9 @@ export type MessagePartsVisualProps = {
   title?: string;
   /** Characters of the whole fence. */
   size: number;
+  /** To be called right before the drawing takes its height for the first time: a reader at the end of
+   *  the thread then stays there. */
+  onSize: () => void;
   /** Its sentence, where it is not drawn, or with `hidden` for screen readers beside the drawing. */
   describe: (hidden: boolean) => ReactNode;
 };
