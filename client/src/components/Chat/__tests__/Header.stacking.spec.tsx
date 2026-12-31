@@ -54,6 +54,7 @@ jest.mock('~/Providers', () => ({
   }),
 }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => mockSmallScreen.current);
+jest.mock('~/hooks/useScaledMaxWidth', () => () => false);
 jest.mock('~/store', () => ({
   __esModule: true,
   default: {
@@ -78,6 +79,7 @@ jest.mock('../Trace', () => ({ useTraceControl: () => ({ show: false }) }));
 jest.mock('../BackgroundTasks', () => ({
   BackgroundTasksButton: jest.fn(() => <div data-testid="conversation-tasks-popover" />),
 }));
+jest.mock('../Work/Entry', () => ({ ShowChanges: () => null }));
 jest.mock('../Session', () => ({
   Session: jest.fn(() => <div data-testid="conversation-tasks" />),
 }));

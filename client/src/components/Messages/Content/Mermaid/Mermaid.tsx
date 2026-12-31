@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
 import { Button, Spinner, ThemeContext } from '@librechat/client';
@@ -17,6 +18,8 @@ import type { ProcessedMermaidSvg } from '~/utils/diagram/export';
 import { isStrictlyNewer } from '~/components/Chat/Messages/Content/Parts/claim';
 import ArtifactRow from '~/components/Chat/Messages/Content/Parts/ArtifactRow';
 import { MERMAID_ARTIFACT_TYPE, type Artifact } from '~/common/artifacts';
+import { reviewAtom, reviewOpenAtom } from '~/components/Chat/Work/state';
+import { artifactsUndocked } from '~/components/Artifacts/state';
 import { artifactRowKind } from '~/utils/artifacts';
 import useSvgProcessing from './useSvgProcessing';
 import { useMessageContext } from '~/Providers';
@@ -83,6 +86,9 @@ const Mermaid: React.FC<MermaidProps> = memo((props) => {
   const setArtifacts = useSetRecoilState(store.artifactsState);
   const setCurrentArtifactId = useSetRecoilState(store.currentArtifactId);
   const setArtifactsVisible = useSetRecoilState(store.artifactsVisibility);
+  const setReview = useSetAtom(reviewAtom);
+  const isReviewing = useAtomValue(reviewOpenAtom);
+  const isUndocked = useAtomValue(artifactsUndocked);
   const defaultTitle = localize('com_ui_mermaid_diagram');
   const canOpenArtifact = isArtifactRoute(location.pathname);
   /* Each content part renders its own markdown tree, so the per-message
@@ -116,7 +122,8 @@ const Mermaid: React.FC<MermaidProps> = memo((props) => {
       lastUpdateTime: Date.now(),
     };
   }, [artifactId, artifactProp, children, defaultTitle, messageId]);
-  const isSelected = currentArtifactId === artifact.id;
+  /* Under the changes it is not what the reader sees, so a click brings it back out. */
+  const isSelected = currentArtifactId === artifact.id && (isUndocked || !isReviewing);
   const [isArtifactCard, setIsArtifactCard] = useState(() => canOpenArtifact && isSelected);
 
   const registerArtifact = useCallback(() => {
@@ -144,9 +151,17 @@ const Mermaid: React.FC<MermaidProps> = memo((props) => {
 
   const openArtifact = useCallback(() => {
     registerArtifact();
+    if (!isUndocked) setReview(null);
     setCurrentArtifactId(artifact.id);
     setArtifactsVisible(true);
-  }, [artifact.id, registerArtifact, setArtifactsVisible, setCurrentArtifactId]);
+  }, [
+    artifact.id,
+    isUndocked,
+    registerArtifact,
+    setArtifactsVisible,
+    setCurrentArtifactId,
+    setReview,
+  ]);
 
   const handleExpand = useCallback(() => {
     shouldFocusArtifactCardRef.current = true;

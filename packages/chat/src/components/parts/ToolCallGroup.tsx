@@ -43,6 +43,7 @@ import SearchVerticals from './verticals';
 import ToolGroupBody from './group/Body';
 import { DoubtCount } from './rating';
 import { useFoldParts } from './fold';
+import { Fix } from './Fix';
 
 export interface ToolCallGroupProps {
   parts: PartWithIndex[];
@@ -851,6 +852,11 @@ export default function ToolCallGroup({
           hover={railHover}
           headerRef={headerRef}
           actionSlotRef={setActionSlot}
+          suggestion={
+            !flattenGroup &&
+            !isExpanded &&
+            activitySummary.failedCount > 0 && <Fix parts={toolEntries.map(({ part }) => part)} />
+          }
           onToggle={handleToggle}
           failure={
             !withinActivityPhase && !parentPhaseOwnsFailurePill

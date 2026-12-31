@@ -44,13 +44,15 @@ function PullRequestChip({ conversationId }: { conversationId: string }) {
             aria-expanded={open}
             data-testid="header-pull-request-button"
             onFocus={() => hovercard.show()}
-            className="border-border-light bg-presentation text-text-primary hover:bg-surface-tertiary aria-expanded:bg-surface-tertiary duration-theme-fast inline-flex h-9 max-w-[14rem] min-w-0 flex-shrink items-center gap-1.75 rounded-xl border px-2 text-sm transition-colors ease-out motion-reduce:transition-none"
+            className="border-border-light bg-presentation text-text-primary hover:bg-surface-tertiary aria-expanded:bg-surface-tertiary duration-theme-fast inline-flex h-9 max-w-[14rem] min-w-10.5 shrink-[9999] items-center justify-center gap-1.75 rounded-xl border px-3 text-sm transition-colors ease-out group-data-[panel-open]/chat:w-10.5 group-data-[panel-open]/chat:shrink-0 motion-reduce:transition-none"
           >
             <span className="relative flex shrink-0 items-center">
               <PullRequestIcon icon={view.icon} tone={view.iconTone} className="size-4 shrink-0" />
               {dotClass != null && <CiDot dotClass={dotClass} />}
             </span>
-            <span className="truncate">{pullRequest.title}</span>
+            <span className="truncate group-data-[panel-open]/chat:hidden">
+              {pullRequest.title}
+            </span>
           </Ariakit.Button>
         }
       />

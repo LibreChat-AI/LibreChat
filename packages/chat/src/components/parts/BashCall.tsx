@@ -24,6 +24,7 @@ import BareStatus from './BareStatus';
 import CopyButton from './CopyButton';
 import { RowNote } from './rating';
 import LangIcon from './LangIcon';
+import { Fix } from './Fix';
 
 /** The SDK's sandbox executors emit this line in place of empty stdout. */
 const SANDBOX_EMPTY_OUTPUT = "stdout: Empty. Ensure you're writing output explicitly.";
@@ -240,6 +241,7 @@ export default function BashCall({
           />
         </div>
       )}
+      {phase === 'failed' && <Fix callId={toolCallId} />}
       <RowNote open={showCode && phase === 'completed'} />
       <div
         className="tool-call-expand"

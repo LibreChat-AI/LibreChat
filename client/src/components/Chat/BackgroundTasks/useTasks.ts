@@ -95,6 +95,9 @@ export default function useBackgroundTasks({
   const [stoppingThreads, setStoppingThreads] = useState<ReadonlySet<string>>(() => new Set());
   const [isStopping, setIsStopping] = useState(false);
   const [stopFailed, setStopFailed] = useState(false);
+  // Both the session and the compact menu are keyed by conversation. Keep failures
+  // that were recent when this visit began until the reader leaves the chat.
+  const [openedAt] = useState(now);
   const [pendingControls, setPendingControls] = useState<
     Array<{
       threadId: string;
@@ -222,10 +225,11 @@ export default function useBackgroundTasks({
         foreground,
         stoppingThreads,
         now,
+        openedAt,
         args,
         describe: describeToolCall,
       }),
-    [data?.tasks, byThreadId, foreground, stoppingThreads, now, args],
+    [data?.tasks, byThreadId, foreground, stoppingThreads, now, openedAt, args],
   );
 
   const toolsCancellable = data?.cancellable === true;

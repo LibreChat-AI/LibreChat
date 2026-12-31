@@ -80,6 +80,7 @@ describe('buildTaskRows', () => {
   it('orders active rows first and drops subagents settled past the retention window', () => {
     const rows = buildTaskRows({
       now,
+      openedAt: now - 60_000,
       args: new Map(),
       describe: () => ({}),
       stoppingThreads: new Set([subagentTaskKey('running-child', 'task')]),
@@ -105,6 +106,11 @@ describe('buildTaskRows', () => {
       subagents: [
         child({ threadId: 'running-child', status: 'dispatched' }),
         child({ threadId: 'recent-child', status: 'failed', updatedAt: iso(10_000) }),
+        child({
+          threadId: 'failed-child',
+          status: 'failed',
+          updatedAt: iso(RECENT_SUBAGENT_WINDOW_MS + 2),
+        }),
         child({ threadId: 'old-child', updatedAt: iso(RECENT_SUBAGENT_WINDOW_MS + 1) }),
       ],
     });
@@ -114,10 +120,21 @@ describe('buildTaskRows', () => {
       ['tool:stopping', 'stopping'],
       ['tool:done', 'completed'],
       ['subagent:recent-child\u0000task', 'error'],
+      ['subagent:failed-child\u0000task', 'error'],
     ]);
     expect(rows[0].subagent).toEqual({ threadId: 'running-child', taskId: 'task' });
     expect(rows[3].subagent).toBeUndefined();
     expect(rows[3].taskId).toBe('task');
+    expect(nextTaskExpiry([rows[4]])).toBe(Infinity);
+    const reopened = buildTaskRows({
+      now,
+      tools: [],
+      args: new Map(),
+      describe: () => ({}),
+      stoppingThreads: new Set(),
+      subagents: [child({ status: 'failed', updatedAt: iso(RECENT_SUBAGENT_WINDOW_MS + 2) })],
+    });
+    expect(reopened).toEqual([]);
   });
 
   /**

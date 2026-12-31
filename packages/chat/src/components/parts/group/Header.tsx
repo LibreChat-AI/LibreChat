@@ -21,6 +21,7 @@ export type ToolGroupHeaderProps = {
   glyph: ReactNode;
   hover: RailHover;
   headerRef: Ref<HTMLDivElement>;
+  suggestion?: ReactNode;
   actionSlotRef: Ref<HTMLSpanElement>;
   onToggle: () => void;
   failure?: { count: number; total: number; onReveal: () => void };
@@ -39,6 +40,7 @@ export default function ToolGroupHeader({
   glyph,
   hover,
   headerRef,
+  suggestion,
   actionSlotRef,
   onToggle,
   failure,
@@ -108,6 +110,7 @@ export default function ToolGroupHeader({
         />
       </Button>
       {failure && <FailedRevealPill {...failure} />}
+      {suggestion}
       <span ref={actionSlotRef} className="flex shrink-0 items-center empty:hidden" />
     </div>
   );

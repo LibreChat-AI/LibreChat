@@ -63,6 +63,7 @@ import SearchVerticals from './verticals';
 import PhaseLabel from './PhaseLabel';
 import { DoubtCount } from './rating';
 import { useFoldParts } from './fold';
+import { Fix } from './Fix';
 
 type ActivityPhasePart = Extract<StoredContentPart, { type: ContentTypes.ACTIVITY_LABEL }> & {
   activity_label_type?: 'phase';
@@ -741,6 +742,7 @@ export default function ActivityPhaseGroup({
             />
           </button>
           <FailedRevealPill count={failedCount} total={toolCount} onReveal={handleRevealFailed} />
+          {!isExpanded && failedCount > 0 && <Fix parts={outcomeParts} />}
           <span ref={setActionSlot} className="flex shrink-0 items-center empty:hidden" />
         </div>
       </div>

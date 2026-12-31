@@ -19,8 +19,11 @@ import {
   FolderX,
   GitFork,
   GitBranch,
+  FolderSync,
   RefreshCw,
   FolderCog,
+  Laptop,
+  MonitorOff,
   FolderPlus,
   FolderMinus,
   FolderGit2,
@@ -75,6 +78,8 @@ export type CodeWorkspaceMenuProps = {
   session?: CodeWorkspaceSelection[];
   /** Keeps the labelled trigger button in forms such as agent events. */
   named?: boolean;
+  header?: boolean;
+  factsOnly?: boolean;
   discover?: () => unknown;
   /** A running chat may show its saved decision while edits remain disabled. */
   inspectOnly?: boolean;
@@ -410,7 +415,17 @@ function Alternative({
   );
 }
 
-function Retry({ busy, label, run }: { busy: boolean; label: string; run: () => unknown }) {
+function Retry({
+  busy,
+  label,
+  run,
+  compact,
+}: {
+  busy: boolean;
+  label: string;
+  run: () => unknown;
+  compact?: boolean;
+}) {
   const [turning, setTurning] = useState(false);
   useEffect(() => {
     if (!turning) return;
@@ -426,14 +441,64 @@ function Retry({ busy, label, run }: { busy: boolean; label: string; run: () => 
         setTurning(true);
         void run();
       }}
-      className={cn(composerChipClasses().chipMenuItemClasses(), 'touch:min-h-11')}
+      className={cn(
+        composerChipClasses().chipMenuItemClasses(),
+        'touch:min-h-11',
+        compact && 'touch:size-11 ms-auto size-8 shrink-0 justify-center p-0',
+      )}
     >
       <RefreshCw
         className={cn('size-4', turning && 'animate-spin motion-reduce:animate-none')}
         aria-hidden="true"
       />
-      <span className="text-sm">{label}</span>
+      <span className={compact ? 'sr-only' : 'text-sm'}>{label}</span>
     </Ariakit.MenuItem>
+  );
+}
+
+function HeaderRetry({
+  disabled,
+  refreshing,
+  label,
+  run,
+}: {
+  disabled: boolean;
+  refreshing: boolean;
+  label: string;
+  run: () => unknown;
+}) {
+  const [turning, setTurning] = useState(false);
+  useEffect(() => {
+    if (!turning) return;
+    const timer = setTimeout(() => setTurning(false), 1000);
+    return () => clearTimeout(timer);
+  }, [turning]);
+  const spinning = refreshing || turning;
+  return (
+    <TooltipAnchor
+      description={label}
+      render={
+        <Button
+          type="button"
+          variant="header-action"
+          size="icon"
+          data-workspace-retry=""
+          className="size-9 shrink-0 max-md:hidden"
+          aria-label={label}
+          disabled={disabled || spinning}
+          aria-busy={spinning}
+          onClick={() => {
+            setTurning(true);
+            void run();
+          }}
+        />
+      }
+    >
+      <RefreshCw
+        className={cn('size-4', spinning && 'animate-spin motion-reduce:animate-none')}
+        aria-hidden="true"
+      />
+    </TooltipAnchor>
   );
 }
 function WorkspaceRequirements({
@@ -465,6 +530,8 @@ export default function CodeWorkspaceMenu({
   workspace,
   session,
   named,
+  header,
+  factsOnly,
   inspectOnly,
   disabled: blocked,
   localize,
@@ -501,7 +568,7 @@ export default function CodeWorkspaceMenu({
   };
   const menuStore = Ariakit.useMenuStore({
     focusLoop: true,
-    placement: 'top-start',
+    placement: header ? 'bottom-start' : 'top-start',
     setOpen: (open) => {
       const current = openDiscoveryRef.current;
       if (open && !current.disabled && !current.isRefreshing) {
@@ -644,7 +711,7 @@ export default function CodeWorkspaceMenu({
           <h3 id={`${requirementsId}-session`} className="text-text-secondary text-xs font-medium">
             {localize('com_ui_session_workspace')}
           </h3>
-          {controls}
+          {!factsOnly && controls}
         </div>
         {session.map((selection) => {
           const target = workspace.environments.find(
@@ -756,7 +823,7 @@ export default function CodeWorkspaceMenu({
   const hint = buttonDisabled
     ? [transitionText?.info, recovery, description].filter(Boolean).join(' ') || name
     : buttonLabel;
-  const trigger = named;
+  const trigger = header || named;
   const destination =
     transition?.targets.length === 1 && transition.kind === 'move'
       ? transition.targets[0]
@@ -764,11 +831,40 @@ export default function CodeWorkspaceMenu({
   const computer = destination?.environment;
   const missing = transition?.from?.find((item) => item.environmentId === computer?.id);
   const machineName = onlyEnvironment?.environment.name ?? onlyEnvironment?.environment.id;
-  const menuButton = trigger ? (
-    <button type="button" />
-  ) : (
-    <IconButton label={name} size="sm" shape="control" variant="secondary" />
-  );
+  const first = workspace.environments[0];
+  const detached = workspace.mode === 'without_attached';
+  const offline = !detached && workspace.environments.some(({ state }) => state === 'unavailable');
+  const retryInHeading =
+    header &&
+    offline &&
+    workspace.state === 'unavailable' &&
+    transition?.targets.length === 0 &&
+    transition.previous.length === 0 &&
+    transition.from?.length === 1 &&
+    transition.from[0].environmentId === first?.environment.id;
+  const folder = first?.workspaces.find(({ id }) => id === first.selected?.workspaceId);
+  const machine = first?.environment.name ?? first?.environment.id ?? label;
+  const more = workspace.environments.length - 1;
+  const heading = detached
+    ? localize('com_ui_code_workspace_without_attached')
+    : machine + (more > 0 ? ' +' + more : '');
+  const path = [folder?.name ?? first?.selected?.workspaceId, folder?.environment?.ref]
+    .filter(Boolean)
+    .join(' / ');
+  const needsPlace =
+    !detached && !offline && ['missing', 'relocatable', 'choose'].includes(workspace.state);
+  const aside = needsPlace ? localize('com_ui_code_choose_folder') : path;
+  const detail = offline ? localize('com_ui_code_offline') : aside;
+  const headerLabel = [heading, !detached && detail].filter(Boolean).join(', ');
+  const PlaceIcon = needsPlace ? FolderSync : Laptop;
+  const MachineIcon = offline ? MonitorOff : PlaceIcon;
+  const HeaderIcon = detached ? FolderX : MachineIcon;
+  let menuButton = <IconButton label={name} size="sm" shape="control" variant="secondary" />;
+  if (trigger) menuButton = <button type="button" />;
+  if (header)
+    menuButton = (
+      <Button variant="header-action" size="sm" type="button" data-workspace-header="" />
+    );
   const machineLabel =
     machineName && !workspace.locked && workspace.mode === 'attached'
       ? `${name}, ${machineName}`
@@ -776,7 +872,7 @@ export default function CodeWorkspaceMenu({
   return renderSession(
     <Ariakit.MenuProvider store={menuStore}>
       <TooltipAnchor
-        description={hint}
+        description={header ? headerLabel : hint}
         showOnHover={!isOpen}
         render={
           <Ariakit.MenuButton
@@ -785,10 +881,15 @@ export default function CodeWorkspaceMenu({
             accessibleWhenDisabled
             data-testid={sealed ? 'code-workspace-locked-status' : testId}
             aria-describedby={requirements.length ? requirementsId : undefined}
-            aria-label={machineLabel}
+            aria-label={header ? headerLabel : machineLabel}
             className={cn(
-              trigger && chipClasses,
-              'relative min-w-0',
+              trigger && !header && chipClasses,
+              'relative',
+              header ? 'h-9 max-w-72 min-w-10.5 gap-2 px-3' : 'min-w-0',
+              header && needsPlace && 'max-md:gap-1 max-md:px-2',
+              header &&
+                (offline || needsPlace) &&
+                'max-[24rem]:gap-1 max-[24rem]:px-1.5 max-[22.5rem]:px-0.5',
               isOpen && 'bg-surface-hover',
               triggerDisabled && 'cursor-not-allowed opacity-50',
               triggerDisabled && disabledFillClasses,
@@ -796,19 +897,55 @@ export default function CodeWorkspaceMenu({
           />
         }
       >
-        <FolderCog aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
-        <span className={trigger ? 'max-w-[12rem] truncate' : 'sr-only'}>{buttonLabel}</span>
-        {machineName && workspace.mode === 'attached' && (
-          <span className="sr-only">{machineName}</span>
+        {header ? (
+          <>
+            <HeaderIcon
+              className={cn('size-4 shrink-0', (offline || needsPlace) && 'max-[22.5rem]:hidden')}
+              aria-hidden="true"
+            />
+            {!needsPlace && (
+              <span className={cn('hidden truncate md:block', !offline && '@max-[42rem]:hidden')}>
+                {heading}
+              </span>
+            )}
+            {(offline || needsPlace) && (
+              <span className="text-text-secondary max-md:text-text-primary min-w-0 truncate font-normal max-[22.5rem]:text-xs">
+                {needsPlace ? (
+                  <>
+                    <span className="max-md:hidden">{detail}</span>
+                    <span className="md:hidden">{localize('com_ui_workspace_choose')}</span>
+                  </>
+                ) : (
+                  detail
+                )}
+              </span>
+            )}
+          </>
+        ) : (
+          <>
+            <FolderCog aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
+            <span className={trigger ? 'max-w-[12rem] truncate' : 'sr-only'}>{buttonLabel}</span>
+            {machineName && workspace.mode === 'attached' && (
+              <span className="sr-only">{machineName}</span>
+            )}
+          </>
         )}
-        {trigger && <ChevronDown aria-hidden="true" className="size-3" />}
-        {attention && (
+        {trigger && !header && <ChevronDown aria-hidden="true" className="size-3" />}
+        {attention && !(header && (offline || needsPlace)) && (
           <span
             aria-hidden="true"
             className="bg-status-warning ring-presentation absolute -end-0.5 -top-0.5 size-2 rounded-full ring-2"
           />
         )}
       </TooltipAnchor>
+      {header && offline && (
+        <HeaderRetry
+          disabled={buttonDisabled}
+          refreshing={isRefreshing}
+          label={localize('com_ui_retry')}
+          run={refresh}
+        />
+      )}
       <WorkspaceRequirements id={requirementsId} requirements={requirements} />
       <Ariakit.Menu
         portal={portal}
@@ -835,7 +972,11 @@ export default function CodeWorkspaceMenu({
                   <InfoHoverCard label={localize('com_ui_more_info')} text={transitionText.info} />
                 </div>
               ) : (
-                <p className="text-text-secondary px-2.5 py-2 text-sm">{transitionText.info}</p>
+                <p
+                  className={retryInHeading ? 'sr-only' : 'text-text-secondary px-2.5 py-2 text-sm'}
+                >
+                  {transitionText.info}
+                </p>
               ))}
             {transition.from?.map((stored) => {
               const target = workspace.environments.find(
@@ -854,6 +995,9 @@ export default function CodeWorkspaceMenu({
                     <Ariakit.MenuGroupLabel
                       className={cn(headingClasses, 'flex min-w-0 items-center gap-2')}
                     >
+                      {retryInHeading && (
+                        <MonitorOff className="size-4 shrink-0" aria-hidden="true" />
+                      )}
                       <MachineName
                         machine={target.environment}
                         showId={ambiguous.has(stored.environmentId)}
@@ -861,6 +1005,14 @@ export default function CodeWorkspaceMenu({
                       />
                       {target.state === 'unavailable' && localize('com_ui_code_offline')}
                     </Ariakit.MenuGroupLabel>
+                    {retryInHeading && (
+                      <Retry
+                        compact
+                        busy={buttonDisabled || isRefreshing}
+                        label={localize('com_ui_retry')}
+                        run={refresh}
+                      />
+                    )}
                   </div>
                   <div className="space-y-3 px-2.5 py-1.5 text-sm">
                     <div className="flex items-center gap-2.5">
@@ -1006,16 +1158,17 @@ export default function CodeWorkspaceMenu({
         {sealed && workspace.state !== 'ready' && (
           <p className="text-text-secondary px-2.5 py-1.5 text-xs">{recovery}</p>
         )}
-        {(sealed ||
-          workspace.state === 'unavailable' ||
-          workspace.state === 'missing' ||
-          workspace.state === 'unsupported') && (
-          <Retry
-            busy={buttonDisabled || isRefreshing}
-            label={localize(sealed ? 'com_ui_retry' : 'com_ui_refresh')}
-            run={refresh}
-          />
-        )}
+        {!retryInHeading &&
+          (sealed ||
+            workspace.state === 'unavailable' ||
+            workspace.state === 'missing' ||
+            workspace.state === 'unsupported') && (
+            <Retry
+              busy={buttonDisabled || isRefreshing}
+              label={localize(sealed ? 'com_ui_retry' : 'com_ui_refresh')}
+              run={refresh}
+            />
+          )}
         {!workspace.locked && workspace.supportsEnvironmentDecisions && (
           <Ariakit.MenuItemRadio
             name="codeEnvironmentMode"

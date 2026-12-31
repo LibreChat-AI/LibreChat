@@ -1,7 +1,7 @@
 import { useCallback, useContext, useMemo } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { AnimatedText } from '@librechat/chat/components';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { dataService, normalizeServerName } from 'librechat-data-provider';
 import { setDefaultMessagePartsHost, pendingSteersByConvoId } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue, useResetRecoilState, useSetRecoilState } from 'recoil';
@@ -10,7 +10,12 @@ import {
   liveAppliedSteerIdsAtom,
   escalatingSteerFamily,
 } from '@librechat/chat/react';
-import type { ArtifactWriting, ExhibitPanel, ToolCallChrome } from '@librechat/chat/react';
+import type {
+  ExhibitPanel,
+  ToolCallChrome,
+  ArtifactWriting,
+  LibraryArtifact,
+} from '@librechat/chat/react';
 import type { TOptions } from 'i18next';
 import type {
   MessagePartArtifactPanel,
@@ -53,10 +58,11 @@ import {
   useAppAgentBuilderAccess,
 } from '~/components/Messages/Content/Error/host';
 import { getToolCallAttachments } from '~/components/Chat/Messages/Content/toolCallAttachment';
+import { artifactsUndocked, useAppToolArtifactClaim } from '~/components/Artifacts/state';
 import { useMCPIconMap, useMCPServerNames, useMCPTitleMap } from '~/hooks/MCP';
+import { reviewAtom, reviewOpenAtom } from '~/components/Chat/Work/state';
 import useOffer, { useIsPanelFree } from '~/components/Exhibit/useOffer';
 import { useToolCallPartQuery } from '~/data-provider/Messages/queries';
-import { useAppToolArtifactClaim } from '~/components/Artifacts/state';
 import useSmoothStreaming from '~/hooks/Messages/useSmoothStreaming';
 import { ptcTraceByToolCallId, ptcTraceKey } from '~/hooks/SSE/ptc';
 import useTranscriptAgent from '~/hooks/Agents/useTranscriptAgent';
@@ -107,6 +113,10 @@ function useAppArtifactPanel(artifactId: string): MessagePartArtifactPanel {
   const resetCurrentArtifactId = useResetRecoilState(store.currentArtifactId);
   const currentArtifactId = useRecoilValue(store.currentArtifactId);
   const registered = useRecoilValue(store.artifactByIdSelector(artifactId));
+  const setReview = useSetAtom(reviewAtom);
+  const isReviewing = useAtomValue(reviewOpenAtom);
+  const isUndocked = useAtomValue(artifactsUndocked);
+  const jotaiStore = useStore();
   const register = useCallback(
     (artifact: Artifact) =>
       setArtifacts((prev) => {
@@ -119,11 +129,12 @@ function useAppArtifactPanel(artifactId: string): MessagePartArtifactPanel {
     [setArtifacts],
   );
   const open = useCallback(
-    (id: string) => {
+    (id: string, asked = false) => {
+      if (asked && !jotaiStore.get(artifactsUndocked)) setReview(null);
       setCurrentArtifactId(id);
       setVisible(true);
     },
-    [setCurrentArtifactId, setVisible],
+    [jotaiStore, setReview, setCurrentArtifactId, setVisible],
   );
   const close = useCallback(() => {
     resetCurrentArtifactId();
@@ -142,7 +153,14 @@ function useAppArtifactPanel(artifactId: string): MessagePartArtifactPanel {
       },
     [],
   );
-  return { currentArtifactId, registered, register, open, close, consumeJustResolved };
+  return {
+    currentArtifactId: isReviewing && !isUndocked ? null : currentArtifactId,
+    registered,
+    register,
+    open,
+    close,
+    consumeJustResolved,
+  };
 }
 
 /** Only a chat has a place for the panel. A shared chat brings a window of its own. */
@@ -150,13 +168,22 @@ function useAppExhibitPanel(): ExhibitPanel | null {
   const hasSlot = useContext(ExhibitSlotContext);
   const reader = useContext(ReaderPanelContext);
   const exhibit = useAtomValue(exhibitAtom);
-  const isCovered = useAtomValue(draftAtom) !== null;
+  const isReviewing = useAtomValue(reviewOpenAtom);
+  const isCovered = useAtomValue(draftAtom) !== null || isReviewing;
   const { messageId } = useMessageContext();
   const saved = useAtomValue(savedAtom)[messageId];
-  const open = useSetAtom(openExhibitAtom);
+  const show = useSetAtom(openExhibitAtom);
+  const setReview = useSetAtom(reviewAtom);
   const write = useSetAtom(followExhibitAtom);
   const settle = useSetAtom(settleExhibitAtom);
-  const close = useCallback(() => open(null), [open]);
+  const open = useCallback(
+    (artifact: LibraryArtifact) => {
+      setReview(null);
+      show(artifact);
+    },
+    [setReview, show],
+  );
+  const close = useCallback(() => show(null), [show]);
   const isFree = useIsPanelFree();
   const offer = useOffer();
   const follow = useCallback(

@@ -209,6 +209,8 @@ const DiffRow = memo(function DiffRow({ type, text, num, hasLineNumbers }: DiffR
 
 /** How the pane sits in its host. Static strings, so the pane merges no classes per render. */
 const PANE_CLASSES = {
+  /** In a review the page owns scrolling, including the lines a reader unfolds. */
+  page: 'text-xs',
   /** A pane of its own inside a tool call's window. */
   window: 'bg-surface-code-body max-h-[18.75rem] px-2 py-3 text-sm',
   /** Set into a host that frames it and captions it, such as a review card: the host's fill

@@ -94,6 +94,7 @@ import useHandsFree from '~/hooks/Input/useHandsFree';
 import { retryAction } from '~/hooks/useLoadFailure';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import PlaygroundChip from '../Playground/Bar';
+import { useWorkWriter } from '../Work/quote';
 import TextareaHeader from './TextareaHeader';
 import { composerTextareaId } from '~/common';
 import Selection from './Composer/Selection';
@@ -421,10 +422,28 @@ const ChatForm = memo(function ChatForm({
     (conversationId === routeId ||
       ((routeId == null || routeId === Constants.NEW_CONVO) && conversationId === slot?.id)) &&
     startupConfig?.interface?.sessionRail !== false;
-  const { offline, blocked, unsent } = useWorkspacePlace(conversationId, codeWorkspace);
-  const composerWorkspace = !workspaceInSession && codeWorkspace.visible;
+  const { element, offline, blocked, unsent } = useWorkspacePlace(
+    conversationId,
+    codeWorkspace,
+    workspaceInSession,
+  );
+  const header = routed && !isNewConversation ? element : null;
+  const composerWorkspace = codeWorkspace.visible && !header && !workspaceInSession;
   /** Sending waits on this check, so its Retry shows here even where the rail has the menu. */
-  const showsRecovery = codeWorkspace.visible && codeWorkspace.recovery != null;
+  const showsRecovery = codeWorkspace.visible && codeWorkspace.recovery != null && !header;
+  useWorkWriter(
+    routed &&
+      routeId === conversationId &&
+      !isNewConversation &&
+      !isSubmitting &&
+      !disableInputs &&
+      target.ready &&
+      !routePending &&
+      !answerMode.composerAnswers
+      ? conversationId
+      : null,
+    methods.setValue,
+  );
   const missingFolders =
     codeWorkspace.undecided && codeWorkspace.mode === 'without_attached'
       ? codeWorkspace.environments.filter((e) => e.state === 'choose')
@@ -933,6 +952,19 @@ const ChatForm = memo(function ChatForm({
             files={files}
             isStored={isStored}
           />
+          {header &&
+            createPortal(
+              <Suspense fallback={null}>
+                <CodeWorkspaceMenu
+                  header
+                  setConversation={setConversation}
+                  workspace={codeWorkspace}
+                  disabled={disableInputs || isSubmitting}
+                  inspectOnly={isSubmitting && !disableInputs && codeWorkspace.locked}
+                />
+              </Suspense>,
+              header,
+            )}
           {workspaceInSession &&
             !codeWorkspace.recovery &&
             slot?.id === conversationId &&
@@ -945,6 +977,7 @@ const ChatForm = memo(function ChatForm({
                     workspace={codeWorkspace}
                     disabled={disableInputs || isSubmitting}
                     inspectOnly={isSubmitting && !disableInputs && codeWorkspace.locked}
+                    factsOnly={!!header}
                     session={conversation?.codeWorkspaces ?? []}
                   />
                 </Suspense>
