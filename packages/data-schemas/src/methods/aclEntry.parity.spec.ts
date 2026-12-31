@@ -8,6 +8,7 @@ import {
   PermissionBits,
 } from 'librechat-data-provider';
 import type * as t from '~/types';
+import { MAX_PERM_BITS } from '~/common/permissions';
 import { createAclEntryMethods } from './aclEntry';
 import aclEntrySchema from '~/schema/aclEntry';
 
@@ -67,8 +68,7 @@ async function seedVariedPermissions(
   grantedBy: mongoose.Types.ObjectId,
   count: number,
 ): Promise<void> {
-  /** Every permBits value from 0..63 appears roughly `count/64` times, giving
-   *  a uniform distribution for parity + perf assertions. */
+  /** Distribute samples across every supported combination of bits. */
   const docs: Partial<t.IAclEntry>[] = [];
   for (let i = 0; i < count; i++) {
     docs.push({
@@ -77,7 +77,7 @@ async function seedVariedPermissions(
       principalModel: PrincipalModel.USER,
       resourceType: ResourceType.AGENT,
       resourceId: new mongoose.Types.ObjectId(),
-      permBits: i % 64,
+      permBits: i % (MAX_PERM_BITS + 1),
       grantedBy,
     });
   }
@@ -108,6 +108,7 @@ describe('ACL $bitsAllSet vs $in parity (issue #12729)', () => {
       PermissionBits.SHARE,
       PermissionBits.VIEW_INSIGHTS,
       PermissionBits.COMMENT,
+      PermissionBits.CONTRIBUTE,
       PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS,
       PermissionBits.VIEW | PermissionBits.EDIT,
       PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE,
@@ -145,7 +146,7 @@ describe('ACL $bitsAllSet vs $in parity (issue #12729)', () => {
           principalType: PrincipalType.PUBLIC,
           resourceType: ResourceType.AGENT,
           resourceId: new mongoose.Types.ObjectId(),
-          permBits: i % 64,
+          permBits: i % (MAX_PERM_BITS + 1),
           grantedBy: grantedById,
         });
       }
@@ -164,8 +165,8 @@ describe('ACL $bitsAllSet vs $in parity (issue #12729)', () => {
 
     test('hasPermission returns the same boolean as `$bitsAllSet` across all permBits patterns', async () => {
       const sharedResourceId = new mongoose.Types.ObjectId();
-      /** One entry per permBits value (0..63) on the same resource. */
-      for (let permBits = 0; permBits <= 63; permBits++) {
+      /** One entry per supported permBits value on the same resource. */
+      for (let permBits = 0; permBits <= MAX_PERM_BITS; permBits++) {
         await AclEntry.create({
           principalType: PrincipalType.USER,
           principalId: new mongoose.Types.ObjectId(),
@@ -185,7 +186,9 @@ describe('ACL $bitsAllSet vs $in parity (issue #12729)', () => {
         PermissionBits.DELETE,
         PermissionBits.SHARE,
         PermissionBits.COMMENT,
+        PermissionBits.CONTRIBUTE,
         PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS,
+        PermissionBits.VIEW | PermissionBits.CONTRIBUTE,
         PermissionBits.VIEW | PermissionBits.COMMENT,
         PermissionBits.VIEW | PermissionBits.EDIT,
         PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE | PermissionBits.SHARE,

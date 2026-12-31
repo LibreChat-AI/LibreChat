@@ -99,7 +99,7 @@ const CREDENTIAL_ROUTES = [
   // A report holds what the page says, which can include that address. The server removes it later.
   /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/report\/?$/i,
   // What a live artifact reads for a person, and what it asks them.
-  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/(?:calls|consent)\/?$/i,
+  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/(?:calls|consent|records)\/?$/i,
   // The id of a public link is its address: anyone who has it can open the artifact. A change
   // sends the id it saw, and every answer, also a conflict, carries the link.
   /\/api\/artifacts\/[^/]+\/link\/?$/i,

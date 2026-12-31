@@ -963,6 +963,8 @@ export const artifactReport = (id: string, number: number) =>
 
 export const artifactMarkup = (id: string, number: number) =>
   `${artifactVersion(id, number)}/markup`;
+export const artifactRecords = (id: string, number: number, viewer: string, since?: string) =>
+  `${artifactVersion(id, number)}/records?viewer=${encodeURIComponent(viewer)}${since ? `&since=${encodeURIComponent(since)}` : ''}`;
 export const artifactNotes = (id: string) => `${artifact(id)}/notes`;
 export const artifactNoteNames = (id: string) => `${artifact(id)}/note-names`;
 export const artifactNote = (id: string, noteId: string) =>

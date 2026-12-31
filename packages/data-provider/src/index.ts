@@ -32,6 +32,7 @@ export * from './tracking';
 /* artifacts  */
 export * from './artifacts';
 export * from './exhibits';
+export * from './records';
 export * from './hidden';
 /* schema helpers  */
 export * from './parsers';

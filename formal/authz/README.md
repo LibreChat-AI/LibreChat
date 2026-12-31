@@ -19,8 +19,8 @@ No Lean is needed to review the tests. Three pieces fit together:
 
 For every ACL, group set, share and request in the model, `decideView`, `decideFork` and
 `decideResource` satisfy the theorems in `Authz/`. Lean checks them with no `sorry`, warnings as
-errors, and only the axioms `propext`, `Classical.choice` and `Quot.sound` (bit-vector lemmas are
-closed by the kernel-checked `decide`, not `bv_decide`).
+errors, and only the axioms `propext`, `Classical.choice` and `Quot.sound`. The bit-vector proofs use
+kernel-checked `decide` for individual masks and distributivity for unions of masks.
 
 The vectors show that the real middleware returns the model's decision for `decideView`
 (`createSharedLinkAccessMiddleware`) and `decideResource` (`canAccessResource`) on every generated

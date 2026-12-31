@@ -94,6 +94,7 @@ describe('createArtifactAccess', () => {
   it.each([
     [AccessRoleIds.ARTIFACT_VIEWER, viewer],
     [AccessRoleIds.ARTIFACT_COMMENTER, { ...viewer, comment: 'ok' }],
+    [AccessRoleIds.ARTIFACT_CONTRIBUTOR, viewer],
     [AccessRoleIds.ARTIFACT_EDITOR, { ...viewer, comment: 'ok', edit: 'ok' }],
     [AccessRoleIds.ARTIFACT_OWNER, all('ok')],
   ])('gives %s its operations and no more', async (role, expected) => {
