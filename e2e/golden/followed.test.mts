@@ -55,15 +55,57 @@ const sent = (stream: Stream): string => JSON.stringify(stream.frames);
 function shown({ frames }: Stream): string {
   const parts = frames.flatMap(({ data }) => [
     ...((at(data, 'resumeState', 'aggregatedContent') ?? []) as Json[]),
+    ...((at(data, 'pendingEvents') ?? []) as Json[]).flatMap(
+      (frame) => (at(frame, 'data', 'delta', 'content') ?? []) as Json[],
+    ),
     ...((at(data, 'data', 'delta', 'content') ?? []) as Json[]),
   ]);
   return parts.map((part) => part?.text ?? part?.think ?? '').join('');
 }
 
-const shows = (stream: Stream, words: string) =>
-  until(`"${words}" in ${sent(stream)}`, async () =>
-    shown(stream).includes(words) || sent(stream).includes(words) ? true : undefined,
-  );
+const shows = async (stream: Stream, words: string) => {
+  try {
+    await until(`"${words}"`, async () =>
+      shown(stream).includes(words) || sent(stream).includes(words) ? true : undefined,
+    );
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)} in ${sent(stream)}`);
+  }
+};
+
+/** The approval ids this page was told the run waits on, from sync or live events. */
+function pauses({ frames }: Stream): string[] {
+  const ids: string[] = [];
+  for (const { data } of frames) {
+    if (at(data, 'event') === 'on_pending_action') {
+      const id = at(data, 'data', 'actionId');
+      if (typeof id === 'string') ids.push(id);
+    }
+    const fromSync = at(data, 'resumeState', 'pendingAction', 'actionId');
+    if (typeof fromSync === 'string') ids.push(fromSync);
+    const pending = at(data, 'pendingEvents');
+    if (Array.isArray(pending)) {
+      for (const frame of pending) {
+        if (at(frame, 'event') === 'on_pending_action') {
+          const id = at(frame, 'data', 'actionId');
+          if (typeof id === 'string') ids.push(id);
+        }
+      }
+    }
+  }
+  return ids;
+}
+
+/** Waits until this page is told the run waits on an approval, other than `previous`. */
+async function paused(stream: Stream, previous?: string): Promise<string> {
+  try {
+    return await until(previous ? 'the next pause' : 'a pause', async () =>
+      pauses(stream).find((id) => id !== previous),
+    );
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)} in ${sent(stream)}`);
+  }
+}
 
 async function begin(mode: Mode, guarded: boolean, extra: Json = {}) {
   harness.provider.clear();
@@ -180,7 +222,8 @@ test('an open chat is told what a run asks its person, and of its end', { timeou
   const response = text(await ended, 'id');
   const { run } = await until('the chat', active);
   const page = await follow(run);
-  await shows(page, 'on_pending_action');
+  const action = await paused(page);
+  assert.deepEqual(pauses(page), [action], sent(page));
   await approve(response);
   wait.open();
   await remote.poll(response);
@@ -213,20 +256,23 @@ test('an open chat gets the answer around each approval', { timeout }, async () 
   const { run: id } = await until('the chat', active);
   const pages = [await follow(id)];
 
-  await shows(pages[0], 'on_pending_action');
+  const first = await paused(pages[0]);
   await remote.poll(response, (reply) => at(reply, 'required_action') != null);
   /** One that comes in the pause, and one that comes when the run goes on. */
   pages.push(await follow(id));
   await shows(pages[1], 'Before the first.');
+  assert.equal(await paused(pages[1]), first, sent(pages[1]));
+  assert.deepEqual(pauses(pages[0]), [first], sent(pages[0]));
+  assert.deepEqual(pauses(pages[1]), [first], sent(pages[1]));
   await approve(response);
   pages.push(await follow(id));
   second.open();
   for (const page of pages) await shows(page, 'Between the two.');
   for (const page of pages) await shows(page, 'plain guarded one');
 
-  await until('the second pause', async () =>
-    sent(pages[0]).split('on_pending_action').length > 2 ? true : undefined,
-  );
+  const next = await paused(pages[0], first);
+  assert.equal(await paused(pages[1], first), next, sent(pages[1]));
+  assert.equal(await paused(pages[2], first), next, sent(pages[2]));
   await approve(response);
   last.open();
   for (const page of pages) await shows(page, 'After the second');
@@ -238,6 +284,9 @@ test('an open chat gets the answer around each approval', { timeout }, async () 
       assert.equal(shown(page).split(part).length, 2, `${part}: ${shown(page)}`);
     assert.equal(at(page.frames.at(-1)?.data, 'final'), true);
   }
+  assert.deepEqual(pauses(pages[0]), [first, next]);
+  assert.deepEqual(pauses(pages[1]), [first, next]);
+  assert.equal(pauses(pages[2]).filter((seen) => seen === next).length, 1);
 });
 
 test('an open chat is told that its owner stopped a waiting run', { timeout }, async () => {
@@ -245,7 +294,8 @@ test('an open chat is told that its owner stopped a waiting run', { timeout }, a
   const response = text(await ended, 'id');
   const { run } = await until('the chat', active);
   const page = await follow(run);
-  await shows(page, 'on_pending_action');
+  const action = await paused(page);
+  assert.deepEqual(pauses(page), [action], sent(page));
   await remote.poll(response, (body) => at(body, 'required_action') != null);
   const jobs = await harness.client.expect('/api/agents/chat/active', own());
   assert.deepEqual(at(jobs, 'stoppableRunIds'), [run]);

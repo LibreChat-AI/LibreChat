@@ -52,6 +52,8 @@ export type LiveAnswerManager = Pick<
  * a run that nobody follows writes nothing.
  */
 export interface LiveAnswer {
+  /** How long a pause waits for its stream write before giving up. */
+  readonly pauseWriteMs: number;
   /** Keeps events from now on. For a run that writes into a chat, before its model answers. */
   open(): void;
   /** Sets how much is kept. Without it the defaults hold. */
@@ -223,6 +225,9 @@ export function createLiveAnswer({
     pump();
   };
   return {
+    get pauseWriteMs() {
+      return limits.pauseWriteMs;
+    },
     open() {
       if (state === 'idle' && limits.maxRunChars > 0) state = 'keeping';
     },

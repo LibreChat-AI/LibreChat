@@ -88,15 +88,41 @@ async function follow(
   const page = {
     frames,
     end: undefined as ServerSentEvent | undefined,
+    error: undefined as string | undefined,
     question: undefined as string | undefined,
+    pauses(): string[] {
+      const ids: string[] = [];
+      for (const frame of frames) {
+        if ('sync' in frame) {
+          const { resumeState, pendingEvents } = frame as unknown as SubscribeWithResumeResult;
+          if (resumeState?.pendingAction?.actionId) ids.push(resumeState.pendingAction.actionId);
+          for (const event of pendingEvents ?? []) {
+            if ('event' in event && event.event === 'on_pending_action') {
+              const id = (event.data as { actionId?: unknown } | undefined)?.actionId;
+              if (typeof id === 'string') ids.push(id);
+            }
+          }
+        } else if ('event' in frame && frame.event === 'on_pending_action') {
+          const id = (frame.data as { actionId?: unknown } | undefined)?.actionId;
+          if (typeof id === 'string') ids.push(id);
+        }
+      }
+      return ids;
+    },
     text(): string {
       let text = '';
       for (const frame of frames) {
         if ('sync' in frame) {
-          const { resumeState } = frame as unknown as SubscribeWithResumeResult;
+          const { resumeState, pendingEvents } = frame as unknown as SubscribeWithResumeResult;
           page.question = resumeState?.userMessage?.messageId;
           for (const part of resumeState?.aggregatedContent ?? [])
             if (part.type === 'text' && typeof part.text === 'string') text += part.text;
+          for (const event of pendingEvents ?? []) {
+            if ('event' in event && event.event === 'on_message_delta') {
+              const { delta: piece } = event.data as ReturnType<typeof delta>;
+              text += piece.content[0].text;
+            }
+          }
         }
         if ('event' in frame && frame.event === 'on_message_delta') {
           const { delta: piece } = frame.data as ReturnType<typeof delta>;
@@ -123,7 +149,9 @@ async function follow(
     onDone: (event) => {
       page.end = event;
     },
-    onError: () => undefined,
+    onError: (error) => {
+      page.error = error;
+    },
   });
   return page;
 }
@@ -298,6 +326,181 @@ describe.each([
     await wait(50);
     expect(emit).not.toHaveBeenCalled();
     await execution.settle();
+  });
+
+  it('delivers the current pause once across watch-gap, persistence, pre-emit, late, and replaced attachments', async () => {
+    const { owner, reader } = setup();
+    const params = identity();
+    const execution = await start(owner, params);
+    execution.live.write('on_message_delta', delta('Before. '));
+    execution.live.write('on_run_step', call);
+    const { runId, createdAt } = execution;
+    const makePause = (question: string) =>
+      buildPendingAction(
+        { type: 'ask_user_question', question: { question } },
+        {
+          streamId: runId,
+          responseMessageId: runId,
+          conversationId: params.conversationId,
+          runId,
+          ttlMs: 60_000,
+        },
+      );
+    const first = makePause('First?');
+
+    /** Follower joins while its watch signal is still in flight when the pause settles. */
+    const origFollow = reader.follow.bind(reader);
+    const followSpy = jest.spyOn(reader, 'follow').mockImplementationOnce((streamId, epoch) => {
+      setTimeout(() => origFollow(streamId, epoch), 120);
+    });
+    const watchGap = await follow(reader, execution);
+    followSpy.mockRestore();
+
+    /** Follower joins while pause persistence is still pending, before live flush or finishPausePersistence. */
+    let duringPersist!: Awaited<ReturnType<typeof follow>>;
+    expect(
+      await execution.pauseForReview(first, async () => {
+        duringPersist = await follow(reader, execution);
+        expect(duringPersist.pauses()).toEqual([]);
+      }),
+    ).toBe(true);
+
+    /** Follower joins right after finishPausePersistence clears, before showPause emits. */
+    const origFinish = owner.approvals.finishPausePersistence.bind(owner.approvals);
+    let beforeEmit!: Awaited<ReturnType<typeof follow>>;
+    jest
+      .spyOn(owner.approvals, 'finishPausePersistence')
+      .mockImplementationOnce(async (...args) => {
+        const released = await origFinish(...args);
+        beforeEmit = await follow(reader, execution);
+        return released;
+      });
+    await execution.settle();
+
+    /** Follower joins after the pause has fully settled. */
+    const late = await follow(reader, execution);
+    await until(() =>
+      [watchGap, duringPersist, beforeEmit, late].every(
+        (page) => page.pauses().length === 1 && page.text() === 'Before. ',
+      ),
+    );
+    await wait(150);
+    for (const page of [watchGap, duringPersist, beforeEmit, late]) {
+      expect(page.pauses()).toEqual([first.actionId]);
+      expect(page.text()).toBe('Before. ');
+    }
+
+    /** Snapshot sees Pause 1, then Pause 1 resolves and Pause 2 settles before SUBSCRIBE completes. */
+    const second = makePause('Second?');
+    const origResume = reader.getResumeState.bind(reader);
+    jest.spyOn(reader, 'getResumeState').mockImplementationOnce(async (...args) => {
+      const snapshot = await origResume(...args);
+      const nextProvider = randomUUID();
+      expect(
+        await owner.approvals.resolve(
+          runId,
+          first.actionId,
+          { providerExecutionId: nextProvider, providerDrained: true },
+          createdAt,
+        ),
+      ).toBe(true);
+      const resumed = await enrollResumedAgentExecution(
+        { ...params, generationCreatedAt: createdAt, providerExecutionId: nextProvider },
+        { manager: isRemote ? reader : owner },
+      );
+      await resumed.beginProviderExecution();
+      resumed.continueAnswer();
+      resumed.live.write('on_run_step_completed', result);
+      resumed.live.write('on_run_step', { ...step, id: 'step_3', index: 2 });
+      resumed.live.write('on_message_delta', { ...delta('Between. '), id: 'step_3' });
+      expect(await resumed.pauseForReview(second, async () => {})).toBe(true);
+      await resumed.settle();
+      return snapshot;
+    });
+    const replaced = await follow(reader, execution);
+    await wait(50);
+    expect(replaced.pauses()).toEqual([second.actionId]);
+    expect(replaced.text()).toContain('Between. ');
+  });
+
+  it('clears a followed pause when the request is answered, refused, stopped, or expired', async () => {
+    const { owner, reader } = setup();
+    const startPaused = async (retainTerminalPersistence?: true) => {
+      const params = {
+        ...identity(),
+        ...(retainTerminalPersistence && { retainTerminalPersistence }),
+      };
+      const execution = await start(owner, params);
+      execution.live.write('on_message_delta', delta('Before. '));
+      execution.live.write('on_run_step', call);
+      const action = buildPendingAction(
+        { type: 'ask_user_question', question: { question: 'Proceed?' } },
+        {
+          streamId: execution.runId,
+          responseMessageId: execution.runId,
+          conversationId: params.conversationId,
+          runId: execution.runId,
+          ttlMs: 60_000,
+        },
+      );
+      expect(await execution.pauseForReview(action, async () => {})).toBe(true);
+      await execution.settle();
+      const page = await follow(reader, execution);
+      expect(page.pauses()).toEqual([action.actionId]);
+      return { params, execution, action, page };
+    };
+
+    /** Answered / refused: resumed run resolves the pause, emits a step, and ends cleanly. */
+    for (const outcome of ['answered', 'refused'] as const) {
+      const { params, execution, action, page } = await startPaused();
+      const nextProvider = randomUUID();
+      expect(
+        await owner.approvals.resolve(
+          execution.runId,
+          action.actionId,
+          { providerExecutionId: nextProvider, providerDrained: true },
+          execution.createdAt,
+        ),
+      ).toBe(true);
+      const resumed = await enrollResumedAgentExecution(
+        { ...params, generationCreatedAt: execution.createdAt, providerExecutionId: nextProvider },
+        { manager: isRemote ? reader : owner },
+      );
+      await resumed.beginProviderExecution();
+      resumed.continueAnswer();
+      resumed.live.write('on_run_step_completed', {
+        result: {
+          ...result.result,
+          tool_call: { ...result.result.tool_call, output: outcome },
+        },
+      });
+      await until(() => JSON.stringify(page.frames).includes(outcome));
+      expect(page.pauses()).toEqual([action.actionId]);
+      await resumed.settle();
+      await until(() => page.end != null);
+      expect(page.end).toMatchObject({ final: true, reconcile: true });
+    }
+
+    /** Stopped: abort + endWatch closes the follower stream with a reconcile frame. */
+    {
+      const { params, execution, page } = await startPaused(true);
+      await owner.abortJob(execution.runId, {
+        expectedCreatedAt: execution.createdAt,
+        awaitProviderDrain: true,
+        retainTerminalPersistence: true,
+      });
+      await owner.endWatch(execution.runId, execution.createdAt, params.conversationId);
+      await until(() => page.end != null);
+      expect(page.end).toMatchObject({ final: true, reconcile: true });
+    }
+
+    /** Expired: approval expiry closes the follower stream with the expiry error. */
+    {
+      const { execution, action, page } = await startPaused();
+      await owner.expireApproval(execution.runId, action.actionId, execution.createdAt);
+      await until(() => page.error != null);
+      expect(page.error).toContain('expired');
+    }
   });
 
   it('ends as before when nobody follows', async () => {

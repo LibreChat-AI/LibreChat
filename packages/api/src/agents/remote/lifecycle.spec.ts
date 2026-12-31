@@ -271,6 +271,37 @@ describe('Agent execution enrollment', () => {
     );
   });
 
+  it('waits for watch subscription before announcing the chat and bounds pause emission on hang', async () => {
+    const execution = await enrollAgentExecution(enrollmentParams('resp-watch-order'), {
+      manager,
+    });
+    await execution.beginProviderExecution();
+    execution.live.limit({ pauseWriteMs: 40 });
+
+    const watchReady = deferred<() => void>();
+    jest.spyOn(manager, 'onWatched').mockReturnValueOnce(watchReady.promise);
+    execution.openAnswer();
+
+    let announced = false;
+    const announcing = execution.announceChat('question-1').then(() => {
+      announced = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(announced).toBe(false);
+    expect((await manager.getJob(execution.runId))?.metadata.writesChat).toBeUndefined();
+
+    watchReady.resolve(() => undefined);
+    await announcing;
+    expect((await manager.getJob(execution.runId))?.metadata.writesChat).toBe(true);
+
+    expect(await execution.pauseForReview(action(execution.runId), async () => {})).toBe(true);
+    jest.spyOn(manager, 'emitChunk').mockReturnValueOnce(new Promise<void>(() => undefined));
+    const started = Date.now();
+    await expect(execution.settle()).resolves.toEqual({});
+    expect(execution.isPaused).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
   it('gives back what it kept of the answer when a trailing write of a pause fails', async () => {
     const limits = { maxTotalChars: 1_000 };
     const step = { id: 'step-1', delta: { content: [{ type: 'text', text: 'x'.repeat(700) }] } };

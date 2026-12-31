@@ -756,6 +756,29 @@ export interface GenerationJobManagerOptions {
   cleanupOnComplete?: boolean;
 }
 
+/** Whether a paused job's pending approval may be shown to a subscriber. An API run flushes its
+ *  live answer and persists its review behind `terminalPersistencePending`, then emits its pause
+ *  event after releasing that barrier, so hiding the pause until then prevents premature or
+ *  duplicate exposure before the review endpoint and pre-pause content are ready. */
+const isPendingActionVisible = (
+  job: SerializableJobData | null | undefined,
+): job is SerializableJobData & {
+  pendingAction: NonNullable<SerializableJobData['pendingAction']>;
+} =>
+  job?.status === 'requires_action' &&
+  job.pendingAction != null &&
+  !isPendingActionStale(job) &&
+  !(
+    job.terminalPersistencePending === true &&
+    (job.writesChat === true || job.terminalPersistenceOwner === 'external')
+  );
+
+const pendingActionEventId = (event: t.ServerSentEvent): string | undefined => {
+  if (!('event' in event) || event.event !== ApprovalEvents.ON_PENDING_ACTION) return undefined;
+  const id = (event.data as { actionId?: unknown } | undefined)?.actionId;
+  return typeof id === 'string' ? id : undefined;
+};
+
 /** Host-owned lifecycle seam for durable work layered on agent generations.
  * Delivery is at-least-once: implementations must be idempotent by generation. */
 export type ApprovalExpiredHandler = (
@@ -7686,8 +7709,13 @@ class GenerationJobManagerClass {
       );
 
       let suppressLiveCreated = false;
+      const coveredPendingActionIds = new Set<string>();
       const forwardLiveChunk = (event: t.ServerSentEvent): void => {
         if (suppressLiveCreated && 'created' in event) {
+          return;
+        }
+        const pendingActionId = pendingActionEventId(event);
+        if (pendingActionId != null && coveredPendingActionIds.has(pendingActionId)) {
           return;
         }
         if (capturedEventSet.has(event) || snapshotCoveredEventSet.has(event)) {
@@ -7830,18 +7858,21 @@ class GenerationJobManagerClass {
           );
         }
       }
-      if (!resumeState?.pendingAction) {
-        if (
-          liveJob?.status === 'requires_action' &&
-          liveJob.pendingAction != null &&
-          !isPendingActionStale(liveJob)
-        ) {
+      const livePending = isPendingActionVisible(liveJob)
+        ? toClientPendingAction(liveJob.pendingAction)
+        : undefined;
+      if (
+        resumeState?.pendingAction != null &&
+        livePending?.actionId !== resumeState.pendingAction.actionId
+      ) {
+        resumeState.pendingAction = undefined;
+      }
+      if (livePending != null && resumeState?.pendingAction?.actionId !== livePending.actionId) {
+        coveredPendingActionIds.add(livePending.actionId);
+        if (!pendingEvents.some((event) => pendingActionEventId(event) === livePending.actionId)) {
           pendingEvents.push({
             event: ApprovalEvents.ON_PENDING_ACTION,
-            data: toClientPendingAction(liveJob.pendingAction) as unknown as Record<
-              string,
-              unknown
-            >,
+            data: livePending as unknown as Record<string, unknown>,
           });
         }
       }
@@ -8047,6 +8078,23 @@ class GenerationJobManagerClass {
       // paused transport subscription and must remain there for activation rather than being
       // appended to a pending-events array the caller may already be serializing.
       removeCaptureHandler();
+      const snapshotActionId = resumeState?.pendingAction?.actionId;
+      const seenPendingActions = new Set<string>(
+        snapshotActionId != null ? [snapshotActionId] : [],
+      );
+      if (snapshotActionId != null) {
+        coveredPendingActionIds.add(snapshotActionId);
+      }
+      for (let i = pendingEvents.length - 1; i >= 0; i--) {
+        const id = pendingActionEventId(pendingEvents[i]);
+        if (id == null) continue;
+        if (seenPendingActions.has(id)) {
+          pendingEvents.splice(i, 1);
+          continue;
+        }
+        seenPendingActions.add(id);
+        coveredPendingActionIds.add(id);
+      }
       const activate = subscription.activate;
       let activated = false;
       let closed = false;
@@ -11103,10 +11151,9 @@ class GenerationJobManagerClass {
       // Carry the live pending approval in the resume contract so a reloading /
       // cross-replica client can rebuild the prompt from resumeState. Client-safe
       // projection: projectContextKey, resumeContext, and requestFingerprint stay server-only.
-      pendingAction:
-        verifiedJob.status === 'requires_action' && !isPendingActionStale(verifiedJob)
-          ? toClientPendingAction(verifiedJob.pendingAction)
-          : undefined,
+      pendingAction: isPendingActionVisible(verifiedJob)
+        ? toClientPendingAction(verifiedJob.pendingAction)
+        : undefined,
       pendingSteers: pendingSteers.length > 0 ? pendingSteers : undefined,
       // A claim can defer until enough context exists; the summary step marks its start.
       pendingCompaction:

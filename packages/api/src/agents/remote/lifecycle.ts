@@ -11,6 +11,7 @@ import { GenerationJobManager, GenerationAdmissionDeniedError } from '~/stream';
 import { toClientPendingAction } from '../hitl/policy';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunTicketId } from '../host/context';
+import { withTimeout } from '~/utils/promise';
 import { createLiveAnswer } from './live';
 
 const ACCOUNT_DELETION_ERROR = 'Account deletion is in progress';
@@ -229,6 +230,7 @@ export class AgentExecutionEnrollment {
 
   /** Tells open pages that this run writes into its chat, once the chat can show its question. */
   async announceChat(questionId?: string): Promise<void> {
+    await this.stopWatching;
     await this.manager.updateMetadata(
       this.runId,
       { writesChat: true, ...(questionId && { questionId }) },
@@ -649,23 +651,27 @@ export class AgentExecutionEnrollment {
   }
 
   /** As in web chat, the pages that follow the run learn what it waits for. */
-  private showPause(): void {
-    if (!this.watched || !this.pausedFor) return;
-    void this.manager
-      .emitChunk(
-        this.runId,
-        {
-          event: ApprovalEvents.ON_PENDING_ACTION,
-          data: { ...toClientPendingAction(this.pausedFor) },
-        },
-        { expectedCreatedAt: this.createdAt, optional: true },
-      )
-      .catch((error) => {
-        logger.warn(
-          '[AgentExecutionEnrollment] Failed to tell an open chat that its run waits:',
-          getSafeErrorMetadata(error),
-        );
-      });
+  private async showPause(): Promise<void> {
+    if ((!this.watched && !this.stopWatching) || !this.pausedFor) return;
+    try {
+      await withTimeout(
+        this.manager.emitChunk(
+          this.runId,
+          {
+            event: ApprovalEvents.ON_PENDING_ACTION,
+            data: { ...toClientPendingAction(this.pausedFor) },
+          },
+          { expectedCreatedAt: this.createdAt, optional: true },
+        ),
+        this.live.pauseWriteMs,
+        'The pause could not be shown in time',
+      );
+    } catch (error) {
+      logger.warn(
+        '[AgentExecutionEnrollment] Failed to tell an open chat that its run waits:',
+        getSafeErrorMetadata(error),
+      );
+    }
   }
 
   private async settlePause(actionId: string): Promise<AgentExecutionSettlement> {
@@ -721,7 +727,7 @@ export class AgentExecutionEnrollment {
           throw releaseError ?? new Error('Agent approval persistence could not be confirmed');
       }
       this.paused = true;
-      this.showPause();
+      await this.showPause();
       return {};
     } catch (error) {
       try {
