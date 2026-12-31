@@ -344,7 +344,7 @@ export default function FileGrid({
       {visible.length === 0 ? (
         <FileStatus
           loading={isLoading}
-          failure={files.length === 0 ? loadFailure : null}
+          failure={files.length === 0 ? (loadFailure ?? staleFailure) : null}
           text={emptyText}
         />
       ) : (

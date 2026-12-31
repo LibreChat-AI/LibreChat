@@ -50,7 +50,7 @@ import ProjectSettingsDialog from '~/components/Projects/ProjectSettingsDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
-import useLoadFailure, { retryAction } from '~/hooks/useLoadFailure';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import { ProjectIcon } from '~/components/Projects/icon';
@@ -172,7 +172,7 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
     { staleTime: 30000, cacheTime: 300000, enabled: expanded },
   );
   const { data, isLoading } = chatsQuery;
-  const failure = useLoadFailure(chatsQuery, projectId);
+  const failure = useQueryFailure(chatsQuery, projectId);
 
   const conversations = useMemo<TConversation[]>(
     () =>
@@ -633,7 +633,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   );
   const { data, isError, isLoading } = projectsQuery;
   const sessionPrincipal = isAuthenticated ? getSessionPrincipal() : undefined;
-  const failure = useLoadFailure(projectsQuery, sessionPrincipal);
+  const failure = useQueryFailure(projectsQuery, sessionPrincipal);
 
   const projects = useMemo(() => listedProjects(data), [data]);
 

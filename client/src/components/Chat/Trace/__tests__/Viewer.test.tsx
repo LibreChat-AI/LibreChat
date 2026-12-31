@@ -1150,4 +1150,19 @@ describe('Trace Viewer', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_trace_error_not_found');
     expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
+
+  it('shows the error card with Retry when a refresh fails over a cached empty trace', async () => {
+    jest
+      .spyOn(dataService, 'getConversationTraceRecords')
+      .mockResolvedValueOnce({ records: [] })
+      .mockRejectedValueOnce(axiosError(504, 'timeout'));
+    renderViewer();
+
+    expect(await screen.findByText('com_ui_trace_empty_title')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_trace_refresh' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_trace_error_timeout');
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_trace_empty_title')).not.toBeInTheDocument();
+  });
 });

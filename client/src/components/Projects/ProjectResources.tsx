@@ -65,14 +65,10 @@ import {
 import FilePreviewDialog, {
   getDisplayType,
 } from '~/components/Chat/Messages/Content/FilePreviewDialog';
-import useLoadFailure, {
-  retryAction,
-  useQueryFailure,
-  useStaleFailure,
-} from '~/hooks/useLoadFailure';
 import { useAgentCapabilities, useGetAgentsConfig, useHasAccess, useLocalize } from '~/hooks';
 import { CatalogContent } from '~/components/Chat/Input/Composer/Catalog';
 import { NotificationSeverity, type LocalizeFunction } from '~/common';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { OverflowTooltip, ScrollSentinel } from '~/components/ui';
 import FileGrid from '~/components/Chat/Input/Composer/Files';
 import { getResponseErrorCode } from '~/utils/errors';
@@ -325,8 +321,7 @@ export default function ProjectResources({
     refetch: (options: { cancelRefetch: boolean }) =>
       nextPageFailed ? loadNextPage() : refetchFiles(options),
   };
-  const pickerLoadFailure = useLoadFailure(pickerQuery, pageQueryKey);
-  const pickerStaleFailure = useStaleFailure(pickerQuery, pageQueryKey);
+  const pickerFailure = useQueryFailure(pickerQuery, pageQueryKey);
   const uploadFile = useUploadFileMutation();
   const addFile = useAddProjectFileMutation();
   const removeFile = useRemoveProjectFileMutation();
@@ -889,7 +884,7 @@ export default function ProjectResources({
                 isLoading: isFilesLoading || isFetchingNextPage,
                 isError: isFilesError,
                 refetch: () => refetchFiles({ cancelRefetch: false }),
-                failure: pickerLoadFailure,
+                failure: availableFiles.length === 0 ? pickerFailure : null,
               }}
               disabled={addFile.isLoading || !hasFileCapacity}
               emptyText={
@@ -900,19 +895,19 @@ export default function ProjectResources({
             />
             {/* A later page that fails keeps the loaded cards; the grid only shows
                 its own retry while nothing has loaded. */}
-            {pickerStaleFailure != null && availableFiles.length > 0 && (
+            {pickerFailure != null && availableFiles.length > 0 && (
               <LoadError
                 beside
                 className="mt-3"
                 title={localize('com_ui_project_files_error')}
-                failure={pickerStaleFailure}
+                failure={pickerFailure}
               />
             )}
             {!isFilesLoading && (
               <ScrollSentinel
                 hasMore={hasNextPage === true}
                 loading={isFetchingNextPage}
-                disabled={isFilesError || nextPageFailed || pickerStaleFailure != null}
+                disabled={isFilesError || nextPageFailed || pickerFailure != null}
                 onReach={() => void loadNextPage()}
               />
             )}

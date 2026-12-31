@@ -249,4 +249,27 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     expect(await screen.findByText('Project 1')).toBeInTheDocument();
     expect(screen.queryByTestId('projects-section-error')).not.toBeInTheDocument();
   });
+
+  it('shows the error card with Retry when a refresh fails over a cached empty list', async () => {
+    let fail = false;
+    handleProjectsRequest = async () => {
+      if (fail) {
+        throw Object.assign(new Error('500'), { isAxiosError: true, response: { status: 500 } });
+      }
+      return { projects: [], nextCursor: null };
+    };
+
+    const { queryClient } = renderSection();
+    expect(await screen.findByText('com_ui_no_projects')).toBeInTheDocument();
+
+    fail = true;
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+
+    const alert = await screen.findByTestId('projects-section-error');
+    expect(alert).toHaveTextContent('com_ui_projects_load_error');
+    expect(within(alert).getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_no_projects')).not.toBeInTheDocument();
+  });
 });

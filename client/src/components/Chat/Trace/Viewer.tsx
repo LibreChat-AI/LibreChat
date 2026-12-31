@@ -401,18 +401,19 @@ export default function Viewer({
   };
 
   const renderBody = () => {
-    if (loadFailure != null) {
+    const emptyFailure = loadFailure ?? (model.nodes.size === 0 ? staleFailure : null);
+    if (emptyFailure != null) {
       return (
         <div className="flex flex-1 items-center justify-center p-4">
           <ErrorCard
             message={
               <>
                 <strong>{localize('com_ui_trace_error_title')}</strong>
-                <p>{localize(errorMessageKey(loadFailure.error))}</p>
+                <p>{localize(errorMessageKey(emptyFailure.error))}</p>
               </>
             }
-            manualRetryFailed={loadFailure.manualRetryFailed}
-            action={retryAction(loadFailure, localize('com_ui_retry'))}
+            manualRetryFailed={emptyFailure.manualRetryFailed}
+            action={retryAction(emptyFailure, localize('com_ui_retry'))}
           />
         </div>
       );

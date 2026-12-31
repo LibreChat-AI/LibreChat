@@ -748,4 +748,20 @@ describe('ProjectResources', () => {
       file_id: 'ready-id',
     });
   });
+
+  it('shows the picker error card with Retry when a refresh fails over a cached empty list', async () => {
+    mockAvailableFilesState = {
+      ...mockAvailableFilesState,
+      data: { pages: [{ files: [], nextCursor: null }] },
+      isError: true,
+    };
+    renderResources();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Add files' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No eligible files')).not.toBeInTheDocument();
+  });
 });
