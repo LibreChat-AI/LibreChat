@@ -240,6 +240,9 @@ export async function admitChatTurn(
   { text, conversationId, isNew, retention }: ChatTurn,
   deps: AdmissionDeps,
 ): Promise<void> {
+  if (Array.isArray(req.body?.files)) {
+    for (const file of req.body.files) delete file?.pdfGaps;
+  }
   const { quotes, compact, sendUnchecked } = req.body ?? {};
   if (compact === true) {
     return;

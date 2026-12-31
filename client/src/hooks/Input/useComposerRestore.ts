@@ -157,6 +157,8 @@ export default function useComposerRestore({
               progress: 1,
               attached: true,
               llmDeliveryPath: file.llmDeliveryPath,
+              pdfGaps: file.pdfGaps,
+              metadata: file.metadata,
               ...(file.source != null && { source: file.source }),
               ...(file.textPreview != null && { textPreview: file.textPreview }),
             });

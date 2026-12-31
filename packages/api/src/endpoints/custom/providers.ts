@@ -95,9 +95,13 @@ export function resolveEndpointProviderId({
  * extract PDFs instead of sending OpenAI inline file parts. */
 export function customFileRouting(...args: Parameters<typeof getCustomFileEndpoint>) {
   const config = getCustomFileEndpoint(...args);
-  const host = providerFromBaseURL(config?.baseURL && extractEnvVariable(config.baseURL), true);
   return {
     endpointProvider: config?.provider,
-    pdfAsText: host === ProviderId.deepseek || host === ProviderId.mistral,
+    pdfAsText: readsPdfAsText(config?.baseURL && extractEnvVariable(config.baseURL)),
   };
+}
+
+export function readsPdfAsText(baseURL?: string): boolean {
+  const host = providerFromBaseURL(baseURL, true);
+  return host === ProviderId.deepseek || host === ProviderId.mistral;
 }

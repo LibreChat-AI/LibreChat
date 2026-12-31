@@ -1394,7 +1394,7 @@ export const updateAgent = ({
 
 export const duplicateAgent = ({
   agent_id,
-}: m.DuplicateAgentBody): Promise<{ agent: ag.Agent; actions: ag.Action[] }> => {
+}: m.DuplicateAgentBody): Promise<m.DuplicateAgentResponse> => {
   return request.post(
     endpoints.agents({
       path: `${agent_id}/duplicate`,

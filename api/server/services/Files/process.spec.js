@@ -1100,6 +1100,23 @@ describe('processAgentFileUpload', () => {
       expect(getStrategyFunctions).toHaveBeenCalledWith(FileSources.document_parser);
     });
 
+    test('keeps PDF page gaps when the configured reader returns no text', async () => {
+      process.env.RAG_API_URL = 'http://rag-api.test';
+      mergeFileConfig.mockReturnValue(
+        makeFileConfig({ textSupportedMimeTypes: [/^application\/pdf$/] }),
+      );
+      require('@librechat/api').parseText.mockResolvedValueOnce({ text: '' });
+      const pdfGaps = { total: 2, missing: 1, ranges: [[2, 2]] };
+      setupStoredFileUpload({ text: 'first page', pdfGaps });
+
+      await processAgentFileUpload({ req: makeReq(), res: mockRes, metadata: makeMetadata() });
+
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'first page', pdfGaps }),
+        true,
+      );
+    });
+
     test('fails closed when RAG and its document-parser fallback cannot extract text', async () => {
       process.env.RAG_API_URL = 'http://rag-api.test';
       mergeFileConfig.mockReturnValue(makeFileConfig({ textSupportedMimeTypes: DOCX_TEXT_REGEX }));

@@ -154,6 +154,9 @@ export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
 export const TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE =
   'TWO_FACTOR_FEDERATED_LOGIN_BLOCKED' as const;
 
+/** A sign-in that waited for its two-factor code is over: too late, used, or begun elsewhere. */
+export const TWO_FACTOR_SIGN_IN_EXPIRED_CODE = 'TWO_FACTOR_SIGN_IN_EXPIRED' as const;
+
 /** A password login was refused because email login is disabled (`ALLOW_EMAIL_LOGIN=false`). */
 export const EMAIL_LOGIN_DISABLED_CODE = 'EMAIL_LOGIN_DISABLED' as const;
 
@@ -4554,6 +4557,8 @@ export const STT_OPENAI_RESERVED_EXTRA_PARAMS: ReadonlySet<string> = new Set([
   'file',
   'model',
   'language',
+  'languages',
+  'languages[]',
   'stream',
   'response_format',
   '__proto__',
@@ -4565,7 +4570,7 @@ const sttOpenaiExtraParamsSchema = z
   .record(z.string().min(1), z.union([z.string(), z.number().finite(), z.boolean()]))
   .superRefine((params, ctx) => {
     for (const key of Object.keys(params)) {
-      if (STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key)) {
+      if (STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key.trim())) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [key],
@@ -4575,15 +4580,31 @@ const sttOpenaiExtraParamsSchema = z
     }
   });
 
-const sttOpenaiSchema = z.object({
-  url: z.string().optional(),
-  headers: z.record(z.string(), z.string()).optional(),
-  apiKey: z.string(),
-  apiKeyPreview: apiKeyPreviewSchema,
-  model: z.string(),
-  language: z.string().regex(STT_LANGUAGE_LOCALE_REGEX).optional(),
-  extraParams: sttOpenaiExtraParamsSchema.optional(),
-});
+export const DEFAULT_OPENAI_STT_MODEL = 'gpt-transcribe';
+
+/** Resolve after config overrides so a custom URL never inherits the OpenAI default. */
+export function resolveOpenAISTTModel({ model, url }: { model?: string | null; url?: string }) {
+  if (url?.trim()) {
+    return model;
+  }
+  return model?.trim() || DEFAULT_OPENAI_STT_MODEL;
+}
+
+const sttOpenaiSchema = z
+  .object({
+    url: z.string().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    apiKey: z.string(),
+    apiKeyPreview: apiKeyPreviewSchema,
+    model: z.string().nullish(),
+    language: z.string().regex(STT_LANGUAGE_LOCALE_REGEX).optional(),
+    extraParams: sttOpenaiExtraParamsSchema.optional(),
+  })
+  // Report on the model, so an override that supplies only the URL still merges with a later one.
+  .refine((schema) => resolveOpenAISTTModel(schema) != null, {
+    path: ['model'],
+    message: 'speech.stt.openai.model is required when speech.stt.openai.url is set',
+  });
 
 /** Note: language and extraParams are only supported for the OpenAI provider. */
 const sttAzureOpenAISchema = z.object({
@@ -7305,6 +7326,12 @@ export const defaultTwoFactorLifetimes = {
   loginChallengeTtlSeconds: 300,
 } as const;
 
+export const defaultTwoFactorConfig = {
+  ...defaultTwoFactorLifetimes,
+  /** Whether Google, OpenID, SAML and the other outside sign-ins ask for the account's code. */
+  externalSignIn: true,
+} as const;
+
 const tokenLifetimeSeconds = z.number().int().positive().safe();
 
 export const nameChangeEnabled = (settings?: { enabled?: boolean }) => settings?.enabled ?? true;
@@ -7702,8 +7729,9 @@ export const configSchema = z.object({
       loginChallengeTtlSeconds: tokenLifetimeSeconds.default(
         defaultTwoFactorLifetimes.loginChallengeTtlSeconds,
       ),
+      externalSignIn: z.boolean().default(defaultTwoFactorConfig.externalSignIn),
     })
-    .default(defaultTwoFactorLifetimes),
+    .default(defaultTwoFactorConfig),
   audit: z
     .object({
       failClosed: z.boolean().optional(),
@@ -8586,6 +8614,10 @@ export enum CacheKeys {
    * Key for admin panel OAuth exchange codes (one-time-use, short TTL).
    */
   ADMIN_OAUTH_EXCHANGE = 'ADMIN_OAUTH_EXCHANGE',
+  /**
+   * Key for outside sign-ins that wait for the account's two-factor code.
+   */
+  EXTERNAL_SIGN_IN = 'EXTERNAL_SIGN_IN',
   /**
    * Key for pending WebAuthn (passkey) ceremony challenges (one-time-use, short TTL).
    */

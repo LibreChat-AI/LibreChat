@@ -150,6 +150,7 @@ module.exports = {
         .resolveConversationListFilters,
     ),
     resolveImportMaxFileSize: jest.fn(() => 262144000),
+    formLimits: jest.fn((limits) => limits),
     createLegacyImportUploadMiddleware: jest.fn(
       (uploadSingle) => (req, res, next) => uploadSingle(req, res, next),
     ),

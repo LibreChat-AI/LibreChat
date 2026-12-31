@@ -617,6 +617,18 @@ export function hasInferredLLMDeliveryPath(file: TurnDeliveryFile): boolean {
   return file.llmDeliveryPath != null && file.metadata?.destinationChosen !== true;
 }
 
+/** A turn may lower the configured file text limit, never raise it. */
+export function resolveFileTokenLimit(
+  requested: number | string | undefined,
+  configured: number | undefined,
+): number | undefined {
+  const value = typeof requested === 'string' && requested.trim() ? Number(requested) : requested;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return configured;
+  }
+  return configured == null ? value : Math.min(value, configured);
+}
+
 /**
  * Delivery path for one attachment on one agent's turn.
  *

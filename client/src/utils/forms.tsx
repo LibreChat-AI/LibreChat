@@ -116,6 +116,10 @@ export const processAgentOption = ({
           size: file.bytes,
           preview: file.filepath,
           metadata: file.metadata,
+          ...(tool_resource === EToolResources.context && {
+            llmDeliveryPath: file.llmDeliveryPath,
+            pdfGaps: file.pdfGaps,
+          }),
           progress: 1,
           source: search ? FileSources.vectordb : (file.source ?? FileSources.local),
         },

@@ -5,7 +5,7 @@ const {
   generateCheckAccess,
   getAgentActionWriteStatus,
   planActionSaveForRequest,
-  deleteActionForRequest,
+  createActionDeleteHandler,
   listEditableAttachedActions,
   legacyActionDomainEncode,
   checkActionOAuthForRequest,
@@ -234,6 +234,7 @@ router.post(
  * @param {string} req.params.agent_id - The ID of the agent.
  * @param {string} req.params.action_id - The ID of the action to delete.
  * @returns {Object} 200 - success response - application/json
+ * @returns {Object} 404 - neither the agent nor the database knows the action
  */
 router.delete(
   '/:agent_id/:action_id',
@@ -242,44 +243,7 @@ router.delete(
     resourceIdParam: 'agent_id',
   }),
   checkAgentCreate,
-  async (req, res) => {
-    try {
-      const { agent_id, action_id } = req.params;
-
-      // Permissions already validated by middleware - load agent directly
-      const agent = await db.getAgent({ id: agent_id });
-      if (!agent) {
-        return res.status(404).json({ message: 'Agent not found for deleting action' });
-      }
-
-      const deleted = await deleteActionForRequest(
-        {
-          agentId: agent_id,
-          actionId: action_id,
-          actions: agent.actions ?? [],
-          tools: agent.tools ?? [],
-          userId: req.user.id,
-        },
-        {
-          updateAgent: db.updateAgent,
-          getActions: db.getActions,
-          deleteAction: db.deleteAction,
-          deleteTokens: db.deleteTokens,
-        },
-      );
-      if (deleted === 'missing') {
-        logger.warn('[Agent Action Delete] No matching action document found', {
-          action_id,
-          agent_id,
-        });
-      }
-      res.status(200).json({ message: 'Action deleted successfully' });
-    } catch (error) {
-      const message = 'Trouble deleting the Agent Action';
-      logger.error(message, error);
-      res.status(getAgentActionWriteStatus(error)).json({ message });
-    }
-  },
+  createActionDeleteHandler(db),
 );
 
 module.exports = router;

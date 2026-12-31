@@ -526,6 +526,7 @@ export async function deleteActionAndCredentials(
   return Boolean(await deps.deleteAction({ actionId, agentId }));
 }
 
+/** `missing` means that neither the agent nor the database knows the Action. */
 export async function deleteActionForRequest(
   params: {
     agentId: string;
@@ -556,6 +557,7 @@ export async function deleteActionForRequest(
 ): Promise<'deleted' | 'missing'> {
   const { agentId, actionId, actions, tools, userId } = params;
   const { actions: updated, domain } = removeAgentActionRef(actions, actionId);
+  const listed = updated.length < actions.length;
   if (domain) {
     const remainingRefs = updated
       .map(parseActionRef)
@@ -582,7 +584,7 @@ export async function deleteActionForRequest(
     );
   }
   const deleted = await deleteActionAndCredentials(actionId, agentId, deps);
-  return deleted ? 'deleted' : 'missing';
+  return deleted || listed ? 'deleted' : 'missing';
 }
 
 export function removeAgentActionRef(

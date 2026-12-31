@@ -143,6 +143,10 @@ const file: Schema<IMongoFile> = new Schema(
     text: {
       type: String,
     },
+    pdfGaps: {
+      type: new Schema({ total: Number, missing: Number, ranges: [[Number]] }, { _id: false }),
+      default: undefined,
+    },
     textFormat: {
       /* 'html' when the backend produced a sanitized HTML preview
        * (office-type CDN/mammoth output), 'text' for plain-text

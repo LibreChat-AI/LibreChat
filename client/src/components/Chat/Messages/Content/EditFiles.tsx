@@ -80,6 +80,7 @@ export default function EditFiles({
             ) : (
               <FileContainer
                 file={file}
+                editing
                 onDelete={remove}
                 removeLabel={removeLabel}
                 removeDisabled={disabled}

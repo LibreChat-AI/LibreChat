@@ -202,6 +202,35 @@ export type CodeOutputProvenance = {
   sha256: string;
 };
 
+/** One-based inclusive ranges, bounded even when every other page is empty. */
+export type PdfGaps = {
+  total: number;
+  missing: number;
+  ranges: number[][];
+};
+
+/** Keep the chip tooltip and the model note short. */
+export const MAX_PDF_GAP_RANGES = 3;
+
+export function formatPdfPages(
+  gaps: PdfGaps,
+  range: (start: number, end: number) => string,
+): string {
+  if (!Array.isArray(gaps.ranges) || gaps.ranges.length > MAX_PDF_GAP_RANGES) return '';
+  const pages: string[] = [];
+  let shown = 0;
+  for (const pair of gaps.ranges) {
+    if (!Array.isArray(pair)) return '';
+    const [start, end] = pair;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return '';
+    if (start < 1 || end < start || end > gaps.total) return '';
+    shown += end - start + 1;
+    pages.push(start === end ? String(start) : range(start, end));
+  }
+  if (!pages.length) return '';
+  return pages.join(', ') + (shown < gaps.missing ? ', …' : '');
+}
+
 export type TFile = {
   _id?: string;
   __v?: number;
@@ -234,6 +263,7 @@ export type TFile = {
   expiredAt?: string | Date | null;
   preview?: string;
   text?: string;
+  pdfGaps?: PdfGaps;
   /** Bounded display-only snippet, never editable source text. */
   textPreview?: string;
   /**

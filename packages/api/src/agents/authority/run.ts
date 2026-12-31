@@ -205,7 +205,7 @@ export function createRunPolicy(
   // allowed like any other use of the tool. Under any other grant it stays refused.
   const detached = (input: Parameters<HookCallback<'PreToolUse'>>[0]): boolean =>
     !(execution.enrolled && execution.detaches) &&
-    input.toolInput.run_in_background === true &&
+    input.toolInput?.run_in_background === true &&
     (input.toolName === Constants.SUBAGENT ||
       (input.executingAgentId != null &&
         backgroundTools.get(input.executingAgentId)?.has(input.toolName) === true));

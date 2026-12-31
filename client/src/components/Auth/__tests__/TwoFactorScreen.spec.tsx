@@ -1,6 +1,6 @@
-import { MemoryRouter } from 'react-router-dom';
-import { ErrorTypes } from 'librechat-data-provider';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { ErrorTypes, TWO_FACTOR_SIGN_IN_EXPIRED_CODE } from 'librechat-data-provider';
 import TwoFactorScreen from '../TwoFactorScreen';
 import { retryLogout } from '~/utils/logout';
 
@@ -10,7 +10,7 @@ const mockCompleteAuthentication = jest.fn();
 let mockVerifyOptions:
   | {
       onError: (error: unknown) => void;
-      onSuccess: (data: { token?: string; user?: { id: string } }) => void;
+      onSuccess: (data: { token?: string; user?: { id: string }; redirectTo?: string }) => void;
     }
   | undefined;
 
@@ -34,10 +34,13 @@ jest.mock('~/data-provider', () => ({
   },
 }));
 
-function renderScreen() {
+function renderScreen(go?: (url: string) => void) {
   render(
     <MemoryRouter initialEntries={['/login/2fa?tempToken=temp-token']}>
-      <TwoFactorScreen />
+      <Routes>
+        <Route path="/login/2fa" element={<TwoFactorScreen go={go} />} />
+        <Route path="/login" element={<div data-testid="login-page" />} />
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -109,6 +112,30 @@ it('completes normal authentication instead of navigating to the host root', () 
   renderScreen();
   act(() => mockVerifyOptions?.onSuccess({ token: 'verified-token', user: { id: 'user-1' } }));
   expect(mockCompleteAuthentication).toHaveBeenCalledWith('verified-token', { id: 'user-1' });
+});
+
+it('loads the page an outside sign-in goes on with', () => {
+  mockCompleteAuthentication.mockClear();
+  const go = jest.fn();
+  renderScreen(go);
+  act(() => mockVerifyOptions?.onSuccess({ redirectTo: 'https://admin.example.com/auth?code=1' }));
+  expect(go).toHaveBeenCalledWith('https://admin.example.com/auth?code=1');
+  expect(mockCompleteAuthentication).not.toHaveBeenCalled();
+});
+
+it('returns to the login page when the sign-in is over', () => {
+  mockShowToast.mockClear();
+  renderScreen();
+  act(() =>
+    mockVerifyOptions?.onError({
+      response: { status: 401, data: { code: TWO_FACTOR_SIGN_IN_EXPIRED_CODE } },
+    }),
+  );
+  expect(screen.getByTestId('login-page')).toBeInTheDocument();
+  expect(mockShowToast).toHaveBeenCalledWith({
+    message: 'com_auth_two_factor_sign_in_expired',
+    status: 'warning',
+  });
 });
 
 it('does not finish authentication without both the session token and user', () => {

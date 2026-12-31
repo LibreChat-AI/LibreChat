@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import { LiveStatus } from '@librechat/client';
 import { ComposerTray } from '@librechat/chat/components';
 import type { ComposerTrayProps } from '@librechat/chat/components';
@@ -12,7 +12,7 @@ interface TrayProps extends Omit<ComposerTrayProps, 'abortUpload'> {
 
 /** The chat package's staged-context tray, fed the app's upload stack. */
 function Tray({ conversation, ...props }: TrayProps) {
-  const { abortUpload } = useFileHandlingNoChatContext(undefined, {
+  const { abortUpload, pdfRoute } = useFileHandlingNoChatContext(undefined, {
     index: props.index,
     files: props.files,
     setFiles: props.setFiles,
@@ -20,6 +20,17 @@ function Tray({ conversation, ...props }: TrayProps) {
     conversation,
   });
 
+  const files = useMemo(() => {
+    let result = props.files;
+    for (const [id, file] of props.files) {
+      if (!file.pdfGaps) continue;
+      const llmDeliveryPath = pdfRoute(file);
+      if (llmDeliveryPath === file.llmDeliveryPath) continue;
+      if (result === props.files) result = new Map(result);
+      result.set(id, { ...file, llmDeliveryPath });
+    }
+    return result;
+  }, [props.files, pdfRoute]);
   const uploadStatus = useUploadStatus(props.files);
 
   return (
@@ -27,6 +38,7 @@ function Tray({ conversation, ...props }: TrayProps) {
       <LiveStatus message={uploadStatus} />
       <ComposerTray
         {...props}
+        files={files}
         abortUpload={abortUpload}
         resetKey={conversation?.conversationId ?? undefined}
       />

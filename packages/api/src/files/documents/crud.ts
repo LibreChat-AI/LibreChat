@@ -6,8 +6,10 @@ import type { SpreadsheetParsing } from 'librechat-data-provider';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
 import type { MistralOCRUploadResult } from '~/types';
 import type { TurnCaller } from '~/agents/scope';
+import type { DocumentText } from './pages';
 import { spreadsheetToText } from './spreadsheet';
 import { assertSafeZipSize } from './zipSafety';
+import { joinPdfPages } from './pages';
 import { contentToText } from './odt';
 import { pptxToText } from './pptx';
 import { docxToText } from './docx';
@@ -16,7 +18,7 @@ import { docxToText } from './docx';
 export type DocumentFile = Pick<Express.Multer.File, 'path' | 'mimetype' | 'originalname'> &
   Partial<Pick<Express.Multer.File, 'size'>>;
 
-type FileParseFn = (file: DocumentFile) => Promise<string>;
+type FileParseFn = (file: DocumentFile) => Promise<string | DocumentText>;
 
 export const DOCUMENT_PARSER_MAX_FILE_SIZE: number = 15 * megabyte;
 const ODT_MAX_DECOMPRESSED_SIZE = 50 * megabyte;
@@ -25,7 +27,7 @@ export interface ParseDocumentParams {
   file: DocumentFile;
   req?: Pick<TurnCaller, 'config'>;
   /** Reads the document in place of the parser here, which then never opens it. */
-  read?: (file: DocumentFile) => Promise<string>;
+  read?: FileParseFn;
 }
 
 /**
@@ -54,7 +56,8 @@ export async function parseDocument({
     );
   }
 
-  const text = await (read ?? parseFn)(file);
+  const result = await (read ?? parseFn)(file);
+  const { text, pdfGaps } = typeof result === 'string' ? { text: result } : result;
 
   if (!text?.trim()) {
     throw new Error('No text found in document');
@@ -65,6 +68,7 @@ export async function parseDocument({
     bytes: Buffer.byteLength(text, 'utf8'),
     filepath: FileSources.document_parser,
     text,
+    ...(pdfGaps && { pdfGaps }),
     images: [],
   };
 }
@@ -130,9 +134,8 @@ export async function readPdfPages(
 }
 
 /** Parses PDF, returns text inside. */
-async function pdfToText(file: DocumentFile): Promise<string> {
-  const pages = await readPdfPages(file.path);
-  return pages.map((page) => page + '\n').join('');
+async function pdfToText(file: DocumentFile): Promise<DocumentText> {
+  return joinPdfPages(await readPdfPages(file.path));
 }
 
 /** Parses Word document, returns text inside, with each table as CSV rows. */

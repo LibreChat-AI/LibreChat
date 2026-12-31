@@ -138,18 +138,12 @@ describe('settings registry', () => {
       },
     );
 
-    it.each(policyProviders)('shows backup codes for enrolled policy provider %s', (provider) => {
-      expect(
-        backupCodesEntry?.show?.({ ...contextForProvider(provider), twoFactorEnabled: true }),
-      ).toBe(true);
-    });
-
-    it.each(federatedProviders)(
-      'hides backup codes for enrolled federated provider %s',
+    it.each([...policyProviders, ...federatedProviders])(
+      'shows two-factor authentication and backup codes for enrolled provider %s',
       (provider) => {
-        expect(
-          backupCodesEntry?.show?.({ ...contextForProvider(provider), twoFactorEnabled: true }),
-        ).toBe(false);
+        const context = { ...contextForProvider(provider), twoFactorEnabled: true };
+        expect(twoFactorEntry?.show?.(context)).toBe(true);
+        expect(backupCodesEntry?.show?.(context)).toBe(true);
       },
     );
 

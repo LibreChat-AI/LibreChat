@@ -832,11 +832,15 @@ interface:
 #   requireEmailMatch: false
 
 # Two-factor credential lifetimes in seconds (positive integers).
+# externalSignIn: accounts with two-factor on enter their code after Google, OpenID, SAML and the
+# other outside sign-ins too. `false` leaves the second step to the provider.
+# `npm run disable-2fa` lists these accounts, and turns two-factor off for an email you add.
 # twoFactor:
 #   setupTtlSeconds: 600
 #   acknowledgementTtlSeconds: 300
 #   finalizationTtlSeconds: 300
 #   loginChallengeTtlSeconds: 300
+#   externalSignIn: true
 
 # Passkey (WebAuthn) enrollment limits.
 # Omitted, perUserMax falls back to MAX_PASSKEYS_PER_USER, then 20.
@@ -923,7 +927,8 @@ registration:
 #     openai:
 #       url: ''
 #       apiKey: '${STT_API_KEY}'
-#       model: ''
+#       model: 'gpt-transcribe' # OpenAI default. Set a model for custom URLs.
+#       # OpenAI retires whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe and gpt-4o-transcribe-diarize on February 26, 2027.
 #       language: 'en' # optional ISO-639-1 / locale fallback (e.g. 'pl', 'en-US') when client sends none (OpenAI only)
 #       extraParams: # optional primitive key-value pairs forwarded to OpenAI-compatible STT endpoints (OpenAI only)
 #         vad_filter: true

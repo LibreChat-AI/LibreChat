@@ -1,20 +1,37 @@
 import { FileSources } from 'librechat-data-provider';
-
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
-
 import { extractFileContext, resolveFileTokenLimit } from './context';
 import { countTokens as countModelTokens } from '~/utils/tokenizer';
+import { buildMessageFiles } from '../utils/message';
+import { noteSentFiles } from './encode/sent';
 
-const makeReq = () =>
+const makeReq = (fileTokenLimit: number | string = 1000) =>
   ({
-    body: { fileTokenLimit: 1000 },
+    body: { fileTokenLimit },
     config: { fileConfig: {} },
   }) as ServerRequest;
 
 const countTokens = (text: string) => text.length;
 
 describe('extractFileContext', () => {
+  it.each([0, '0', 1, 2, 1000])('saves only the notice sent at limit %s', async (limit) => {
+    const pdfGaps = { total: 2, missing: 1, ranges: [[2, 2]] };
+    const file = { file_id: 'a', filename: 'a.pdf', text: 'PDF', llmDeliveryPath: 'text', pdfGaps };
+    const previous = {};
+    const current = {};
+    const args = { attachments: [file], tokenCountFn: countTokens };
+    const [context] = await Promise.all([
+      extractFileContext({ ...args, req: makeReq(limit), onSentFile: noteSentFiles(current) }),
+      extractFileContext({ ...args, req: makeReq(), onSentFile: noteSentFiles(previous) }),
+    ]);
+    const [saved] = buildMessageFiles([file], [file], [previous, current]);
+    expect(buildMessageFiles([file], [file], [previous])[0].pdfGaps).toEqual(pdfGaps);
+    expect(saved.pdfGaps).toEqual(limit === 1000 ? pdfGaps : undefined);
+    const note = '\n```\nLibreChat note for document 1: no readable text on page 2.';
+    expect(context?.includes(note) ?? false).toBe(limit === 1000);
+  });
+
   it('should skip files with llmDeliveryPath "none"', async () => {
     const file = {
       filename: 'hidden.txt',
@@ -224,6 +241,25 @@ describe('extractFileContext for a file over the limit', () => {
         note('d.txt'),
       ].join('\n'),
     );
+  });
+
+  it('keeps the page notice of a PDF apart from the note of a file that was cut', async () => {
+    const pdfGaps = { total: 2, missing: 1, ranges: [[2, 2]] };
+    const cut = { filename: 'long.txt', text: words(1000), llmDeliveryPath: 'text' };
+    const pdf = { filename: 'a.pdf', text: 'PDF', llmDeliveryPath: 'text', pdfGaps };
+    const send = (attachments: Parameters<typeof extractFileContext>[0]['attachments']) =>
+      extractFileContext({
+        attachments,
+        req: { body: { fileTokenLimit: LIMIT } },
+        tokenCountFn: countTokens,
+      });
+    const notice = (position: number) =>
+      `LibreChat note for document ${position}: no readable text on page 2.`;
+
+    expect(await send([cut, pdf])).toMatch(
+      new RegExp(`\\n\\n\`\`\`md\\n# "a\\.pdf"\\nPDF\\n\\n\`\`\`\\n${notice(2)}$`),
+    );
+    expect((await send([pdf, cut]))?.endsWith(`${note('long.txt')}\n${notice(1)}`)).toBe(true);
   });
 
   it('leaves out the note when the limit cannot hold it', async () => {

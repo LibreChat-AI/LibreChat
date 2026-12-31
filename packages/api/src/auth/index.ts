@@ -18,7 +18,9 @@ export {
 export type { GitHubUserProfileStrategy } from './profile';
 export * from './provision';
 export * from './proxy';
+export * from './disable';
 export * from './exchange';
+export * from './external';
 export * from './refresh';
 export * from './googleRefresh';
 export * from './agent';

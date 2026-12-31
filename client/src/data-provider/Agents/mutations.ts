@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   dataService,
@@ -289,15 +290,16 @@ export const useDeleteAgentMutation = (
  */
 export const useDuplicateAgentMutation = (
   options?: t.DuplicateAgentMutationOptions,
-): UseMutationResult<{ agent: t.Agent; actions: t.Action[] }, Error, t.DuplicateAgentBody> => {
+): UseMutationResult<t.DuplicateAgentResponse, Error, t.DuplicateAgentBody> => {
   const queryClient = useQueryClient();
 
-  return useMutation<{ agent: t.Agent; actions: t.Action[] }, Error, t.DuplicateAgentBody>(
+  return useMutation<t.DuplicateAgentResponse, Error, t.DuplicateAgentBody>(
     (params: t.DuplicateAgentBody) => dataService.duplicateAgent(params),
     {
       onMutate: options?.onMutate,
       onError: options?.onError,
-      onSuccess: ({ agent, actions }, variables, context) => {
+      onSuccess: (data, variables, context) => {
+        const { agent, actions } = data;
         ((keys: t.AgentListParams[]) => {
           keys.forEach((key) => {
             const listRes = getAgentListQueryData(queryClient, [QueryKeys.agents, key]);
@@ -318,7 +320,7 @@ export const useDuplicateAgentMutation = (
         queryClient.setQueryData<t.Action[]>([QueryKeys.actions], existingActions.concat(actions));
         invalidateAgentMarketplaceQueries(queryClient);
 
-        return options?.onSuccess?.({ agent, actions }, variables, context);
+        return options?.onSuccess?.(data, variables, context);
       },
     },
   );
@@ -458,7 +460,14 @@ export const useDeleteAgentAction = (
     },
 
     onMutate: (variables) => options?.onMutate?.(variables),
-    onError: (error, variables, context) => options?.onError?.(error, variables, context),
+    onError: (error, variables, context) => {
+      if (axios.isAxiosError(error) && error.response?.status === 404) {
+        /** Somebody else already removed it, so what this browser shows is out of date. */
+        queryClient.invalidateQueries([QueryKeys.actions]);
+        queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id]);
+      }
+      return options?.onError?.(error, variables, context);
+    },
     onSuccess: (_data, variables, context) => {
       queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
       let domain: string | undefined = '';

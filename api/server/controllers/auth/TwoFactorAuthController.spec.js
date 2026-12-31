@@ -370,7 +370,7 @@ describe('verify2FAWithTempToken', () => {
       expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
       expect(res.clearCookie).toHaveBeenCalledWith('token_provider');
       expect(res.status).toHaveBeenCalledWith(401);
-      expect(jsonPayload(res)).toEqual({ message: 'Invalid or expired temporary token' });
+      expect(jsonPayload(res)).toMatchObject({ message: 'Invalid or expired temporary token' });
     });
 
     /** Backup codes are the slower comparison of the two, so the window is wider here. */
