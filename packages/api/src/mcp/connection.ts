@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { EventEmitter } from 'events';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { logger } from '@librechat/data-schemas';
 import { MCP_UI_EXTENSION_ID } from 'librechat-data-provider';
@@ -7,6 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici';
 import {
   Client,
+  SseError,
   SdkHttpError,
   withInputRequired,
   isInputRequiredResult,
@@ -57,6 +59,14 @@ import {
   isSseOpenFailure,
 } from './errors';
 import {
+  withMCPRequestSignal,
+  getMCPDispatchSignal,
+  getMCPRequestHeaders,
+  holdMCPRequestFailure,
+  outsideMCPRequestScope,
+  captureMCPRequestScope,
+} from './signal';
+import {
   getServerProxy,
   getProxyConnect,
   isUncheckedName,
@@ -65,13 +75,6 @@ import {
   usesCheckedAddress,
   reportUnresolvedTarget,
 } from './proxy';
-import {
-  withMCPRequestSignal,
-  getMCPDispatchSignal,
-  holdMCPRequestFailure,
-  outsideMCPRequestScope,
-  captureMCPRequestScope,
-} from './signal';
 import {
   isSSRFTarget,
   resolveHostnameSSRF,
@@ -1151,6 +1154,16 @@ const SSE_REQUEST_HEADERS = {
   'Cache-Control': 'no-cache',
 };
 
+const MAX_REJECTED_OBO_TOKENS = 16;
+
+function extractBearerToken(header?: string): string | undefined {
+  if (!header) {
+    return undefined;
+  }
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1];
+}
+
 interface MCPConnectionParams {
   resolveRequestHeaders?: t.MCPRequestHeaderResolver;
   serverName: string;
@@ -1241,6 +1254,7 @@ export class MCPConnection extends EventEmitter {
   private transportApprovalEpoch: string | null = null;
   private oauthTokens?: MCPOAuthTokens | null;
   private requestHeaders?: Record<string, string> | null;
+  private readonly rejectedOboTokens = new Set<string>();
   private readonly resolveRequestHeaders?: t.MCPRequestHeaderResolver;
   private readonly requestAuthorizationController?: AbortController;
   private readonly requestAuthorization: { error?: unknown; closed: boolean } = { closed: false };
@@ -1386,6 +1400,13 @@ export class MCPConnection extends EventEmitter {
     for (const [key, value] of Object.entries(headers)) {
       normalizedHeaders[key.toLowerCase()] = value;
     }
+    if (this.usesObo) {
+      const incoming = extractBearerToken(normalizedHeaders.authorization);
+      const current = extractBearerToken(this.requestHeaders?.authorization);
+      if (this.isOboTokenRejected(incoming) && current && !this.isOboTokenRejected(current)) {
+        normalizedHeaders.authorization = this.requestHeaders!.authorization;
+      }
+    }
     this.requestHeaders = normalizedHeaders;
   }
 
@@ -1396,6 +1417,40 @@ export class MCPConnection extends EventEmitter {
 
   getRequestHeaders(): Record<string, string> | null | undefined {
     return this.requestHeaders;
+  }
+
+  private get usesObo(): boolean {
+    return 'obo' in this.options && this.options.obo != null;
+  }
+
+  private digestOboToken(accessToken: string): string {
+    return createHash('sha256').update(accessToken).digest('hex');
+  }
+
+  public markOboTokenRejected(accessToken: string | undefined): void {
+    if (!accessToken) {
+      return;
+    }
+    const digest = this.digestOboToken(accessToken);
+    this.rejectedOboTokens.delete(digest);
+    this.rejectedOboTokens.add(digest);
+    while (this.rejectedOboTokens.size > MAX_REJECTED_OBO_TOKENS) {
+      const oldest = this.rejectedOboTokens.values().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      this.rejectedOboTokens.delete(oldest);
+    }
+  }
+
+  public isOboTokenRejected(accessToken: string | undefined): boolean {
+    return Boolean(accessToken && this.rejectedOboTokens.has(this.digestOboToken(accessToken)));
+  }
+
+  private getActiveRequestHeaders(isGet = false): Record<string, string> | null | undefined {
+    return isGet
+      ? this.getRequestHeaders()
+      : (getMCPRequestHeaders(this) ?? this.getRequestHeaders());
   }
 
   /**
@@ -1522,7 +1577,7 @@ export class MCPConnection extends EventEmitter {
    * so the SDK owns the idle timeout for those calls, bounded by the tool deadline.
    */
   private createFetchFunction(
-    getHeaders: () => Record<string, string> | null | undefined,
+    getHeaders: (isGet?: boolean) => Record<string, string> | null | undefined,
     timeout?: number,
     sseBodyTimeout?: number,
     configuredSecretHeaderKeys?: ReadonlySet<string>,
@@ -1653,7 +1708,7 @@ export class MCPConnection extends EventEmitter {
       let kind: 'stream' | 'tool' | 'request' = 'request';
       if (isStream) kind = 'stream';
       else if (tool) kind = 'tool';
-      const requestHeaders = getHeaders();
+      const requestHeaders = getHeaders(isGet);
       const reauthorize =
         authorizeHeaders && (resolvedInit?.method ?? 'GET').toUpperCase() !== 'DELETE';
       const admissionSignal =
@@ -1702,7 +1757,7 @@ export class MCPConnection extends EventEmitter {
                 currentAllowedAddresses,
                 forceRedirectSSRFConnect,
               ),
-              { ...getHeaders(), ...authorized },
+              { ...getHeaders(isGet), ...authorized },
             );
           }
         }
@@ -1912,7 +1967,7 @@ export class MCPConnection extends EventEmitter {
    * fault.
    */
   private getSignInLogLevel<T extends 'warn' | 'error'>(error: unknown, fault: T): 'info' | T {
-    const offersSignIn = this.usesOAuth() || ('obo' in this.options && this.options.obo != null);
+    const offersSignIn = this.usesOAuth() || this.usesObo;
     if (!offersSignIn || !isSignInChallenge(error)) {
       return fault;
     }
@@ -2146,7 +2201,7 @@ export class MCPConnection extends EventEmitter {
                 }),
             },
             fetch: this.createFetchFunction(
-              this.getRequestHeaders.bind(this),
+              this.getActiveRequestHeaders.bind(this),
               sseTimeout,
               undefined,
               sseConfiguredSecretHeaderKeys,
@@ -2189,7 +2244,7 @@ export class MCPConnection extends EventEmitter {
               signal: abortController.signal,
             },
             fetch: this.createFetchFunction(
-              this.getRequestHeaders.bind(this),
+              this.getActiveRequestHeaders.bind(this),
               this.timeout,
               this.sseReadTimeout || DEFAULT_SSE_READ_TIMEOUT,
               httpConfiguredSecretHeaderKeys,
@@ -3028,6 +3083,18 @@ export class MCPConnection extends EventEmitter {
           ? isMCPTransportAuthenticationError(error)
           : isOAuthAuthenticationError(error)
       ) {
+        if (
+          this.usesObo &&
+          !this.usesOAuth() &&
+          this.connectionState === 'connected' &&
+          !(error instanceof SseError) &&
+          (transport instanceof StreamableHTTPClientTransport || getMCPRequestHeaders(this) != null)
+        ) {
+          logger[this.getSignInLogLevel(error, 'warn')](
+            `${this.getLogPrefix()} OBO request rejected by server; keeping shared session for per-call retry`,
+          );
+          return;
+        }
         logger[this.getSignInLogLevel(error, 'warn')](
           `${this.getLogPrefix()} OAuth authentication error detected`,
         );
@@ -3711,6 +3778,7 @@ export class MCPConnection extends EventEmitter {
         );
       } catch (cause) {
         if (probeAborted()) return abandonProbe();
+        if (this.lastConnectionCheckAt === now) this.lastConnectionCheckAt = previousCheckAt;
         const error = this.cleanError(toMCPError(cause));
         this.lastConnectionCheckError = error;
         this.lastConnectionCheckCredentialSetId = probeCredentialSetId;
@@ -3744,6 +3812,7 @@ export class MCPConnection extends EventEmitter {
           (error as Error)?.message.includes('method not found'));
 
       if (!pingUnsupported) {
+        if (this.lastConnectionCheckAt === now) this.lastConnectionCheckAt = previousCheckAt;
         this.lastConnectionCheckError = error;
         this.lastConnectionCheckCredentialSetId = probeCredentialSetId;
         logger[this.getSignInLogLevel(error, 'error')](`${this.getLogPrefix()} Ping failed`);
@@ -3791,6 +3860,7 @@ export class MCPConnection extends EventEmitter {
           return abandonProbe();
         }
         // If capability check fails, the connection is likely broken
+        if (this.lastConnectionCheckAt === now) this.lastConnectionCheckAt = previousCheckAt;
         this.lastConnectionCheckError = capabilityError;
         this.lastConnectionCheckCredentialSetId = probeCredentialSetId;
         logger[this.getSignInLogLevel(capabilityError, 'error')](
@@ -3817,6 +3887,14 @@ export class MCPConnection extends EventEmitter {
   }
 
   public setOAuthTokens(tokens: MCPOAuthTokens): void {
+    if (
+      this.usesObo &&
+      this.isOboTokenRejected(tokens.access_token) &&
+      this.oauthTokens?.access_token &&
+      !this.isOboTokenRejected(this.oauthTokens.access_token)
+    ) {
+      return;
+    }
     this.oauthTokens = tokens;
   }
 

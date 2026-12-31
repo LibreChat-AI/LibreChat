@@ -556,6 +556,66 @@ describe('the token of a stored sign-in', () => {
     ]);
   });
 
+  it('keeps a renewed token ahead of an earlier read and shares an in-flight renewal with ordinary reads', async () => {
+    claimRenewal.mockResolvedValueOnce(true);
+    let releaseEarlyRead!: () => void;
+    const earlyReadGate = new Promise<void>((resolve) => {
+      releaseEarlyRead = resolve;
+    });
+    let earlyReadStarted!: () => void;
+    const earlyReadStartedGate = new Promise<void>((resolve) => {
+      earlyReadStarted = resolve;
+    });
+    let releaseRenewal!: () => void;
+    const renewalGate = new Promise<void>((resolve) => {
+      releaseRenewal = resolve;
+    });
+    let renewalStarted!: () => void;
+    const renewalStartedGate = new Promise<void>((resolve) => {
+      renewalStarted = resolve;
+    });
+
+    let nonRenewCalls = 0;
+    deps.issue.mockImplementation(async (_signIn, _user, { renew }) => {
+      if (renew) {
+        renewalStarted();
+        await renewalGate;
+        return { ...stored, access_token: 'renewed-token' };
+      }
+      nonRenewCalls += 1;
+      if (nonRenewCalls === 1) {
+        earlyReadStarted();
+        await earlyReadGate;
+        return stored;
+      }
+      return { ...stored, access_token: 'renewed-token' };
+    });
+
+    await run(async () => {
+      const source = client.source();
+      const earlyRead = source();
+      await earlyReadStartedGate;
+
+      const renewal = source({ forceRefresh: true });
+      await renewalStartedGate;
+
+      // An ordinary read arriving while renewal is in flight joins that renewal.
+      const joinedRead = source();
+      releaseRenewal();
+      await expect(renewal).resolves.toMatchObject({ access_token: 'renewed-token' });
+      await expect(joinedRead).resolves.toMatchObject({ access_token: 'renewed-token' });
+
+      // The earlier slow read finishes later with the old token and must not roll `issued` back.
+      releaseEarlyRead();
+      await expect(earlyRead).resolves.toMatchObject({ access_token: 'stored-token' });
+
+      await source();
+    });
+
+    expect(deps.issue).toHaveBeenCalledTimes(3);
+    expect(deps.issue.mock.calls[2][2]).toEqual({ issued: 'renewed-token', renew: undefined });
+  });
+
   it('comes with the ID token only where something is sent it', async () => {
     const { id_token: _id, ...rest } = stored;
     deps.getConfig.mockResolvedValue({ endpoints: undefined });

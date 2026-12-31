@@ -13,6 +13,7 @@ import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { toMCPToolCallError } from '~/mcp/failure';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
+import { mcpConfig } from '~/mcp/mcpConfig';
 
 /** Every call checks the connection first, as one does that comes a minute after the last. */
 jest.mock('~/mcp/mcpConfig', () => {
@@ -125,13 +126,14 @@ const shared = {
   oboTokenResolver: exchange,
   upstreamTokenProvider: signIn,
 };
-const call = () =>
+const call = (overrides: Partial<Parameters<MCPManager['callTool']>[0]> = {}) =>
   manager.callTool({
     ...shared,
     serverConfig: config,
     toolName: 'whoami',
     provider: 'openai',
     toolArguments: {},
+    ...overrides,
   });
 const forced = () => exchange.mock.calls.filter(([, , , fromCache]) => fromCache === false);
 
@@ -174,5 +176,216 @@ describe('the tools of a server that lists them to anybody', () => {
     await prepare();
     await expect(list()).resolves.toMatchObject({ tools: null, oauthRequired: false });
     expect(bearers).not.toContain(undefined);
+  });
+});
+
+describe('concurrent calls on a shared OBO connection when a token is rejected', () => {
+  beforeEach(() => {
+    mcpConfig.CONNECTION_CHECK_TTL = 60_000;
+  });
+
+  afterEach(() => {
+    mcpConfig.CONNECTION_CHECK_TTL = 0;
+  });
+
+  it('renews once and answers concurrent calls and a later call on the same session', async () => {
+    await expect(call()).resolves.toBeDefined();
+    expect(sessions.size).toBe(1);
+
+    taken = new Set(['token-2']);
+    let releaseCall2Stale!: () => void;
+    const call2StaleGate = new Promise<void>((resolve) => {
+      releaseCall2Stale = resolve;
+    });
+    let call2ResolvedStale!: () => void;
+    const call2ResolvedStaleGate = new Promise<void>((resolve) => {
+      call2ResolvedStale = resolve;
+    });
+
+    let phase2Cached = 0;
+    const customExchange = jest.fn<ReturnType<OboTokenResolver>, Parameters<OboTokenResolver>>(
+      async (_user, _token, _scopes, fromCache) => {
+        if (!fromCache) {
+          exchanged += 1;
+          return { access_token: `token-${exchanged}`, expires_in: 3600 };
+        }
+        phase2Cached += 1;
+        if (phase2Cached === 2) {
+          // Hold Call 2's stale token-1 response until Call 1 is paused mid-retry with token-2.
+          await call2StaleGate;
+          queueMicrotask(call2ResolvedStale);
+          return { access_token: 'token-1', expires_in: 3600 };
+        }
+        return { access_token: `token-${exchanged}`, expires_in: 3600 };
+      },
+    );
+
+    let authorizeCalls = 0;
+    const call1 = call({
+      oboTokenResolver: customExchange,
+      scheduledMCPInvocation: {
+        identity: {
+          scheduleId: 's',
+          ownerId: user.id,
+          tenantId: null,
+          agentId: 'root',
+          invocationMode: 'delegated' as const,
+        },
+        enrolled: false,
+        agentId: 'root',
+        authorize: async () => {
+          authorizeCalls += 1;
+          if (authorizeCalls === 2) {
+            // Pause Call 1's retry AFTER setRequestHeaders(token-2) and BEFORE POST dispatch,
+            // while Call 2 returns stale token-1 and runs its header setup.
+            releaseCall2Stale();
+            await call2ResolvedStaleGate;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+        },
+      },
+    });
+    const call2 = call({ oboTokenResolver: customExchange });
+
+    const results = await Promise.all([call1, call2]);
+    expect(results).toHaveLength(2);
+    expect(sessions.size).toBe(1);
+    expect(
+      customExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(1);
+
+    // A later call arriving after renewal finishes reuses the same session and renewed token.
+    await expect(call({ oboTokenResolver: customExchange })).resolves.toBeDefined();
+    expect(sessions.size).toBe(1);
+    expect(
+      customExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(1);
+    expect(bearers[bearers.length - 1]).toBe('Bearer token-2');
+  });
+
+  it('keeps a sibling call running when another call aborts during renewal, and surfaces provider refusal', async () => {
+    await expect(call()).resolves.toBeDefined();
+
+    // Case 1: abort one call while the shared renewal is in flight
+    taken = new Set(['token-2']);
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let refreshStarted!: () => void;
+    const refreshStartedGate = new Promise<void>((resolve) => {
+      refreshStarted = resolve;
+    });
+
+    let currentAccess = 'sign-in-1';
+    let inFlightRenewal: Promise<{ access_token: string; expires_at: number }> | undefined;
+    let refreshCount = 0;
+    const provider: Parameters<MCPManager['callTool']>[0]['upstreamTokenProvider'] = async (
+      opts,
+    ) => {
+      if (opts?.forceRefresh) {
+        inFlightRenewal ??= (async () => {
+          refreshCount += 1;
+          refreshStarted();
+          await refreshGate;
+          currentAccess = 'sign-in-2';
+          return { access_token: currentAccess, expires_at: Date.now() / 1000 + 3600 };
+        })().finally(() => {
+          inFlightRenewal = undefined;
+        });
+        return inFlightRenewal;
+      }
+      return { access_token: currentAccess, expires_at: Date.now() / 1000 + 3600 };
+    };
+
+    const customExchange = jest.fn<ReturnType<OboTokenResolver>, Parameters<OboTokenResolver>>(
+      async (_user, assertion, _scopes, fromCache) => {
+        if (assertion === 'sign-in-1' && !fromCache) {
+          throw Object.assign(new Error('invalid_grant'), { error: 'invalid_grant', status: 400 });
+        }
+        return {
+          access_token: assertion === 'sign-in-2' ? 'token-2' : 'token-1',
+          expires_in: 3600,
+        };
+      },
+    );
+
+    const abortCall1 = new AbortController();
+    const call1 = call({
+      oboTokenResolver: customExchange,
+      upstreamTokenProvider: provider,
+      options: { signal: abortCall1.signal },
+    });
+    const call2 = call({
+      oboTokenResolver: customExchange,
+      upstreamTokenProvider: provider,
+    });
+
+    await refreshStartedGate;
+    abortCall1.abort(new Error('user stopped'));
+    releaseRefresh();
+
+    await expect(call1).rejects.toThrow();
+    await expect(call2).resolves.toBeDefined();
+    expect(refreshCount).toBe(1);
+
+    // Case 2: provider refuses renewal on concurrent calls -> neither fails with "Connection is not active"
+    taken = new Set();
+    const refusedProvider: Parameters<MCPManager['callTool']>[0]['upstreamTokenProvider'] = async (
+      opts,
+    ) => {
+      if (opts?.forceRefresh) {
+        throw Object.assign(new Error('refresh_refused'), {
+          error: 'invalid_grant',
+          status: 400,
+        });
+      }
+      return { access_token: 'sign-in-2', expires_at: Date.now() / 1000 + 3600 };
+    };
+    const refusedExchange = jest.fn<ReturnType<OboTokenResolver>, Parameters<OboTokenResolver>>(
+      async (_user, _assertion, _scopes, fromCache) => {
+        if (!fromCache) {
+          throw Object.assign(new Error('invalid_grant'), { error: 'invalid_grant', status: 400 });
+        }
+        return { access_token: 'token-2', expires_in: 3600 };
+      },
+    );
+
+    const failures = await Promise.all([
+      call({ oboTokenResolver: refusedExchange, upstreamTokenProvider: refusedProvider }).catch(
+        (err: unknown) => err,
+      ),
+      call({ oboTokenResolver: refusedExchange, upstreamTokenProvider: refusedProvider }).catch(
+        (err: unknown) => err,
+      ),
+    ]);
+    for (const err of failures) {
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).not.toContain('Connection is not active');
+    }
+  });
+
+  it('re-exchanges when the connection check inside callTool encounters a rejected OBO token', async () => {
+    await expect(call()).resolves.toBeDefined();
+    taken = new Set(['token-2']);
+
+    // Expire the connection-check TTL right after checkoutConnection succeeded, while callTool's
+    // initial applyOboAuthorization runs, so callTool's own connection.isConnected() sends a ping.
+    const ttlExpiringExchange = jest.fn<ReturnType<OboTokenResolver>, Parameters<OboTokenResolver>>(
+      async (_user, _token, _scopes, fromCache) => {
+        if (!fromCache) {
+          exchanged += 1;
+          return { access_token: `token-${exchanged}`, expires_in: 3600 };
+        }
+        mcpConfig.CONNECTION_CHECK_TTL = 0;
+        return { access_token: `token-${exchanged}`, expires_in: 3600 };
+      },
+    );
+
+    await expect(call({ oboTokenResolver: ttlExpiringExchange })).resolves.toBeDefined();
+    expect(
+      ttlExpiringExchange.mock.calls.filter(([, , , fromCache]) => fromCache === false),
+    ).toHaveLength(1);
+    expect(bearers[bearers.length - 1]).toBe('Bearer token-2');
   });
 });

@@ -135,6 +135,7 @@ import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
 import { hasEmptyStringArg, omitEmptyOptionalToolArgs } from './arguments';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
+import { withMCPRequestHeaders, withMCPRequestSignal } from './signal';
 import { OBO_SETUP_HINT, OboTokenResolutionError } from '~/mcp/oauth';
 import { createLazyOboUpstreamTokenProvider } from '~/mcp/oauth/obo';
 import { MCPServerCatalogRecoveryTracker } from './catalog/recovery';
@@ -160,7 +161,6 @@ import { isOwnedAbortError } from '~/utils/errors';
 import { markMCPToolResultError } from './status';
 import { readTextKey } from '~/agents/host/keys';
 import { withMCPAgentContext } from './request';
-import { withMCPRequestSignal } from './signal';
 import { loadCurrentUserVars } from './auth';
 import { MCPConnection } from './connection';
 import { isEnabled } from '~/utils/common';
@@ -2270,33 +2270,26 @@ export class MCPManager extends UserConnectionManager {
         const oboConfig = rawConfig.obo;
         const usesObo = Boolean(oboConfig && oboTokenResolver && user);
         let oboUpstreamTokenProvider = upstreamTokenProvider;
+        let currentOboToken: string | undefined;
+        let oboForceRefreshed = false;
 
-        /**
-         * Resolves the downstream token for this call and installs it as the request
-         * bearer. `forceRefresh` bypasses the resolver's cache, which is what a
-         * rejected credential needs: a revoked or scope-invalidated token is still
-         * inside its cached lifetime, so a cached read returns the same dead bearer.
-         */
-        const applyOboAuthorization = async (forceRefresh: boolean): Promise<void> => {
-          if (!oboConfig || !oboTokenResolver || !user) {
-            return;
-          }
+        const resolveObo = async (forceRefresh: boolean): Promise<MCPOAuthTokens> => {
           if (!oboUpstreamTokenProvider && upstreamTokenProviderResolver) {
             oboUpstreamTokenProvider = createLazyOboUpstreamTokenProvider(
               upstreamTokenProviderResolver,
               options?.signal,
-              { mcpServer: serverName, scopes: getExchangeTarget(oboConfig) },
+              { mcpServer: serverName, scopes: getExchangeTarget(oboConfig!) },
             );
           }
           let oboTokens: MCPOAuthTokens;
           try {
             oboTokens = await getServerToken({
-              user,
+              user: user!,
               serverName,
               forceRefresh,
               server: rawConfig,
-              target: getExchangeTarget(oboConfig),
-              resolver: oboTokenResolver,
+              target: getExchangeTarget(oboConfig!),
+              resolver: oboTokenResolver!,
               trustChecker: oboTrustChecker,
               identityContext: oboIdentityContext,
               upstreamTokenProvider: oboUpstreamTokenProvider,
@@ -2331,15 +2324,53 @@ export class MCPManager extends UserConnectionManager {
               `${logPrefix} OBO token refresh failed. Cannot execute tool ${toolName}. Re-authenticate the user and retry.`,
             );
           }
+          return oboTokens;
+        };
+
+        const installOboTokens = (oboTokens: MCPOAuthTokens): void => {
+          currentOboToken = oboTokens.access_token;
           resolvedHeaders['Authorization'] = `Bearer ${oboTokens.access_token}`;
           /**
            * Runtime request headers do not reach a legacy SSE connection's event
-           * stream — `eventSourceInit.fetch` bypasses `createFetchFunction` and sends
+           * stream: `eventSourceInit.fetch` bypasses `createFetchFunction` and sends
            * the headers `constructTransport` captured from `oauthTokens`. Without
            * this the next transport rebuild re-bakes the rejected bearer, 401s, and
            * retires a connection that had already recovered.
            */
           connection!.setOAuthTokens(oboTokens);
+        };
+
+        const recoverRejectedObo = async (): Promise<void> => {
+          const cached = await resolveObo(false);
+          if (!connection!.isOboTokenRejected?.(cached.access_token)) {
+            installOboTokens(cached);
+            return;
+          }
+          oboForceRefreshed = true;
+          installOboTokens(await resolveObo(true));
+        };
+
+        /**
+         * Resolves the downstream token for this call and installs it as the request
+         * bearer. `forceRefresh` bypasses the resolver's cache, which is what a
+         * rejected credential needs: a revoked or scope-invalidated token is still
+         * inside its cached lifetime, so a cached read returns the same dead bearer.
+         */
+        const applyOboAuthorization = async (forceRefresh: boolean): Promise<void> => {
+          if (!oboConfig || !oboTokenResolver || !user) {
+            return;
+          }
+          if (forceRefresh) {
+            oboForceRefreshed = true;
+            installOboTokens(await resolveObo(true));
+            return;
+          }
+          const oboTokens = await resolveObo(false);
+          if (connection!.isOboTokenRejected?.(oboTokens.access_token)) {
+            await recoverRejectedObo();
+            return;
+          }
+          installOboTokens(oboTokens);
         };
 
         /** Resolve the current OBO token for this tool call; the resolver may serve cached tokens. */
@@ -2384,14 +2415,41 @@ export class MCPManager extends UserConnectionManager {
             );
         }
 
+        if (usesObo && !oboForceRefreshed && connection.isOboTokenRejected?.(currentOboToken)) {
+          await recoverRejectedObo();
+        }
+
         connection.setRequestHeaders(resolvedHeaders);
 
         const checkedCredentialSetId = connection.getOAuthCredentialSetId?.();
-        const connectionIsActive = await connection.isConnected(options?.signal);
-        const recordedCredentialSetId = connection.getLastConnectionCheckCredentialSetId?.();
-        const connectionCheckError = connectionIsActive
+        let connectionIsActive = await withMCPRequestHeaders(connection, resolvedHeaders, () =>
+          connection!.isConnected(options?.signal),
+        );
+        let recordedCredentialSetId = connection.getLastConnectionCheckCredentialSetId?.();
+        let connectionCheckError = connectionIsActive
           ? undefined
           : connection.getLastConnectionCheckError();
+
+        if (
+          !connectionIsActive &&
+          usesObo &&
+          !oboForceRefreshed &&
+          connection.isOAuthAuthenticationError(connectionCheckError)
+        ) {
+          logger.info(
+            `${logPrefix}[${toolName}] OBO token rejected during connection check; re-exchanging`,
+          );
+          connection.markOboTokenRejected?.(currentOboToken);
+          await applyOboAuthorization(true);
+          connection.setRequestHeaders(resolvedHeaders);
+          connectionIsActive = await withMCPRequestHeaders(connection, resolvedHeaders, () =>
+            connection!.isConnected(options?.signal),
+          );
+          recordedCredentialSetId = connection.getLastConnectionCheckCredentialSetId?.();
+          connectionCheckError = connectionIsActive
+            ? undefined
+            : connection.getLastConnectionCheckError();
+        }
 
         if (
           !connectionIsActive &&
@@ -2448,6 +2506,9 @@ export class MCPManager extends UserConnectionManager {
         }
 
         if (!connectionIsActive) {
+          if (usesObo && connection.isOAuthAuthenticationError(connectionCheckError)) {
+            throw connectionCheckError;
+          }
           const requestOAuthHandler = attachSharedOAuthHandler;
           if (!requestOAuthHandler || !userId) {
             throw new McpError(
@@ -2491,36 +2552,20 @@ export class MCPManager extends UserConnectionManager {
 
         let effectiveArguments = toolArguments;
         if (declaredConfig.omitEmptyOptionalArgs === true && hasEmptyStringArg(toolArguments)) {
-          const inputSchema = await this.getToolInputSchema(
-            connection,
-            serverName,
-            toolName,
-            userId,
-            ephemeralConnection,
-            options?.signal,
+          const inputSchema = await withMCPRequestHeaders(connection, resolvedHeaders, () =>
+            this.getToolInputSchema(
+              connection!,
+              serverName,
+              toolName,
+              userId,
+              ephemeralConnection,
+              options?.signal,
+            ),
           );
           effectiveArguments = omitEmptyOptionalToolArgs(toolArguments, inputSchema);
         }
 
-        const requestTool = async () => {
-          if (isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery) {
-            if (!scheduledBearerInvocation)
-              throw new ScheduledMCPBearerError('tool_policy_denied', serverName);
-            const current = await scheduledBearerInvocation.resolve({
-              user,
-              serverName,
-              config: declaredConfig,
-              signal: options?.signal,
-            });
-            const bearerHeader = Object.entries(
-              'headers' in current ? (current.headers ?? {}) : {},
-            ).find(([name]) => name.toLowerCase() === 'authorization');
-            if (!bearerHeader) throw new ScheduledMCPBearerError('binding_mismatch', serverName);
-            connection!.setRequestHeaders({
-              ...resolvedHeaders,
-              [bearerHeader[0]]: bearerHeader[1],
-            });
-          }
+        const runToolRequest = async () => {
           await scheduledMCPInvocation?.authorize({
             user,
             serverName,
@@ -2629,6 +2674,30 @@ export class MCPManager extends UserConnectionManager {
           );
         };
 
+        const requestTool = async () => {
+          let callHeaders = resolvedHeaders;
+          if (isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery) {
+            if (!scheduledBearerInvocation)
+              throw new ScheduledMCPBearerError('tool_policy_denied', serverName);
+            const current = await scheduledBearerInvocation.resolve({
+              user,
+              serverName,
+              config: declaredConfig,
+              signal: options?.signal,
+            });
+            const bearerHeader = Object.entries(
+              'headers' in current ? (current.headers ?? {}) : {},
+            ).find(([name]) => name.toLowerCase() === 'authorization');
+            if (!bearerHeader) throw new ScheduledMCPBearerError('binding_mismatch', serverName);
+            callHeaders = {
+              ...resolvedHeaders,
+              [bearerHeader[0]]: bearerHeader[1],
+            };
+            connection!.setRequestHeaders(callHeaders);
+          }
+          return withMCPRequestHeaders(connection!, callHeaders, runToolRequest);
+        };
+
         // Deliberately use `request`: the typed wrapper also enforces the tool's output schema and
         // rejects task-required tools, which would turn a server response into a host-side failure.
         const requestedCredentialSetId = connection.getOAuthCredentialSetId?.();
@@ -2697,10 +2766,11 @@ export class MCPManager extends UserConnectionManager {
            * Without this the rejected token is re-served from cache on every later
            * call until it expires.
            */
-          if (usesObo && connection.isOAuthAuthenticationError(error)) {
+          if (usesObo && !oboForceRefreshed && connection.isOAuthAuthenticationError(error)) {
             logger.info(
               `${logPrefix}[${toolName}] OBO token rejected by server; re-exchanging and retrying once`,
             );
+            connection.markOboTokenRejected?.(currentOboToken);
             await applyOboAuthorization(true);
             connection.setRequestHeaders(resolvedHeaders);
             result = await requestTool();
@@ -3141,6 +3211,18 @@ export class MCPManager extends UserConnectionManager {
         });
         const headers: Record<string, string> =
           'headers' in currentOptions ? { ...(currentOptions.headers || {}) } : {};
+        if (
+          tokens?.obo?.access_token &&
+          connection.isOboTokenRejected?.(tokens.obo.access_token) &&
+          !hasExchangedAgain &&
+          exchange
+        ) {
+          hasExchangedAgain = true;
+          const next = await exchange.getTokens(true);
+          if (isReplaced(tokens, next)) {
+            tokens = next;
+          }
+        }
         /** At once: a chat of the same person may send its own request between two steps. */
         const complete = tokens ? authorizeHeaders(headers, tokens) : headers;
         connection.setRequestHeaders(complete);
@@ -3235,7 +3317,9 @@ export class MCPManager extends UserConnectionManager {
           }
         };
 
-        const connected = await connection.isConnected(signal);
+        const connected = await withMCPRequestHeaders(connection, complete, () =>
+          connection!.isConnected(signal),
+        );
         if (!connected) {
           const connectionError = connection.getLastConnectionCheckError();
           if (directBearerRecovery && isMCPTransportAuthenticationError(connectionError)) {
@@ -3255,14 +3339,16 @@ export class MCPManager extends UserConnectionManager {
         let result: TResult;
         try {
           const operationTimeout = getMCPAppOperationLimits(context.operationLimits).timeoutMs;
-          result = await operation(
-            connection,
-            {
-              timeout: Math.min(connection.timeout ?? operationTimeout, operationTimeout),
-              maxTotalTimeout: operationTimeout,
-              ...(signal ? { signal } : {}),
-            },
-            () => connection?.setRequestHeaders(complete),
+          result = await withMCPRequestHeaders(connection, complete, () =>
+            operation(
+              connection!,
+              {
+                timeout: Math.min(connection!.timeout ?? operationTimeout, operationTimeout),
+                maxTotalTimeout: operationTimeout,
+                ...(signal ? { signal } : {}),
+              },
+              () => connection?.setRequestHeaders(complete),
+            ),
           );
         } catch (error) {
           if (directBearerRecovery && isMCPTransportAuthenticationError(error)) {
@@ -3289,6 +3375,9 @@ export class MCPManager extends UserConnectionManager {
         /** Making a connection has already tried this for the token of `obo`. */
         const isUntried = !hasExchangedAgain && Boolean(connection || tokens?.graph);
         if (tokens && exchange && isUntried && !signal?.aborted && isAuthorizationRequired(error)) {
+          if (tokens.obo?.access_token) {
+            connection?.markOboTokenRejected?.(tokens.obo.access_token);
+          }
           hasExchangedAgain = true;
           const next = await exchange.getTokens(true);
           if (isReplaced(tokens, next)) {
