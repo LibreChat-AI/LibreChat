@@ -220,13 +220,13 @@ import { trackCalls, bindCallTrack, createProgramCallTracker } from '~/insights/
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/paths';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
+import { ARTIFACT_WRITE_TOOL_NAMES, listCopiedPaths } from '~/exhibit/tools/names';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { imageSaveFailure, withImageNotice } from '~/files/feedback';
 import { instrumentPtcToolMap, traceRefusedPtcCalls } from './ptc';
-import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -6222,6 +6222,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const toolNames = [...new Set(allowedToolCalls.map((tc) => tc.name))];
             calls.know(loadTools.given?.(toolNames, agentId, executionContext) ?? []);
 
+            /** Copying a workspace file reads it, so its files are prepared as for `read_file`. */
+            const copies = new Set(
+              allowedToolCalls.filter((tc) => listCopiedPaths(tc.name, tc.args).length > 0),
+            );
+            const consumers =
+              copies.size > 0 ? [...new Set([...toolNames, Constants.READ_FILE])] : toolNames;
+
             const runFileSharingActive = runFiles?.isActive() === true;
             const files = createToolPreparation(runSignal);
             const refuseBatch = (unavailable: ReadonlyMap<string, string>) => {
@@ -6250,7 +6257,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 );
               }
               provisionedCodeFiles = await provisionFiles?.(
-                toolNames,
+                consumers,
                 agentId,
                 runSignal,
                 executionContext,
@@ -6264,13 +6271,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               }
               if (error instanceof FilesUnavailableError) {
                 provisionedCodeFiles = error.files;
-                for (const name of toolNames) {
+                for (const name of consumers) {
                   const note = error.noteFor(name);
                   if (note != null) files.unavailable.set(name, note);
                 }
               } else {
                 files.refuse(
-                  toolNames.filter(
+                  consumers.filter(
                     (name) => isFileResourceToolName(name) || isRunFileCodeTool(name),
                   ),
                   error,
@@ -6489,6 +6496,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (
                   !isCodeSessionAwareToolCall(tc.name, mergedConfigurable) &&
                   tc.name !== Constants.READ_FILE &&
+                  !copies.has(tc) &&
                   !(runFileSharingActive && isCodeFileToolName(tc.name))
                 ) {
                   continue;
@@ -7694,7 +7702,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (filteredName != null) {
                   return reportResult(filteredName);
                 }
-                const unavailableFileNote = files.unavailable.get(tc.name);
+                const unavailableFileNote = files.unavailable.get(
+                  copies.has(tc) ? Constants.READ_FILE : tc.name,
+                );
                 if (unavailableFileNote != null && !storedSkill(tc)) {
                   const unavailable = errorResult(tc, unavailableFileNote);
                   return reportResult(

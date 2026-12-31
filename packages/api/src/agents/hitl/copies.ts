@@ -1,22 +1,11 @@
 import { Constants, executeHooks } from '@librechat/agents';
 import type { HookCallback, HookRegistry, PreToolUseHookOutput } from '@librechat/agents';
+import { ARTIFACT_WRITE_TOOL_NAMES, listCopiedPaths } from '~/exhibit/tools/names';
 import { DEFAULT_HOOK_TIMEOUT_MS, HOOK_TIMEOUT_GRACE_MS } from './hooks';
-import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
-
-type ToolInput = Parameters<HookCallback<'PreToolUse'>>[0];
 
 const EVENT = 'PreToolUse';
 /** The person sees the paths in the arguments as well. This names a few of them in the question. */
 const MAX_NAMED = 5;
-
-function listCopied({ toolInput }: ToolInput): string[] {
-  const files: unknown = toolInput?.from_workspace;
-  return Array.isArray(files)
-    ? files.flatMap((file: { path?: unknown } | null) =>
-        typeof file?.path === 'string' ? [file.path] : [],
-      )
-    : [];
-}
 
 const describe = (paths: readonly string[]): string => {
   const more = paths.length - MAX_NAMED;
@@ -40,7 +29,7 @@ export function applyReadRulesToCopies(registry: HookRegistry, runId?: string): 
     .map(({ timeout }) => timeout ?? DEFAULT_HOOK_TIMEOUT_MS);
 
   const hook: HookCallback<'PreToolUse'> = async (input, signal) => {
-    const paths = listCopied(input);
+    const paths = listCopiedPaths(input.toolName, input.toolInput);
     const answers = await Promise.all(
       paths.map((path, index) =>
         executeHooks({
