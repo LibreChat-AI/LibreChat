@@ -40,6 +40,42 @@ async function cornerMean(
   return stats.channels[0].mean;
 }
 
+async function lightInkBounds(svg: string): Promise<{ minX: number; maxX: number; width: number }> {
+  const { data, info } = await sharp(Buffer.from(svg))
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  let minX = info.width;
+  let maxX = -1;
+  for (let y = 0; y < info.height; y++) {
+    for (let x = 0; x < info.width; x++) {
+      const i = (y * info.width + x) * 4;
+      if (data[i] > 200 && data[i + 3] > 40) {
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+      }
+    }
+  }
+  return { minX, maxX, width: maxX < 0 ? 0 : maxX - minX + 1 };
+}
+
+function svgWithoutIcon(svg: string): string {
+  return svg.replace(/<g transform="translate[^"]*" fill="[^"]+">[\s\S]*?<\/g>/, '');
+}
+
+function svgWithoutText(svg: string): string {
+  return svg
+    .replace(/<clipPath id="label">[\s\S]*?<\/clipPath>/, '')
+    .replace(/<g clip-path="url\(#label\)">[\s\S]*?<\/g>/, '')
+    .replace(/<text[\s\S]*?<\/text>/, '');
+}
+
+function svgWithoutLabelClip(svg: string): string {
+  return svg
+    .replace(/<clipPath id="label">[\s\S]*?<\/clipPath>/, '')
+    .replace(/<g clip-path="url\(#label\)">([\s\S]*?)<\/g>/, '$1');
+}
+
 describe('shouldWatermarkImageTool', () => {
   it('stays off by default or when enabled is false', () => {
     expect(shouldWatermarkImageTool('image_gen_oai', undefined)).toBe(false);
@@ -195,74 +231,62 @@ describe('buildWatermarkOverlay', () => {
   });
 
   it.each([
-    [1024, 1024],
-    [1100, 620],
-  ])('keeps the end icon off the last letter of Gemaakt met on %ix%i', async (width, height) => {
+    ['Gemaakt met {{0}}', 1024, 1024],
+    ['{{0}} Gemaakt met', 1024, 1024],
+    ['Gemaakt met {{0}}', 1100, 620],
+    ['{{0}} Gemaakt met', 1100, 620],
+    ['GEMAAKT MET {{0}}', 768, 768],
+    ['Made with {{0}}', 768, 768],
+    ['{{0}} GENERATED', 768, 768],
+  ])('keeps the icon and the full %s label apart on a %ix%i image', async (text, width, height) => {
     const overlay = await buildWatermarkOverlay({
       width,
       height,
-      text: 'Gemaakt met {{0}}',
+      text,
       position: 'bottom-right',
       color: 'black',
       size: 'large',
     });
-    const icon = overlay.svg.match(/translate\(([^ ]+) /);
-    const clip = overlay.svg.match(
-      /<clipPath id="label"><rect x="([^"]+)" y="[^"]+" width="([^"]+)"/,
-    );
-    expect(icon).not.toBeNull();
-    expect(clip).not.toBeNull();
-    const iconX = Number(icon?.[1]);
-    const textEnd = Number(clip?.[1]) + Number(clip?.[2]);
-    expect(textEnd).toBeLessThanOrEqual(iconX);
-
-    const input = await solidImage(width, height);
-    const labelled = await applyImageWatermark(input, {
-      enabled: true,
-      text: 'Gemaakt met {{0}}',
-      position: 'bottom-right',
-      color: 'black',
-      size: 'large',
-    });
-    const { data, info } = await sharp(labelled.buffer)
-      .extract({
-        left: overlay.left,
-        top: overlay.top,
-        width: overlay.width,
-        height: overlay.height,
-      })
-      .greyscale()
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-    const darkCols: number[] = [];
-    for (let x = 0; x < info.width; x++) {
-      let dark = 0;
-      for (let y = 0; y < info.height; y++) {
-        if (data[y * info.width + x] > 200) {
-          dark++;
-        }
-      }
-      if (dark > 0) {
-        darkCols.push(x);
-      }
-    }
-    const runs: Array<[number, number]> = [];
-    let start: number | null = null;
-    for (let i = 0; i < darkCols.length; i++) {
-      if (start == null) {
-        start = darkCols[i];
-      }
-      const next = darkCols[i + 1];
-      if (next == null || next > darkCols[i] + 1) {
-        runs.push([start, darkCols[i]]);
-        start = null;
-      }
-    }
-    expect(runs.length).toBeGreaterThanOrEqual(2);
-    const textRun = runs[runs.length - 2];
-    const iconRun = runs[runs.length - 1];
-    expect(iconRun[0] - textRun[1]).toBeGreaterThanOrEqual(2);
+    const fontSize = Number(overlay.svg.match(/font-size="(\d+)"/)?.[1]);
+    const textInk = await lightInkBounds(svgWithoutIcon(overlay.svg));
+    const iconInk = await lightInkBounds(svgWithoutText(overlay.svg));
+    const fullTextInk = await lightInkBounds(svgWithoutLabelClip(svgWithoutIcon(overlay.svg)));
+    expect(fontSize).toBeGreaterThan(0);
+    expect(textInk.width).toBeGreaterThan(0);
+    expect(iconInk.width).toBeGreaterThan(0);
+    expect(fullTextInk.width).toBeGreaterThan(0);
+    expect(textInk.width).toBe(fullTextInk.width);
+    expect(textInk.minX).toBe(fullTextInk.minX);
+    expect(textInk.maxX).toBe(fullTextInk.maxX);
+    const gap = text.trim().endsWith('{{0}}')
+      ? iconInk.minX - textInk.maxX
+      : textInk.minX - iconInk.maxX;
+    expect(gap).toBeGreaterThanOrEqual(2);
+    expect(gap).toBeLessThanOrEqual(Math.round(fontSize * 0.7));
   });
+
+  it.each([
+    ['Gemaakt met', 1024, 1024, 214, 47],
+    ['AI-generated', 1024, 1024, 233, 47],
+    ['Gemaakt met', 1100, 620, 223, 49],
+    ['AI-generated', 1100, 620, 243, 49],
+  ])(
+    'keeps the plain %s pill on %ix%i at %ix%i',
+    async (text, width, height, pillWidth, pillHeight) => {
+      const overlay = await buildWatermarkOverlay({
+        width,
+        height,
+        text,
+        position: 'bottom-right',
+        color: 'black',
+        size: 'large',
+      });
+      expect(overlay.width).toBe(pillWidth);
+      expect(overlay.height).toBe(pillHeight);
+      expect(overlay.svg).toContain('text-anchor="middle"');
+      expect(overlay.svg).not.toContain('clipPath id="label"');
+    },
+  );
 
   it.each([16, 24])('keeps the small badge icon inside a %ipx-high image', async (height) => {
     const width = 200;

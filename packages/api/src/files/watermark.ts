@@ -51,6 +51,7 @@ const MIN_FONT_SIZE = 8;
 const MAX_FONT_SIZE = 40;
 const PILL_HEIGHT_RATIO = 1.85;
 const PILL_HORIZONTAL_PADDING_EM = 1.6;
+const WATERMARK_FONT_FAMILY = 'DejaVu Sans, Liberation Sans, Arial, Helvetica, sans-serif';
 
 const AI_MARK_PATHS = [
   'M0.465125 15.9998C0.346729 15.9998 0.239207 15.95 0.143766 15.8518C0.0471167 15.7522 0 15.6428 0 15.5209C0 15.445 0.00725149 15.3766 0.0217489 15.3157L5.23838 0.643243C5.28308 0.475324 5.3749 0.327308 5.51625 0.197948C5.65639 0.0685879 5.85331 0.00390625 6.1046 0.00390625H9.38946C9.64075 0.00390625 9.83646 0.0685879 9.97781 0.197948C10.118 0.327308 10.211 0.476568 10.2557 0.643243L15.4494 15.3157C15.4784 15.3766 15.4941 15.445 15.4941 15.5209C15.4941 15.6428 15.4457 15.7535 15.3503 15.8518C15.2536 15.9513 15.1389 15.9998 15.006 15.9998H12.2756C12.0534 15.9998 11.8866 15.9426 11.7767 15.8281C11.6655 15.7137 11.5955 15.6104 11.5653 15.5196L10.6991 13.1887H4.77205L3.92879 15.5196C3.89859 15.6104 3.83214 15.7137 3.72945 15.8281C3.62555 15.9426 3.44796 15.9998 3.19667 15.9998H0.466334H0.465125ZM5.68176 9.89746H9.8111L7.72468 3.86356L5.68297 9.89746H5.68176Z',
@@ -187,11 +188,13 @@ export function escapeSvgText(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function estimateTextEmWidth(text: string): number {
+function estimateTextEmWidth(text: string, wide = false): number {
   let total = 0;
   for (const ch of text) {
     const cp = ch.codePointAt(0) ?? 0;
     if (cp > 0x2e7f) {
+      total += 1.05;
+    } else if (wide && 'mw'.includes(ch)) {
       total += 1.05;
     } else if ('MW@%'.includes(ch)) {
       total += 0.98;
@@ -210,15 +213,55 @@ function estimateTextEmWidth(text: string): number {
   return Math.max(1, total);
 }
 
-function truncateTextToFit(text: string, fontSize: number, maxPillWidth: number): string | null {
+async function measureRenderedTextWidth(text: string, fontSize: number): Promise<number> {
+  if (!text) {
+    return 0;
+  }
+  const pad = 2;
+  const canvasWidth = Math.ceil(fontSize * (text.length + 2) * 1.25) + pad * 2;
+  const canvasHeight = Math.ceil(fontSize * 2.5);
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasWidth}" height="${canvasHeight}">` +
+    `<text x="${pad}" y="${fontSize + pad}" font-family="${WATERMARK_FONT_FAMILY}" ` +
+    `font-size="${fontSize}" font-weight="600" fill="#000000">${escapeSvgText(text)}</text>` +
+    `</svg>`;
+  const { data, info } = await sharp(Buffer.from(svg))
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  let maxX = -1;
+  for (let y = 0; y < info.height; y++) {
+    for (let x = 0; x < info.width; x++) {
+      const i = (y * info.width + x) * 4;
+      if (data[i + 3] > 20 && data[i] < 128) {
+        maxX = Math.max(maxX, x);
+      }
+    }
+  }
+  if (maxX < 0) {
+    return fontSize * estimateTextEmWidth(text, true);
+  }
+  return maxX - pad + 1;
+}
+
+async function truncateTextToFit(
+  text: string,
+  fontSize: number,
+  maxPillWidth: number,
+  measure = false,
+): Promise<string | null> {
   const ellipsis = '...';
-  if (fontSize * (estimateTextEmWidth(ellipsis) + PILL_HORIZONTAL_PADDING_EM) > maxPillWidth) {
+  const widthOf = async (value: string) =>
+    measure
+      ? measureRenderedTextWidth(value, fontSize)
+      : Promise.resolve(fontSize * estimateTextEmWidth(value));
+  if ((await widthOf(ellipsis)) + fontSize * PILL_HORIZONTAL_PADDING_EM > maxPillWidth) {
     return null;
   }
   const chars = Array.from(text);
   for (let len = chars.length - 1; len >= 1; len--) {
     const candidate = `${chars.slice(0, len).join('').trimEnd()}${ellipsis}`;
-    if (fontSize * (estimateTextEmWidth(candidate) + PILL_HORIZONTAL_PADDING_EM) <= maxPillWidth) {
+    if ((await widthOf(candidate)) + fontSize * PILL_HORIZONTAL_PADDING_EM <= maxPillWidth) {
       return candidate;
     }
   }
@@ -288,19 +331,29 @@ function contentWidthEm(label: string, hasIcon: boolean): number {
   return textEm + iconEm + gapEm;
 }
 
+function contentWidthPx(
+  textWidth: number,
+  fontSize: number,
+  hasIcon: boolean,
+  hasLabel: boolean,
+): number {
+  const gap = hasIcon && hasLabel ? Math.round(fontSize * 0.35) : 0;
+  return textWidth + iconWidthFor(fontSize, hasIcon) + gap;
+}
+
 /**
  * Builds an SVG pill overlay sized and clamped strictly within `width x height`.
  * On images too small to render legible 8px text, falls back to a dark translucent corner badge
  * without text so `sharp.composite()` always succeeds.
  */
-export function buildWatermarkOverlay(options: {
+export async function buildWatermarkOverlay(options: {
   width: number;
   height: number;
   text?: string;
   position?: ImageWatermarkPosition | string;
   color?: ImageWatermarkColor;
   size?: ImageWatermarkSize;
-}): WatermarkOverlay {
+}): Promise<WatermarkOverlay> {
   const { width, height } = options;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
     throw new Error('Cannot build watermark overlay for invalid image dimensions');
@@ -377,17 +430,29 @@ export function buildWatermarkOverlay(options: {
     hasIcon = parts.hasIcon;
     iconAtEnd = parts.iconAtEnd;
     const candidate = parts.hasIcon ? parts.text : sanitized;
-    const neededEm = contentWidthEm(candidate, hasIcon) + PILL_HORIZONTAL_PADDING_EM;
-    if (fontSize * neededEm > maxPillWidth) {
-      fontSize = Math.max(MIN_FONT_SIZE, Math.floor(maxPillWidth / neededEm));
+    /** eduGenAI: fit icon labels to measured text width */
+    const neededPx = async (size: number) => {
+      if (!hasIcon) {
+        return size * (contentWidthEm(candidate, hasIcon) + PILL_HORIZONTAL_PADDING_EM);
+      }
+      const textWidth = candidate ? await measureRenderedTextWidth(candidate, size) : 0;
+      return (
+        contentWidthPx(textWidth, size, hasIcon, Boolean(candidate)) +
+        size * PILL_HORIZONTAL_PADDING_EM
+      );
+    };
+    let needed = await neededPx(fontSize);
+    if (needed > maxPillWidth) {
+      fontSize = Math.max(MIN_FONT_SIZE, Math.floor((fontSize * maxPillWidth) / needed));
+      needed = await neededPx(fontSize);
     }
-    if (fontSize * neededEm <= maxPillWidth || (hasIcon && !candidate)) {
+    if (needed <= maxPillWidth || (hasIcon && !candidate)) {
       label = candidate;
     } else {
       const reservedPx = hasIcon
         ? Math.round(MIN_FONT_SIZE * IMAGE_WATERMARK_ICON_ASPECT) + Math.round(MIN_FONT_SIZE * 0.35)
         : 0;
-      label = truncateTextToFit(candidate, MIN_FONT_SIZE, maxPillWidth - reservedPx);
+      label = await truncateTextToFit(candidate, MIN_FONT_SIZE, maxPillWidth - reservedPx, hasIcon);
       fontSize = MIN_FONT_SIZE;
     }
   }
@@ -412,9 +477,20 @@ export function buildWatermarkOverlay(options: {
   }
 
   const displayLabel = label ?? '';
+  let textWidth = 0;
+  if (displayLabel && hasIcon) {
+    textWidth = await measureRenderedTextWidth(displayLabel, fontSize);
+  } else if (displayLabel) {
+    textWidth = fontSize * estimateTextEmWidth(displayLabel);
+  }
   const pillWidth = Math.min(
     maxPillWidth,
-    Math.ceil(fontSize * (contentWidthEm(displayLabel, hasIcon) + PILL_HORIZONTAL_PADDING_EM)),
+    Math.ceil(
+      hasIcon
+        ? contentWidthPx(textWidth, fontSize, hasIcon, Boolean(displayLabel)) +
+            fontSize * PILL_HORIZONTAL_PADDING_EM
+        : fontSize * (contentWidthEm(displayLabel, hasIcon) + PILL_HORIZONTAL_PADDING_EM),
+    ),
   );
   const pillHeight = Math.min(maxPillHeight, Math.ceil(fontSize * PILL_HEIGHT_RATIO));
   const rx = Math.floor(pillHeight / 2);
@@ -451,7 +527,7 @@ export function buildWatermarkOverlay(options: {
   if (displayLabel) {
     const textNode =
       `<text x="${textX}" y="${textY}" text-anchor="${textAnchor}" ` +
-      `font-family="DejaVu Sans, Liberation Sans, Arial, Helvetica, sans-serif" ` +
+      `font-family="${WATERMARK_FONT_FAMILY}" ` +
       `font-size="${fontSize}" font-weight="600" fill="${paint.foreground}" fill-opacity="${paint.textOpacity}">${escapeSvgText(displayLabel)}</text>`;
     content += hasIcon ? `<g clip-path="url(#label)">${textNode}</g>` : textNode;
   }
@@ -519,7 +595,7 @@ export async function applyImageWatermark(
   }
 
   const resolved = resolveApplyOptions(watermark);
-  const overlay = buildWatermarkOverlay({
+  const overlay = await buildWatermarkOverlay({
     width,
     height,
     text: resolved.text,
