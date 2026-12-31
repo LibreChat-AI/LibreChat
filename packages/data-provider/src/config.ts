@@ -7173,6 +7173,8 @@ export const agentPluginsConfigSchema = z
         maxFiles: z.number().int().min(1).max(100_000).default(5000),
         /** Plugins one person may have, their own and those others share. */
         maxPerUser: z.number().int().min(1).max(10_000).default(50),
+        /** How long a version that an update replaced is kept after nobody gets it any more. */
+        keepReplacedMs: z.number().int().min(0).max(2_592_000_000).default(86_400_000),
         /** How long the download of a repository may take. */
         downloadTimeoutMs: z.number().int().min(1000).max(600_000).default(30_000),
         /** Unpacked packages each server process keeps on its disk for the runs that use them. Those

@@ -198,9 +198,9 @@ const signIns = async () =>
     .sort();
 const rows = async () =>
   Promise.all(records.map((name) => mongoose.models[name].countDocuments({})));
-const clear = (region?: string) =>
+const clear = (region?: string, methods: Partial<AllMethods> = {}) =>
   createPluginCleaner({
-    db,
+    db: { ...db, ...methods },
     store,
     clearSignIns,
     logger: { error: errors },
@@ -227,7 +227,9 @@ afterAll(async () => {
 afterEach(async () => {
   jest.clearAllMocks();
   uninstall.mockImplementation(deleteSignIn);
-  await Promise.all([...records, 'Token'].map((name) => mongoose.models[name].deleteMany({})));
+  await Promise.all(
+    [...records, 'Token', 'Agent'].map((name) => mongoose.models[name].deleteMany({})),
+  );
   await fs.rm(root, { recursive: true, force: true });
   await fs.mkdir(root);
 });
@@ -1102,6 +1104,252 @@ describe('removing', () => {
       value(await service().removeInstall(owner, plugin.id));
       expect(errors).toHaveBeenCalledTimes(1);
       expect(await db.getPluginInstall(owner.user.id, plugin.id)).toBeNull();
+    });
+  });
+
+  describe('and the versions that an update replaced', () => {
+    const url = 'https://docs.example.com/mcp';
+    /** Each address needs a new agreement; a text does not. */
+    const at = (path: string, text = 'one'): Files => ({
+      ...basic,
+      'notes.md': text,
+      'mcp.json': servers({ docs: { type: 'streamable-http', url: `${url}/${path}` } }),
+    });
+    const later = (days: number) => {
+      const real = Date.now();
+      return jest.spyOn(Date, 'now').mockReturnValue(real + days * 86_400_000);
+    };
+    /** The passes of some days, with the database's own clock left alone. */
+    const pass = async (days: number, methods?: Partial<AllMethods>, region?: string) => {
+      const time = later(days);
+      await mongoose.models.Plugin.updateMany(
+        { pruneAt: { $lte: new Date(Date.now()) } },
+        { $set: { pruneAt: new Date(0) } },
+      );
+      await clear(region, methods);
+      time.mockRestore();
+    };
+    const numbers = async (pluginId: string) =>
+      (await db.listStoredPluginVersions(pluginId)).map(({ number, clearedAt }) =>
+        clearedAt ? -number : number,
+      );
+    const join = async (who: PluginCaller, pluginId: string, accept: number) =>
+      value(await service().saveInstall(who, pluginId, { enabled: true, accept }));
+    const agreedBy = async (who: PluginCaller, pluginId: string) => {
+      const [plugin, install] = await Promise.all([
+        db.getPlugin(pluginId),
+        db.getPluginInstall(who.user.id, pluginId),
+      ]);
+      return plugin && install
+        ? (await db.getAgreedPluginVersion(plugin, install.version))?.number
+        : undefined;
+    };
+
+    it('stay for a day, and then only while somebody gets them', async () => {
+      const [owner, slow] = [caller(), caller()];
+      const { id: pluginId } = await add(owner, at('one'));
+      await share(pluginId, slow);
+      await join(slow, pluginId, 1);
+      value(await update(owner, pluginId, at('one', 'two')));
+      value(await update(owner, pluginId, at('two')));
+      value(await update(owner, pluginId, at('three')));
+      await pass(0);
+      expect(await numbers(pluginId)).toEqual([1, 2, 3, 4]);
+
+      await pass(2);
+      /** The first was replaced without a new agreement, the third by nobody who has it. */
+      expect(await numbers(pluginId)).toEqual([2, -3, 4]);
+      expect(await stored()).toHaveLength(2);
+      expect(await agreedBy(slow, pluginId)).toBe(2);
+      expect(await agreedBy(owner, pluginId)).toBe(4);
+
+      await join(slow, pluginId, 4);
+      /** A run of theirs may just have started with it. */
+      await pass(4);
+      expect(await numbers(pluginId)).toEqual([2, -3, 4]);
+      await pass(6);
+      expect(await numbers(pluginId)).toEqual([-2, -3, 4]);
+      expect(await stored()).toHaveLength(1);
+      expect((await db.listPluginsToPrune(9)).length).toBe(0);
+      expect((await mongoose.models.Plugin.findOne({ pluginId }).lean())?.pruneAt).toBeUndefined();
+
+      value(await update(owner, pluginId, at('four')));
+      expect(value(await service().get(slow, pluginId)).added).toEqual([
+        expect.objectContaining({ kind: 'server', value: expect.stringContaining('/four') }),
+      ]);
+      await service().remove(owner, pluginId);
+      await clear();
+      expect(await rows()).toEqual([0, 0, 0, 0]);
+      expect(await stored()).toEqual([]);
+    });
+
+    it('stay while an agent has them, and never come back as something older', async () => {
+      const owner = caller();
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('two')));
+      const agent = await db.createAgent({
+        id: `agent_${id()}`,
+        provider: 'openAI',
+        model: 'a-model',
+        author: new mongoose.Types.ObjectId(owner.user.id),
+        plugins: [{ id: pluginId, version: 2 }],
+      });
+      value(await update(owner, pluginId, at('three')));
+      await pass(0);
+      await pass(2);
+      expect(await numbers(pluginId)).toEqual([-1, 2, 3]);
+      const give = (version: number) =>
+        db.updateAgent({ id: agent.id }, { plugins: [{ id: pluginId, version }] });
+      await give(3);
+      await pass(4);
+      /** Set back in time: the day starts anew. */
+      await give(2);
+      await pass(6);
+      await give(3);
+      await pass(8);
+      expect(await numbers(pluginId)).toEqual([-1, 2, 3]);
+      await pass(10);
+      expect(await numbers(pluginId)).toEqual([-1, -2, 3]);
+      const plugin = await db.getPlugin(pluginId);
+      /** As an old state of the agent would ask for it. */
+      expect(plugin && (await db.getAgreedPluginVersion(plugin, 2))).toBeNull();
+      expect(plugin && (await db.getAgreedPluginVersion(plugin, 1))).toBeNull();
+    });
+
+    it('take the sign-ins to servers that only they had', async () => {
+      const [owner, reader] = [caller(), caller()];
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('one', 'two')));
+      value(await update(owner, pluginId, at('two')));
+      const [first, second] = (await db.listPluginServers(pluginId)).map(({ name }) => name);
+      const keep = async (name: string) =>
+        db.createToken({
+          userId: reader.user.id,
+          type: 'mcp_oauth',
+          identifier: `mcp:${name}`,
+          token: 'x',
+          expiresIn: 600,
+        });
+      await keep(first);
+      await keep(second);
+      await pass(0);
+      await pass(2);
+      expect(await numbers(pluginId)).toEqual([-2, 3]);
+      expect(await signIns()).toEqual([`${reader.user.id} mcp:${second}`]);
+    });
+
+    it('are looked at again when an update comes while others are cleared', async () => {
+      const owner = caller();
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('one', 'two')));
+      const remove = disk.deleteFile.getMockImplementation();
+      disk.deleteFile.mockImplementationOnce(async (...file) => {
+        value(await update(owner, pluginId, at('one', 'three')));
+        await remove?.(...file);
+      });
+      await pass(0);
+      await pass(2);
+      expect(await numbers(pluginId)).toEqual([2, 3]);
+      await pass(4);
+      await pass(6);
+      expect(await numbers(pluginId)).toEqual([3]);
+      expect(await stored()).toHaveLength(1);
+    });
+
+    it('stay for a day after an update that gave their people something newer', async () => {
+      const [owner, slow] = [caller(), caller()];
+      const { id: pluginId } = await add(owner, at('one'));
+      await share(pluginId, slow);
+      await join(slow, pluginId, 1);
+      const docs = (path: string) => ({ type: 'streamable-http', url: `${url}/${path}` });
+      const both = servers({ docs: docs('one'), more: docs('two') });
+      value(await update(owner, pluginId, { ...at('one'), 'mcp.json': both }));
+      await pass(0);
+      await pass(3);
+      expect(await agreedBy(slow, pluginId)).toBe(1);
+      /** Without what waited for a yes, so that it reaches everybody at once. */
+      value(await update(owner, pluginId, at('one', 'two')));
+      expect(await agreedBy(slow, pluginId)).toBe(3);
+      await pass(4);
+      expect((await numbers(pluginId))[0]).toBe(1);
+      await pass(6);
+      expect(await numbers(pluginId)).toEqual([3]);
+    });
+
+    it('leave the sign-ins to a server that an update brings back at that moment', async () => {
+      const owner = caller();
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('two')));
+      const [{ name }] = await db.listPluginServers(pluginId);
+      await db.createToken({
+        userId: owner.user.id,
+        type: 'mcp_oauth',
+        identifier: `mcp:${name}`,
+        token: 'x',
+        expiresIn: 600,
+      });
+      await pass(0);
+      await pass(2, {
+        setPluginVersionsUnused: async (...input) => {
+          await db.setPluginVersionsUnused(...input);
+          if (input[2]) {
+            value(await update(owner, pluginId, at('one', 'three')));
+          }
+        },
+      });
+      expect(await numbers(pluginId)).toEqual([-1, 2, 3]);
+      expect(await signIns()).toEqual([`${owner.user.id} mcp:${name}`]);
+    });
+
+    it('leave no sign-in behind when servers of two regions clear them at once', async () => {
+      const owner = caller();
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('one', 'two')));
+      value(await update(owner, pluginId, at('two')));
+      for (const [number, storageRegion] of [
+        [1, 'eu'],
+        [2, 'us'],
+      ] as const) {
+        await mongoose.models.PluginVersion.updateOne(
+          { pluginId, number },
+          { $set: { 'storage.storageRegion': storageRegion } },
+        );
+      }
+      const [{ name }] = await db.listPluginServers(pluginId);
+      await db.createToken({
+        userId: owner.user.id,
+        type: 'mcp_oauth',
+        identifier: `mcp:${name}`,
+        token: 'x',
+        expiresIn: 600,
+      });
+      await pass(0);
+      await pass(
+        2,
+        {
+          dropPluginVersion: async (...input) => {
+            await clear('us');
+            await db.dropPluginVersion(...input);
+          },
+        },
+        'eu',
+      );
+      expect(await numbers(pluginId)).toEqual([-2, 3]);
+      expect(await signIns()).toEqual([]);
+    });
+
+    it('are tried again later when one cannot be cleared', async () => {
+      const owner = caller();
+      const { id: pluginId } = await add(owner, at('one'));
+      value(await update(owner, pluginId, at('two')));
+      await pass(0);
+      disk.deleteFile.mockImplementationOnce(() => Promise.reject(new Error('down')));
+      await pass(2);
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(await numbers(pluginId)).toEqual([1, 2]);
+      await pass(3);
+      expect(await numbers(pluginId)).toEqual([-1, 2]);
+      expect(await stored()).toHaveLength(1);
     });
   });
 
