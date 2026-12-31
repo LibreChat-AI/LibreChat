@@ -9,6 +9,7 @@ import type { MenuItemProps } from '~/common/menus';
 import type { Edit, Ended } from './edit/useEdit';
 import type { Cursor } from './edit/Field';
 import { useArtifactFileQuery, useSaveArtifactFileMutation } from '~/data-provider/Exhibits';
+import useLoadFailure, { canRetryError } from '~/hooks/useLoadFailure';
 import useLocalize from '~/hooks/useLocalize';
 import { toEditable } from './edit/text';
 import Field from './edit/Field';
@@ -161,12 +162,14 @@ export default function Code({
   const draft = edit?.draft?.from === number ? edit.draft : undefined;
   /** A changed file is drawn from the draft, also when the file can no longer be asked for. */
   const own = file && draft?.files[file.path];
-  const { data, isError, refetch } = useArtifactFileQuery(
+  const fileQuery = useArtifactFileQuery(
     artifactId,
     number,
     file?.path ?? '',
     file !== undefined && !isLarge && !own,
   );
+  const { data } = fileQuery;
+  const fileFailure = useLoadFailure(fileQuery, `${artifactId}:${number}:${file?.path ?? ''}`);
   if (!file) {
     return null;
   }
@@ -231,16 +234,18 @@ export default function Code({
     if (data && data.text !== null) {
       return <Text key={file.path} path={file.path} text={data.text} />;
     }
-    if (isError) {
+    if (fileFailure) {
+      const retryable = canRetryError(fileFailure.error);
       return (
         <RetryableError
           autoRetry={false}
-          onRetry={() => void refetch()}
+          onRetry={retryable ? fileFailure.retry : undefined}
+          isRetrying={fileFailure.isRetrying}
           title={localize('com_ui_exhibit_file_error')}
-          detail={localize('com_ui_exhibit_error_info')}
+          detail={retryable ? localize('com_ui_exhibit_error_info') : undefined}
           labels={{
             retry: localize('com_ui_retry'),
-            retrying: localize('com_ui_loading'),
+            retrying: localize('com_agents_error_retrying'),
             countdown: () => '',
           }}
         />

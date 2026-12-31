@@ -438,7 +438,7 @@ test.describe('narrow viewport, zoom, RTL, and date-format controls', () => {
     // Error state renders an alert inside the constrained dialog
     keysMode = 'error';
     const errorDialog = await openApiKeysDialog(page);
-    await expect(errorDialog.getByRole('alert')).toContainText('Failed to load API keys');
+    await expect(errorDialog.getByRole('alert')).toContainText("Couldn't load API keys");
     await expectNoHorizontalOverflow(page, errorDialog);
   });
 });

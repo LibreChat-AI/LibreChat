@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { ExternalLink, Gitlab } from 'lucide-react';
 import { apiBaseUrl } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Gitlab, RotateCw } from 'lucide-react';
 import {
   Alert,
   Button,
   Chip,
+  ErrorCard,
   OGDialog,
   OGDialogTemplate,
   OGDialogTrigger,
@@ -26,9 +27,9 @@ import {
   pullRequestSignInSession,
 } from '~/data-provider';
 import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { Blank, Line, Picture } from './Place';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 export const PROVIDERS: Record<
   PullRequestProvider,
@@ -149,6 +150,41 @@ export default function ConnectedAccounts({
   /** The startup config only until the status loads: after that a grant whose app is gone may
    *  belong to any provider, so the row names it only as an account. */
   const provider = status.data != null ? status.data.provider : startupConfig?.pullRequestsConnect;
+
+  const refetchStatus = (options: { cancelRefetch: boolean }) => {
+    keepFocus.current = true;
+    /** Taken before the request: an answer that the app is gone hides this row, Retry with it. */
+    const fallback = groupRef.current?.closest<HTMLElement>('[role="tabpanel"], [role="dialog"]');
+    return status.refetch(options).then((result) => {
+      if (result.isError) {
+        keepFocus.current = false;
+      }
+      /** After React has applied the answer: move focus left behind by the unmounted Retry button. */
+      setTimeout(() => {
+        if (groupRef.current == null) {
+          keepFocus.current = false;
+          if (focusLost(fallback)) {
+            fallback?.focus();
+          }
+          return;
+        }
+        if (!keepFocus.current) {
+          return;
+        }
+        keepFocus.current = false;
+        const target = actionRef.current?.isConnected ? actionRef.current : fallback;
+        if (target != null && focusLost(target)) {
+          target.focus();
+        }
+      }, 0);
+      return result;
+    });
+  };
+  const statusFailure = useQueryFailure(
+    { ...status, refetch: refetchStatus },
+    provider ?? undefined,
+  );
+
   if (!revocable && (connectedOnly || provider == null || status.data?.configured === false)) {
     return null;
   }
@@ -228,66 +264,18 @@ export default function ConnectedAccounts({
     });
   };
 
-  const retry = () => {
-    keepFocus.current = true;
-    /** Taken before the request: an answer that the app is gone hides this row, Retry with it. */
-    const fallback = groupRef.current?.closest<HTMLElement>('[role="tabpanel"], [role="dialog"]');
-    status.refetch().then((result) => {
-      if (result.isError) {
-        keepFocus.current = false;
-      }
-      /** After React has applied the answer: focus left on nothing goes to the panel. */
-      setTimeout(() => {
-        const lost = focusLost(fallback);
-        if (groupRef.current == null && lost) {
-          fallback?.focus();
-        }
-      }, 0);
-    });
-  };
-
-  let statusContent = (
-    <Chip tone="neutral" leading={<Spinner className="shrink-0" size={12} aria-hidden="true" />}>
-      {localize('com_ui_pr_account_checking')}
-    </Chip>
-  );
-  let action = <Skeleton className="h-8 w-24 rounded-lg" aria-hidden="true" />;
-
-  const statusError = (
-    <Chip
-      tone="error"
-      leading={
-        <CompactStatusDot
-          isInitializing={false}
-          serverStatus={{ connectionState: 'error', requiresOAuth: false }}
-        />
-      }
-    >
-      {localize('com_ui_pr_account_status_error')}
-    </Chip>
-  );
-
-  /** A grant known to be removable stays removable while a later status check fails. */
-  if (status.isError && !revocable) {
-    statusContent = statusError;
-    action = (
-      <Button
-        ref={bindAction}
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label={localize('com_ui_retry')}
-        aria-busy={status.isFetching}
-        onClick={retry}
-      >
-        <RotateCw
-          className={cn('size-4', status.isFetching && 'animate-spin motion-reduce:animate-none')}
-          aria-hidden="true"
-        />
-        {localize('com_ui_retry')}
-      </Button>
+  let statusContent: JSX.Element | null =
+    statusFailure != null && status.data == null ? null : (
+      <Chip tone="neutral" leading={<Spinner className="shrink-0" size={12} aria-hidden="true" />}>
+        {localize('com_ui_pr_account_checking')}
+      </Chip>
     );
-  } else if (status.data?.connected === true) {
+  let action: JSX.Element | null =
+    statusFailure != null && status.data == null ? null : (
+      <Skeleton className="h-8 w-24 rounded-lg" aria-hidden="true" />
+    );
+
+  if (status.data?.connected === true) {
     statusContent = unused ? (
       <Chip
         tone="neutral"
@@ -355,10 +343,6 @@ export default function ConnectedAccounts({
     );
   }
 
-  if (status.isError && revocable) {
-    statusContent = statusError;
-  }
-
   /** The row in the provider's own window: the account itself, or its empty place. */
   const line = () => {
     const known = login ?? localize('com_ui_integrations_connected_to', { 0: name });
@@ -373,16 +357,8 @@ export default function ConnectedAccounts({
     const picture = (dim: boolean) =>
       login != null ? <Picture name={login} avatar={account?.avatar} dim={dim} /> : tile;
     if (revocable) {
-      let note = unused ? localize('com_ui_pr_account_not_in_use') : undefined;
-      if (status.isError) note = localize('com_ui_integrations_account_error');
+      const note = unused ? localize('com_ui_pr_account_not_in_use') : undefined;
       return { picture: picture(unused), name: known, note, muted: login == null };
-    }
-    if (status.isError) {
-      return {
-        picture: <Blank />,
-        name: localize('com_ui_integrations_account_error'),
-        muted: true,
-      };
     }
     if (status.data == null) {
       return { picture: <Blank busy />, name: localize('com_ui_pr_account_checking'), muted: true };
@@ -399,6 +375,17 @@ export default function ConnectedAccounts({
     }
     return { picture: <Blank />, name: localize('com_ui_pr_account_not_connected'), muted: true };
   };
+
+  const loadErrorCard = statusFailure != null && (
+    <ErrorCard
+      inline={compact}
+      message={localize(
+        compact ? 'com_ui_integrations_account_error' : 'com_ui_pr_account_status_error',
+      )}
+      manualRetryFailed={statusFailure.manualRetryFailed}
+      action={retryAction(statusFailure, localize('com_ui_retry'))}
+    />
+  );
 
   return (
     <OGDialog
@@ -423,13 +410,15 @@ export default function ConnectedAccounts({
         aria-label={compact ? name : undefined}
         aria-labelledby={compact ? undefined : labelId}
         aria-describedby={compact ? undefined : descriptionId}
-        aria-busy={status.isLoading}
+        aria-busy={status.isLoading && statusFailure == null}
         className="flex flex-col gap-3"
       >
         {compact ? (
-          <Line live {...line()}>
-            {action}
-          </Line>
+          (status.data != null || statusFailure == null) && (
+            <Line live {...line()}>
+              {action}
+            </Line>
+          )
         ) : (
           <div className="flex items-center gap-3">
             <span
@@ -445,7 +434,7 @@ export default function ConnectedAccounts({
                 <p id={labelId} className="text-text-primary text-sm font-medium">
                   {name}
                 </p>
-                <div role="status">{statusContent}</div>
+                {statusContent != null && <div role="status">{statusContent}</div>}
               </div>
               <p id={descriptionId} className="text-text-secondary text-xs">
                 {localize(
@@ -453,9 +442,10 @@ export default function ConnectedAccounts({
                 )}
               </p>
             </div>
-            <div className="shrink-0">{action}</div>
+            {action != null && <div className="shrink-0">{action}</div>}
           </div>
         )}
+        {loadErrorCard}
         {connectError != null && <Alert variant="error">{localize(connectError)}</Alert>}
       </div>
 

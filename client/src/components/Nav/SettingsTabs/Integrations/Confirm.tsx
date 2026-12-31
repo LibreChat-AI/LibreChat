@@ -1,6 +1,7 @@
 import {
   Alert,
   Button,
+  ErrorCard,
   Spinner,
   AlertDialog,
   AlertDialogCancel,
@@ -11,6 +12,7 @@ import {
   AlertDialogDescription,
 } from '@librechat/client';
 import type { ReactNode, RefObject } from 'react';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useEventConnectionUsage } from '~/data-provider/Events';
 import { useLocalize } from '~/hooks';
 
@@ -98,19 +100,29 @@ export default function Confirm({
 function Usage({ id, open }: { id: string; open: boolean }) {
   const localize = useLocalize();
   const usage = useEventConnectionUsage(id, open);
-  let count = localize('com_ui_events_connection_usage_loading');
-  if (usage.data != null) {
-    count = localize('com_ui_events_connection_usage', {
-      0: usage.data.subscriptions,
-      1: usage.data.watches,
-    });
-  } else if (usage.isError) {
-    count = localize('com_ui_events_connection_usage_error');
-  }
+  const usageFailure = useQueryFailure(usage, `${id}:${open}`);
   return (
-    <>
+    <div className="space-y-2">
       <p>{localize('com_ui_integrations_events_stop')}</p>
-      <p>{count}</p>
-    </>
+      {usage.isLoading && usageFailure == null && (
+        <p>{localize('com_ui_events_connection_usage_loading')}</p>
+      )}
+      {usage.data != null && (
+        <p>
+          {localize('com_ui_events_connection_usage', {
+            0: usage.data.subscriptions,
+            1: usage.data.watches,
+          })}
+        </p>
+      )}
+      {usageFailure != null && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_events_connection_usage_error')}
+          manualRetryFailed={usageFailure.manualRetryFailed}
+          action={retryAction(usageFailure, localize('com_ui_retry'))}
+        />
+      )}
+    </div>
   );
 }

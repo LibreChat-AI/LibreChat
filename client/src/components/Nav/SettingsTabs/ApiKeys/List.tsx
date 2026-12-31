@@ -1,7 +1,7 @@
 import { KeyRound } from 'lucide-react';
-import { EmptyState, Spinner } from '@librechat/client';
+import { EmptyState, ErrorCard, Spinner } from '@librechat/client';
 import { useGetAgentApiKeysQuery } from 'librechat-data-provider/react-query';
-import { ErrorCard } from '~/components/ui';
+import useLoadFailure, { retryAction } from '~/hooks/useLoadFailure';
 import { useLocalize } from '~/hooks';
 import Item from './Item';
 
@@ -11,9 +11,11 @@ type ListProps = {
 
 export default function List({ headingId }: ListProps) {
   const localize = useLocalize();
-  const { data, isLoading, isError, isFetching, refetch } = useGetAgentApiKeysQuery();
+  const query = useGetAgentApiKeysQuery();
+  const failure = useLoadFailure(query);
+  const { data, isLoading } = query;
 
-  if (isLoading) {
+  if (isLoading && failure == null) {
     return (
       <div
         role="status"
@@ -26,15 +28,12 @@ export default function List({ headingId }: ListProps) {
     );
   }
 
-  if (isError && data == null) {
+  if (failure != null) {
     return (
       <ErrorCard
         message={localize('com_ui_api_keys_load_error')}
-        action={{
-          label: localize('com_ui_retry'),
-          onClick: () => void refetch(),
-          disabled: isFetching,
-        }}
+        manualRetryFailed={failure.manualRetryFailed}
+        action={retryAction(failure, localize('com_ui_retry'))}
       />
     );
   }

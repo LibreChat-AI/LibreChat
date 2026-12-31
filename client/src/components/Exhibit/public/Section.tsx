@@ -1,6 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
-import { Button, Dropdown, Input, Radio, Spinner, useToastContext } from '@librechat/client';
+import {
+  Button,
+  Dropdown,
+  ErrorCard,
+  Input,
+  Radio,
+  Spinner,
+  useToastContext,
+} from '@librechat/client';
 import type { TArtifactKind, TArtifactLink, TArtifactLinkEnds } from 'librechat-data-provider';
 import type { MouseEvent, RefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
@@ -10,6 +18,7 @@ import {
   useSaveArtifactLinkMutation,
   useWithdrawArtifactLinkMutation,
 } from '~/data-provider/Exhibits';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { usePublicLinksOffered } from './offer';
 import useLocalize from '~/hooks/useLocalize';
@@ -81,6 +90,7 @@ export default function Section({
     permission: Permissions.SHARE_PUBLIC,
   });
   const query = useArtifactLinkQuery(artifactId, isOffered);
+  const loadFailure = useQueryFailure(query, artifactId);
   const save = useSaveArtifactLinkMutation(artifactId);
   const withdraw = useWithdrawArtifactLinkMutation(artifactId);
   const link = query.data?.link ?? null;
@@ -233,13 +243,18 @@ export default function Section({
         </h3>
         <p className="text-text-secondary text-xs">{localize(info)}</p>
       </div>
-      {query.isLoading && <Spinner className="size-4" aria-label={localize('com_ui_loading')} />}
-      {query.isError && (
-        <p role="alert" className="text-text-secondary text-sm">
-          {localize('com_ui_exhibit_public_failed_load')}
-        </p>
+      {query.isLoading && !loadFailure && (
+        <Spinner className="size-4" aria-label={localize('com_ui_loading')} />
       )}
-      {query.isSuccess && (
+      {loadFailure && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_exhibit_public_failed_load')}
+          manualRetryFailed={loadFailure.manualRetryFailed}
+          action={retryAction(loadFailure, localize('com_ui_retry'))}
+        />
+      )}
+      {query.data != null && (
         <>
           {link && (
             <div className="flex items-center gap-2">

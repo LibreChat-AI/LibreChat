@@ -3,7 +3,7 @@ import { INSIGHTS_SEARCH_MAX_LENGTH, INSIGHTS_SEARCH_MIN_LENGTH } from 'librecha
 import {
   SectionIcons,
   EmptyState,
-  Alert,
+  ErrorCard,
   Button,
   Skeleton,
   TableRow,
@@ -15,6 +15,7 @@ import {
   Table,
 } from '@librechat/client';
 import type { TInsightsParams } from 'librechat-data-provider';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useInsightsConversationsQuery } from '~/data-provider';
 import { formatRecentChatDate } from './dates';
 import { compact, exact } from './format';
@@ -95,13 +96,18 @@ export default function Conversations({
   }, [next, search]);
 
   const query = useInsightsConversationsQuery({ ...params, search, page, pageSize });
+  const rawFailure = useQueryFailure(query, JSON.stringify([params, next, page]));
+  const failure = next === search ? rawFailure : null;
   const rows = query.data?.conversations ?? [];
   const pages = query.data?.pages ?? 1;
   /** Placeholders stand in for the rows from the first keystroke that asks for a different
    *  query, through the debounce and the request, until the answer to what is typed arrives;
    *  typing back to the shown query brings its rows straight back. A new page does the same,
    *  and a background refresh of the same page leaves the rows alone. */
-  const loading = next !== search || query.isLoading || (query.isFetching && query.isPreviousData);
+  const loading =
+    next !== search ||
+    (query.isLoading && failure == null) ||
+    (query.isFetching && query.isPreviousData);
   const placeholders = rows.length > 0 ? rows.length : pageSize;
 
   return (
@@ -116,7 +122,7 @@ export default function Conversations({
           onClear={() => setInput('')}
           value={input}
           containerClassName="w-full @xl/insights:w-72"
-          resultCount={loading || query.isError ? undefined : rows.length}
+          resultCount={loading || failure != null ? undefined : rows.length}
           hasMoreResults={pages > 1}
         />
       }
@@ -155,17 +161,16 @@ export default function Conversations({
       )}
       {/* A failed load or refresh says so, above any rows it kept, instead of reading as an
         empty period. */}
-      {query.isError && !query.isFetching && (
-        <Alert variant="error" className="mb-3">
-          <span className="flex flex-wrap items-center justify-between gap-2">
-            {localize('com_insights_conversations_error')}
-            <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
-          </span>
-        </Alert>
+      {failure && (
+        <ErrorCard
+          inline
+          className={rows.length > 0 ? 'mb-3' : undefined}
+          message={localize('com_insights_conversations_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
-      {!loading && !query.isError && rows.length === 0 && (
+      {!loading && !failure && rows.length === 0 && (
         <EmptyState
           icon={SectionIcons.insights}
           title={localize(search ? 'com_insights_no_search_results' : 'com_insights_empty_period')}

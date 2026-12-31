@@ -1103,9 +1103,45 @@ it('has no confirmation action when no trusted target resolver is installed', as
 it('shows API errors and retries without silently accepting a grant', async () => {
   jest.mocked(dataService.getScheduleMCPConsent).mockRejectedValueOnce(new Error('offline'));
   display();
-  expect(await screen.findByText('com_ui_schedule_consent_error')).toBeVisible();
+  expect(await screen.findByText('com_ui_schedule_consent_load_error')).toBeVisible();
   await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
   expect(await screen.findByText('warehouse')).toBeVisible();
+});
+
+it('omits Retry on 403/404 and keeps loaded grant choices on refresh or confirm failure', async () => {
+  jest
+    .mocked(dataService.getScheduleMCPConsent)
+    .mockRejectedValueOnce({ isAxiosError: true, response: { status: 403 } });
+  display();
+  const forbidden = await screen.findByRole('alert');
+  expect(forbidden).toHaveTextContent('com_ui_schedule_consent_load_error');
+  expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  cleanup();
+
+  jest.mocked(dataService.getScheduleMCPConsent).mockResolvedValueOnce(view);
+  jest.mocked(dataService.confirmScheduleMCPConsent).mockRejectedValueOnce(new Error('conflict'));
+  const client = display();
+  const queryBox = await screen.findByRole('checkbox', { name: 'query' });
+  await userEvent.click(queryBox);
+  const hours = screen.getByRole('spinbutton');
+  await userEvent.clear(hours);
+  await userEvent.type(hours, '6');
+
+  jest.mocked(dataService.getScheduleMCPConsent).mockRejectedValueOnce(new Error('refresh failed'));
+  await client.invalidateQueries();
+  expect(await screen.findByText('com_ui_schedule_consent_load_error')).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: 'query' })).toBeChecked();
+  expect(screen.getByRole('spinbutton')).toHaveValue(6);
+
+  jest.mocked(dataService.getScheduleMCPConsent).mockResolvedValue(view);
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  await waitFor(() =>
+    expect(screen.queryByText('com_ui_schedule_consent_load_error')).not.toBeInTheDocument(),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_schedule_consent_confirm' }));
+  expect(await screen.findByText('com_ui_schedule_consent_error')).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: 'query' })).toBeChecked();
+  expect(screen.getByRole('spinbutton')).toHaveValue(6);
 });
 it('reports a stale confirmation and reloads the current offer', async () => {
   jest.mocked(dataService.confirmScheduleMCPConsent).mockRejectedValueOnce(new Error('conflict'));

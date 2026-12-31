@@ -209,7 +209,7 @@ it('offers a retry after a failure, and hides itself without access or data that
   load.mockResolvedValueOnce(report([]));
   const first = show();
   expect(await screen.findByText(translation.com_ui_fixes_error)).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: translation.com_agents_error_retry }));
+  await user.click(screen.getByRole('button', { name: translation.com_ui_retry }));
   expect(await screen.findByText(translation.com_ui_fixes_none)).toBeInTheDocument();
   first.unmount();
 

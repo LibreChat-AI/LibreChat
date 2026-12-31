@@ -558,7 +558,7 @@
       "count": 2
     },
     "shadcn/no-restyle": {
-      "count": 23
+      "count": 20
     }
   },
   "client/src/components/ui/AdminSettingsDialog.tsx": {

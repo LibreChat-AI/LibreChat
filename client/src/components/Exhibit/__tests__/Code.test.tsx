@@ -219,7 +219,7 @@ describe('a file that is not shown', () => {
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith({
         status: 'error',
-        message: 'The file could not be loaded',
+        message: "Couldn't load this file",
       }),
     );
     expect(get).toHaveBeenCalledWith('one');
