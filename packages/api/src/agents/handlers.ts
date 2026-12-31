@@ -2492,7 +2492,12 @@ async function handleWorkspaceFileRead(
     );
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      if (lacksPictures && error.upstreamCode === 'READ_LIMIT_EXCEEDED') return updateFirst();
+      if (error.upstreamCode === 'READ_LIMIT_EXCEEDED') {
+        if (lacksPictures) return updateFirst();
+        /** Too large for text, but a picture has a limit of its own and needs no telling name. */
+        const picture = isNamedPicture ? null : await readPicture();
+        if (picture != null) return picture;
+      }
       throw explainWorkspacePathRejection(error, 'read', `workspace/${filePath}`);
     }
     if (signal?.aborted === true && isAbortError(error)) throw error;

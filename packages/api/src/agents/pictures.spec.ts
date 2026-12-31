@@ -157,6 +157,17 @@ const text = (content: string) =>
     truncated: false,
   }));
 
+const tooLarge = () =>
+  jest
+    .fn()
+    .mockRejectedValue(
+      new WorkspaceToolHttpError(
+        'rejected',
+        422,
+        JSON.stringify({ code: 'READ_LIMIT_EXCEEDED', error: 'too large' }),
+      ),
+    );
+
 describe('pictures from a connected computer', () => {
   it('reach the model as they are when every provider takes them', async () => {
     const png = await picture(300, 200).png().toBuffer();
@@ -265,18 +276,7 @@ describe('when a picture cannot be shown', () => {
   it.each<[string, ToolExecuteOptions['readWorkspaceFile']]>([
     ['a PNG as text', text('\uFFFDPNG\r\n\u001a\n\0\0\0\rIHDR')],
     ['a picture as text without a zero byte', text('\uFFFD\uFFFD\uFFFD')],
-    [
-      'that the file is too large',
-      jest
-        .fn()
-        .mockRejectedValue(
-          new WorkspaceToolHttpError(
-            'rejected',
-            422,
-            JSON.stringify({ code: 'READ_LIMIT_EXCEEDED', error: 'too large' }),
-          ),
-        ),
-    ],
+    ['that the file is too large', tooLarge()],
   ])('an older program is named when it answers with %s', async (_label, readWorkspaceFile) => {
     const workspace = { readFileFeatures: undefined };
     const result = await read('workspace/a.png', { workspace, readWorkspaceFile });
@@ -395,6 +395,21 @@ describe('the content decides, not the name', () => {
 
     expect(result.content).toContain('Image: workspace/screenshot (');
     expect(await shown(result)).toMatchObject({ width: 3, height: 2 });
+  });
+
+  it('a picture with another name is shown when it is too large to be read as text', async () => {
+    answer = send(await picture(3, 2).png().toBuffer(), 'image/png');
+    const result = await read('workspace/screenshot.bin', { readWorkspaceFile: tooLarge() });
+
+    expect(result.content).toContain('Image: workspace/screenshot.bin (');
+  });
+
+  it('another file that is too large for text keeps its own error', async () => {
+    answer = () => refuse('NOT_AN_IMAGE');
+    const result = await read('workspace/data.bin', { readWorkspaceFile: tooLarge() });
+
+    expect(result.status).toBe('error');
+    expect(result.errorMessage).toContain('READ_LIMIT_EXCEEDED');
   });
 
   it.each([

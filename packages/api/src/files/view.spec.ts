@@ -79,6 +79,7 @@ function answering(place: ReturnType<typeof store>, run = 'answer-1', user = 'us
         data: { output },
         req: { ...req, user: { ...req.user, id: user } },
         metadata: { run_id: run, thread_id: 'chat-1' },
+        ownership: { agentId: 'agent-1', stepId: 'step-1' },
         artifactPromises,
         queueGeneratedFile,
         save: place.save,
@@ -115,6 +116,8 @@ describe('a picture that an agent looked at', () => {
     expect(answer.emit).toHaveBeenCalledWith(
       expect.objectContaining({
         viewed: true,
+        agentId: 'agent-1',
+        stepId: 'step-1',
         toolCallId: 'call-1',
         messageId: 'answer-1',
         conversationId: 'chat-1',

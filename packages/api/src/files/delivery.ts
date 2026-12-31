@@ -32,11 +32,15 @@ function keepViewed(
   {
     req,
     metadata,
+    ownership,
     toolCallId,
     artifactPromises,
     save,
     emit,
-  }: Pick<Parameters<typeof deliverImages>[0], 'req' | 'metadata' | 'save' | 'emit'> & {
+  }: Pick<
+    Parameters<typeof deliverImages>[0],
+    'req' | 'metadata' | 'ownership' | 'save' | 'emit'
+  > & {
     toolCallId: string;
     artifactPromises: Promise<unknown>[];
   },
@@ -58,6 +62,7 @@ function keepViewed(
       .then((file) => {
         const attachment = {
           ...file,
+          ...ownership,
           viewed: true,
           toolCallId,
           messageId: metadata.run_id,
@@ -80,6 +85,7 @@ export async function deliverImages({
   data,
   req,
   metadata,
+  ownership,
   artifactPromises,
   queueGeneratedFile,
   save,
@@ -98,6 +104,8 @@ export async function deliverImages({
   };
   req: SaveBase64ImageParams['req'];
   metadata: ToolEndCallbackMetadata & { provider?: string };
+  /** The agent and step that looked at a picture, for a chat where a call id is used twice. */
+  ownership?: { agentId?: string; stepId?: string };
   artifactPromises: Promise<unknown>[];
   queueGeneratedFile?: (file: Promise<TFile>, metadata: ToolEndCallbackMetadata) => void;
   save: (url: string, params: SaveBase64ImageParams) => Promise<TFile>;
@@ -113,6 +121,7 @@ export async function deliverImages({
     keepViewed(viewed, shown.image_url.url, {
       req,
       metadata,
+      ownership,
       toolCallId,
       artifactPromises,
       save,
