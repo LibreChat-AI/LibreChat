@@ -2220,6 +2220,11 @@ export const CODE_ENVIRONMENT_COMMAND_TIMEOUT_HARD_MAX_MS = 5 * 60_000;
 export const CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES = 200;
 /** Protocol-v1 read ceiling supported by existing workers. */
 export const CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES = 500;
+/** The largest picture that `read_file` fetches from a connected computer, and the default. */
+export const CODE_ENVIRONMENT_READ_IMAGE_MAX_BYTES: number = 10 * 1024 * 1024;
+/** Longest side, in pixels, that every provider takes, also for several pictures in one request. */
+export const CODE_ENVIRONMENT_READ_IMAGE_DEFAULT_DIMENSION = 2000;
+export const CODE_ENVIRONMENT_READ_IMAGE_HARD_MAX_DIMENSION = 8000;
 /**
  * Client retry horizon across Code API admission windows. Also the hard cap:
  * deployments may only lower it. `0` disables client retries, not the server's
@@ -2317,6 +2322,23 @@ export const codeEnvironmentUserConfigSchema = z
           .int()
           .min(1)
           .max(CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES)
+          .optional(),
+        /** Largest picture, in bytes, that `read_file` fetches from a connected computer.
+         * Omission keeps 10 MiB, which is also the most a worker sends. */
+        maxReadImageBytes: z
+          .number()
+          .int()
+          .min(1)
+          .max(CODE_ENVIRONMENT_READ_IMAGE_MAX_BYTES)
+          .optional(),
+        /** Longest side, in pixels, of the copy that the model and the chat get of a picture
+         * `read_file` viewed. Larger pictures are scaled down. Omission keeps 2000; some
+         * providers refuse larger ones when a request holds several. */
+        maxReadImageDimension: z
+          .number()
+          .int()
+          .min(200)
+          .max(CODE_ENVIRONMENT_READ_IMAGE_HARD_MAX_DIMENSION)
           .optional(),
         /** Maximum timeout a Bash invocation may request, and the default for a background call.
          * Omission preserves the historical 30-second command budget. Under maxRunTimeoutMs (or

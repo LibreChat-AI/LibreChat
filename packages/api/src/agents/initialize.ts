@@ -7,6 +7,7 @@ import {
   Constants,
   ErrorTypes,
   EModelEndpoint,
+  FileContext,
   EToolResources,
   canToolResourceConsume,
   paramEndpoints,
@@ -2138,7 +2139,10 @@ export async function initializeAgent(
       .filter((file): file is IMongoFile => file != null);
     conversationImageFiles = conversationImageFileIds
       .map((fileId) => hydratedFilesById.get(fileId))
-      .filter((file): file is IMongoFile => isEditableImageFile(file));
+      .filter(
+        (file): file is IMongoFile =>
+          isEditableImageFile(file) && file.context !== FileContext.viewed_image,
+      );
   }
   if (authorizedRunFiles !== undefined) {
     for (const file of authorizedRunFiles) {

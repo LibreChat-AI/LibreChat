@@ -78,6 +78,7 @@ import type { AskingToolBatchRequest } from './hitl/input';
 import type { BackgroundToolResultState } from './harvest';
 import type { SandboxTextReader } from '~/files/code/text';
 import type { WorkspaceEditMatching } from '~/code/edits';
+import type { ReadWorkspacePicture } from '~/code/fetch';
 import type { CodeExecutionContext } from './execution';
 import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
@@ -214,6 +215,7 @@ import {
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { FilesUnavailableError, getProvisionedFileNotice } from '~/files/provision/callback';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
+import { buildPictureResult, describePictureProblem, preparePicture } from '~/files/view';
 import { toInputRequired, createKeepAccess, getBackgroundAdvice } from '~/mcp/questions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { trackCalls, bindCallTrack, createProgramCallTracker } from '~/insights/tools';
@@ -245,6 +247,7 @@ import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
 import { isMcpImageToolName } from '~/files/watermark';
+import { resolvePictureLimits } from '~/code/picture';
 import { observeActionFailure } from '~/actions/save';
 import { createToolPreparation } from './preparation';
 import { MCPToolRateLimitError } from '~/mcp/errors';
@@ -741,6 +744,8 @@ interface ToolOptions {
     update: { content?: string; isBinary?: boolean },
     expectedFileId?: string,
   ) => Promise<void>;
+  /** Reads the bytes of a picture from an attached worker that announced the `image` feature. */
+  readWorkspacePicture?: ReadWorkspacePicture;
   /** Reads a bounded text range from an attached worker's logical workspace. */
   readWorkspaceFile?: (params: {
     file_path: string;
@@ -1945,100 +1950,23 @@ function buildBinaryFileError(filePath: string, ext: string): string {
 }
 
 /**
- * Sandbox file extensions `read_file` attempts to inline as visual content.
+ * File extensions `read_file` attempts to inline as visual content.
  * The extension only decides ROUTING (try the base64 image read vs the text
  * / bash path); the emitted MIME comes from the magic-byte sniff so the
  * declared type always matches the actual bytes. Scoped to the four raster
  * formats the providers accept in tool results (`IMAGE_MIMES`); other image
  * extensions (`.bmp`, `.tiff`, `.svg`, ...) stay on the text / bash path.
  */
-const SANDBOX_IMAGE_EXTENSIONS = new Set<string>(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
-
-/**
- * Magic-byte sniff for the raster formats we inline. Preferred over the
- * extension so a mislabelled `.png` that is really a JPEG is declared with
- * the MIME the provider will actually validate the bytes against. Returns
- * `undefined` when the header matches none of the supported formats.
- */
-function sniffImageMime(buffer: Buffer): string | undefined {
-  if (buffer.length < 4) return undefined;
-  if (
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47
-  ) {
-    return 'image/png';
-  }
-  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  if (
-    buffer.length >= 6 &&
-    buffer[0] === 0x47 &&
-    buffer[1] === 0x49 &&
-    buffer[2] === 0x46 &&
-    buffer[3] === 0x38
-  ) {
-    return 'image/gif';
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer[0] === 0x52 &&
-    buffer[1] === 0x49 &&
-    buffer[2] === 0x46 &&
-    buffer[3] === 0x46 &&
-    buffer[8] === 0x57 &&
-    buffer[9] === 0x45 &&
-    buffer[10] === 0x42 &&
-    buffer[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  return undefined;
-}
-
-/**
- * Cheap structural check that the image bytes are complete, not just that the
- * header sniffed valid — a truncated/interrupted write can keep a valid magic
- * prefix while the body is missing, which would then fail `saveBase64Image`
- * resizing or the next provider request instead of the intended bash-hint
- * fallback. Only png (fixed 8-byte IEND trailer) and webp (self-describing
- * RIFF size) have a false-positive-free end marker; jpeg/gif can legitimately
- * carry trailing metadata, so those stay at header-level sniffing rather than
- * risk rejecting a valid file.
- */
-function isCompleteImage(buffer: Buffer, mime: string): boolean {
-  if (mime === 'image/png') {
-    if (buffer.length < 8) return false;
-    const iend = buffer.subarray(buffer.length - 8);
-    return (
-      iend[0] === 0x49 &&
-      iend[1] === 0x45 &&
-      iend[2] === 0x4e &&
-      iend[3] === 0x44 &&
-      iend[4] === 0xae &&
-      iend[5] === 0x42 &&
-      iend[6] === 0x60 &&
-      iend[7] === 0x82
-    );
-  }
-  if (mime === 'image/webp') {
-    if (buffer.length < 12) return false;
-    return buffer.readUInt32LE(4) === buffer.length - 8;
-  }
-  return true;
-}
+const IMAGE_EXTENSIONS = new Set<string>(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 
 /**
  * Builds the `read_file` success result for an image: a short text line the
  * model reads plus the `image_url` block in `artifact.content`. The SDK
  * folds `artifact.content` into what the model sees (Anthropic tool_result
  * or a trailing Human message for OpenAI/Google). The model-only marker keeps
- * the host tool-end callback from attaching every read to the chat: a read
- * loop over one file would otherwise show it once per call. Shared by the
- * skill-file and sandbox read paths so both surface images identically.
+ * the host tool-end callback from attaching every read to the chat. For
+ * skill files only: pictures from a sandbox or a connected computer go
+ * through `preparePicture` and are shown in the chat once.
  */
 function buildImageArtifactResult(
   toolCallId: string,
@@ -2126,8 +2054,8 @@ function buildImageReadError(
  * bytes to vision-capable models instead of refusing them. Fetches the file
  * base64-encoded from the sandbox (`readSandboxImage`), verifies the decoded
  * length matches the size the sandbox reported (guards against codeapi
- * truncating a large `/exec` stdout into a corrupt image), sniffs the real
- * MIME, and returns the shared image-artifact result. Never throws: a
+ * truncating a large `/exec` stdout into a corrupt image), and prepares it the
+ * way pictures from a connected computer are prepared. Never throws: a
  * mislabeled or corrupt image degrades to the binary hint, while a failed
  * read reports what actually went wrong (see {@link buildImageReadError}).
  */
@@ -2218,17 +2146,80 @@ async function handleSandboxImageRead(
       `the sandbox returned ${buffer.length} of ${read.bytes} bytes (truncated transfer)`,
     );
   }
-  // Resolve the MIME from the actual bytes, never the extension: a file
-  // routed here by its `.png`/`.jpg`/... name whose header matches none of
-  // the supported formats is a mislabeled non-image (a renamed .txt/.pdf).
-  // Refuse it (and any truncated/incomplete image) with the bash hint
-  // instead of shipping bytes the provider would reject as a corrupt image.
-  const mimeType = sniffImageMime(buffer);
-  if (!mimeType || !isCompleteImage(buffer, mimeType)) {
-    return binaryHint();
+  const limits = resolvePictureLimits(codeExecutionContext?.codeEnvironmentConfigSchema);
+  const picture = await preparePicture(buffer, limits.maxDimension, signal);
+  if (!picture.ok) {
+    return picture.error.code === 'not_a_picture'
+      ? binaryHint()
+      : errorResult(tc, describePictureProblem(filePath, picture.error.code));
   }
   onSuccess?.();
-  return buildImageArtifactResult(tc.id, filePath, mimeType, buffer.length, read.base64);
+  return { toolCallId: tc.id, status: 'success', ...buildPictureResult(filePath, picture.value) };
+}
+
+/** The worker gave up on sending a picture, or its time ran out before it could say so. */
+const LATE_PICTURE_CODES: ReadonlySet<string> = new Set([
+  'EXECUTION_ABORTED',
+  'ASSIGNMENT_EXPIRED',
+]);
+
+/**
+ * Shows a picture from an attached workspace. Returns `null` when the worker found that the file
+ * is no picture, whatever its name says, so that the caller can read it as text.
+ */
+async function handleWorkspacePictureRead(
+  tc: ToolCallRequest,
+  filePath: string,
+  readWorkspacePicture: NonNullable<ToolExecuteOptions['readWorkspacePicture']>,
+  req: ServerRequest | undefined,
+  codeExecutionContext: CodeExecutionContext,
+  workspaceId: string,
+  signal?: AbortSignal,
+): Promise<ToolExecuteResult | null> {
+  const displayPath = `workspace/${filePath}`;
+  const filtered = filteredBinaryFileResult(tc, req, filePath);
+  if (filtered != null) {
+    return filtered;
+  }
+  const limits = resolvePictureLimits(codeExecutionContext.codeEnvironmentConfigSchema);
+  try {
+    const bytes = await readWorkspacePicture({
+      ...attachedWorkspaceMutationParams(codeExecutionContext, workspaceId, req, signal),
+      file_path: filePath,
+      max_bytes: limits.maxBytes,
+    });
+    const picture = await preparePicture(bytes, limits.maxDimension, signal);
+    return picture.ok
+      ? {
+          toolCallId: tc.id,
+          status: 'success',
+          ...buildPictureResult(displayPath, picture.value),
+        }
+      : errorResult(tc, describePictureProblem(displayPath, picture.error.code));
+  } catch (error) {
+    if (error instanceof WorkspaceToolHttpError) {
+      if (error.upstreamCode === 'NOT_AN_IMAGE') return null;
+      if (error.upstreamCode === 'READ_LIMIT_EXCEEDED') {
+        return errorResult(
+          tc,
+          `The picture "${displayPath}" is over the ${limits.maxBytes}-byte limit for viewing. Make a smaller copy with a command and read that one.`,
+        );
+      }
+      if (error.upstreamCode && LATE_PICTURE_CODES.has(error.upstreamCode)) {
+        return errorResult(
+          tc,
+          `The connected computer could not send the picture "${displayPath}" in time. Make a smaller copy with a command and read that one.`,
+        );
+      }
+      throw explainWorkspacePathRejection(error, 'read', displayPath);
+    }
+    if (signal?.aborted === true && isAbortError(error)) throw error;
+    logger.warn(
+      '[handleWorkspacePictureRead] Attached workspace picture read failed',
+      getSafeErrorMetadata(error),
+    );
+    return errorResult(tc, `"${filePath}" could not be read from the attached workspace.`);
+  }
 }
 
 /**
@@ -2265,7 +2256,7 @@ async function handleSandboxFileFallback(
     return handleWorkspaceFileRead(tc, filePath, options, req, codeExecutionContext, signal);
   }
   const ext = lowercaseExtension(filePath);
-  if (SANDBOX_IMAGE_EXTENSIONS.has(ext)) {
+  if (IMAGE_EXTENSIONS.has(ext)) {
     return handleSandboxImageRead(
       tc,
       filePath,
@@ -2428,6 +2419,35 @@ async function handleWorkspaceFileRead(
   if (filteredName != null) {
     return filteredName;
   }
+  const readWorkspacePicture = codeExecutionContext.codeWorkspace?.readFileFeatures?.includes(
+    'image',
+  )
+    ? options.readWorkspacePicture
+    : undefined;
+  const readPicture = async (): Promise<ToolExecuteResult | null> =>
+    readWorkspacePicture
+      ? handleWorkspacePictureRead(
+          tc,
+          filePath,
+          readWorkspacePicture,
+          req,
+          codeExecutionContext,
+          workspaceId,
+          signal,
+        )
+      : null;
+  const isNamedPicture = IMAGE_EXTENSIONS.has(lowercaseExtension(filePath));
+  /** An older worker reads every file as text, and a file with this name can be text. */
+  const lacksPictures = isNamedPicture && !readWorkspacePicture;
+  const updateFirst = (): ToolExecuteResult =>
+    errorResult(
+      tc,
+      `The LibreChat program on the connected computer cannot send pictures yet, so "workspace/${filePath}" cannot be shown. It has to be updated first.`,
+    );
+  if (isNamedPicture) {
+    const picture = await readPicture();
+    if (picture != null) return picture;
+  }
 
   try {
     const result = await readWorkspaceFile({
@@ -2452,13 +2472,15 @@ async function handleWorkspaceFileRead(
     if (filtered != null) {
       return filtered;
     }
+    if (lacksPictures && (looksBinary(result.content) || result.content.includes('\uFFFD'))) {
+      return updateFirst();
+    }
     if (looksBinary(result.content)) {
-      return {
-        toolCallId: tc.id,
-        status: 'error',
-        content: '',
-        errorMessage: `"${filePath}" appears to be a binary file and cannot be read as text.`,
-      };
+      const picture = isNamedPicture ? null : await readPicture();
+      return (
+        picture ??
+        errorResult(tc, `"${filePath}" appears to be a binary file and cannot be read as text.`)
+      );
     }
     return successResult(
       tc,
@@ -2471,6 +2493,12 @@ async function handleWorkspaceFileRead(
     );
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
+      if (error.upstreamCode === 'READ_LIMIT_EXCEEDED') {
+        if (lacksPictures) return updateFirst();
+        /** Too large for text, but a picture has a limit of its own and needs no telling name. */
+        const picture = isNamedPicture ? null : await readPicture();
+        if (picture != null) return picture;
+      }
       throw explainWorkspacePathRejection(error, 'read', `workspace/${filePath}`);
     }
     if (signal?.aborted === true && isAbortError(error)) throw error;

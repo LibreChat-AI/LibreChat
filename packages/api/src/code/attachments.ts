@@ -737,6 +737,7 @@ async function ensureAttachmentsIgnored({
       /** A rule past the part read could re-include a file, so only a whole read counts. */
       if (
         existing.operation !== 'read_file' ||
+        'encoding' in existing ||
         existing.truncated ||
         !ignoresWholeFolder(existing.content)
       ) {

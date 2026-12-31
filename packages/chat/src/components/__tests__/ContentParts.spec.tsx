@@ -2328,6 +2328,75 @@ describe('ContentParts: settled phases while the tail streams', () => {
     expect(new Set(mockFileLists).size).toBe(1);
   });
 
+  it('puts the pictures of several steps in one line under them', () => {
+    jest
+      .mocked(mapAttachments)
+      .mockImplementation(
+        jest.requireActual<typeof import('../../core/attachments')>('../../core/attachments')
+          .mapAttachments,
+      );
+    const viewed = (toolCallId: string, name: string) =>
+      ({
+        toolCallId,
+        viewed: true,
+        file_id: name,
+        filename: name,
+        filepath: `/images/${name}`,
+      }) as TAttachment;
+    render(
+      <ContentParts
+        {...baseProps}
+        content={[tool('tool-1'), tool('tool-2'), text('Fixed.')]}
+        attachments={[
+          viewed('tool-1', 'before.png'),
+          viewed('tool-2', 'after.png'),
+          viewed('tool-2', 'before.png'),
+        ]}
+      />,
+    );
+    jest.mocked(mapAttachments).mockImplementation(() => ({}));
+
+    expect(screen.getByTestId('viewed-pictures').childElementCount).toBe(2);
+    expect(screen.queryByTestId('attachment-group')).not.toBeInTheDocument();
+  });
+
+  it('gives the pictures of each phase a line of their own', () => {
+    jest
+      .mocked(mapAttachments)
+      .mockImplementation(
+        jest.requireActual<typeof import('../../core/attachments')>('../../core/attachments')
+          .mapAttachments,
+      );
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const viewed = (toolCallId: string) =>
+      ({
+        toolCallId,
+        viewed: true,
+        file_id: toolCallId,
+        filename: `${toolCallId}.png`,
+        filepath: `/images/${toolCallId}.png`,
+      }) as TAttachment;
+    render(
+      <ContentParts
+        {...baseProps}
+        content={[
+          tool('tool-1'),
+          summary('Looked at the page', 0, 1),
+          tool('tool-2'),
+          summary('Looked again', 2, 3),
+          text('Fixed.'),
+        ]}
+        attachments={[viewed('tool-1'), viewed('tool-2')]}
+      />,
+    );
+    jest.mocked(mapAttachments).mockImplementation(() => ({}));
+
+    expect(screen.getAllByTestId('viewed-pictures')).toHaveLength(2);
+    const complaints = errors.mock.calls.map(([message]) => String(message));
+    errors.mockRestore();
+    expect(complaints.filter((message) => message.includes('same key'))).toEqual([]);
+  });
+
   it('keeps one map of subagent-owned files while a later part streams', () => {
     jest
       .mocked(mapAttachments)

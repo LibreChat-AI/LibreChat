@@ -41,6 +41,8 @@ export interface ImageProps {
   height?: number;
   /** The stored file the picture is, which lets its window offer to edit an area of it. */
   fileId?: string;
+  /** A small preview of a fixed height that shows the upper part of a tall picture. */
+  thumbnail?: boolean;
 }
 
 const Image = ({
@@ -53,6 +55,7 @@ const Image = ({
   width,
   height,
   fileId,
+  thumbnail = false,
 }: ImageProps): React.JSX.Element => {
   const localize = useLocalize();
   const [isOpen, setIsOpen] = useState(false);
@@ -151,6 +154,20 @@ const Image = ({
     const downloadLabel = label
       ? `${localize('com_ui_download')} ${label}`
       : localize('com_ui_download');
+    if (thumbnail) {
+      const text = label ? `${label} — ${unavailableText}` : unavailableText;
+      return (
+        <div
+          role="img"
+          aria-label={text}
+          title={text}
+          data-testid="image-error-fallback"
+          className="border-border-light bg-surface-secondary text-text-secondary flex h-18 w-24 items-center justify-center rounded-lg border"
+        >
+          <ImageOff className="size-5" aria-hidden="true" />
+        </div>
+      );
+    }
     return (
       <div className={alignRight ? 'ms-auto' : undefined}>
         <div
@@ -204,9 +221,13 @@ const Image = ({
         aria-haspopup="dialog"
         onClick={() => setIsOpen(true)}
         className={cn(
-          'border-border-light text-text-secondary-alt relative mt-1 max-w-lg cursor-pointer overflow-hidden rounded-lg border shadow-md transition-shadow',
+          'border-border-light text-text-secondary-alt relative cursor-pointer overflow-hidden rounded-lg border',
+          thumbnail
+            ? 'hover:border-border-heavy block h-18 max-w-40 min-w-12 transition-colors'
+            : 'mt-1 max-w-lg shadow-md transition-shadow',
           'focus-visible:ring-text-primary focus-visible:ring-offset-surface-primary focus:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2',
-          hasDimensions ? sized : 'w-fit',
+          thumbnail && hasDimensions && 'aspect-[1/var(--chat-image-ratio)]',
+          !thumbnail && (hasDimensions ? sized : 'w-fit'),
           className,
         )}
         style={ratio}
@@ -219,9 +240,11 @@ const Image = ({
           onError={handleError}
           className={cn(
             'relative block text-transparent',
-            hasDimensions
-              ? 'size-full object-contain'
-              : cn('h-auto w-auto max-w-full', IMAGE_MAX_H),
+            thumbnail && 'size-full object-cover object-top',
+            !thumbnail &&
+              (hasDimensions
+                ? 'size-full object-contain'
+                : cn('h-auto w-auto max-w-full', IMAGE_MAX_H)),
           )}
         />
       </button>
