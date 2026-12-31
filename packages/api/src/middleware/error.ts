@@ -42,16 +42,52 @@ function isMongoServerError(err: unknown): err is MongoServerError {
   return err !== null && typeof err === 'object' && 'code' in err && err.code === 11000;
 }
 
-const BODY_PARSER_ERRORS: Record<string, { status: number; message: string }> = {
-  'entity.too.large': { status: 413, message: 'Request body is too large' },
-  'parameters.too.many': { status: 413, message: 'Too many request parameters' },
-  'charset.unsupported': { status: 415, message: 'Unsupported charset' },
-  'encoding.unsupported': { status: 415, message: 'Unsupported content encoding' },
-  'request.aborted': { status: 400, message: 'Request aborted' },
-  'request.size.invalid': { status: 400, message: 'Request size did not match content length' },
-  'querystring.parse.rangeError': { status: 400, message: 'Request body nesting is too deep' },
-  'entity.parse.failed': { status: 400, message: 'Invalid request body' },
-  'entity.verify.failed': { status: 403, message: 'Request verification failed' },
+const BODY_PARSER_ERRORS: Record<string, { status: number; code: string; message: string }> = {
+  'entity.too.large': {
+    status: 413,
+    code: 'request_too_large',
+    message: 'Request body is too large',
+  },
+  'parameters.too.many': {
+    status: 413,
+    code: 'too_many_parameters',
+    message: 'Too many request parameters',
+  },
+  'charset.unsupported': {
+    status: 415,
+    code: 'unsupported_charset',
+    message: 'Unsupported charset',
+  },
+  'encoding.unsupported': {
+    status: 415,
+    code: 'unsupported_encoding',
+    message: 'Unsupported content encoding',
+  },
+  'request.aborted': {
+    status: 400,
+    code: 'request_aborted',
+    message: 'Request aborted',
+  },
+  'request.size.invalid': {
+    status: 400,
+    code: 'request_size_invalid',
+    message: 'Request size did not match content length',
+  },
+  'querystring.parse.rangeError': {
+    status: 400,
+    code: 'request_depth_exceeded',
+    message: 'Request body nesting is too deep',
+  },
+  'entity.parse.failed': {
+    status: 400,
+    code: 'invalid_request_body',
+    message: 'Invalid request body',
+  },
+  'entity.verify.failed': {
+    status: 403,
+    code: 'request_verification_failed',
+    message: 'Request verification failed',
+  },
 };
 
 function getBodyParserStatus(err: object): number | undefined {
@@ -65,7 +101,9 @@ function getBodyParserStatus(err: object): number | undefined {
 }
 
 /** Matches client-error objects emitted by body-parser / raw-body without echoing raw input. */
-function getBodyParserError(err: unknown): { status: number; message: string } | undefined {
+function getBodyParserError(
+  err: unknown,
+): { status: number; code: string; message: string } | undefined {
   if (err === null || typeof err !== 'object' || !('type' in err) || typeof err.type !== 'string') {
     return undefined;
   }
@@ -80,7 +118,7 @@ function getBodyParserError(err: unknown): { status: number; message: string } |
   if (err.type !== 'entity.verify.failed' && status !== entry.status) {
     return undefined;
   }
-  return { status, message: entry.message };
+  return { status, code: entry.code, message: entry.message };
 }
 
 /** Type guard for CustomError with statusCode and body */
@@ -167,7 +205,10 @@ export const ErrorController = (
      */
     const bodyError = getBodyParserError(error);
     if (bodyError) {
-      return res.status(bodyError.status).send({ message: bodyError.message });
+      return res.status(bodyError.status).send({
+        code: bodyError.code,
+        message: bodyError.message,
+      });
     }
 
     if (isCustomError(error) && error.statusCode && error.body) {

@@ -7,6 +7,7 @@ import {
 } from 'librechat-data-provider';
 import type { SkillValues } from './values';
 import type { useLocalize } from '~/hooks';
+import { getBodyParserErrorKey } from '~/utils/errors';
 
 type Localize = ReturnType<typeof useLocalize>;
 
@@ -33,6 +34,14 @@ export interface SkillError {
 /** What a failed save means for the page: a stale version, a field the server rejected, or
  *  nothing more specific than that it did not work. */
 export function skillError(error: unknown, creating: boolean, localize: Localize): SkillError {
+  const bodyErrorKey = getBodyParserErrorKey(error);
+  if (bodyErrorKey) {
+    return {
+      conflict: false,
+      fields: [],
+      message: localize(bodyErrorKey),
+    };
+  }
   const response = (error as { response?: { status?: number; data?: ErrorBody } })?.response;
   const data = response?.data;
   const fallback = localize(creating ? 'com_ui_skill_create_error' : 'com_ui_skill_update_error');

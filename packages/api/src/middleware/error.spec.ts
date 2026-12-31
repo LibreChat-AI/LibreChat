@@ -216,23 +216,54 @@ describe('ErrorController', () => {
 
   describe('Body parser error handling', () => {
     it.each([
-      ['entity.too.large', 413, 'Request body is too large', undefined],
-      ['parameters.too.many', 413, 'Too many request parameters', 'a=1&b=<raw-payload>'],
-      ['charset.unsupported', 415, 'Unsupported charset', undefined],
-      ['encoding.unsupported', 415, 'Unsupported content encoding', undefined],
-      ['request.aborted', 400, 'Request aborted', undefined],
-      ['request.size.invalid', 400, 'Request size did not match content length', undefined],
+      ['entity.too.large', 413, 'request_too_large', 'Request body is too large', undefined],
+      [
+        'parameters.too.many',
+        413,
+        'too_many_parameters',
+        'Too many request parameters',
+        'a=1&b=<raw-payload>',
+      ],
+      ['charset.unsupported', 415, 'unsupported_charset', 'Unsupported charset', undefined],
+      [
+        'encoding.unsupported',
+        415,
+        'unsupported_encoding',
+        'Unsupported content encoding',
+        undefined,
+      ],
+      ['request.aborted', 400, 'request_aborted', 'Request aborted', undefined],
+      [
+        'request.size.invalid',
+        400,
+        'request_size_invalid',
+        'Request size did not match content length',
+        undefined,
+      ],
       [
         'querystring.parse.rangeError',
         400,
+        'request_depth_exceeded',
         'Request body nesting is too deep',
         'a[b]=<raw-payload>',
       ],
-      ['entity.parse.failed', 400, 'Invalid request body', '{"bad": <raw-payload>}'],
-      ['entity.verify.failed', 403, 'Request verification failed', '<raw-payload>'],
+      [
+        'entity.parse.failed',
+        400,
+        'invalid_request_body',
+        'Invalid request body',
+        '{"bad": <raw-payload>}',
+      ],
+      [
+        'entity.verify.failed',
+        403,
+        'request_verification_failed',
+        'Request verification failed',
+        '<raw-payload>',
+      ],
     ])(
-      'answers %s with %i and a fixed message without echoing body or logging an error',
-      (type, status, message, rawBody) => {
+      'answers %s with %i and a fixed code/message without echoing body or logging an error',
+      (type, status, code, message, rawBody) => {
         const error = Object.assign(new Error('raw parser detail <secret>'), {
           status,
           statusCode: status,
@@ -243,7 +274,7 @@ describe('ErrorController', () => {
         ErrorController(error, mockReq, mockRes, mockNext);
 
         expect(mockRes.status).toHaveBeenCalledWith(status);
-        expect(mockRes.send).toHaveBeenCalledWith({ message });
+        expect(mockRes.send).toHaveBeenCalledWith({ code, message });
         expect(JSON.stringify((mockRes.send as jest.Mock).mock.calls)).not.toContain('raw-payload');
         expect(JSON.stringify((mockRes.send as jest.Mock).mock.calls)).not.toContain('secret');
         expect(logger.error).not.toHaveBeenCalled();
@@ -295,14 +326,20 @@ describe('ErrorController', () => {
         .set('Content-Type', 'application/json')
         .send(JSON.stringify({ content: 'x'.repeat(300) }));
       expect(largeJson.status).toBe(413);
-      expect(largeJson.body).toEqual({ message: 'Request body is too large' });
+      expect(largeJson.body).toEqual({
+        code: 'request_too_large',
+        message: 'Request body is too large',
+      });
 
       const largeForm = await request(app)
         .post('/api/artifacts')
         .set('Content-Type', 'application/x-www-form-urlencoded')
         .send(`content=${'x'.repeat(300)}`);
       expect(largeForm.status).toBe(413);
-      expect(largeForm.body).toEqual({ message: 'Request body is too large' });
+      expect(largeForm.body).toEqual({
+        code: 'request_too_large',
+        message: 'Request body is too large',
+      });
 
       const brokenJson = await request(app)
         .post('/api/artifacts')
@@ -319,7 +356,10 @@ describe('ErrorController', () => {
         .set('Content-Type', 'application/json; charset=latin1')
         .send('{"ok":true}');
       expect(badCharset.status).toBe(415);
-      expect(badCharset.body).toEqual({ message: 'Unsupported charset' });
+      expect(badCharset.body).toEqual({
+        code: 'unsupported_charset',
+        message: 'Unsupported charset',
+      });
 
       const badEncoding = await request(app)
         .post('/api/artifacts')
@@ -327,7 +367,10 @@ describe('ErrorController', () => {
         .set('Content-Encoding', 'unsupported-codec')
         .send('{"ok":true}');
       expect(badEncoding.status).toBe(415);
-      expect(badEncoding.body).toEqual({ message: 'Unsupported content encoding' });
+      expect(badEncoding.body).toEqual({
+        code: 'unsupported_encoding',
+        message: 'Unsupported content encoding',
+      });
 
       const tooManyParams = await request(app)
         .post('/api/artifacts')
@@ -335,7 +378,10 @@ describe('ErrorController', () => {
         .send('a=1&b=2&c=3&d=<raw-payload>');
       expect(tooManyParams.status).toBe(413);
       expect(tooManyParams.headers['content-type']).toMatch(/application\/json/);
-      expect(tooManyParams.body).toEqual({ message: 'Too many request parameters' });
+      expect(tooManyParams.body).toEqual({
+        code: 'too_many_parameters',
+        message: 'Too many request parameters',
+      });
       expect(tooManyParams.text).not.toContain('raw-payload');
 
       const tooDeep = await request(app)
@@ -344,7 +390,10 @@ describe('ErrorController', () => {
         .send(`a${'[b]'.repeat(33)}=<raw-payload>`);
       expect(tooDeep.status).toBe(400);
       expect(tooDeep.headers['content-type']).toMatch(/application\/json/);
-      expect(tooDeep.body).toEqual({ message: 'Request body nesting is too deep' });
+      expect(tooDeep.body).toEqual({
+        code: 'request_depth_exceeded',
+        message: 'Request body nesting is too deep',
+      });
       expect(tooDeep.text).not.toContain('raw-payload');
 
       expect(logger.error).not.toHaveBeenCalled();

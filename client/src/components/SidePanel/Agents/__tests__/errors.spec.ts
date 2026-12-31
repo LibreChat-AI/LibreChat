@@ -31,14 +31,22 @@ describe('getActionErrorMessage', () => {
       config,
       null,
       {
-        data: { message: 'Request body is too large' },
+        data: { code: 'request_too_large', message: 'Request body is too large' },
         config,
         status: 413,
         statusText: 'Payload Too Large',
         headers: {},
       },
     );
-    expect(getActionErrorMessage(oversized, localize)).toBe('Request body is too large');
+    expect(getActionErrorMessage(oversized, localize)).toBe(
+      'localized:com_error_request_too_large',
+    );
+    expect(
+      getActionErrorMessage(
+        refuse({ code: 'unsupported_charset', message: 'Unsupported charset' }),
+        localize,
+      ),
+    ).toBe('localized:com_error_request_unsupported');
     expect(getActionErrorMessage(undefined, localize)).toBe('localized:com_ui_update_action_error');
   });
 });

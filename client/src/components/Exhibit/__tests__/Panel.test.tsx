@@ -1408,7 +1408,7 @@ describe('editing the text', () => {
     const config = { headers: new AxiosHeaders() };
     const response: AxiosResponse = {
       status: 413,
-      data: { message: 'Request body is too large' },
+      data: { code: 'request_too_large', message: 'Request body is too large' },
       config,
       headers: {},
       statusText: 'Payload Too Large',
