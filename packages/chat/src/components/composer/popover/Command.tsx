@@ -87,6 +87,7 @@ export default function CommandPopover<T extends CommandRow>({
   const remScale = useRemScale();
   const { renderCommandList } = useComposerHost();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const errorNoticeRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -123,6 +124,15 @@ export default function CommandPopover<T extends CommandRow>({
       return;
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
+      if (
+        e.key === 'Tab' &&
+        !e.shiftKey &&
+        errorNoticeRef.current?.querySelector(
+          'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+        ) != null
+      ) {
+        return;
+      }
       const option = matches[activeIndex];
       if (option == null) {
         onDismiss('commit', e);
@@ -216,7 +226,11 @@ export default function CommandPopover<T extends CommandRow>({
           }}
           onBlur={(e) => scheduleBlurClose(e.relatedTarget)}
         />
-        {open && errorNotice != null && <div className="px-2 py-1.5">{errorNotice}</div>}
+        {open && errorNotice != null && (
+          <div ref={errorNoticeRef} className="px-2 py-1.5">
+            {errorNotice}
+          </div>
+        )}
         {open && isLoading && matches.length === 0 && (
           <div className="text-text-primary flex h-32 items-center justify-center">
             <Spinner />

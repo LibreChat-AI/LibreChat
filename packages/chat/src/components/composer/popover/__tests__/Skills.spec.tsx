@@ -117,6 +117,43 @@ describe('SkillsPopover', () => {
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
   });
 
+  it('lets Tab reach the Retry action instead of closing when empty and error has Retry', () => {
+    const { onClose, onSelectSkill } = renderSkills({
+      skills: [],
+      isError: true,
+      onRetry: jest.fn(),
+    });
+    expect(fireEvent.keyDown(input(), { key: 'Tab' })).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSelectSkill).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+  });
+
+  it('lets Tab reach Retry while Enter still selects a loaded skill', () => {
+    const { onClose, onSelectSkill } = renderSkills({
+      skills,
+      isError: true,
+      onRetry: jest.fn(),
+    });
+    expect(fireEvent.keyDown(input(), { key: 'Tab' })).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSelectSkill).not.toHaveBeenCalled();
+
+    expect(fireEvent.keyDown(input(), { key: 'Enter' })).toBe(false);
+    expect(onSelectSkill).toHaveBeenCalledWith(skills[0]);
+  });
+
+  it('keeps Tab selection on HTTP 403 when no Retry action is present', () => {
+    const { onSelectSkill } = renderSkills({
+      skills,
+      isError: true,
+      error: Object.assign(new Error('Forbidden'), { response: { status: 403 } }),
+      onRetry: jest.fn(),
+    });
+    expect(fireEvent.keyDown(input(), { key: 'Tab' })).toBe(false);
+    expect(onSelectSkill).toHaveBeenCalledWith(skills[0]);
+  });
+
   it('shows no notice while the catalog is still loading', () => {
     renderSkills({ skills: [], isLoading: true });
     expect(screen.queryByRole('status')).toBeNull();
