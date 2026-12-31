@@ -94,9 +94,11 @@ export async function parseDocument({
     const limitMB = DOCUMENT_PARSER_MAX_FILE_SIZE / megabyte;
     const sizeMB = Math.ceil(fileSize / megabyte);
     throw new UploadRefusalError(
-      `File "${file.originalname}" exceeds the ${limitMB}MB document parser limit (${sizeMB}MB).`,
+      `File "${file.originalname}" exceeds the ${limitMB}MB document parser limit (${sizeMB}MB). Try a shorter document.`,
       413,
-      { userMessage: 'com_error_files_server_size_limit' },
+      {
+        redactedMessage: `File exceeds the ${limitMB}MB document parser limit. Try a shorter document.`,
+      },
     );
   }
 
@@ -286,11 +288,14 @@ function extractOdtContentXml(filePath: string): Promise<string> {
           readStream.on('data', (chunk: Buffer) => {
             totalBytes += chunk.byteLength;
             if (totalBytes > ODT_MAX_DECOMPRESSED_SIZE) {
+              const limitMB = ODT_MAX_DECOMPRESSED_SIZE / megabyte;
               readStream.destroy(
                 new UploadRefusalError(
-                  `ODT content.xml exceeds the ${ODT_MAX_DECOMPRESSED_SIZE / megabyte}MB decompressed limit`,
+                  `ODT content.xml exceeds the ${limitMB}MB decompressed limit. Try a shorter document.`,
                   413,
-                  { userMessage: 'com_error_files_document_unreadable' },
+                  {
+                    redactedMessage: `Document exceeds the ${limitMB}MB decompressed size limit. Try a shorter document.`,
+                  },
                 ),
               );
               return;

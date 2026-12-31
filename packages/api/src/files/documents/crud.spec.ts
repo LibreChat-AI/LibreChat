@@ -2,7 +2,8 @@ import os from 'os';
 import path from 'path';
 import * as fs from 'fs';
 import JSZip from 'jszip';
-import { EmptyExtractedTextError, DocumentReadError } from '../upload/errors';
+import { EmptyExtractedTextError, DocumentReadError, UploadRefusalError } from '../upload/errors';
+import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
 import { docx, grid, paragraph } from './docx.helper';
 import * as opendocument from './odt.helper';
 import { parseDocument } from './crud';
@@ -241,7 +242,20 @@ describe('Document Parser', () => {
         path: tmpPath,
         mimetype: 'application/vnd.oasis.opendocument.text',
       } as Express.Multer.File;
-      await expect(parseDocument({ file })).rejects.toThrow(/exceeds the 50MB decompressed limit/);
+      let thrown: unknown;
+      try {
+        await parseDocument({ file });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(UploadRefusalError);
+      expect(resolveUploadErrorStatus(thrown)).toBe(413);
+      expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
+        'ODT content.xml exceeds the 50MB decompressed limit. Try a shorter document.',
+      );
+      expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
+        'Document exceeds the 50MB decompressed size limit. Try a shorter document.',
+      );
     } finally {
       await fs.promises.unlink(tmpPath);
     }
@@ -347,8 +361,20 @@ describe('Document Parser', () => {
       size: 16 * 1024 * 1024,
     } as Express.Multer.File;
 
-    await expect(parseDocument({ file })).rejects.toThrow(
-      /exceeds the 15MB document parser limit \(16MB\)/,
+    let thrown: unknown;
+    try {
+      await parseDocument({ file });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(UploadRefusalError);
+    expect(resolveUploadErrorStatus(thrown)).toBe(413);
+    expect(resolveUploadErrorMessage(thrown as Error, undefined, false)).toBe(
+      'File "oversized.docx" exceeds the 15MB document parser limit (16MB). Try a shorter document.',
+    );
+    expect(resolveUploadErrorMessage(thrown as Error, undefined, true)).toBe(
+      'File exceeds the 15MB document parser limit. Try a shorter document.',
     );
   });
 

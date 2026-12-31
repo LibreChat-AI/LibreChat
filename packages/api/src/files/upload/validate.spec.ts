@@ -101,10 +101,27 @@ describe('upload validation and refusal contracts', () => {
     ) as UploadRefusalError;
     expect(resolveUploadErrorStatus(oversized)).toBe(413);
     expect(resolveUploadErrorMessage(oversized, undefined, false)).toBe(
-      'com_error_files_server_size_limit',
+      'File size limit of 1 MB exceeded for openAI endpoint.',
     );
     expect(resolveUploadErrorMessage(oversized, undefined, true)).toBe(
-      'com_error_files_server_size_limit',
+      'File size limit of 1 MB exceeded for this endpoint.',
+    );
+
+    const oversizedAvatar = catchError(() =>
+      validateUploadedFile({
+        file: { size: 3 * 1024 * 1024, mimetype: 'image/png' },
+        body: {},
+        image: true,
+        isAvatar: true,
+        fileConfig: mergeFileConfig({ avatarSizeLimit: 2 }),
+      }),
+    ) as UploadRefusalError;
+    expect(resolveUploadErrorStatus(oversizedAvatar)).toBe(413);
+    expect(resolveUploadErrorMessage(oversizedAvatar, undefined, false)).toBe(
+      'File size limit of 2 MB exceeded for avatar upload.',
+    );
+    expect(resolveUploadErrorMessage(oversizedAvatar, undefined, true)).toBe(
+      'File size limit of 2 MB exceeded for avatar upload.',
     );
 
     const unsupported = catchError(() =>

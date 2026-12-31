@@ -4,8 +4,8 @@ import type { ImageGenerationResolution } from './resolution';
 import { capFileName, prefixFileName, replaceFileExtension } from '~/utils/files';
 import { changePicture, isKeepable } from './pictures';
 import { InvalidImageError } from './upload/errors';
-import { fitResolution } from './resolution';
 import { isImageDecodeError } from './resize';
+import { fitResolution } from './resolution';
 
 /** Keep the producer's filename separate from its unique storage key. */
 export function generatedImageNames(

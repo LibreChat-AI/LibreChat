@@ -111,11 +111,14 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
           readStream.on('data', (chunk: Buffer) => {
             totalBytes += chunk.byteLength;
             if (totalBytes > PPTX_MAX_ENTRY_SIZE) {
+              const limitMB = PPTX_MAX_ENTRY_SIZE / megabyte;
               readStream.destroy(
                 new UploadRefusalError(
-                  `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${PPTX_MAX_ENTRY_SIZE / megabyte}MB decompressed limit`,
+                  `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${limitMB}MB decompressed limit. Try a shorter presentation.`,
                   413,
-                  { userMessage: 'com_error_files_document_unreadable' },
+                  {
+                    redactedMessage: `Presentation exceeds the ${limitMB}MB decompressed size limit. Try a shorter presentation.`,
+                  },
                 ),
               );
               return;
@@ -359,11 +362,8 @@ export async function readSlides(buffer: Buffer): Promise<PptxSlide[]> {
 export async function pptxToText(buffer: Buffer): Promise<string> {
   const parts = await extractPptxParts(buffer);
   if (parts.truncated) {
-    throw new UploadRefusalError(
-      `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`,
-      413,
-      { userMessage: 'com_error_files_document_unreadable' },
-    );
+    const message = `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`;
+    throw new UploadRefusalError(message, 413, { redactedMessage: message });
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
   const order = slideOrder(parts) ?? [...xml.keys()];

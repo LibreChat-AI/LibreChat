@@ -88,10 +88,14 @@ describe('prepareImageUpload', () => {
     expect(sameFormat.fileName.endsWith('.jpeg')).toBe(true);
   });
 
-  it('refuses bytes that are no picture and formats that browsers do not show', async () => {
+  it('refuses bytes that are no picture with InvalidImageError (422) and unsupported output formats with Error', async () => {
     await expect(
       prepareImageUpload({ buffer: Buffer.from('invalid'), fileName: 'a.png', outputType: 'png' }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      name: 'InvalidImageError',
+      message: 'com_error_files_invalid_image',
+      userErrorStatusCode: 422,
+    });
     await expect(
       prepareImageUpload({ buffer: await jpeg(), fileName: 'a.tiff', outputType: 'tiff' }),
     ).rejects.toThrow('Unsupported image output type: tiff');

@@ -236,10 +236,13 @@ export async function persistExtractedTextFile<TResult>({
   assertUsableExtractedText(text);
   const textBytes = Buffer.byteLength(text, 'utf8');
   if (textBytes > maxTextBytes) {
+    const limitMB = Number((maxTextBytes / megabyte).toFixed(2));
     throw new UploadRefusalError(
-      `Extracted text from "${filename}" exceeds the ${maxTextBytes / megabyte}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
+      `Extracted text from "${filename}" exceeds the ${limitMB}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
       413,
-      { userMessage: 'com_error_files_server_size_limit' },
+      {
+        redactedMessage: `Extracted text exceeds the ${limitMB}MB storage limit. Try a shorter document.`,
+      },
     );
   }
   if (hasActiveFieldPolicy(filters, [isTranscript ? 'transcript' : 'extracted_text'])) {
