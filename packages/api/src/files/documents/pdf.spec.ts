@@ -63,8 +63,11 @@ describe('real PDF document extraction', () => {
     expectComplete(results);
   });
 
-  it('reads Chinese, Japanese, Korean and vertical text whose character map is only named', async () => {
-    const [result] = await extractPdfs('mapped');
+  it('reports blank pages and reads Chinese, Japanese, Korean and vertical text with named maps', async () => {
+    const [result, mixed] = await extractPdfs('mapped');
+    expect(mixed.text).toBe('Document mixed page 1\n\nDocument mixed page 3\n');
+    expect(mixed.pdfGaps).toEqual({ total: 3, missing: 1, ranges: [[2, 2]] });
+    expect(result.pdfGaps).toBeUndefined();
     expect(result.error).toBeUndefined();
     expect(result.text).toBe(mappedPages.map((page) => `${page}\n`).join(''));
   });

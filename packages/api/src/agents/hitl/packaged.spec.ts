@@ -273,8 +273,7 @@ describe('the tools that skills of plugins bring', () => {
       await expect(send({ ...call }, { account: 'second' })).rejects.toThrow('has changed');
       await expect(send({ ...call }, { account: null })).rejects.toThrow('has changed');
       await expect(send({ ...call }, { server: 'other' })).rejects.toThrow('has changed');
-      /** A program reaches the tool without the id of its call. */
-      await expect(send({}, { account: 'second' })).rejects.toThrow('has changed');
+      await expect(send({})).rejects.toThrow('has changed');
       /** Other tools are left to the session. */
       await expect(send({}, { account: 'second', tool: 'else' })).resolves.toBeUndefined();
       storage.login.account = 'second';
@@ -303,11 +302,10 @@ describe('the tools that skills of plugins bring', () => {
       for (const invocation of ids) {
         await expect(reach(invocation)).rejects.toThrow('has changed');
       }
-      /** An agent that has the tool itself is not held to anything, nor is a program of it. */
+      /** An agent that has the tool itself is not held to anything. */
       await expect(reach({ agentId: 'own', toolCallId: 'two' })).resolves.toBeUndefined();
       expect(await review.callTool('three', 'own', undefined, name)).toEqual({});
       await expect(reach({ agentId: 'own', toolCallId: 'three' })).resolves.toBeUndefined();
-      await expect(reach({})).resolves.toBeUndefined();
       /** One that the operator allows by name is not either. */
       const listed = start({ storage, agents, ...rulesOf({ isAllowed: () => true }) });
       expect(await at(listed, 'four')).toEqual({});

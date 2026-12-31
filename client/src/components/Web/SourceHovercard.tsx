@@ -6,7 +6,6 @@ import { VisuallyHidden } from '@ariakit/react';
 import { ChevronDown, FileText } from 'lucide-react';
 import { getCleanDomain, FaviconImage } from '@librechat/chat/components';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 export interface SourceData {
   link: string;
@@ -30,12 +29,8 @@ interface SourceHovercardProps {
 
 export { getCleanDomain, FaviconImage };
 
-const hovercardClass = cn(
-  'z-[999] w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border-medium bg-surface-secondary p-3 text-text-primary shadow-lg',
-  'origin-top -translate-y-1 opacity-0 transition-[opacity,transform] duration-150 ease-out',
-  'data-[enter]:translate-y-0 data-[enter]:opacity-100',
-  'data-[leave]:-translate-y-1 data-[leave]:opacity-0',
-);
+const hovercardClass =
+  'animate-popover z-[999] w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border border-border-medium bg-surface-secondary p-3 text-text-primary shadow-lg';
 
 function FileHovercardContent({
   source,

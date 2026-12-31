@@ -136,6 +136,30 @@ describe('instrumentPtcToolMap', () => {
     return { events, emit: (event: PtcToolCallEvent) => events.push(event) };
   };
 
+  it('stops before starting or tracing any inner tool', async () => {
+    const { events, emit } = collect();
+    const started: string[] = [];
+    const names = ['local', 'hidden', 'remote'];
+    const toolMap = new Map(
+      names.map((name) => [
+        name,
+        createTool(name, async () => started.push(name), { mcp: name === 'remote' }),
+      ]),
+    );
+    const controller = new AbortController();
+    const tools = instrumentPtcToolMap({
+      toolMap,
+      toolCallId: 'call_1',
+      signal: controller.signal,
+      traceExclusions: new Set(['hidden']),
+      emit,
+    });
+    controller.abort(new Error('Stopped'));
+    for (const tool of tools.values()) await expect(tool.invoke({})).rejects.toThrow('Stopped');
+    expect(started).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
   it('emits a running event and a success event around an inner call', async () => {
     const { events, emit } = collect();
     const toolMap = new Map([['read_file', createTool('read_file', async () => 'file contents')]]);

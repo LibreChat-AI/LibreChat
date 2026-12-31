@@ -1,6 +1,6 @@
-import { useCallback, useId, useMemo, useRef } from 'react';
-import { cn, Spinner, TooltipAnchor } from '@librechat/client';
-import { MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { cn, Spinner, TooltipAnchor, useLocalize } from '@librechat/client';
+import { formatPdfPages, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { FocusEvent, ReactNode } from 'react';
 import type { ExtendedFile } from '../../../core/files';
@@ -22,6 +22,7 @@ const FileContainer = ({
   textPreview,
   subtitle,
   subtitleAction,
+  editing,
   ariaLabel,
   buttonClassName,
   containerClassName,
@@ -56,6 +57,7 @@ const FileContainer = ({
    * is invalid markup and browsers drop the inner one's events.
    */
   subtitleAction?: SubtitleAction;
+  editing?: boolean;
   /**
    * Overrides the chip's accessible name. Callers that make the chip do something
    * (open an editor, open a preview) pass a label that says so, since the bare
@@ -70,10 +72,22 @@ const FileContainer = ({
   removeDisabled?: boolean;
   onClick?: React.MouseEventHandler<HTMLButtonElement>;
 }): React.JSX.Element => {
+  const localize = useLocalize();
+  const gaps =
+    !editing && !subtitle && !subtitleAction && file.llmDeliveryPath === 'text' && file.pdfGaps;
+  const pages =
+    gaps &&
+    formatPdfPages(gaps, (start, end) => localize('com_ui_pdf_range', { 0: start, 1: end }));
+  const summary =
+    gaps && pages && localize('com_ui_pdf_missing', { count: gaps.missing, 0: pages });
+  const notice =
+    gaps && pages && gaps.missing > 1 ? localize('com_ui_pdf_pages', { 0: pages }) : summary;
+  const [showName, setShowName] = useState(false);
   const fileType = getFileType(overrideType ?? file.type);
   const visibleName = displayName ?? file.filename ?? '';
   const { stem, extension } = useMemo(() => splitFilename(visibleName), [visibleName]);
   const nameRef = useRef<HTMLSpanElement>(null);
+  const lineRef = useRef<HTMLDivElement>(null);
   const previewId = useId();
   let previewText = textPreview;
   if (
@@ -88,7 +102,7 @@ const FileContainer = ({
   const isUploading = 'progress' in file && typeof file.progress === 'number' && file.progress < 1;
   const interactive = onClick != null;
   const surfaceClassName = cn(
-    'relative overflow-hidden rounded-2xl border border-border-light bg-surface-hover-alt',
+    'relative max-w-full overflow-hidden rounded-2xl border border-border-light bg-surface-hover-alt',
     interactive && 'transition-colors hover:bg-surface-active',
     buttonClassName,
   );
@@ -115,24 +129,31 @@ const FileContainer = ({
     ) : (
       (subtitle ??
       (!hasTextPreview && (
-        <div className="text-text-secondary truncate" title={fileType.title}>
-          {fileType.title}
+        <div ref={lineRef} className="text-text-secondary truncate">
+          {summary || fileType.title}
+          {notice && (
+            <span className="sr-only" id={previewId}>
+              {notice}
+            </span>
+          )}
         </div>
       )))
     );
 
-  const isNameOverflowing = useCallback(
-    () => visibleName.length > 0 && nameRef.current != null && isTextOverflowing(nameRef.current),
-    [visibleName],
-  );
+  const shouldShowTooltip = useCallback(() => {
+    const clipped = !!visibleName && nameRef.current != null && isTextOverflowing(nameRef.current);
+    if (notice && showName !== clipped) setShowName(clipped);
+    if (notice && lineRef.current && isTextOverflowing(lineRef.current)) return true;
+    return clipped || notice !== summary;
+  }, [visibleName, notice, summary, showName]);
 
   const handleFocusVisible = useCallback(
     (event: FocusEvent<HTMLElement>) => {
-      if (!isNameOverflowing()) {
+      if (!shouldShowTooltip()) {
         event.preventDefault();
       }
     },
-    [isNameOverflowing],
+    [shouldShowTooltip],
   );
 
   const name = (
@@ -176,7 +197,7 @@ const FileContainer = ({
       </div>
     </div>
   ) : (
-    <div className="w-56 max-w-full p-2">
+    <div className={cn('max-w-full p-2', notice ? 'w-64' : 'w-56')}>
       <div className="flex flex-row items-center gap-2">
         <FilePreview file={file} fileType={fileType} className="relative" />
         <div className="min-w-0 flex-1 overflow-hidden text-start">
@@ -197,7 +218,7 @@ const FileContainer = ({
           <TooltipAnchor
             description={visibleName}
             side="top"
-            showOnHover={isNameOverflowing}
+            showOnHover={shouldShowTooltip}
             onFocusVisible={handleFocusVisible}
             className={interactive ? 'cursor-pointer' : 'cursor-default'}
             render={
@@ -214,9 +235,10 @@ const FileContainer = ({
         </div>
       ) : (
         <TooltipAnchor
-          description={visibleName}
+          description={notice && showName ? visibleName + '\n' + notice : notice || visibleName}
+          tooltipClassName={notice ? 'max-w-[min(90vw,20rem)]! whitespace-pre-line' : undefined}
           side="top"
-          showOnHover={isNameOverflowing}
+          showOnHover={shouldShowTooltip}
           onFocusVisible={handleFocusVisible}
           className={interactive ? 'cursor-pointer' : 'cursor-default'}
           render={
@@ -224,7 +246,7 @@ const FileContainer = ({
               type="button"
               onClick={onClick}
               aria-label={ariaLabel ?? visibleName}
-              aria-describedby={hasTextPreview ? previewId : undefined}
+              aria-describedby={hasTextPreview || notice ? previewId : undefined}
               className={cn(surfaceClassName, interactive && focusRing)}
             >
               {details}

@@ -23,6 +23,7 @@ export interface ExtendedFile {
   text?: string;
   /** Bounded display-only text, never an editable source. */
   textPreview?: string;
+  pdfGaps?: TFile['pdfGaps'];
   progress: number;
   source?: FileSources;
   attached?: boolean;

@@ -21,7 +21,7 @@ import { FaviconImage, getCleanDomain } from '~/components/Web/SourceHovercard';
 import { useOptionalMessagesConversation, useSearchContext } from '~/Providers';
 import SourcesErrorBoundary from './SourcesErrorBoundary';
 import { useFileDownload } from '~/data-provider';
-import { cn, triggerDownload } from '~/utils';
+import { triggerDownload } from '~/utils';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -93,12 +93,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
 
           <Ariakit.Hovercard
             gutter={16}
-            className={cn(
-              'border-border-medium bg-surface-secondary text-text-primary z-[999] w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border p-3 shadow-lg',
-              'origin-top-left scale-95 opacity-0 transition-[opacity,transform] duration-150 ease-out',
-              'data-[enter]:scale-100 data-[enter]:opacity-100',
-              'data-[leave]:scale-95 data-[leave]:opacity-0',
-            )}
+            className="animate-popover border-border-medium bg-surface-secondary text-text-primary z-[999] w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border p-3 shadow-lg"
             portal={true}
             unmountOnHide={true}
           >

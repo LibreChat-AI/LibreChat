@@ -79,6 +79,7 @@ import { createSessionModel } from './session';
 import { createPasskeyModel } from './passkey';
 import { createBalanceModel } from './balance';
 import { createMessageModel } from './message';
+import { retryUpserts } from '~/utils/upsert';
 import { createActionModel } from './action';
 import { createBannerModel } from './banner';
 import { createPresetModel } from './preset';
@@ -194,6 +195,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ResourceLock: ReturnType<typeof createResourceLockModel>;
   ProcessPresence: ReturnType<typeof createProcessPresenceModel>;
 } {
+  retryUpserts(mongoose);
   const models = {
     User: createUserModel(mongoose),
     StoredResponse: createStoredResponseModel(mongoose),

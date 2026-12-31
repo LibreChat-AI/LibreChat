@@ -2,6 +2,7 @@ const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 const {
+  formLimits,
   sanitizeFilename,
   createCustomError,
   prepareStagingDir,
@@ -146,7 +147,10 @@ const createMulterInstance = async (options = {}) => {
   return multer({
     storage: uniqueTempPath ? createStorage({ uniqueTempPath: true }) : storage,
     fileFilter,
-    limits: { fieldSize: options.fieldSize, fileSize: fileConfig.serverFileSizeLimit },
+    limits: formLimits({
+      fieldSize: options.fieldSize,
+      fileSize: fileConfig.serverFileSizeLimit,
+    }),
   });
 };
 

@@ -1,7 +1,13 @@
 import { logger } from '@librechat/data-schemas';
-import { FileSources, mergeFileConfig, hasModelReadableText } from 'librechat-data-provider';
+import {
+  FileSources,
+  formatPdfPages,
+  resolveFileTokenLimit,
+  mergeFileConfig,
+  hasModelReadableText,
+} from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
-import type { SentAttachmentHandler } from './encode/utils';
+import type { SentAttachmentHandler } from './encode/sent';
 import type { TokenCountFn } from '~/utils/text';
 import type { TurnCaller } from '~/agents/scope';
 import type { RequestBody } from '~/types';
@@ -48,21 +54,7 @@ export function getAttachmentTitleText(files?: TFile[] | null): string {
   return filenames.length > 0 ? `Attached file(s): ${filenames.join(', ')}` : '';
 }
 
-/**
- * The file token limit for one request. A conversation may ask for less than the configured
- * limit, never more: the configured limit is the upper bound. Without a usable value from the
- * request, the configured limit applies.
- */
-export function resolveFileTokenLimit(
-  requested: number | string | undefined,
-  configured: number | undefined,
-): number | undefined {
-  const value = typeof requested === 'string' && requested.trim() ? Number(requested) : requested;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    return configured;
-  }
-  return configured == null ? value : Math.min(value, configured);
-}
+export { resolveFileTokenLimit };
 
 /**
  * Tells the model that it has only the start of a file. Built from the name alone, so the prompt
@@ -88,7 +80,7 @@ export async function extractFileContext({
   onSentFile,
   tokenCountFn,
 }: {
-  attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename'> & {
+  attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename' | 'pdfGaps'> & {
     file_id?: string;
     source?: string;
     llmDeliveryPath?: string;
@@ -114,6 +106,8 @@ export async function extractFileContext({
 
   let resultText = '';
   let isBlockOpen = false;
+  let notes = '';
+  let position = 0;
 
   for (const file of attachments) {
     const source = file.source ?? FileSources.local;
@@ -149,12 +143,23 @@ export async function extractFileContext({
       if (!isBlockOpen) {
         resultText += `\n\`\`\`\n${note}`;
       }
-      onSentFile?.(file);
+      position++;
+      const gaps = file.pdfGaps;
+      const pages =
+        gaps &&
+        !wasTruncated &&
+        limitedText.trim() &&
+        formatPdfPages(gaps, (start, end) => start + ' to ' + end);
+      if (pages) {
+        const label = gaps.missing === 1 ? 'page' : 'pages';
+        notes += `\nLibreChat note for document ${position}: no readable text on ${label} ${pages}${pages.endsWith('…') ? '' : '.'}`;
+      }
+      onSentFile?.(file, pages ? 'pdfGaps' : undefined);
     }
   }
 
   if (!resultText) {
     return undefined;
   }
-  return isBlockOpen ? `${resultText}\n\`\`\`` : resultText;
+  return (isBlockOpen ? `${resultText}\n\`\`\`` : resultText) + notes;
 }

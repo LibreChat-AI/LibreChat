@@ -2,8 +2,8 @@ import { memo } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useConversationPullRequestQuery } from '~/data-provider';
 import { TONE_DOT_CLASS, presentPullRequest } from './status';
-import PullRequestPanel, { panelBelowClass } from './Panel';
 import { summarizePullRequest } from './summary';
+import PullRequestPanel from './Panel';
 import { useLocalize } from '~/hooks';
 import PullRequestIcon from './Icon';
 import CiDot from './CiDot';
@@ -12,7 +12,7 @@ import CiDot from './CiDot';
  * Desktop header control for the pull request a code conversation opened. It renders nothing
  * until a pull request is known: a conversation without one, a disabled feature and a failed
  * first lookup all leave the header exactly as it was, so the row never shifts. The details
- * open below the chip on hover or keyboard focus and slide down. The card
+ * open below the chip on hover or keyboard focus. The card
  * holds a link, so it is an Ariakit hovercard: it stays open while the pointer or focus is
  * inside it, and Tab moves from the chip into it.
  */
@@ -54,7 +54,6 @@ function PullRequestChip({ conversationId }: { conversationId: string }) {
       />
       <PullRequestPanel
         store={hovercard}
-        className={panelBelowClass}
         pullRequest={pullRequest}
         refreshFailed={isError}
         onRetry={() => void refetch()}

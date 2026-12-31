@@ -9,7 +9,7 @@ import {
 } from 'librechat-data-provider';
 import type { TCustomEndpoints, TEndpoint } from 'librechat-data-provider';
 import type { TCustomEndpointsConfig } from '~/types/endpoints';
-import { resolveEndpointProviderId, providerFromBaseURL } from './providers';
+import { resolveEndpointProviderId, providerFromBaseURL, readsPdfAsText } from './providers';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { isUserProvided } from '~/utils';
 
@@ -263,6 +263,7 @@ export function loadCustomEndpointsConfig(
         modelLabels,
         iconURL,
         ...(nativeWebSearch !== undefined && { nativeWebSearch }),
+        ...(readsPdfAsText(resolvedBaseURL) && { pdfAsText: true }),
         providerId: resolveEndpointProviderId({
           name,
           baseURL: resolvedBaseURL,

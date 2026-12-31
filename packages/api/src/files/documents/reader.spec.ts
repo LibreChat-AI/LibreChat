@@ -117,6 +117,18 @@ afterEach(() => {
 });
 
 describe('documents read by the extraction service', () => {
+  it('keeps PDF page gaps separate from text and leaves legacy answers alone', async () => {
+    const file = await upload('sample.docx', PDF);
+    answer = textOf('发票', ' ', 'last');
+    const result = await parseDocument({ file });
+    expect(result.text).toBe('发票\n \nlast\n');
+    expect(result.pdfGaps).toEqual({ total: 3, missing: 1, ranges: [[2, 2]] });
+    answer = accept('document.extract-text', { text: result.text });
+    const legacy = await parseDocument({ file });
+    expect(legacy.text).toBe(result.text);
+    expect(legacy.pdfGaps).toBeUndefined();
+  });
+
   it('returns the text as the parser of the server does', async () => {
     answer = textOf('first page', 'second page');
     const file = await upload('sample.docx', PDF);
