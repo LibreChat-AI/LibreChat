@@ -57,7 +57,10 @@ const partSchema = z.object({
 });
 const fileSchema = z.object({ filepath: z.string().optional(), url: z.string().optional() });
 /** Generated files persist as attachments with a file id; search and UI resources carry none. */
-const generatedSchema = fileSchema.extend({ file_id: z.string().min(1) });
+const generatedSchema = fileSchema.extend({
+  file_id: z.string().min(1),
+  viewed: z.boolean().optional(),
+});
 function output(message: Message) {
   const paths = new Set<string>();
   const file = (value: unknown) => {
@@ -73,7 +76,9 @@ function output(message: Message) {
   let artifact = Boolean(message.files?.length);
   for (const value of message.files ?? []) file(value);
   for (const value of message.attachments ?? []) {
-    if (!generatedSchema.safeParse(value).success) continue;
+    const generated = generatedSchema.safeParse(value);
+    /** A picture that the agent looked at is no result of the answer. */
+    if (!generated.success || generated.data.viewed) continue;
     artifact = true;
     file(value);
   }

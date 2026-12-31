@@ -2328,6 +2328,38 @@ describe('ContentParts: settled phases while the tail streams', () => {
     expect(new Set(mockFileLists).size).toBe(1);
   });
 
+  it('puts the pictures of several steps in one line under them', () => {
+    jest
+      .mocked(mapAttachments)
+      .mockImplementation(
+        jest.requireActual<typeof import('../../core/attachments')>('../../core/attachments')
+          .mapAttachments,
+      );
+    const viewed = (toolCallId: string, name: string) =>
+      ({
+        toolCallId,
+        viewed: true,
+        file_id: name,
+        filename: name,
+        filepath: `/images/${name}`,
+      }) as TAttachment;
+    render(
+      <ContentParts
+        {...baseProps}
+        content={[tool('tool-1'), tool('tool-2'), text('Fixed.')]}
+        attachments={[
+          viewed('tool-1', 'before.png'),
+          viewed('tool-2', 'after.png'),
+          viewed('tool-2', 'before.png'),
+        ]}
+      />,
+    );
+    jest.mocked(mapAttachments).mockImplementation(() => ({}));
+
+    expect(screen.getByTestId('viewed-pictures').childElementCount).toBe(2);
+    expect(screen.queryByTestId('attachment-group')).not.toBeInTheDocument();
+  });
+
   it('keeps one map of subagent-owned files while a later part streams', () => {
     jest
       .mocked(mapAttachments)

@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   Tools,
   Constants,
+  FileContext,
   ContentTypes,
   EModelEndpoint,
   getResponseSender,
@@ -3870,6 +3871,49 @@ describe('Share Methods', () => {
       expect(byId.get(docId)?.filepath).toBe(`/uploads/${userId}/${docId}`);
       expect(byId.get(docId)?.sourceDispatchedAt).toBe(sourceDispatchedAt);
     });
+
+    test.each([true, false])(
+      'pictures an agent looked at are shared only together with files (%s)',
+      async (snapshotFiles) => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        const filepath = `/images/${userId}/after.png`;
+        const viewedId = await createFile(userId, {
+          type: 'image/png',
+          context: FileContext.viewed_image,
+          filename: 'after.png',
+          filepath,
+        });
+        await Message.create({
+          messageId: `msg_${nanoid()}`,
+          conversationId,
+          user: userId,
+          text: 'Fixed.',
+          isCreatedByUser: false,
+          attachments: [
+            { file_id: viewedId, type: 'image/png', filepath, viewed: true, toolCallId: 'call-1' },
+          ],
+        });
+
+        const { shareId } = await shareMethods.createSharedLink(
+          userId,
+          conversationId,
+          undefined,
+          undefined,
+          snapshotFiles,
+        );
+        const shared = await shareMethods.getSharedMessages(shareId);
+        const attachments = shared?.messages[0].attachments;
+
+        if (!snapshotFiles) {
+          expect(attachments).toBeUndefined();
+          return;
+        }
+        expect(attachments).toEqual([expect.objectContaining({ viewed: true })]);
+        expect(attachments?.[0].filepath).not.toContain(userId);
+      },
+    );
 
     test('createSharedLink with snapshotFiles=false stores no snapshots', async () => {
       const userId = new mongoose.Types.ObjectId().toString();

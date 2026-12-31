@@ -654,7 +654,11 @@ const READ_FILE_DEF: LCTool = Object.freeze({
   responseFormat: ReadFileToolDefinition.responseFormat,
 }) as LCTool;
 
-const CODE_READ_FILE_DESCRIPTION = `Read a known code-sandbox file. Text is line-numbered and truncates around 256KB; png, jpeg, gif, and webp images return as visual content.
+/** The SDK sends a picture with the next model request only. */
+const PICTURE_ONCE_INSTRUCTIONS =
+  'You see a picture only in the step right after reading it; later only its line of text remains. Read it again to look again, and read two pictures in the same turn to compare them.';
+
+const CODE_READ_FILE_DESCRIPTION = `Read a known code-sandbox file. Text is line-numbered and truncates around 256KB; png, jpeg, gif, and webp images return as visual content. ${PICTURE_ONCE_INSTRUCTIONS}
 
 Use paths returned by tool output, just written, or under /mnt/data/. Do not run ls/find to rediscover known paths. Use bash_tool for binary or large files, transforms, metadata, and filesystem discovery.
 
@@ -665,9 +669,11 @@ ${READ_FILE_RANGE_INSTRUCTIONS}`;
 const ATTACHED_WORKSPACE_PATH_RULE =
   'Pass a path exactly as another tool printed it, such as "workspace/packages/api/src/index.ts". Absolute paths and ".." are rejected.';
 
-const ATTACHED_WORKSPACE_READ_FILE_DESCRIPTION = `Read a text file in the attached workspace, given as "workspace/{relativePath}". Lines are numbered. A call returns one page of lines; continue a longer file with start_line.
+const ATTACHED_WORKSPACE_READ_FILE_DESCRIPTION = `Read a text file or look at a picture in the attached workspace, given as "workspace/{relativePath}". Lines are numbered. A call returns one page of lines; continue a longer file with start_line.
 
-Read known paths directly. When you need several files, request them in the same turn. Use bash_tool for binary or very large files.`;
+Read known paths directly. When you need several files, request them in the same turn. Use bash_tool for binary or very large files.
+
+Png, jpeg, gif and webp files return as pictures you can see, such as a screenshot that a command saved in the workspace. ${PICTURE_ONCE_INSTRUCTIONS}`;
 
 /** Skill files live in LibreChat storage; attached commands only see the registered workspace. */
 const ATTACHED_WORKSPACE_SKILL_FILE_INSTRUCTIONS =

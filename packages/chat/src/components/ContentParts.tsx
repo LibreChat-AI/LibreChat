@@ -53,6 +53,7 @@ import { PreviewedToolCallPart, isPreviewedToolCallPart } from './parts/hydratio
 import { memberKeys, ReplyContext, useReplyMemory } from '../react/parts/memory';
 import { mapAttachments, partitionWorkspaceChanges } from '../core/attachments';
 import MemoryArtifacts, { hasMemoryArtifacts } from './parts/MemoryArtifacts';
+import ViewedPictures, { isViewedPicture } from './parts/ViewedPictures';
 import { hasParallelLanes, parallelLaneGroups } from '../core/lanes';
 import { getPartKeyIndex, isEmptyTextPart } from '../core/content';
 import { advanceRenderIdentity } from '../core/parts/identity';
@@ -585,14 +586,23 @@ const ContentPartsBody = memo(function ContentPartsBody({
   const hiddenFiles = hiddenFilesRef.current;
   const renderFiles = (parts: ReadonlyArray<StoredContentPart | undefined>): ReactElement[] => {
     const rows: ReactElement[] = [];
+    /** Pictures of consecutive steps share one line, so that before and after are side by side. */
+    const viewed: TAttachment[] = [];
     for (const part of parts) {
       const row = part == null ? undefined : fileRows.get(part);
       if (row == null || row.files.length === 0) continue;
+      if (row.files.every(isViewedPicture)) {
+        viewed.push(...row.files);
+        continue;
+      }
       rows.push(
         <HiddenAttachmentsContext.Provider key={row.key} value={inheritedHiddenFiles}>
           <AttachmentGroup attachments={row.files} />
         </HiddenAttachmentsContext.Provider>,
       );
+    }
+    if (viewed.length > 0) {
+      rows.push(<ViewedPictures key="viewed-pictures" pictures={viewed} />);
     }
     return rows;
   };

@@ -173,6 +173,15 @@ describe('DELETE chats and their files', () => {
     expect(await trashed()).not.toContain(upload);
   });
 
+  it('moves the pictures an agent looked at, which only its answer names', async () => {
+    const viewed = await createFile({ context: FileContext.viewed_image });
+    const conversationId = await createChat({ attachments: [{ file_id: viewed, viewed: true }] });
+
+    await deleteChat(conversationId, { trashFiles: true });
+
+    expect(await trashed()).toContain(viewed);
+  });
+
   it('keeps a file another chat still uses and a file someone else owns', async () => {
     const shared = await createFile();
     const theirs = await createFile({ user: other });

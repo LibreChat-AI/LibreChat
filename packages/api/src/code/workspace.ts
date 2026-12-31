@@ -18,9 +18,11 @@ import type { CodeEnvironmentUserConfigSchema } from 'librechat-data-provider';
 import type { SealedCommandSecrets } from '@librechat/code/secrets';
 import type { WorkspaceEditMatch, WorkspaceEditMatching } from './edits';
 import type { WorkspaceCommandResources } from './resources';
+import type { WorkspaceReadPictureResult } from './picture';
 import type { WorkspaceCommandFailure } from './failure';
 import type { CodeBridgeFetch } from './bridge';
 import { executeDurableWorkspaceRequest, WorkspaceResponseTransportError } from './requests';
+import { isValidPictureRequest, isValidPictureResult, pictureAnswerBytes } from './picture';
 import { COMMAND_RESULT_FEATURE_HEADERS, isCommandResources } from './resources';
 import { canDispatchWorkspaceRequest } from '~/stream/internal/providerLease';
 import { describeCommandFailure, readCommandFailure } from './failure';
@@ -171,6 +173,11 @@ export interface WorkspaceReadRequest {
   startLine?: number;
   maxLines?: number;
   instructionSha256?: string;
+  /** Asks for the bytes of a picture. Sent only to a worker that advertises the `image` read
+   *  feature, because older workers reject the field; never with a line range. */
+  encoding?: 'base64';
+  /** With `encoding`: the largest picture to hand over. */
+  maxBytes?: number;
 }
 
 export interface WorkspaceSearchRequest {
@@ -386,6 +393,7 @@ export interface WorkspacePreviewEditResult {
 
 export type WorkspaceToolResult =
   | WorkspaceReadResult
+  | WorkspaceReadPictureResult
   | WorkspaceSearchResult
   | WorkspaceListResult
   | WorkspaceWriteResult
@@ -1009,9 +1017,10 @@ async function readBoundedJson(
   signal?: AbortSignal,
   recoverTransport = false,
   onBytes?: (bytes: number) => void,
+  maxBytes = MAX_RESPONSE_BYTES,
 ): Promise<unknown> {
   const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_RESPONSE_BYTES) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
     throw new WorkspaceToolHttpError('invalid');
   }
@@ -1035,7 +1044,7 @@ async function readBoundedJson(
       });
       if (done) break;
       byteLength += value.byteLength;
-      if (byteLength > MAX_RESPONSE_BYTES) {
+      if (byteLength > maxBytes) {
         await reader.cancel();
         throw new WorkspaceToolHttpError('invalid');
       }
@@ -1082,6 +1091,9 @@ function isValidRequest(request: WorkspaceToolRequest): boolean {
     );
   }
   if (request.operation === 'read_file') {
+    if (request.encoding !== undefined || request.maxBytes !== undefined) {
+      return isSafePath(request.path) && isValidPictureRequest(request);
+    }
     if (request.instructionSha256 !== undefined) {
       return (
         /^[a-f0-9]{64}$/.test(request.instructionSha256) &&
@@ -1195,6 +1207,9 @@ function isValidResult(
     );
   }
   if (request.operation === 'read_file') {
+    if (request.encoding !== undefined) {
+      return isValidPictureResult(request, value);
+    }
     if (request.instructionSha256 !== undefined) {
       return (
         hasOnlyKeys(value, READ_RESULT_KEYS) &&
@@ -1700,7 +1715,13 @@ export async function executeWorkspaceTool({
   let queueRejections = 0;
   let rateLimitRejections = 0;
   let outcome = 'failed';
-  let transport = policy.durableRequests === true ? 'durable' : 'synchronous';
+  const pictureBytes =
+    request.operation === 'read_file' && request.encoding !== undefined
+      ? pictureAnswerBytes(request.maxBytes)
+      : undefined;
+  /** A durable answer is kept for a day; a picture is handed on once and then forgotten. */
+  const isDurable = policy.durableRequests === true && pictureBytes === undefined;
+  let transport = isDurable ? 'durable' : 'synchronous';
   let httpRequests = 0;
   let durableReads = 0;
   let responseBytes = 0;
@@ -1719,7 +1740,7 @@ export async function executeWorkspaceTool({
     },
   });
   try {
-    if (policy.durableRequests === true) {
+    if (isDurable) {
       const durableDeadlineAt = Math.min(
         deadlineAtMs ?? Infinity,
         maxRunTimeoutMs == null ? Infinity : startedAt + maxRunTimeoutMs,
@@ -1945,7 +1966,7 @@ export async function executeWorkspaceTool({
         }
         continue;
       }
-      const result = await readBoundedJson(response, requestSignal, false, onBytes);
+      const result = await readBoundedJson(response, requestSignal, false, onBytes, pictureBytes);
       if (!isValidResult(wireRequest, result)) {
         throw new WorkspaceToolHttpError('invalid');
       }
