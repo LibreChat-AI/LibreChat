@@ -67,24 +67,80 @@ export function mergeHidden(
 }
 
 const NAMESPACE_EXISTS = 48;
+const UNSUPPORTED = 303;
 
-/** Creates the view, or adds what this version leaves out to the one that is there. */
-export async function buildUserView(mongoose: typeof import('mongoose')): Promise<void> {
-  const { db } = mongoose.connection;
-  if (!db) throw new Error('The database is not connected');
-  const own = listHiddenUserFields();
+const codeOf = (error: unknown) => (error as { code?: number }).code;
+
+/** Attempts to read a view that another server is creating, which looks like a collection until then. */
+const ATTEMPTS = 5;
+const SETTLE_MS = 100;
+
+/** Runs work that no other server does at the same time. `fence` fails once that no longer holds. */
+type Exclusive = (work: (fence: () => Promise<void>) => Promise<void>) => Promise<void>;
+
+/** Creates the view. False if there is one already. */
+async function createUserView(db: Db, hidden: string[]): Promise<boolean> {
   try {
-    await db.createCollection(USER_VIEW, { viewOn: VIEW_ON, pipeline: leaveOut(own) });
-    return;
+    await db.createCollection(USER_VIEW, { viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
+    return true;
   } catch (error) {
-    if ((error as { code?: number }).code !== NAMESPACE_EXISTS) throw error;
+    if (codeOf(error) !== NAMESPACE_EXISTS) throw error;
+    return false;
   }
-  const inherited = readHidden((await findUserView(db)) ?? {});
+}
+
+/** What the view has to leave out, or nothing where it already does exactly that. */
+function planHidden(own: string[], stored: StoredView): string[] | undefined {
+  const inherited = readHidden(stored);
   const hidden = mergeHidden(own, inherited ?? [], KEPT);
   const isCurrent =
     inherited?.length === hidden.length && hidden.every((name) => inherited.includes(name));
-  if (isCurrent) return;
-  await db.command({ collMod: USER_VIEW, viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
+  return isCurrent ? undefined : hidden;
+}
+
+/**
+ * Amazon DocumentDB has views and cannot change one, so it is dropped and made again. The view is
+ * read and dropped by one server at a time: one of an earlier version would otherwise drop what a
+ * later one just made, and bring back a field that one leaves out. Only a view is ever dropped,
+ * never a collection of that name. Until it is back, a run finds no user.
+ */
+async function replaceUserView(db: Db, own: string[], fence: () => Promise<void>): Promise<void> {
+  let hidden = own;
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    if (await createUserView(db, hidden)) return;
+    const stored = await findUserView(db);
+    if (!stored) continue;
+    if (stored.viewOn == null) {
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+      continue;
+    }
+    const wanted = planHidden(hidden, stored);
+    if (!wanted) return;
+    hidden = wanted;
+    await fence();
+    await db.dropCollection(USER_VIEW);
+    if (await createUserView(db, hidden)) return;
+  }
+  throw new Error(`${USER_VIEW} is not a view, or other servers changed it ${ATTEMPTS} times`);
+}
+
+/** Creates the view, or adds what this version leaves out to the one that is there. */
+export async function buildUserView(
+  mongoose: typeof import('mongoose'),
+  exclusive: Exclusive,
+): Promise<void> {
+  const { db } = mongoose.connection;
+  if (!db) throw new Error('The database is not connected');
+  const own = listHiddenUserFields();
+  if (await createUserView(db, own)) return;
+  const hidden = planHidden(own, (await findUserView(db)) ?? {});
+  if (!hidden) return;
+  try {
+    await db.command({ collMod: USER_VIEW, viewOn: VIEW_ON, pipeline: leaveOut(hidden) });
+  } catch (error) {
+    if (codeOf(error) !== UNSUPPORTED) throw error;
+    await exclusive((fence) => replaceUserView(db, hidden, fence));
+  }
 }
 
 const UNAUTHORIZED = 13;
@@ -100,7 +156,7 @@ export async function useUserView(mongoose: typeof import('mongoose')): Promise<
     await db.command({ count: 'users', limit: 1 });
     return;
   } catch (error) {
-    if ((error as { code?: number }).code !== UNAUTHORIZED) throw error;
+    if (codeOf(error) !== UNAUTHORIZED) throw error;
   }
   mongoose.deleteModel('User');
   mongoose.model<IUser>('User', userSchema, USER_VIEW);
@@ -120,7 +176,7 @@ export async function findUserViewGap(
   try {
     view = await findUserView(db);
   } catch (error) {
-    if ((error as { code?: number }).code !== UNAUTHORIZED) throw error;
+    if (codeOf(error) !== UNAUTHORIZED) throw error;
     return `the right listCollections to check the view ${USER_VIEW}`;
   }
   if (!view) return `the view ${USER_VIEW}`;

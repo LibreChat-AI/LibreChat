@@ -247,6 +247,144 @@ describe('the view of the users', () => {
     expect(await rebuild({})).toEqual({ _id: expect.anything(), email: 'a@b.c' });
   });
 
+  /** Amazon DocumentDB has views and cannot change one. */
+  const refuseChanges = () => {
+    const db = mongoose.connection.db!;
+    const run = db.command.bind(db);
+    return jest.spyOn(db, 'command').mockImplementation((asked, options) => {
+      if (!('collMod' in asked)) return run(asked, options);
+      const message = 'Feature not supported: Views';
+      return Promise.reject(new mongoose.mongo.MongoServerError({ code: 303, message }));
+    });
+  };
+
+  it('is made again where the database cannot change a view', async () => {
+    const command = refuseChanges();
+    try {
+      await create(hide('password', 'recoveryKey'));
+      const user = await rebuild({ recoveryKey: 'key' });
+      expect(user).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+      expect(command.mock.calls.filter(([asked]) => 'collMod' in asked)).toHaveLength(1);
+    } finally {
+      command.mockRestore();
+    }
+  });
+
+  it('keeps all that was left out when another server makes the view in between', async () => {
+    const db = mongoose.connection.db!;
+    await create(hide('password', 'recoveryKey'));
+    const command = refuseChanges();
+    const drop = db.dropCollection.bind(db);
+    const dropped = jest.spyOn(db, 'dropCollection').mockImplementationOnce(async (name) => {
+      const done = await drop(name);
+      await create(hide(...listHiddenUserFields()));
+      return done;
+    });
+    try {
+      const user = await rebuild({ recoveryKey: 'key' });
+      expect(user).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+      expect(dropped).toHaveBeenCalledTimes(2);
+    } finally {
+      dropped.mockRestore();
+      command.mockRestore();
+    }
+  });
+
+  it('keeps what a later version made after an earlier one had read the old view', async () => {
+    const db = mongoose.connection.db!;
+    const run = db.command.bind(db);
+    await create(hide('password'));
+    const command = refuseChanges();
+    const refuse = command.getMockImplementation()!;
+    command.mockImplementation(async (asked, options) => {
+      if (!('collMod' in asked)) return run(asked, options);
+      await db.dropCollection(USER_VIEW);
+      await create(hide(...listHiddenUserFields(), 'recoveryKey'));
+      return refuse(asked, options);
+    });
+    const dropped = jest.spyOn(db, 'dropCollection');
+    try {
+      const user = await rebuild({ recoveryKey: 'key' });
+      expect(user).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+      expect(dropped).toHaveBeenCalledTimes(1);
+    } finally {
+      dropped.mockRestore();
+      command.mockRestore();
+    }
+  });
+
+  it('stays when other servers put theirs in its place every time', async () => {
+    const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
+    const db = mongoose.connection.db!;
+    await create(hide('password'));
+    const command = refuseChanges();
+    const drop = db.dropCollection.bind(db);
+    const dropped = jest.spyOn(db, 'dropCollection').mockImplementation(async (name) => {
+      const done = await drop(name);
+      await create(hide('password'));
+      return done;
+    });
+    try {
+      await methods.buildRunStorage();
+      expect(error).toHaveBeenCalled();
+      expect(await db.listCollections({ name: USER_VIEW }).toArray()).toHaveLength(1);
+    } finally {
+      dropped.mockRestore();
+      command.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('is renewed although it looks like a collection for a moment', async () => {
+    const db = mongoose.connection.db!;
+    await create(hide('password'));
+    const command = refuseChanges();
+    const listed = jest.spyOn(db, 'listCollections').mockImplementationOnce((() => ({
+      toArray: async () => [{ name: USER_VIEW, type: 'collection' }],
+    })) as unknown as typeof db.listCollections);
+    try {
+      expect(await rebuild({})).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+    } finally {
+      listed.mockRestore();
+      command.mockRestore();
+    }
+  });
+
+  it('is made when another server drops the old one in between', async () => {
+    const db = mongoose.connection.db!;
+    await create(hide('password'));
+    const command = refuseChanges();
+    const list = db.listCollections.bind(db);
+    const listed = jest.spyOn(db, 'listCollections').mockImplementationOnce(((
+      ...args: Parameters<typeof db.listCollections>
+    ) => ({
+      toArray: async () => {
+        await db.dropCollection(USER_VIEW);
+        return list(...args).toArray();
+      },
+    })) as unknown as typeof db.listCollections);
+    try {
+      expect(await rebuild({})).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+    } finally {
+      listed.mockRestore();
+      command.mockRestore();
+    }
+  });
+
+  it('never takes the place of a collection, where the database cannot change a view', async () => {
+    const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
+    await mongoose.connection.collection(USER_VIEW).insertOne({ kept: true });
+    const command = refuseChanges();
+    try {
+      await methods.buildRunStorage();
+      expect(error).toHaveBeenCalled();
+      expect(await mongoose.connection.collection(USER_VIEW).countDocuments()).toBe(1);
+    } finally {
+      command.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it('says so as an error when it cannot be written', async () => {
     const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
     await mongoose.connection.db!.createCollection(USER_VIEW);
