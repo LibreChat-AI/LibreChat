@@ -2817,8 +2817,17 @@ export async function initializeAgent(
 
   let hasArtifactTools = false;
   if (artifactToolsEnabled === true && db.getRoleByName) {
+    /** What agents make from shared files stays theirs until `publish_artifact` gives it out. */
+    const sharesFiles =
+      authorizedRunFiles !== undefined ||
+      (appConfig?.endpoints?.agents?.fileSharing?.enabled === true &&
+        agent.subagents?.shareFiles === true);
     const artifactResult = await registerArtifactTools({
       logger,
+      hasWorkspace:
+        effectiveCodeEnvAvailable &&
+        codeExecutionContext.environmentType !== 'attached' &&
+        !sharesFiles,
       config: appConfig,
       toolRegistry,
       toolDefinitions,

@@ -51,6 +51,9 @@ const CLASSIFIED = {
   /** MCP binary file-transfer gate in `resolveMCPFileTransferContext`, paired
    *  with `PermissionTypes.RUN_CODE` via `checkToolRolePermission` / `checkRunCodePermission`. */
   'packages/api/src/mcp/fileTransfer.ts': 1,
+  /** Copying workspace files into an artifact, paired with `PermissionTypes.RUN_CODE`
+   *  via `isAllowed` when the tool is about to run. */
+  'packages/api/src/exhibit/tools/register.ts': 1,
 
   // -- Not gates ---------------------------------------------------------------
   /** Historical-name prediction only: a marker entry and expansion controlled by

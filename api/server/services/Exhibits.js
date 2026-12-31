@@ -3,6 +3,7 @@ const {
   createArtifactStore,
   createArtifactAccess,
   createArtifactFilter,
+  createArtifactImporter,
   createArtifactService,
   createArtifactBuilder,
   createArtifactSweeper,
@@ -121,6 +122,13 @@ const artifactTools = {
   live: { ...mcpSession, review: liveService.review },
   appUrl: process.env.DOMAIN_CLIENT,
   service: artifactService,
+  importer: createArtifactImporter({
+    db,
+    logger,
+    getStrategyFunctions,
+    request: createAxiosInstance(),
+    getAuthHeaders: (user) => getCodeApiAuthHeaders({ user }),
+  }),
   checker: createDraftChecker(draftWorkerPath(), {
     logger,
     isShuttingDown: isShutdownInProgress,

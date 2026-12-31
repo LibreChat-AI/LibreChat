@@ -101,6 +101,7 @@ import type { PlanToolDefinition } from './turnContext/tools';
 import type { SessionSpendFetch } from './sessions/budget';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
+import type { AnswerLimits } from '~/agents/hitl/copies';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
@@ -277,6 +278,7 @@ import { createSafeUser, createSafeAgent, toSendableParameters } from '~/utils/e
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
+import { applyReadRulesToCopies, noteAnswerLimits } from '~/agents/hitl/copies';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getWithheldCredential, sendsOperatorCredential } from './withheld';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
@@ -5500,6 +5502,7 @@ export async function createRun({
     tenantId: tenantId ?? user?.tenantId,
     appConfig,
   };
+  const answerLimits: AnswerLimits = new Map();
   const approvalWiring = buildHITLRunWiring(
     // The ask tool is exempt from the approval prompt (unless explicitly
     // listed by the admin) — approving the right to ask a question is a
@@ -5515,7 +5518,7 @@ export async function createRun({
       { hook: agentApprovalSession.hook },
       ...(resolvedToolApprovalHooks ?? buildToolApprovalHooks(approvalContext)).map((entry) => ({
         ...entry,
-        hook: withPresentName(entry.hook, names),
+        hook: noteAnswerLimits(withPresentName(entry.hook, names), answerLimits),
       })),
       ...(attachedHook ? [{ hook: attachedHook }] : []),
       /** Last, so its `allowedDecisions` (no `edit`) is the one the fold keeps. */
@@ -5762,6 +5765,7 @@ export async function createRun({
     // the run on an un-resumable interrupt.
     askDecisionSupported: hitl != null,
   });
+  if (hooks) applyReadRulesToCopies(hooks, resolvedRunId, answerLimits);
 
   /** A remote subagent asks through its own graph, which waits only in a run that can. */
   const childrenAsk =
@@ -5965,6 +5969,8 @@ export async function createRun({
       EDIT_FILE_TOOL_NAME,
       Constants.READ_FILE,
       CHECK_BACKGROUND_TASK_NAME,
+      /** They copy files out of the sandbox and give none back. */
+      ...ARTIFACT_WRITE_TOOL_NAMES,
     ],
     // Derive the Langfuse trace id deterministically from runId so message
     // feedback can be scored against the trace without a lookup (see the
