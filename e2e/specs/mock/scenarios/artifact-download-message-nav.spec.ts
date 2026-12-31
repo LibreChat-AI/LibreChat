@@ -589,7 +589,7 @@ test('tool call controls stay clickable beneath the message navigation rail acro
     const command = page.getByRole('button', { name: /^Ran command/ }).first();
     await expectClearOfRail(page, 'tool row chevron', command.locator('svg').last());
     const commandPanel = page
-      .locator('div.rounded-lg.border')
+      .locator('[data-task-tool-call="b1"] ~ .tool-call-expand')
       .filter({ has: page.getByText('echo hi') })
       .first();
     await expectClearOfRail(
@@ -606,7 +606,7 @@ test('tool call controls stay clickable beneath the message navigation rail acro
     );
 
     const script = page
-      .locator('div.rounded-lg.border')
+      .locator('[data-task-tool-call="x1"] ~ .tool-call-expand')
       .filter({ has: page.getByText("print('hi')") })
       .first();
     await expectClearOfRail(
@@ -616,9 +616,8 @@ test('tool call controls stay clickable beneath the message navigation rail acro
     );
 
     const query = page
-      .locator('div.rounded-lg.border')
-      .filter({ has: page.getByText('COLLSCAN') })
-      .first();
+      .locator('[data-tool-call-output-id="q1"]')
+      .filter({ has: page.getByText('COLLSCAN') });
     await expectClearOfRail(
       page,
       'tool output Copy',

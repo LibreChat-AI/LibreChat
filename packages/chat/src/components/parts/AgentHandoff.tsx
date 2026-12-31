@@ -210,7 +210,7 @@ export default function AgentHandoff({
               aria-labelledby={headingId}
               className={cn(
                 toolPanelSpacingClassName,
-                'group/copy border-border-light bg-surface-secondary overflow-hidden rounded-lg border p-3',
+                'group/copy border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border p-3',
               )}
             >
               <div

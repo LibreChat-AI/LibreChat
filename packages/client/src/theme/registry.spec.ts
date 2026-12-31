@@ -307,12 +307,14 @@ describe('theme registry', () => {
     expect(resolved.appearance.composerActionRadius).toBe('7px');
   });
 
-  it('keeps the corners of an older theme on the hover cards and the menus', () => {
+  it('keeps the corners of an older theme on the message box, the tool boxes and the menus', () => {
     const themed = (appearance: Partial<IThemeAppearance>) =>
       resolveTheme({ version: 1, name: 'older-corners', modes: { light: { appearance } } }, 'light')
         .appearance;
 
-    expect(themed({ radiusXl: '5px' })).toMatchObject({
+    expect(themed({ largeSurfaceRadius: '2px', radiusLg: '4px', radiusXl: '5px' })).toMatchObject({
+      composerRadius: '2px',
+      callRadius: '4px',
       hoverCardRadius: '5px',
     });
     expect(themed({ radiusMd: '3px', radiusSm: '1px' })).toMatchObject({

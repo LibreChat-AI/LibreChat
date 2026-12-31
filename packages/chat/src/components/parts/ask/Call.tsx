@@ -177,7 +177,7 @@ export default function AskUserQuestionCall({
           <div
             className={cn(
               toolPanelSpacingClassName,
-              'border-border-light bg-surface-secondary flex w-full flex-col gap-4 rounded-lg border p-4',
+              'border-border-light bg-surface-secondary rounded-theme-call flex w-full flex-col gap-4 border p-4',
             )}
           >
             <AnsweredQuestions

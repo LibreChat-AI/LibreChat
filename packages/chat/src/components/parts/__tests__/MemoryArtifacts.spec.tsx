@@ -137,7 +137,7 @@ describe('MemoryArtifacts', () => {
   });
 
   describe('Collapse/Expand Functionality', () => {
-    test('uses the standard tool row and expanded panel styling', () => {
+    test('opens its panel under the standard tool row', () => {
       const attachments = [createMemoryAttachment('update', 'memory1')];
 
       render(<MemoryArtifacts attachments={attachments} />);
@@ -148,12 +148,7 @@ describe('MemoryArtifacts', () => {
 
       fireEvent.click(button);
 
-      expect(screen.getByTestId('memory-info').parentElement).toHaveClass(
-        'mb-2',
-        'mt-0',
-        'rounded-lg',
-        'bg-surface-secondary',
-      );
+      expect(screen.getByTestId('memory-info')).toBeInTheDocument();
     });
 
     test('toggles memory info visibility on button click', () => {

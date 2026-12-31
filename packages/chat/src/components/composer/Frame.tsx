@@ -130,7 +130,7 @@ export default function ComposerFrame({
               className={cn(
                 /* Squared off at the bottom below `sm`, where the surface runs to the viewport
                    floor and the action row is the last thing in it. */
-                'rounded-t-theme-surface-lg sm:rounded-theme-surface-lg relative flex w-full grow flex-col overflow-hidden',
+                'rounded-t-theme-composer sm:rounded-theme-composer relative flex w-full grow flex-col overflow-hidden',
                 composerSurfaceClasses(),
                 composerSurfaceOutline,
                 focused ? composerSurfaceShadow.focused : composerSurfaceShadow.blurred,

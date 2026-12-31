@@ -253,7 +253,7 @@ export default function BashCall({
           <div
             className={cn(
               toolPanelSpacingClassName,
-              'border-border-light overflow-hidden rounded-lg border',
+              'border-border-light rounded-theme-call overflow-hidden border',
             )}
           >
             {command && (
@@ -276,7 +276,7 @@ export default function BashCall({
                   onClick={handleCopy}
                   disabled={contentPending}
                   className={cn(
-                    'bg-surface-code absolute inset-e-2 top-2 z-[1]',
+                    'bg-surface-code absolute inset-e-1.75 top-1.75 z-[1] rounded-lg',
                     PANE_COPY_REVEAL,
                     NAV_CLEARANCE.edge,
                   )}

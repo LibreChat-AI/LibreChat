@@ -254,6 +254,8 @@ describe('LibreChat Tailwind preset', () => {
         '--theme-combobox-item-radius',
         defaultAppearance.comboboxItemRadius,
       ],
+      ['rounded-theme-composer', '--theme-composer-radius', defaultAppearance.composerRadius],
+      ['rounded-theme-call', '--theme-call-radius', defaultAppearance.callRadius],
       [
         'rounded-theme-compact-panel',
         '--theme-compact-panel-radius',

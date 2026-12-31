@@ -204,7 +204,7 @@ const Composer: ForwardRefExoticComponent<
       ref={surface}
       data-toast-clear=""
       className={cn(
-        'rounded-theme-surface-lg flex w-full flex-col gap-1.5 p-2.5',
+        'rounded-theme-composer touch:p-1.25 flex w-full flex-col gap-1.5 p-2.25',
         composerSurfaceClasses(),
         composerSurfaceOutline,
         composerSurfaceShadow.within,
@@ -233,7 +233,7 @@ const Composer: ForwardRefExoticComponent<
          *  when this panel is open beside the thread. */
         className={cn(
           FIELD_OWN_FOCUS,
-          'text-text-primary placeholder:text-text-tertiary m-0 w-full resize-none bg-transparent px-3 py-[0.8125rem] focus:outline-hidden disabled:cursor-not-allowed md:py-3.5',
+          'text-text-primary placeholder:text-text-tertiary touch:px-4 m-0 w-full resize-none bg-transparent px-3 py-[0.8125rem] focus:outline-hidden disabled:cursor-not-allowed md:py-3.5',
         )}
       />
       {/* The row holds its height whether or not it carries secondary actions,

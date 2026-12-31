@@ -51,7 +51,7 @@ import { ToolAuthWarning } from './auth';
 import InputNote from './input/Note';
 import { RowNote } from './rating';
 
-const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-surface-secondary overflow-hidden rounded-lg border`;
+const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border`;
 
 export type ToolCallProps = {
   initialProgress: number;

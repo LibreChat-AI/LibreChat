@@ -123,7 +123,7 @@ export default function SkillCall({
             <div
               className={cn(
                 toolPanelSpacingClassName,
-                'border-border-light bg-surface-secondary overflow-hidden rounded-lg border',
+                'border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border',
               )}
             >
               <div className="p-3 text-xs">

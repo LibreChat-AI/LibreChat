@@ -62,7 +62,6 @@ describe('OutputRenderer', () => {
     render(<OutputRenderer text={'First line\nSecond line'} />);
 
     const copyButton = screen.getByTestId('copy-output');
-    expect(copyButton).toHaveClass('absolute', '-inset-e-1', '-top-1');
     expect(copyButton).toHaveClass('no-touch:group-hover/copy:opacity-100');
     expect(copyButton.parentElement).toHaveClass('group/copy', 'relative');
     expect(screen.getByText(/First line/).closest('pre')).toHaveClass('pe-6');

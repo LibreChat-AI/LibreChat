@@ -73,7 +73,7 @@ function FileChange({
   const highlighted = useLazyHighlight(diff ? undefined : content, lang);
   const { ref, onScroll } = useFollowScroll<HTMLPreElement>(highlighted ?? content, isLive, true);
   return (
-    <div className="border-border-light bg-surface-secondary overflow-hidden rounded-lg border">
+    <div className="border-border-light bg-surface-secondary rounded-theme-call overflow-hidden border">
       <CodeWindowHeader
         language={path}
         code={diff ? diffPreviewText(diff) : content}
