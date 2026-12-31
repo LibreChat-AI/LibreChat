@@ -79,12 +79,13 @@ const REMOTE_AVATAR_SOURCES = new Set<string>([
 ]);
 
 /** Drops non-http(s) remote avatars (such as rewritten `/images/` paths) on create so copied agents succeed without a picture. */
-const createAgentAvatarSchema: z.ZodType<AgentAvatar | undefined, AgentAvatar> =
-  agentAvatarSchema.transform((avatar) =>
+const createAgentAvatarSchema: z.ZodType<AgentAvatar | undefined, AgentAvatar> = agentAvatarSchema
+  .transform((avatar) =>
     REMOTE_AVATAR_SOURCES.has(avatar.source) && !/^https?:\/\//i.test(avatar.filepath)
       ? undefined
       : avatar,
-  );
+  )
+  .pipe(agentAvatarSchema.optional());
 
 /** Persisted resource schema. Full file records are populated only after database authorization. */
 export const agentBaseResourceSchema: z.ZodObject<{
