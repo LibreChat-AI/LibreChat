@@ -38,6 +38,7 @@ import type {
   TUser,
   TurnFileConsumers,
   RepositoryInstructionMode,
+  TCustomVisuals,
 } from 'librechat-data-provider';
 import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/agents';
 import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
@@ -180,6 +181,7 @@ import { getGoogleInputTokenLimit, getGoogleOutputReserve } from '~/endpoints/go
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
+import { generateArtifactsPrompt, generateVisualsPrompt } from '~/prompts';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -193,7 +195,6 @@ import { prepareQueuedFileSearchContext } from '~/files/rag/queued';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { ContextPartKeys, contributeContext } from './systemParts';
-import { generateArtifactsPrompt, visualsPrompt } from '~/prompts';
 import { filterDirectMcpToolAttachments } from './authorizeTools';
 import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
@@ -1106,6 +1107,8 @@ export interface InitializeAgentParams {
   /** Whether the agent is told how to draw visuals: the `visuals` capability is on, and whoever
    *  shows this run's answer draws them. */
   visualsAvailable?: boolean;
+  /** Set when it is also told how to draw one itself, with the limits that it has to keep to. */
+  customVisuals?: TCustomVisuals;
   /** Whether stateful code sessions are available (stateful_code_sessions capability enabled) */
   statefulSessionsAvailable?: boolean;
   /** Explicit deployment allowlist for request types that do not carry LibreChat config on req. */
@@ -3124,9 +3127,13 @@ export async function initializeAgent(
     }
   }
 
-  if (params.visualsAvailable === true && agent.visuals !== false) {
-    recordConfiguredInstructions(agent, visualsPrompt);
-    contributeContext(agent, ContextPartKeys.visuals, visualsPrompt);
+  const visuals = generateVisualsPrompt({
+    kinds: params.visualsAvailable === true && agent.visuals !== false,
+    custom: agent.custom_visuals !== false ? params.customVisuals : undefined,
+  });
+  if (visuals) {
+    recordConfiguredInstructions(agent, visuals);
+    contributeContext(agent, ContextPartKeys.visuals, visuals);
   }
 
   let skillCount = 0;

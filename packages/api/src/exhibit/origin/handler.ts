@@ -12,6 +12,7 @@ import {
   filePolicy,
   slotPolicy,
   viewPolicy,
+  visualPolicy,
   FRAME_SANDBOX,
   CONNECTIONS,
   GUARD,
@@ -29,8 +30,8 @@ const CHECKED_PAGE = `${CHECKED}, no-transform`;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const READER_PREFIX = `${PREFIX}reader/`;
 const CHECK = /^\/exhibit\/check\/(open|closed)$/;
-/** Our pages around an artifact, which are only ever opened by a frame. */
-const FRAMED = /^\/exhibit\/[^/]+\/(?:view|embed\/[^/]+)$/;
+/** Our pages around an artifact or a visual, which are only ever opened by a frame. */
+const FRAMED = /^\/exhibit\/(?:visual|[^/]+\/(?:view|embed\/[^/]+))$/;
 const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+)|embed\/(\w+))$/;
 
 /**
@@ -39,6 +40,10 @@ const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+)|embed\/(\w+))$/
  */
 const FRAME_STYLE =
   'html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}iframe{background:#fff}';
+/** A visual stands in the text of a chat, so nothing is behind it. */
+const VISUAL_STYLE =
+  'html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block;background:transparent}' +
+  'body{overflow:hidden}';
 /** And for what stands in the place of an artifact that is not shown. */
 const SLOT_STYLE =
   `${FRAME_STYLE}iframe[hidden]{display:none}` +
@@ -64,8 +69,9 @@ export interface ServedVersion<File extends ServedFile = ServedFile> extends Sho
 export interface OriginHandlerDeps<File extends ServedFile = ServedFile> {
   origin: ArtifactOrigin;
   tokens: ViewTokens;
-  /** Our own: for the page around an artifact, inside it, and for the check of the browser. */
-  scripts: { view: string; shim: string; mark: string; check: string };
+  /** Our own: for the page around an artifact, inside it, for the check of the browser, and for the
+   *  page around a visual of a chat. */
+  scripts: { view: string; shim: string; mark: string; check: string; visual: string };
   reader: ReaderBundle;
   /** The version, if it still exists and the person or link of the grant still opens it. */
   loadVersion: (grant: ServedGrant) => Promise<ServedVersion<File> | null>;
@@ -195,8 +201,11 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
   /** `shim` loads it when somebody draws on the page. */
   const mark = addressed('mark', deps.scripts.mark);
   const check = addressed('check', deps.scripts.check);
+  const visual = addressed('visual', deps.scripts.visual);
   const pageHash = digest(shim.name + mark.name);
-  const scripts = new Map([view, shim, mark, check].map(({ name, body }) => [PREFIX + name, body]));
+  const scripts = new Map(
+    [view, shim, mark, check, visual].map(({ name, body }) => [PREFIX + name, body]),
+  );
 
   /**
    * One of two pages that try the same request, with and without the header that a live page
@@ -214,6 +223,22 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       .type('text/html; charset=utf-8')
       .send(
         `<!doctype html><script src="${escapeAttribute(scriptUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"></script>`,
+      );
+  }
+
+  /**
+   * The page around a visual of a chat. It is the same for everybody and says nothing about the chat
+   * or the person: LibreChat hands the visual over in the browser, and it is stored nowhere.
+   */
+  function serveVisual(host: string, res: Response): void {
+    const scriptUrl = `${origin.isSecure ? 'https' : 'http'}://${host}${PREFIX}${visual.name}`;
+    const { ancestors } = origin;
+    res.setHeader('Cache-Control', CHECKED_PAGE);
+    res.setHeader('Content-Security-Policy', visualPolicy({ scriptUrl, ancestors }));
+    res
+      .type('text/html; charset=utf-8')
+      .send(
+        `<!doctype html><html><head><meta charset="utf-8"><style>${VISUAL_STYLE}</style></head><body><script src="${escapeAttribute(scriptUrl)}" data-guard="${escapeAttribute(GUARD)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"></script></body></html>`,
       );
   }
 
@@ -418,6 +443,10 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     if (script !== undefined) {
       res.setHeader('Cache-Control', IMMUTABLE);
       res.type('text/javascript').send(script);
+      return;
+    }
+    if (req.path === `${PREFIX}visual`) {
+      serveVisual(host, res);
       return;
     }
     const checked = CHECK.exec(req.path);

@@ -363,6 +363,7 @@ export const RESTORE_UNSET_FIELDS = [
   'allow_parameter_overrides',
   'allow_caller_instructions',
   'visuals',
+  'custom_visuals',
   'stateful_code_sessions',
   'stateful_code_environment',
   'code_environment_id',

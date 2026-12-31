@@ -197,6 +197,18 @@ export type MarkdownMermaidProps = {
   guarded: boolean;
 };
 
+/** A visual that the model wrote as a page of its own, inside a `visual` fence. */
+export type MessagePartsVisualProps = {
+  /** What the model wrote, with its styles and scripts. It must never become part of the chat's own
+   *  page: only a frame that cannot reach the chat or the network may run it. */
+  html: string;
+  title?: string;
+  /** Characters of the whole fence. */
+  size: number;
+  /** Its sentence, where it is not drawn, or with `hidden` for screen readers beside the drawing. */
+  describe: (hidden: boolean) => ReactNode;
+};
+
 /** Loads a stored tool call part; the app's query, or a nested transcript's own. */
 export type ToolContentQuery = (
   params: ToolCallPartParams,
@@ -440,6 +452,11 @@ export interface MessagePartsHost {
   renderCodeBlock?: (props: MarkdownCodeBlockProps) => ReactNode;
   /** Draws a `mermaid` fence. Without it the fence is an ordinary code block. */
   renderMermaid?: (props: MarkdownMermaidProps) => ReactNode;
+  /**
+   * Draws a visual that the model wrote as a page of its own, once its reply is finished. The title
+   * is already above it. Without this, people read its sentence.
+   */
+  renderVisual?: (props: MessagePartsVisualProps) => ReactNode;
   /**
    * A hook a markdown link calls once per render with the id of the file it points at, or `''`
    * for any other link. The function it returns resolves to a URL the browser can save, or to

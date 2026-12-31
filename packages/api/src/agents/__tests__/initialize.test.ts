@@ -155,7 +155,10 @@ jest.mock('~/files', () => ({
 
 jest.mock('~/prompts', () => ({
   generateArtifactsPrompt: jest.fn(() => null),
-  visualsPrompt: 'How to draw a visual',
+  generateVisualsPrompt: ({ kinds, custom }: { kinds: boolean; custom?: object }) =>
+    [kinds && 'How to draw a visual', custom && 'How to draw one yourself']
+      .filter(Boolean)
+      .join('; ') || undefined,
 }));
 
 jest.mock('../resources', () => ({
@@ -826,6 +829,32 @@ describe('initializeAgent: ChatProject context', () => {
       db,
     );
     expect((result.additional_instructions ?? '').includes('How to draw a visual')).toBe(told);
+  });
+
+  it.each([
+    ['an agent whose owner has not chosen', undefined, true, true],
+    ['an agent whose owner turned it off', false, true, false],
+    ['a run without a place for them', true, false, false],
+  ])('tells %s how to draw visuals of its own as it should', async (_, own, isOffered, told) => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.custom_visuals = own;
+    const limits = { maxCharacters: 24_000, maxPerAnswer: 2, maxHeight: 800, silentMs: 3_000 };
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        visualsAvailable: false,
+        customVisuals: isOffered ? { ...limits, url: 'https://a.example.com/v' } : undefined,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    const text = result.additional_instructions ?? '';
+    expect(text.includes('How to draw one yourself')).toBe(told);
+    expect(text).not.toContain('How to draw a visual');
   });
 
   /** Inline snapshot recorded on upstream/dev d316b5cf9, where the run context was one string. */

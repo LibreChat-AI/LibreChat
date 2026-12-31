@@ -2,11 +2,14 @@
  * @jest-environment jsdom
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ElementType } from 'react';
+import type { MessagePartsVisualProps } from '../../../react/host';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { VISUAL_LIMITS } from '../../../core/visual';
 import MarkdownLite from '../../markdown/Lite';
+import Markdown from '../../markdown/Markdown';
 
 let width = 700;
 
@@ -279,5 +282,56 @@ describe('a visual that cannot be drawn', () => {
     );
     expect(stateOf()).toBeUndefined();
     expect(screen.getByText(/Dim x/)).toBeVisible();
+  });
+});
+
+describe('a visual that the model draws itself', () => {
+  const page = '<svg></svg><script>run()</script>';
+  const head = JSON.stringify({ v: 1, kind: 'html', title: 'Gears', summary: 'They turn.' });
+  const renderVisual = jest.fn(({ describe }: MessagePartsVisualProps) => (
+    <div data-testid="frame">{describe(true)}</div>
+  ));
+  const reply = (
+    source: string,
+    { isSubmitting = false, slot = true, Text = Markdown as ElementType } = {},
+  ) => {
+    const host = createMessagePartsHost({
+      useMessage: () => ({ messageId: 'reply', isSubmitting, isLatestMessage: true }),
+      ...(slot && { renderVisual }),
+    });
+    return render(
+      <MessagePartsHostProvider host={host}>
+        <Text content={`\`\`\`visual\n${source}\n\`\`\`\n`} isLatestMessage={true} />
+      </MessagePartsHostProvider>,
+    );
+  };
+  beforeEach(() => renderVisual.mockClear());
+
+  it('is handed to the host once the reply is finished, and never becomes part of the page', () => {
+    const { container } = reply(`${head}\n${page}`);
+    expect(renderVisual).toHaveBeenCalledWith(
+      expect.objectContaining({ html: page, title: 'Gears', size: head.length + page.length + 2 }),
+    );
+    expect(screen.getByTestId('frame')).toHaveTextContent('They turn.');
+    expect(screen.getByRole('figure', { name: 'Gears' })).toBeInTheDocument();
+    expect(container.querySelector('script')).toBeNull();
+  });
+
+  it('waits for the end of the reply', () => {
+    reply(`${head}\n${page}`, { isSubmitting: true });
+    expect(renderVisual).not.toHaveBeenCalled();
+    expect(stateOf()).toBe('writing');
+  });
+
+  it.each<[string, string, { slot?: boolean; Text?: ElementType }]>([
+    ['the host has no place for it', `${head}\n${page}`, { slot: false }],
+    ['the reply was cut off in it', `${head}\n<svg></svg><script>run(`, {}],
+    ['there is no page below it', head, {}],
+    ['it is not part of a reply', `${head}\n${page}`, { Text: MarkdownLite }],
+  ])('is read as a sentence where %s', (_, source, options) => {
+    reply(source, options);
+    expect(renderVisual).not.toHaveBeenCalled();
+    expect(screen.getByText('They turn.')).toBeVisible();
+    expect(screen.queryByText(/run\(/)).toBeNull();
   });
 });

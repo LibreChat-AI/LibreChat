@@ -80,6 +80,7 @@ export type AgentPayload = {
   allow_parameter_overrides?: boolean;
   allow_caller_instructions?: boolean;
   visuals?: boolean;
+  custom_visuals?: boolean;
   memory_access?: MemoryAccess;
   /** Marketplace MCP servers the tools use, by the name the author's tool keys carry. */
   mcpServers: Array<{ name: string; listingId: string; minVersion: number }>;
@@ -157,6 +158,7 @@ export const createAgentSchema = (bounds: AgentBounds = AGENT_DEFAULTS): z.ZodTy
       allow_parameter_overrides: z.boolean().optional(),
       allow_caller_instructions: z.boolean().optional(),
       visuals: z.boolean().optional(),
+      custom_visuals: z.boolean().optional(),
       memory_access: z.nativeEnum(MemoryAccess).optional(),
       mcpServers: z
         .array(referenceSchema.extend({ name: z.string().min(1).max(256) }).strict())
@@ -246,6 +248,7 @@ export interface AgentDoc {
   allow_parameter_overrides?: boolean | null;
   allow_caller_instructions?: boolean | null;
   visuals?: boolean | null;
+  custom_visuals?: boolean | null;
   memory_access?: MemoryAccess | null;
   edges?: unknown[];
   agent_ids?: string[];
@@ -431,6 +434,7 @@ export function projectAgent(source: AgentSource, bounds?: AgentBounds): KindRes
       allow_caller_instructions: agent.allow_caller_instructions,
     }),
     ...(agent.visuals != null && { visuals: agent.visuals }),
+    ...(agent.custom_visuals != null && { custom_visuals: agent.custom_visuals }),
     ...(agent.memory_access != null && { memory_access: agent.memory_access }),
     mcpServers,
     skills,

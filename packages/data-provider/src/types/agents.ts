@@ -1306,6 +1306,8 @@ export type Agent = {
   /** Whether the agent is told how to draw small visuals in its answers, while the `visuals`
    *  capability is on. Unset counts as yes. */
   visuals?: boolean | null;
+  /** The same for visuals that it draws itself, with the `custom_visuals` capability. */
+  custom_visuals?: boolean | null;
   /** Per-agent opt-in for stateful code sessions (requires the app-level capability). */
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
@@ -1552,6 +1554,7 @@ export type AgentCreateParams = {
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
   | 'visuals'
+  | 'custom_visuals'
 >;
 
 export type AgentUpdateParams = {
@@ -1602,6 +1605,7 @@ export type AgentUpdateParams = {
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
   | 'visuals'
+  | 'custom_visuals'
 >;
 
 /**

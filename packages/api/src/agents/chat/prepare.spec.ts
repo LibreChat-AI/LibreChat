@@ -1,8 +1,8 @@
 import { Readable } from 'stream';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { AgentCapabilities, PermissionBits } from 'librechat-data-provider';
 import { createMethods, createModels, logger } from '@librechat/data-schemas';
+import { AgentCapabilities, exhibitsConfigSchema, PermissionBits } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ChatAgentContext, ChatRunDeps, ChatRun } from './prepare';
 import type { ExecutionContext } from '~/agents/authority/context';
@@ -191,14 +191,30 @@ describe('visuals in the answer of a chat run', () => {
     ['a bound thread of a subagent', false, { triggered: true, eventBinding: {} }, undefined],
   ])('are offered or not for %s', async (_, offered, facts, restored) => {
     const { run, deps, scope } = setup();
-    scope.config.endpoints!.agents!.capabilities = [AgentCapabilities.visuals];
+    scope.config.endpoints!.agents!.capabilities = [
+      AgentCapabilities.visuals,
+      AgentCapabilities.custom_visuals,
+    ];
+    scope.config.exhibits = exhibitsConfigSchema.parse({
+      origin: { url: 'https://artifacts.example.com' },
+    });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      DOMAIN_CLIENT: 'https://chat.example.com',
+      CREDS_KEY: 'c3'.repeat(32),
+    });
     const turn = Object.assign(scope, { body: { ...scope.body, ...(facts.body ?? {}) } });
     setTurn(turn, facts);
     /** What the web chat does before the run. A bound thread has to be told from its binding. */
     if (facts.eventBinding == null) applyTurnMemoryPolicy(turn, restored);
     await prepareChatRun(run, deps);
     expect(deps.initializeAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ visualsAvailable: offered }),
+      expect.objectContaining({
+        visualsAvailable: offered,
+        customVisuals: offered
+          ? expect.objectContaining({ url: 'https://artifacts.example.com/exhibit/visual' })
+          : undefined,
+      }),
     );
   });
 });

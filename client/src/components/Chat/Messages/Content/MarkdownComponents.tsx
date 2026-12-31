@@ -6,6 +6,7 @@ import Mermaid, { MermaidErrorBoundary } from '~/components/Messages/Content/Mer
 import CodeBlock from '~/components/Messages/Content/CodeBlock';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { setAppMarkdownSlots } from './Parts/slots';
+import { CustomVisual } from '~/components/Visual';
 import LogLink from './Parts/LogLink';
 
 type BlockProps = Omit<MarkdownCodeBlockProps, 'executable'>;
@@ -35,6 +36,7 @@ setAppMarkdownSlots({
     ) : (
       <Mermaid>{code}</Mermaid>
     ),
+  renderVisual: (props) => <CustomVisual {...props} />,
 });
 
 /** The chat package's markdown elements, named as this app's renderers import them. Importing

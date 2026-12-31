@@ -90,6 +90,24 @@ export const viewPolicy = (params: {
   });
 
 /**
+ * Policy of our page around a visual that a model wrote into a chat. The visual is a document inside
+ * this page, so it gets the same rules: it loads nothing. The page then allows only the scripts
+ * that stand in the text of the visual, each by its hash.
+ */
+export const visualPolicy = (params: { scriptUrl: string; ancestors: readonly string[] }): string =>
+  serialize({
+    'default-src': "'none'",
+    'script-src': `${params.scriptUrl} 'unsafe-inline'`,
+    'style-src': "'unsafe-inline'",
+    'img-src': 'data: blob:',
+    'font-src': 'data:',
+    'frame-src': "'none'",
+    'base-uri': "'none'",
+    'form-action': "'none'",
+    'frame-ancestors': params.ancestors.join(' '),
+  });
+
+/**
  * Policy of our page in a place inside an artifact. That page narrows `frame-src` further, to one
  * version, before it shows anything. Its parent is the artifact, which has no origin that
  * `frame-ancestors` could name, so there is none. `sandbox` holds where it is opened elsewhere.

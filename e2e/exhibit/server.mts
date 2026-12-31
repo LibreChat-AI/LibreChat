@@ -89,12 +89,13 @@ export async function startExhibitServer({
   if (panel) {
     await build('e2e/exhibit/panel/vite.config.mts');
   }
-  const [reader, view, shim, mark, check, gallery] = await Promise.all([
+  const [reader, view, shim, mark, check, visual, gallery] = await Promise.all([
     module.loadReaderBundle(readerDir),
     readFile(root('client/public/exhibit/view.js'), 'utf8'),
     readFile(root('client/public/exhibit/shim.js'), 'utf8'),
     readFile(root('client/public/exhibit/mark.js'), 'utf8'),
     readFile(root('client/public/exhibit/check.js'), 'utf8'),
+    readFile(root('client/public/exhibit/visual.js'), 'utf8'),
     readFile(root('e2e/exhibit/gallery.html'), 'utf8'),
   ]);
 
@@ -118,7 +119,7 @@ export async function startExhibitServer({
       tokens,
       origin: origin.value,
       reader,
-      scripts: { view, shim, mark, check },
+      scripts: { view, shim, mark, check, visual },
       loadVersion: async (grant) => {
         const { artifactId, version: number } = grant;
         const version = closed.has(artifactId) ? undefined : find(artifactId, number);
@@ -166,6 +167,13 @@ export async function startExhibitServer({
       exhibitsEnabled: true,
       openidLoginEnabled: true,
       exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 },
+      customVisuals: {
+        url: `${origin.value.of('visual')}/exhibit/visual`,
+        maxCharacters: 24_000,
+        maxPerAnswer: 2,
+        maxHeight: 800,
+        silentMs: 1_500,
+      },
     });
   });
   const failed = new Set<string>();

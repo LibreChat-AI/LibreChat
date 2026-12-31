@@ -263,6 +263,7 @@ export function composeAgentUpdatePayload(
     allow_parameter_overrides,
     allow_caller_instructions,
     visuals,
+    custom_visuals,
     avatar_action: avatarActionState,
   } = data;
 
@@ -364,6 +365,7 @@ export function composeAgentUpdatePayload(
       allow_parameter_overrides,
       allow_caller_instructions,
       visuals,
+      custom_visuals,
       memory_access,
       /** The builder hides the scope of an agent that never uses memories, so none is kept. */
       memory_scope: memory_access === MemoryAccess.none ? MemoryScope.user : memory_scope,

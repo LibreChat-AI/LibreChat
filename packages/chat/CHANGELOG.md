@@ -2,6 +2,7 @@
 
 ## 0.1.0-next.26
 
+- A host that passes `renderVisual` in its message parts host draws visuals that the model wrote as a page of its own: a `visual` block of the kind `html`, with the page below the first line. That page is never part of the chat itself, so the host has to run it in a frame that reaches nothing. Without `renderVisual`, people read its title and its sentence.
 - A reply can hold a small drawing: a fenced block of the language `visual` with one JSON object is drawn as a line, area or bar chart, a comparison, a flow, a timeline or a calculator, in the chat's own font and theme colors. The drawings load with the first one on the page. A block that cannot be drawn shows its words and values, and a copied reply holds them as text and a table. `readVisual`, `describeVisual`, `visualsToText` and `visualsToSpeech` are exported from `@librechat/chat`. The reader of the block is part of `librechat-data-provider` and needs a release of it after 0.8.533. A copy has the words beside the model's own, such as "estimate", in the reader's language; `visualWords` gives them to `visualsToText`.
 - An answer stays in the chat when a queued message starts right after it. It could turn blank, or leave the chat with everything above it, when the queued message was answered.
 - A reply that a person stopped before its first word reads "Stopped" in a quiet line, also after a reload. It showed the red notice of a reply that broke off.

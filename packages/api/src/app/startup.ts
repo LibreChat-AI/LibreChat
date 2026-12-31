@@ -26,6 +26,7 @@ import { eventsCapabilities } from '~/agents/events/setup';
 import { publicLinkCapabilities } from '~/exhibit/public';
 import { exhibitCapabilities } from '~/exhibit/service';
 import { getClientLimits } from '~/clientlimits/client';
+import { customVisualsOf } from '~/exhibit/visuals';
 import { withSafePolicyLinks } from './interface';
 import { isEnabled } from '~/utils/common';
 
@@ -125,6 +126,7 @@ export function buildStartupSettings(
     ...eventsCapabilities(config.endpoints?.[EModelEndpoint.agents]?.events),
     ...exhibitCapabilities(config),
     ...publicLinkCapabilities(config, env),
+    customVisuals: customVisualsOf(config, env),
     ...resolveCompactionCapabilities(config),
     ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
     mcpApps: resolveMCPAppsPolicy(

@@ -165,6 +165,8 @@ const BARE_GATEWAY_ERROR_MARKER = 'E2E_BARE_GATEWAY_ERROR:';
 const LONG_GATEWAY_ERROR_MARKER = 'E2E_LONG_GATEWAY_ERROR:';
 const GATEWAY_ERROR_STATUS = { MODEL_RATE_LIMIT: 429, MODEL_NOT_FOUND: 404 };
 const MARKDOWN_REPLY_MARKER = 'E2E_MARKDOWN_REPLY';
+/** Answers with a visual that the model has drawn itself. */
+const CUSTOM_VISUAL_MARKER = 'E2E_CUSTOM_VISUAL';
 /** Display and inline math, so a spec can tell KaTeX rendered (it loads on first need). */
 const MATH_REPLY_MARKER = 'E2E_MATH_REPLY';
 const STREAMING_MARKDOWN_REPLY_MARKER = 'E2E_STREAMING_MARKDOWN_REPLY';
@@ -906,6 +908,22 @@ function replyResponses(text) {
           ':::artifact{identifier="e2e-second" type="text/html" title="E2E Second Artifact"}',
           '<h1>Second sandbox fixture</h1>',
           ':::',
+        ].join('\n'),
+      ],
+    };
+  }
+
+  if (text.includes(CUSTOM_VISUAL_MARKER)) {
+    return {
+      responses: [
+        [
+          'Turn the wheel:',
+          '',
+          '```visual',
+          '{"v":1,"kind":"html","title":"E2E wheel","summary":"Each turn counts."}',
+          '<button onclick="count()">Turn</button> <output>0</output>',
+          "<script>let turns = 0; function count() { document.querySelector('output').textContent = ++turns; }</script>",
+          '```',
         ].join('\n'),
       ],
     };

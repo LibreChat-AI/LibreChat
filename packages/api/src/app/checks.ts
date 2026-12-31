@@ -23,6 +23,7 @@ import { checkDocumentService } from '~/files/documents/service';
 import { configureImageCredentials } from '~/files/credentials';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
 import { checkRangeSettings } from '../middleware/range';
+import { lacksVisualsAddress } from '~/exhibit/visuals';
 import { isEnabled, checkEmailConfig } from '~/utils';
 import { configureHashPool } from '~/auth/hashing';
 import { handleRateLimits } from './limits';
@@ -326,6 +327,14 @@ function checkAzureVariables() {
   });
 }
 
+function checkCustomVisuals(appConfig: AppConfig): void {
+  if (lacksVisualsAddress(appConfig)) {
+    logger.warn(
+      '`custom_visuals` is in `endpoints.agents.capabilities`, but `exhibits.origin.url` is not set or cannot be used. Models are not told about custom visuals, and those in chats are shown as text.',
+    );
+  }
+}
+
 export function checkInterfaceConfig(appConfig: AppConfig): void {
   const interfaceConfig = appConfig.interfaceConfig;
   let i = 0;
@@ -385,6 +394,7 @@ export async function performStartupChecks(appConfig?: AppConfig): Promise<void>
   }
   if (appConfig) {
     checkInterfaceConfig(appConfig);
+    checkCustomVisuals(appConfig);
     checkFilterActions(appConfig.filters);
     checkMessageFilterNames(appConfig.messageFilter);
   }

@@ -27,8 +27,17 @@ describe('readJson', () => {
       deep: { a: { b: ['c'] } },
     };
     for (const text of [JSON.stringify(value), JSON.stringify(value, null, 2)]) {
-      expect(readJson(text)).toEqual({ value, closed: true });
+      expect(readJson(text)).toEqual({ value, closed: true, rest: '' });
     }
+  });
+
+  it('gives back what stands after the object once that is closed', () => {
+    expect(readJson('{"a":1}\n<p>{}</p>')).toEqual({
+      value: { a: 1 },
+      closed: false,
+      rest: '<p>{}</p>',
+    });
+    expect(readJson('{"a":"<p>').rest).toBe('');
   });
 
   it('reads every beginning of a text without failing', () => {
@@ -52,6 +61,7 @@ describe('readJson', () => {
       expect(readJson(`{"a":[1,${marker},3],"b":${marker}}`)).toEqual({
         value: { a: [1, marker, 3], b: marker },
         closed: true,
+        rest: '',
       });
     },
   );
@@ -131,6 +141,22 @@ describe('readVisual', () => {
     const reading = read(value);
     expect(reading.visual).not.toBeNull();
     expect(reading.drawable).toBe(false);
+  });
+
+  it('takes the page of a visual that the model draws itself, and says when it is all there', () => {
+    const head = JSON.stringify({ v: 1, kind: 'html', title: 'Gears', summary: 'They turn.' });
+    const page = '<svg></svg>\n<script>const a = { b: 1 };</script>';
+    expect(readVisual(`${head}\n${page}\n`)).toEqual({
+      visual: null,
+      whole: true,
+      drawable: false,
+      title: 'Gears',
+      summary: 'They turn.',
+      html: page,
+    });
+    expect(readVisual(`${head}\n<svg></svg>\n<script>const a`).whole).toBe(false);
+    expect(readVisual(head)).toMatchObject({ html: '', whole: false, title: 'Gears' });
+    expect(readVisual(head.replace('"v":1', '"v":2') + page)).not.toHaveProperty('html');
   });
 
   it('does not read a block that is far too long', () => {

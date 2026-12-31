@@ -142,6 +142,8 @@ export interface VisualReading {
   drawable: boolean;
   title?: string;
   summary?: string;
+  /** The page of a visual that the model draws itself. Only a host that isolates it may run it. */
+  html?: string;
 }
 
 type Fields = Record<string, unknown>;
@@ -434,6 +436,9 @@ function isDrawable(visual: Visual, whole: boolean): boolean {
   }
 }
 
+/** One that the model draws itself: its HTML stands below the JSON. */
+const CUSTOM_KIND = 'html';
+
 const NOTHING: VisualReading = { visual: null, whole: false, drawable: false };
 
 /** Reads the text of a `visual` block, which may still be arriving. */
@@ -441,12 +446,16 @@ export function readVisual(source: string): VisualReading {
   if (source.length > VISUAL_LIMITS.source) {
     return { ...NOTHING, whole: true };
   }
-  const { value, closed } = readJson(source);
+  const { value, closed, rest } = readJson(source);
   if (!isFields(value)) {
     return NOTHING;
   }
   const described = { title: textOf(value.title), summary: textOf(value.summary) };
   const known = (numberOf(value.v) ?? VISUAL_VERSION) <= VISUAL_VERSION;
+  if (known && value.kind === CUSTOM_KIND) {
+    const html = rest.trimEnd();
+    return { ...described, ...NOTHING, html, whole: html.endsWith('>') };
+  }
   const visual = known ? visualOf(value, described) : null;
   return {
     ...described,

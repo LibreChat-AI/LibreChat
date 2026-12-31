@@ -35,6 +35,12 @@ and `/api/artifacts/shelved-<case>/versions/1/report` answers what was last repo
 `panel/states.mts`. The page needs the built packages: `npm run build:data-provider` and
 `npm run build:client-package`.
 
+## Visuals in a chat
+
+`/panel/?drawn#<JSON list of pages>` shows the pages as visuals that a model has drawn in one message.
+`visual.spec.mts` tries the same thirteen ways of reaching another server from there, and tests the
+height, the theme, the focus and what happens when a visual stops answering.
+
 ## Captures always end
 
 A case has 15 seconds and the run five minutes. A case that hangs is recorded as `timeout`, its

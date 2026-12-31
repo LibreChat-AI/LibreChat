@@ -8,6 +8,7 @@ import { useMessagePartsHost } from '../../react/host';
 import { rehypeList, replyRemark } from './plugins';
 import { FADE_HYDRATION_THRESHOLD } from '../fade';
 import MarkdownErrorBoundary from './Boundary';
+import { ReplyContext } from '../visual/reply';
 import { markdownElements } from './elements';
 import { resourceElements } from './Resource';
 import MarkdownBlocks from './Blocks';
@@ -92,15 +93,17 @@ const Markdown: NamedExoticComponent<MarkdownProps> = memo(function Markdown({
 
   return (
     <MarkdownErrorBoundary content={content} codeExecution={true}>
-      <MarkdownBlocks
-        content={content}
-        streaming={streaming}
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypeList(rehypeModules)}
-        components={components}
-        animate={animate}
-        hydrated={hydratedRef.current}
-      />
+      <ReplyContext.Provider value={true}>
+        <MarkdownBlocks
+          content={content}
+          streaming={streaming}
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={rehypeList(rehypeModules)}
+          components={components}
+          animate={animate}
+          hydrated={hydratedRef.current}
+        />
+      </ReplyContext.Provider>
     </MarkdownErrorBoundary>
   );
 });
