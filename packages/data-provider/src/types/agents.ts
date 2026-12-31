@@ -592,6 +592,8 @@ export namespace Agents {
   /** Interrupt payload for a tool-approval pause. */
   export interface ToolApprovalInterruptPayload {
     type: 'tool_approval';
+    /** The subagent whose tools ask. */
+    subagent?: { agent_id?: string; run_id?: string };
     action_requests: ToolApprovalRequest[];
     review_configs: ToolReviewConfig[];
   }
@@ -746,7 +748,7 @@ export namespace Agents {
     codeExecutionBinding?: CodeExecutionApprovalBinding;
     toolApprovalBindings?: Record<string, ToolApprovalGrantBinding>;
     /** Server-only: what an answer about a tool of a plugin's skill is about, by call. */
-    pluginToolBindings?: Record<string, PluginToolBinding>;
+    pluginToolBindings?: PluginToolBinding[];
     /** Server-only: what the person allowed for the rest of this answer, as `agentId` and `group`. */
     pluginToolAnswers?: PluginToolAnswer[];
     /**
@@ -769,7 +771,15 @@ export namespace Agents {
     identity: string;
   }
 
+  /** A call the person was asked about, or will be once the pause is over. */
   export interface PluginToolBinding extends PluginToolAnswer {
+    callId: string;
+    /** Tells two calls of one agent apart that have the same id. */
+    stepId?: string;
+    toolName: string;
+    plugin: string;
+    /** `unclear` where the card could belong to more than one call. None while it has no card. */
+    card?: 'own' | 'unclear';
     /** What "Always allow" stores: one for each skill that brings the tool. */
     grants: ToolApprovalGrantBinding[];
     /** Whether the pause offered to store them. */

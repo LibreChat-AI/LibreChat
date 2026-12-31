@@ -10,8 +10,8 @@ import {
   describePluginToolHooks,
   hasPluginTools,
 } from './packaged';
+import { assertToolApprovalExecution, bindToolApproval } from '~/tools/approval';
 import { captureRunPendingAction } from './capture';
-import { bindToolApproval } from '~/tools/approval';
 import { toReviewedToolApprovals } from './modes';
 import { toClientPendingAction } from './policy';
 
@@ -69,6 +69,7 @@ const start = (more: Partial<PluginToolReviewOptions> = {}) => {
     executingAgentId: string | undefined = 'main',
     run?: string,
     toolName = 'web_search',
+    stepId?: string,
   ) =>
     review.hook(
       {
@@ -78,6 +79,7 @@ const start = (more: Partial<PluginToolReviewOptions> = {}) => {
         toolName,
         toolInput: {},
         toolUseId,
+        stepId,
         ...(run && {
           executionContext: { ancestry: [{ subagentRunId: run }] },
         }),
@@ -86,15 +88,22 @@ const start = (more: Partial<PluginToolReviewOptions> = {}) => {
     );
   return { ...review, callTool };
 };
-const cardFor = (...ids: string[]): Agents.ToolApprovalInterruptPayload => ({
+/** The card of one pause, about calls of `name`. One of a subagent says whose it is. */
+const cardOf = (
+  ids: string[],
+  name = 'web_search',
+  subagent?: Agents.ToolApprovalInterruptPayload['subagent'],
+): Agents.ToolApprovalInterruptPayload => ({
   type: 'tool_approval',
-  action_requests: ids.map((id) => ({ tool_call_id: id, name: 'web_search', arguments: {} })),
+  ...(subagent && { subagent }),
+  action_requests: ids.map((id) => ({ tool_call_id: id, name, arguments: {} })),
   review_configs: ids.map((id) => ({
     tool_call_id: id,
-    action_name: 'web_search',
+    action_name: name,
     allowed_decisions: ['approve', 'reject'],
   })),
 });
+const cardFor = (...ids: string[]) => cardOf(ids);
 const approve = (id: string, kept = false): Agents.ToolApprovalResolution => ({
   tool_call_id: id,
   decision: 'approve',
@@ -112,7 +121,9 @@ const pauseAt = async (
   toolName?: string,
 ): Promise<ReviewedToolApprovals> => {
   expect(await callTool(id, agent, run, toolName)).toEqual({ decision: 'ask' });
-  return toReviewedToolApprovals(capture(cardFor(id)), [decision]);
+  const card = cardOf([id], toolName, run ? { agent_id: agent, run_id: run } : undefined);
+  /** Stored in between, as in a database. */
+  return JSON.parse(JSON.stringify(toReviewedToolApprovals(capture(card), [decision])));
 };
 
 describe('the tools that skills of plugins bring', () => {
@@ -133,6 +144,22 @@ describe('the tools that skills of plugins bring', () => {
     const { pluginToolAnswers } = resumed.capture(cardFor('something-else'));
     const again = start({ reviewed: toReviewedToolApprovals({ pluginToolAnswers }, undefined) });
     expect(await again.callTool('two')).toEqual({});
+  });
+
+  it('stay allowed next to another tool that is allowed later', async () => {
+    const added = new Map([
+      ['web_search', web],
+      ['find', { ...web, group: 'find' }],
+    ]);
+    const agents = [{ id: 'main', pluginTools: { added, own: [] } }];
+    const first = start({ agents, reviewed: await pauseAt(start({ agents }), 'one') });
+    await first.callTool('one');
+    const yes = approve('two');
+    const reviewed = await pauseAt(first, 'two', yes, 'main', undefined, 'find');
+    const second = start({ agents, reviewed });
+    await second.callTool('two', 'main', undefined, 'find');
+    expect(await second.callTool('three')).toEqual({});
+    expect(await second.callTool('four', 'main', undefined, 'find')).toEqual({});
   });
 
   it('are asked about again after a no', async () => {
@@ -261,7 +288,7 @@ describe('the tools that skills of plugins bring', () => {
         invocation: ToolApprovalInvocation,
         { server = 'docs', account = 'first' as string | null, tool = name } = {},
       ) => {
-        await guard.validateExecution({ name: tool }, invocation);
+        await guard.validateExecution({ ...agents[0].toolDefinitions[0], name: tool }, invocation);
         /** As the connection asks: before it connects, and again right before it sends. */
         await guard.validateTransport?.(server, account, invocation, false);
         await guard.validateTransport?.(server, account, invocation, true);
@@ -329,7 +356,7 @@ describe('the tools that skills of plugins bring', () => {
       expect(await at(resumed, 'one')).toEqual({ decision: 'ask' });
       const guard = resumed.guard(bare);
       const call = { agentId: 'main', toolCallId: 'one' };
-      await guard.validateExecution({ name }, call);
+      await guard.validateExecution(agents[0].toolDefinitions[0], call);
       await expect(guard.validateTransport?.('docs', 'second', call, false)).rejects.toThrow(
         'has changed',
       );
@@ -343,7 +370,222 @@ describe('the tools that skills of plugins bring', () => {
     it('cannot be kept while the sign-in is unknown', async () => {
       const review = start({ storage: createStore({}), agents });
       expect(await at(review, 'one')).toEqual({ decision: 'ask' });
-      expect(review.describe(cardFor('one')).review_configs[0].plugin_tool?.always).toBe(false);
+      const card = review.describe(cardOf(['one'], name));
+      expect(card.review_configs[0].plugin_tool?.always).toBe(false);
+    });
+  });
+
+  describe('of a server, by the connection', () => {
+    const name = 'search_mcp_docs';
+    const load = (binding?: string, kind?: 'oauth' | 'other', authority?: string, tool = name) =>
+      bindToolApproval(
+        { name: tool, serverName: 'docs' },
+        binding,
+        undefined,
+        undefined,
+        authority,
+        kind,
+      );
+    const asking = (kind?: 'oauth' | 'other', binding?: string, authority?: string) => [
+      {
+        id: 'main',
+        pluginTools: bring(name),
+        toolDefinitions: [load(binding, kind, authority)],
+      },
+    ];
+    const call = { agentId: 'main', toolCallId: 'one' };
+    /** The guard of a run in which the person allowed the call `one`. */
+    const allow = async (agents: ReturnType<typeof asking>) => {
+      const options = { storage: createStore({ account: 'first' }), agents };
+      const yes = approve('one');
+      const reviewed = await pauseAt(start(options), 'one', yes, 'main', undefined, name);
+      const resumed = start({ ...options, reviewed });
+      expect(await resumed.callTool('one', 'main', undefined, name)).toEqual({ decision: 'ask' });
+      return resumed.guard(bare);
+    };
+
+    it.each(['oauth', 'other'] as const)('are used only as they were allowed: %s', async (kind) => {
+      const guard = await allow(asking(kind, 'here', 'mine'));
+      const send = (tool: object & { name: string }) => guard.validateExecution(tool, { ...call });
+      await expect(send(load('here', kind, 'mine'))).resolves.toBeUndefined();
+      const others = [
+        load('there', kind, 'theirs'),
+        load('here', kind, 'theirs'),
+        load('here', kind === 'oauth' ? 'other' : 'oauth', 'mine'),
+        load('here', undefined, 'mine'),
+        load('here', kind),
+        load(),
+      ];
+      for (const tool of others) {
+        await expect(send(tool)).rejects.toThrow('The connection to this server has changed');
+      }
+    });
+
+    it('are refused while the connection cannot be told', async () => {
+      const guard = await allow(asking('other'));
+      for (const tool of [load(undefined, 'other'), load('here', 'other')]) {
+        await expect(guard.validateExecution(tool, { ...call })).rejects.toThrow('has changed');
+      }
+    });
+
+    describe('and an allowed call', () => {
+      const other = 'list_mcp_docs';
+      const here = (tool = name) => load('here', 'other', undefined, tool);
+      const [main] = asking('other', 'here');
+      const added = new Map([
+        [name, web],
+        [other, web],
+      ]);
+      const both = { ...main, pluginTools: { added, own: [] } };
+      const agents = [both, { ...both, id: 'other' }];
+
+      it('is found by agent, run, id and tool', async () => {
+        const guard = await allow(agents);
+        const send = (more: ToolApprovalInvocation, tool = here()) =>
+          guard.validateExecution(tool, { ...call, ...more });
+        await expect(send({})).resolves.toBeUndefined();
+        await expect(send({ agentId: 'other' })).rejects.toThrow('has changed');
+        await expect(send({ executionScope: 'child' })).rejects.toThrow('has changed');
+        await expect(send({ toolCallId: 'two' })).rejects.toThrow('has changed');
+        await expect(send({}, here(other))).rejects.toThrow('has changed');
+      });
+
+      it('is found by agent, run and tool for a program', async () => {
+        const options = { storage: createStore(), agents };
+        const yes = approve('one');
+        const reviewed = await pauseAt(start(options), 'one', yes, 'main', 'child', name);
+        const resumed = start({ ...options, reviewed });
+        await resumed.callTool('one', 'main', 'child', name);
+        const guard = resumed.guard({
+          ...bare,
+          runProgramTool: async (_caller, _input, invoke) => invoke(),
+        });
+        const send = (agentId: string, run?: string, tool = here()) =>
+          guard.runProgramTool?.({} as never, {} as never, () =>
+            assertToolApprovalExecution(tool, {
+              toolCall: { id: 'inner' },
+              metadata: {
+                executingAgentId: agentId,
+                ...(run && { executionContext: { ancestry: [{ subagentRunId: run }] } as never }),
+              },
+            }),
+          );
+        await expect(send('main', 'child')).resolves.toMatchObject({ agentId: 'main' });
+        await expect(send('main', 'child', load('there', 'other'))).rejects.toThrow('has changed');
+        await expect(send('main', 'child', here(other))).rejects.toThrow('has changed');
+        await expect(send('main')).rejects.toThrow('has changed');
+        await expect(send('main', 'sibling')).rejects.toThrow('has changed');
+        await expect(send('other', 'child')).rejects.toThrow('has changed');
+      });
+    });
+  });
+
+  describe('and calls with the same id', () => {
+    const ask = { decision: 'ask' };
+    const at = (review: ReturnType<typeof start>, agent: string, run?: string, step?: string) =>
+      review.callTool('call_0', agent, run, undefined, step);
+    /** Pauses, with the card about one of the calls, and goes on with an approval. */
+    const resume = (
+      review: ReturnType<typeof start>,
+      subagent?: { agent_id: string; run_id: string },
+      kept = false,
+      storage = createStore(),
+    ) => {
+      const action = review.capture(cardOf(['call_0'], undefined, subagent));
+      const reviewed = toReviewedToolApprovals(action, [approve('call_0', kept)]);
+      return start({ storage, reviewed: JSON.parse(JSON.stringify(reviewed)) });
+    };
+
+    it.each([
+      ['another agent', 'other', undefined, 'first'],
+      ['another run of the agent', 'main', 'child', 'first'],
+      ['another step of the agent', 'main', undefined, 'second'],
+    ])('are asked about for %s, and not refused', async (_whose, agent, run, step) => {
+      const review = start(rulesOf({ canLast: () => false }));
+      await at(review, 'main', undefined, 'first');
+      const resumed = resume(review);
+      expect(await at(resumed, 'main', undefined, 'first')).toEqual(ask);
+      expect(await at(resumed, agent, run, step)).toEqual(ask);
+      const { pluginToolBindings } = resumed.capture(
+        cardOf(['call_0'], undefined, run ? { agent_id: agent, run_id: run } : undefined),
+      );
+      expect(pluginToolBindings).toMatchObject([{ agentId: agent, stepId: step, card: 'own' }]);
+    });
+
+    /** Two tools that one skill brings. */
+    const two = (group = 'web_search') => ({
+      own: [],
+      added: new Map([
+        ['web_search', web],
+        ['find', { ...web, group }],
+      ]),
+    });
+
+    it('are refused if the tool under the id is another one', async () => {
+      const agents = [{ id: 'main', pluginTools: two() }];
+      const reviewed = await pauseAt(start({ agents }), 'call_0');
+      const resumed = start({ agents, reviewed });
+      expect(await resumed.callTool('call_0', 'main', undefined, 'find')).toMatchObject({
+        decision: 'deny',
+      });
+    });
+
+    it('find their card by the tool, and by the agent within one run', async () => {
+      const agents = ['main', 'other'].map((id) => ({ id, pluginTools: two('find') }));
+      const review = start({ agents });
+      await at(review, 'main');
+      await review.callTool('call_0', 'other', undefined, 'find');
+      expect(review.capture(cardFor('call_0')).pluginToolBindings).toMatchObject([
+        { agentId: 'main', card: 'own' },
+        { agentId: 'other', card: undefined },
+      ]);
+      const graph = start({ agents });
+      await at(graph, 'main', 'child');
+      await at(graph, 'other', 'child');
+      const card = cardOf(['call_0'], undefined, { agent_id: 'other', run_id: 'child' });
+      expect(graph.capture(card).pluginToolBindings).toMatchObject([
+        { agentId: 'main', card: undefined },
+        { agentId: 'other', card: 'own' },
+      ]);
+    });
+
+    it('find the card of a subagent by its run, and keep the other question', async () => {
+      const review = start();
+      await at(review, 'main', 'one');
+      await at(review, 'main', 'two');
+      const resumed = resume(review, { agent_id: 'main', run_id: 'two' });
+      expect(await at(resumed, 'main', 'two')).toEqual(ask);
+      expect(await resumed.callTool('later', 'main', 'two')).toEqual({});
+      const { pluginToolBindings } = resumed.capture(
+        cardOf(['call_0'], undefined, { agent_id: 'main', run_id: 'one' }),
+      );
+      expect(pluginToolBindings).toMatchObject([{ run: 'one', card: 'own' }]);
+    });
+
+    it('allow and keep nothing where the card could belong to either', async () => {
+      const storage = createStore();
+      const review = start();
+      await at(review, 'main');
+      await at(review, 'other');
+      expect(review.describe(cardFor('call_0')).review_configs[0]).not.toHaveProperty(
+        'plugin_tool',
+      );
+      const resumed = resume(review, undefined, true, storage);
+      expect(await at(resumed, 'main')).toMatchObject({ decision: 'deny' });
+      expect(storage.rememberToolApprovalGrants).not.toHaveBeenCalled();
+      expect(await resumed.callTool('later')).toEqual(ask);
+      /** The next card can only be about the other one. */
+      const next = resumed.capture(cardFor('call_0')).pluginToolBindings;
+      expect(next).toContainEqual(expect.objectContaining({ agentId: 'other', card: 'own' }));
+    });
+
+    it('still wait after a pause that is about something else', async () => {
+      const review = start();
+      await at(review, 'main');
+      const input = { type: 'tool_input' } as Agents.HumanInterruptPayload;
+      const reviewed = toReviewedToolApprovals(review.capture(input), undefined);
+      const { pluginToolBindings } = start({ reviewed }).capture(cardFor('call_0'));
+      expect(pluginToolBindings).toMatchObject([{ agentId: 'main', card: 'own' }]);
     });
   });
 
@@ -394,8 +636,8 @@ describe('the tools that skills of plugins bring', () => {
     const plans = start({ agents: [{ id: 'main', pluginTools: capable }] });
     expect(await plans.callTool('six', 'main', undefined, 'list_schedules')).toEqual(ask);
     expect(await plans.callTool('seven', 'main', undefined, 'cancel_schedule')).toEqual(ask);
-    const bindings = plans.capture(cardFor('six', 'seven')).pluginToolBindings;
-    expect([bindings?.six.group, bindings?.seven.group]).toEqual(provided.get('schedule'));
+    const bindings = plans.capture(cardOf(['six'], 'list_schedules')).pluginToolBindings;
+    expect(bindings?.map(({ group }) => group)).toEqual(provided.get('schedule'));
     const having = { ...capable, own: ['schedule'] };
     const mine = start({ agents: [{ id: 'main', pluginTools: having }] });
     expect(await mine.callTool('eight', 'main', undefined, 'list_schedules')).toEqual({});
@@ -429,7 +671,8 @@ describe('the tools that skills of plugins bring', () => {
     expect(await callAt('three', 'there')).toEqual({ decision: 'ask' });
     const unknown = start({ storage, agents: withServer() });
     await unknown.callTool('four', 'main', undefined, name);
-    expect(unknown.describe(cardFor('four')).review_configs[0].plugin_tool?.always).toBe(false);
+    const card = unknown.describe(cardOf(['four'], name));
+    expect(card.review_configs[0].plugin_tool?.always).toBe(false);
   });
 
   it('are refused where nobody can answer, with a reason for the model', async () => {
@@ -452,7 +695,7 @@ describe('the tools that skills of plugins bring', () => {
     const each = start(rulesOf({ canLast: () => false }));
     await each.callTool('one');
     expect(each.capture(cardFor('one'))).toEqual({
-      pluginToolBindings: { one: expect.objectContaining({ always: false, lasts: false }) },
+      pluginToolBindings: [expect.objectContaining({ callId: 'one', always: false, lasts: false })],
     });
     expect(each.describe(cardFor('one')).review_configs[0]).not.toHaveProperty('plugin_tool');
     const storage = createStore();
@@ -475,7 +718,9 @@ describe('the tools that skills of plugins bring', () => {
     const ask = { decision: 'ask' };
     const review = start({ storage, agents });
     expect(await review.callTool('one', 'nobody')).toEqual(ask);
-    expect(review.capture(cardFor('one')).pluginToolBindings?.one.agentId).toBe('main');
+    expect(review.capture(cardFor('one')).pluginToolBindings).toMatchObject([
+      { agentId: 'main', card: 'own' },
+    ]);
     const unnamed = { hook_event_name: 'PreToolUse', runId: 'run', toolInput: {} };
     const call = async (toolName: string) =>
       review.hook(
@@ -519,7 +764,9 @@ describe('the tools that skills of plugins bring', () => {
       aliases: [],
       context: { streamId: 'chat', conversationId: 'chat', runId: 'run', responseMessageId: 'r' },
     });
-    expect(action.pluginToolBindings?.one).toMatchObject({ agentId: 'main', always: true });
+    expect(action.pluginToolBindings).toMatchObject([
+      { callId: 'one', agentId: 'main', always: true },
+    ]);
     expect(action.payload).toMatchObject({
       review_configs: [{ plugin_tool: { plugin: 'Harbor Tools', always: true } }],
     });

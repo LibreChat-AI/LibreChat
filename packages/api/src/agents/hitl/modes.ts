@@ -923,7 +923,7 @@ export interface ReviewedToolApprovals {
   decisions: readonly Agents.ToolApprovalResolution[];
   /** About tools that skills of plugins bring. */
   pluginTools?: {
-    bindings?: Record<string, Agents.PluginToolBinding>;
+    bindings?: readonly Agents.PluginToolBinding[];
     /** What was allowed for this answer at an earlier pause. */
     answers?: readonly Agents.PluginToolAnswer[];
   };

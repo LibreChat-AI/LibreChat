@@ -181,12 +181,19 @@ describe('what a person approved for later calls', () => {
 
   it('is stored for the tool of a plugin that they allowed for good', async () => {
     const ofPlugin = { ...grant('web_search', { serverName: undefined, authKind: 'other' }) };
-    const forCall = { agentId: 'agent-1', group: 'web_search', grants: [ofPlugin], always: true };
+    const forCall = {
+      callId: 'four',
+      card: 'own',
+      agentId: 'agent-1',
+      group: 'web_search',
+      grants: [ofPlugin],
+      always: true,
+    };
     const job = paused();
     getJob.mockResolvedValue({
       metadata: {
         ...job.metadata,
-        pendingAction: { ...job.metadata.pendingAction, pluginToolBindings: { four: forCall } },
+        pendingAction: { ...job.metadata.pendingAction, pluginToolBindings: [forCall] },
       },
     });
     const yes = { tool_call_id: 'four', decision: 'approve' };
@@ -195,6 +202,12 @@ describe('what a person approved for later calls', () => {
         approvals.rememberToolApprovalGrants(scope, [ofPlugin]),
       );
     await expect(store(yes)).rejects.toMatchObject({ code: 'approval_not_allowed' });
+    /** A card that could belong to more than one call says nothing about later ones. */
+    forCall.card = 'unclear';
+    await expect(store({ ...yes, scope: 'always' })).rejects.toMatchObject({
+      code: 'approval_not_allowed',
+    });
+    forCall.card = 'own';
     expect(db.rememberToolApprovalGrants).not.toHaveBeenCalled();
     await store({ ...yes, scope: 'always' });
     expect(db.rememberToolApprovalGrants).toHaveBeenCalledWith(owned, [
