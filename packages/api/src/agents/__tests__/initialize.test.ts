@@ -10488,6 +10488,9 @@ describe('initializeAgent — artifact_tools marker', () => {
       v1?: boolean;
       create?: boolean;
       isRoleDown?: boolean;
+      /** The agent runs code, and may share files with its subagents. */
+      code?: boolean;
+      shareFiles?: boolean;
       tool_options?: Agent['tool_options'];
     } = {},
   ) {
@@ -10504,6 +10507,13 @@ describe('initializeAgent — artifact_tools marker', () => {
       db.getRoleByName = jest.fn().mockRejectedValue(new Error('down'));
     }
     agent.tools = [AgentCapabilities.artifact_tools];
+    if (options.code) {
+      agent.tools.push(AgentCapabilities.execute_code);
+    }
+    if (options.shareFiles) {
+      agent.subagents = { enabled: true, shareFiles: true };
+      req.config = { endpoints: { agents: { fileSharing: { enabled: true } } } } as never;
+    }
     agent.tool_options = options.tool_options;
     if (options.v1 !== false) {
       agent.artifacts = 'enabled' as never;
@@ -10526,6 +10536,7 @@ describe('initializeAgent — artifact_tools marker', () => {
         endpointOption: { endpoint: EModelEndpoint.agents },
         allowedProviders: new Set([Providers.OPENAI]),
         isInitialAgent: true,
+        codeEnvAvailable: options.code,
       },
       db,
     );
@@ -10590,6 +10601,16 @@ describe('initializeAgent — artifact_tools marker', () => {
     const { tools } = await initialize(true, { create: false });
     expect(tools.has('create_artifact')).toBe(false);
     expect(tools.has('update_artifact')).toBe(true);
+  });
+
+  it('offers files of the sandbox to an agent that has one of its own', async () => {
+    const offered = async (options: { code?: boolean; shareFiles?: boolean }) => {
+      const { tools } = await initialize(true, options);
+      return JSON.stringify(tools.get('update_artifact')).includes('from_workspace');
+    };
+    expect(await offered({ code: true })).toBe(true);
+    expect(await offered({})).toBe(false);
+    expect(await offered({ code: true, shareFiles: true })).toBe(false);
   });
 
   it('applies the options of the marker, but never opens the tools to code', async () => {

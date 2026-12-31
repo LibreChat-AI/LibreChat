@@ -7539,9 +7539,20 @@ export const exhibitsConfigSchema = z
          * the agent hears of errors. Only when someone is connected to the run. 0 turns it off.
          */
         displayWaitMs: z.number().int().min(0).max(10_000).default(3_000),
+        /** Files of a chat or a sandbox that one call may copy into an artifact. */
+        maxReferences: z.number().int().min(1).max(200).default(50),
+        /** Milliseconds for copying files out of a sandbox, waiting for a place in it included. */
+        copyTimeoutMs: z.number().int().min(1_000).max(300_000).default(60_000),
       })
       .strict()
-      .default({ inlineLimit: 128, readLimit: 64, checkStartMs: 15_000, displayWaitMs: 3_000 }),
+      .default({
+        inlineLimit: 128,
+        readLimit: 64,
+        checkStartMs: 15_000,
+        displayWaitMs: 3_000,
+        maxReferences: 50,
+        copyTimeoutMs: 60_000,
+      }),
     /**
      * Artifacts written in React. Each change is built by the Code API of the deployment, which
      * needs the `artifact-build` program for it. Turn this on once every server runs a release that

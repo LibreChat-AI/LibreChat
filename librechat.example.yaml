@@ -2878,6 +2878,8 @@ endpoints:
 #     readLimit: 64          # Text in KB of a file returned at a time
 #     checkStartMs: 15000    # Time a change may wait until its check begins (this file only)
 #     displayWaitMs: 3000    # Time the agent waits to learn how the panel displays a change, 0 to 10000. 0 turns it off
+#     maxReferences: 50      # Files of the chat, its project or the sandbox one call may copy, 1 to 200
+#     copyTimeoutMs: 60000   # Time for copying files out of the sandbox, 1000 to 300000
 #   react:                   # Artifacts that are written in React. They are built in the sandbox of
 #                            # the Code API (LIBRECHAT_CODE_BASEURL), which needs the `artifact-build`
 #                            # program. See docs/artifact-library.md

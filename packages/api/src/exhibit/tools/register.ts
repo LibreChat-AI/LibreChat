@@ -13,6 +13,8 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { z } from 'zod';
 import type { ArtifactToolDeps, ArtifactToolRun, LiveAuthor } from './run';
+import type { ImportScope, WorkspaceAccess } from '../import/types';
+import type { CodeExecutionContext } from '~/agents/execution';
 import type { UpstreamTokenProvider } from '~/mcp/oauth/obo';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { LiveHandlerDeps } from '../live/handlers';
@@ -43,6 +45,7 @@ import {
   BUILT_EMBEDS_DESCRIPTION,
   UPDATE_EMBEDS_DESCRIPTION,
   EMBEDS_GUIDE_DESCRIPTION,
+  WORKSPACE_DESCRIPTION,
   withExtras,
   INSPECT_ARTIFACT_DESCRIPTION,
   LIST_ARTIFACTS_DESCRIPTION,
@@ -60,6 +63,7 @@ import {
 import { checkAccessWithRequestCache } from '~/middleware/access';
 import { createArtifact, updateArtifact } from './write';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getRunProject } from '~/agents/host/context';
 import { listArtifacts, readArtifact } from './read';
 import { toToolParameters } from '~/tools/schema';
 import { getMCPAgentTools } from '~/mcp/agent';
@@ -77,6 +81,8 @@ export const ARTIFACT_TOOLS_MARKER: AgentCapabilities.artifact_tools =
 type RunOf = (runtime: unknown, input: unknown) => ArtifactToolRun;
 
 interface ArtifactToolSpec {
+  /** Whether the model was told that it can copy files of its sandbox. */
+  copiesWorkspace?: boolean;
   definition: LCTool;
   permissions: Permissions[];
   create: (deps: ArtifactToolDeps, runOf: RunOf) => StructuredToolInterface;
@@ -88,14 +94,16 @@ function define<S extends z.ZodObject>(spec: {
   description: string;
   schema: S;
   permissions?: Permissions[];
+  copiesWorkspace?: boolean;
   run: (
     deps: ArtifactToolDeps,
     run: ArtifactToolRun,
     args: z.output<S>,
   ) => string | Promise<string>;
 }): ArtifactToolSpec {
-  const { name, description, schema, permissions = [], run } = spec;
+  const { name, description, schema, permissions = [], copiesWorkspace, run } = spec;
   return {
+    copiesWorkspace,
     permissions: [Permissions.USE, ...permissions],
     definition: {
       name,
@@ -145,33 +153,37 @@ interface Offer extends PageExtras {
 }
 
 function specsOf(offer: Offer): ArtifactToolSpecs {
-  const { build, live, embeds, markup } = offer;
+  const { build, live, embeds, markup, workspace } = offer;
   const describe = (first: string, forLive: string, forEmbeds: string): string =>
     join(first, ...(live ? [forLive] : []), ...(embeds ? [forEmbeds] : []));
+  const describeWriter = (...parts: Parameters<typeof describe>): string =>
+    join(describe(...parts), ...(workspace ? [WORKSPACE_DESCRIPTION] : []));
   return setOf(
     define({
       name: CREATE_ARTIFACT,
       description: build
-        ? describe(
+        ? describeWriter(
             CREATE_BUILT_ARTIFACT_DESCRIPTION,
             BUILT_LIVE_DESCRIPTION,
             BUILT_EMBEDS_DESCRIPTION,
           )
-        : describe(CREATE_ARTIFACT_DESCRIPTION, LIVE_DESCRIPTION, EMBEDS_DESCRIPTION),
+        : describeWriter(CREATE_ARTIFACT_DESCRIPTION, LIVE_DESCRIPTION, EMBEDS_DESCRIPTION),
       schema: build
         ? withExtras(createBuiltArtifactSchema, offer)
         : withExtras(createArtifactSchema, offer),
       permissions: [Permissions.CREATE],
+      copiesWorkspace: workspace,
       run: createArtifact,
     }),
     define({
       name: UPDATE_ARTIFACT,
-      description: describe(
+      description: describeWriter(
         UPDATE_ARTIFACT_DESCRIPTION,
         UPDATE_LIVE_DESCRIPTION,
         UPDATE_EMBEDS_DESCRIPTION,
       ),
       schema: withExtras(updateArtifactSchema, offer),
+      copiesWorkspace: workspace,
       run: updateArtifact,
     }),
     define({
@@ -197,13 +209,17 @@ function specsOf(offer: Offer): ArtifactToolSpecs {
 }
 
 const EITHER = [true, false];
-const keyOf = ({ build, live, embeds, markup }: Offer): string =>
-  [build, live, embeds, markup].join();
+const keyOf = ({ build, live, embeds, markup, workspace }: Offer): string =>
+  [build, live, embeds, markup, workspace].join();
 /** Made once, because a run finds the tool that its model was offered by comparing them. */
 const SPECS: ReadonlyMap<string, ArtifactToolSpecs> = new Map(
   EITHER.flatMap((build) =>
     EITHER.flatMap((live) =>
-      EITHER.flatMap((embeds) => EITHER.map((markup): Offer => ({ build, live, embeds, markup }))),
+      EITHER.flatMap((embeds) =>
+        EITHER.flatMap((markup) =>
+          EITHER.map((workspace): Offer => ({ build, live, embeds, markup, workspace })),
+        ),
+      ),
     ),
   ).map((offer) => [keyOf(offer), specsOf(offer)]),
 );
@@ -212,13 +228,18 @@ const SPECS: ReadonlyMap<string, ArtifactToolSpecs> = new Map(
 const isServerTool = (name: string): boolean => name.includes(Constants.mcp_delimiter);
 
 /** An agent without a tool that a page could call is not told of live data, which saves tokens. */
-const specsFor = (config: AppConfig | undefined, names: readonly string[]): ArtifactToolSpecs =>
+const specsFor = (
+  config: AppConfig | undefined,
+  names: readonly string[],
+  hasWorkspace: boolean,
+): ArtifactToolSpecs =>
   SPECS.get(
     keyOf({
       build: buildSettingsOf(config).enabled,
       live: isLiveOn(config) && names.some(isServerTool),
       embeds: areEmbedsOn(config),
       markup: markupSettingsOf(config).enabled,
+      workspace: hasWorkspace,
     }),
   ) ?? new Map();
 
@@ -273,6 +294,7 @@ async function isAllowed(
 export async function registerArtifactTools({
   toolRegistry,
   toolDefinitions = [],
+  hasWorkspace = false,
   config,
   logger,
   ...access
@@ -281,6 +303,8 @@ export async function registerArtifactTools({
   config?: AppConfig;
   toolRegistry?: LCToolRegistry;
   toolDefinitions?: LCTool[];
+  /** The agent works in a sandbox of this deployment, not on somebody's computer. */
+  hasWorkspace?: boolean;
   logger: ArtifactToolDeps['logger'];
 }): Promise<{ toolDefinitions: LCTool[]; toolNames: string[] }> {
   const taken = new Set(toolDefinitions.map(({ name }) => name));
@@ -292,10 +316,13 @@ export async function registerArtifactTools({
   };
   const names = [...taken, ...(toolRegistry?.keys() ?? [])];
   const offered = await Promise.all(
-    Array.from(specsFor(config, names).values(), async ({ definition, permissions }) => {
-      const isTaken = taken.has(definition.name) || toolRegistry?.has(definition.name) === true;
-      return !isTaken && (await isAllowed(shared, permissions, logger)) ? [definition] : [];
-    }),
+    Array.from(
+      specsFor(config, names, hasWorkspace).values(),
+      async ({ definition, permissions }) => {
+        const isTaken = taken.has(definition.name) || toolRegistry?.has(definition.name) === true;
+        return !isTaken && (await isAllowed(shared, permissions, logger)) ? [definition] : [];
+      },
+    ),
   );
   const added = offered.flat();
   for (const definition of added) {
@@ -366,6 +393,32 @@ export function readRuntime(
   };
 }
 
+/** Keeps only what tells the files of the sandbox apart, which the tool node has put on the call. */
+function readWorkspace(
+  { baseUrl, executionProfile, runtimeSessionHint }: CodeExecutionContext,
+  runtime: unknown,
+): WorkspaceAccess {
+  const toolCall = isRecord(runtime) ? runtime.toolCall : undefined;
+  const files = isRecord(toolCall) ? toolCall._injected_files : undefined;
+  return {
+    baseUrl,
+    executionProfile,
+    sessionId: textOf(toolCall, 'session_id'),
+    files: Array.isArray(files) ? files : undefined,
+    runtimeSessionHint: textOf(toolCall, '_runtime_session_hint') ?? runtimeSessionHint,
+  };
+}
+
+/** The files and the project that came with the message, for a chat that is not saved yet. */
+function readSent(req: ServerRequest): Pick<ImportScope, 'sentFileIds' | 'projectId'> {
+  const body: unknown = req.body;
+  const files = isRecord(body) && Array.isArray(body.files) ? body.files : [];
+  return {
+    projectId: getRunProject() ?? textOf(body, 'chatProjectId'),
+    sentFileIds: files.flatMap((file: unknown) => textOf(file, 'file_id') ?? []),
+  };
+}
+
 export interface ArtifactToolLoaderDeps extends ArtifactToolDeps {
   getRoleByName: CheckAccessParams['getRoleByName'];
   /** Whether a capability is in the request's enabled agent capabilities. */
@@ -384,6 +437,10 @@ export interface ArtifactToolRequest {
   agent?: { id?: string; model?: string | null; tools?: readonly unknown[] } | null;
   toolRegistry?: LCToolRegistry;
   channel?: ArtifactChannel;
+  /** Where the agent's code runs. */
+  codeExecutionContext?: CodeExecutionContext;
+  /** The run works on files that several agents share, in a sandbox of its own. */
+  sharesRunFiles?: boolean;
   /** Names of all MCP servers that the person has. */
   serverNames?: readonly string[];
   upstreamTokenProvider?: UpstreamTokenProvider;
@@ -450,8 +507,13 @@ export function createArtifactToolResolver({
       if (!req || !user?.id || !config || !isArtifactToolsConfigured(config)) {
         return null;
       }
-      const [isEnabled, isPermitted] = await Promise.all([
+      const code = request.sharesRunFiles ? undefined : request.codeExecutionContext;
+      const [isEnabled, hasSandbox, isPermitted] = await Promise.all([
         checkCapability(req, ARTIFACT_TOOLS_MARKER),
+        spec.copiesWorkspace === true &&
+          code !== undefined &&
+          code.environmentType !== 'attached' &&
+          checkCapability(req, AgentCapabilities.execute_code),
         /** Without the request, so that no earlier answer is reused. */
         isAllowed({ user, getRoleByName }, spec.permissions, deps.logger),
       ]);
@@ -461,6 +523,7 @@ export function createArtifactToolResolver({
       const { id, role = '', tenantId, idOnTheSource = null } = user;
       const caller = { config, user: { id, role, tenantId, idOnTheSource } };
       const live = authorOf(request, caller);
+      const sent = readSent(req);
       return spec.create(deps, (runtime, input) => {
         const { key, origin, signal } = readRuntime(runtime, {
           userId: id,
@@ -471,7 +534,12 @@ export function createArtifactToolResolver({
         const model = agent?.model ?? undefined;
         const made = { by: 'model' as const, model, agentId: agent?.id, ...origin };
         const author = live && { ...live, origin: made };
-        return { caller, signal, channel, live: author, call: { key, origin: made } };
+        const scope = {
+          ...sent,
+          conversationId: origin.conversationId,
+          workspace: hasSandbox && code ? readWorkspace(code, runtime) : undefined,
+        };
+        return { caller, signal, channel, live: author, scope, call: { key, origin: made } };
       });
     };
   };

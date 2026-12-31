@@ -12,6 +12,20 @@ const files = z
   .array(z.object({ path, content: z.string() }).strict())
   .min(1)
   .max(1_000);
+/** Files that exist already, which are copied as they are. */
+const as = path
+  .optional()
+  .describe('Path of the copy in the artifact. Left out, it is the name of the file.');
+const attachments = z
+  .array(z.object({ file: z.string().min(1).max(500), as }).strict())
+  .min(1)
+  .max(200)
+  .describe('Files of this chat or its project to copy in, each by its name or file id.');
+const workspace = z
+  .array(z.object({ path: z.string().min(1).max(1_000), as }).strict())
+  .min(1)
+  .max(200)
+  .describe('Files of the sandbox to copy in, for example /mnt/data/chart.png. No folders.');
 const audience = z.enum(['owner', 'users', 'groups', 'everyone', 'link']);
 /** An empty `old_text` is reported with the other failed edits, so the schema lets it through. */
 const edit = z
@@ -84,7 +98,10 @@ export const createArtifactSchema = z
       .describe(`${ENTRY} Can be left out if there is an index.html or only one file.`),
     files: files
       .optional()
-      .describe('Every file of the artifact, each with its path and its whole content.'),
+      .describe(
+        'Every file of the artifact that you write yourself, each with its path and its whole content.',
+      ),
+    from_attachments: attachments.optional(),
     copy_of: z.object({ artifact_id: id, version: number }).strict().optional(),
   })
   .strict();
@@ -107,23 +124,32 @@ export const updateArtifactSchema = z
     files: files
       .optional()
       .describe('Files to add or to replace, each with its path and its whole content.'),
+    from_attachments: attachments.optional(),
   })
   .strict();
 
 /** What a page can have besides its files, each only where it is on. */
 const liveShape = { live: live.optional() };
 const embedsShape = { embeds: embeds.optional() };
+const workspaceShape = { from_workspace: workspace.optional() };
 export interface PageExtras {
+  /** The agent works in a sandbox of this deployment, whose files can be copied. */
+  workspace: boolean;
   /** Live artifacts are on, and the agent has tools of MCP servers that a page could call. */
   live: boolean;
   /** Artifacts may show others. */
   embeds: boolean;
 }
-export function withExtras<S extends z.ZodRawShape>(schema: z.ZodObject<S>, has: PageExtras) {
+function withPageExtras<S extends z.ZodRawShape>(schema: z.ZodObject<S>, has: PageExtras) {
   if (has.live) {
     return has.embeds ? schema.extend({ ...liveShape, ...embedsShape }) : schema.extend(liveShape);
   }
   return has.embeds ? schema.extend(embedsShape) : schema;
+}
+export function withExtras<S extends z.ZodRawShape>(schema: z.ZodObject<S>, has: PageExtras) {
+  return has.workspace
+    ? withPageExtras(schema.extend(workspaceShape), has)
+    : withPageExtras(schema, has);
 }
 
 export const createBuiltLiveArtifactSchema = createBuiltArtifactSchema.extend(liveShape);
@@ -162,12 +188,16 @@ export const builtArtifactGuideSchema = z
   .object({ topic: z.enum(['html', 'react', 'document', 'diagram']) })
   .strict();
 
-export type CreateArtifactArgs = z.output<typeof createBuiltLiveArtifactSchema> & {
+export type WorkspaceArgs = z.output<typeof workspace>;
+export type AttachmentArgs = z.output<typeof attachments>;
+
+/** What only some agents are offered. */
+interface ExtraArgs {
   embeds?: EmbedArgs;
-};
-export type UpdateArtifactArgs = z.output<typeof updateLiveArtifactSchema> & {
-  embeds?: EmbedArgs;
-};
+  from_workspace?: WorkspaceArgs;
+}
+export type CreateArtifactArgs = z.output<typeof createBuiltLiveArtifactSchema> & ExtraArgs;
+export type UpdateArtifactArgs = z.output<typeof updateLiveArtifactSchema> & ExtraArgs;
 export type ReadArtifactArgs = z.output<typeof readMarkedArtifactSchema>;
 export type ListArtifactsArgs = z.output<typeof listArtifactsSchema>;
 export type InspectArtifactArgs = z.output<typeof inspectArtifactSchema>;
@@ -192,6 +222,15 @@ export const BUILT_EMBEDS_DESCRIPTION: string = describeEmbeds('"html" or "react
 export const UPDATE_EMBEDS_DESCRIPTION: string =
   'embeds replaces all artifacts that a page may show inside itself, in the form that read_artifact gives them. Leave it out to keep them, and pass an empty list to remove them.';
 
+const WORKSPACE_PATHS =
+  'from_workspace does the same with files of the sandbox that you work in, such as a chart that your code has drawn. Write such files there first and copy them once they are complete.';
+
+/** For an agent that works in a sandbox of this deployment. */
+export const WORKSPACE_DESCRIPTION: string = WORKSPACE_PATHS;
+
+const COPIES =
+  'To use a file that exists already, copy it with from_attachments instead of writing its content: a picture, table or document that is attached to this chat or belongs to its project. Pictures and other binary files work only this way. The copy stays as it is when the original changes. If one file cannot be copied, nothing is saved and the error says which and why.';
+
 const describeCreate = (
   react: string,
   check: string,
@@ -203,7 +242,9 @@ Pages run in a sandbox with no network access. Scripts, styles, fonts, images an
 
 To continue from an artifact that the person can view but not change, or to keep the original as it is, pass copy_of with its id and version in place of files. The copy belongs to the person, and you can update it. Its kind, description and entry are those of the source, whatever you pass.
 
-JavaScript, JSON and SVG are checked first. If one does not parse, nothing is saved and the error gives file, line and column. ${check}The check does not run the page: do not claim that it works.
+${COPIES}
+
+JavaScript, JSON and SVG that you write are checked first. If one does not parse, nothing is saved and the error gives file, line and column. ${check}The check does not run the page: do not claim that it works.
 
 ${LINK}`;
 
@@ -222,6 +263,8 @@ export const UPDATE_ARTIFACT_DESCRIPTION: string = `Publish a new version of an 
 For small changes use edits. Each old_text must match the file exactly, including whitespace, and must match once; set replace_all to change every match. Edits run in order, each on the result of the one before. If any edit fails, nothing is saved, and the result lists every failed edit. After a failed edit, read the file again. After a second failure, send the whole file with files.
 
 files adds a file or replaces it whole. remove deletes files. Do not combine edits with another change to the same path.
+
+${COPIES}
 
 If base_version is no longer the live version, nothing is saved. Read the live version and redo your change on it. Never resend old content against the new version number.
 

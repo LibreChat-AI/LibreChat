@@ -226,6 +226,7 @@ import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { imageSaveFailure, withImageNotice } from '~/files/feedback';
 import { instrumentPtcToolMap, traceRefusedPtcCalls } from './ptc';
+import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -5875,6 +5876,13 @@ function buildToolCallConfig(
    * session (no per-conversation isolation). */
   if (tc.runtimeSessionHint != null && tc.runtimeSessionHint !== '') {
     toolCallConfig._runtime_session_hint = tc.runtimeSessionHint;
+  }
+
+  /** These only copy files out of the sandbox, so they need no more than its address. */
+  if (tc.codeSessionContext && ARTIFACT_WRITE_TOOL_NAMES.includes(tc.name)) {
+    toolCallConfig.session_id = tc.codeSessionContext.session_id;
+    toolCallConfig._injected_files = tc.codeSessionContext.files;
+    return toolCallConfig;
   }
 
   if (tc.codeSessionContext && isCodeSessionAwareToolCall(tc.name, mergedConfigurable)) {

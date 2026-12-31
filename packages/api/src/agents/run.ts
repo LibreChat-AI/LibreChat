@@ -5965,6 +5965,8 @@ export async function createRun({
       EDIT_FILE_TOOL_NAME,
       Constants.READ_FILE,
       CHECK_BACKGROUND_TASK_NAME,
+      /** They copy files out of the sandbox and give none back. */
+      ...ARTIFACT_WRITE_TOOL_NAMES,
     ],
     // Derive the Langfuse trace id deterministically from runId so message
     // feedback can be scored against the trace without a lookup (see the
