@@ -847,6 +847,81 @@ export const DEFAULT_IMAGE_WATERMARK_TEXT = 'AI-generated';
 export const DEFAULT_IMAGE_WATERMARK_POSITION: ImageWatermarkPosition = 'bottom-right';
 export const MAX_IMAGE_WATERMARK_TEXT_LENGTH = 64;
 
+export const IMAGE_WATERMARK_LANGUAGE_CODE = /^[a-z]{2}$/;
+export type ImageWatermarkLanguage = 'auto' | string;
+
+export function isWatermarkLanguageCode(value: unknown): value is string {
+  return typeof value === 'string' && IMAGE_WATERMARK_LANGUAGE_CODE.test(value);
+}
+
+export const IMAGE_WATERMARK_COLORS = [
+  'black',
+  'blackTransparent',
+  'white',
+  'whiteTransparent',
+] as const;
+
+export const IMAGE_WATERMARK_SIZES = ['small', 'large'] as const;
+
+export type ImageWatermarkColor = (typeof IMAGE_WATERMARK_COLORS)[number];
+export type ImageWatermarkSize = (typeof IMAGE_WATERMARK_SIZES)[number];
+
+export const DEFAULT_IMAGE_WATERMARK_COLOR: ImageWatermarkColor = 'blackTransparent';
+export const DEFAULT_IMAGE_WATERMARK_SIZE: ImageWatermarkSize = 'large';
+
+export const IMAGE_WATERMARK_ICON_ASPECT = 22 / 16;
+export const IMAGE_WATERMARK_ICON_TOKEN = '{{0}}';
+
+function normalizeWatermarkSegment(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+export function splitWatermarkLabel(label: string): {
+  text: string;
+  prefix: string;
+  suffix: string;
+  iconAtEnd: boolean;
+  hasIcon: boolean;
+} {
+  const token = IMAGE_WATERMARK_ICON_TOKEN;
+  const index = label.indexOf(token);
+  if (index < 0) {
+    return {
+      text: normalizeWatermarkSegment(label),
+      prefix: '',
+      suffix: '',
+      iconAtEnd: false,
+      hasIcon: false,
+    };
+  }
+  const prefix = normalizeWatermarkSegment(label.slice(0, index));
+  const suffix = normalizeWatermarkSegment(
+    label
+      .slice(index + token.length)
+      .split(token)
+      .join(''),
+  );
+  return {
+    text: [prefix, suffix].filter(Boolean).join(' '),
+    prefix,
+    suffix,
+    iconAtEnd: !suffix && (Boolean(prefix) || label.trimEnd().endsWith(token)),
+    hasIcon: true,
+  };
+}
+
+export type ImageWatermarkColorStyle = {
+  background: string;
+  foreground: string;
+};
+
+export const IMAGE_WATERMARK_COLOR_STYLES: Record<ImageWatermarkColor, ImageWatermarkColorStyle> = {
+  black: { background: 'rgba(0, 0, 0, 1)', foreground: '#ffffff' },
+  blackTransparent: { background: 'rgba(0, 0, 0, 0.72)', foreground: '#ffffff' },
+  white: { background: 'rgba(255, 255, 255, 1)', foreground: '#000000' },
+  whiteTransparent: { background: 'rgba(255, 255, 255, 0.72)', foreground: '#000000' },
+};
+
 /** Rejects XML 1.0 forbidden code points and unpaired UTF-16 surrogates. */
 export function hasXmlInvalidChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -877,27 +952,71 @@ export function hasVisibleWatermarkText(value: string): boolean {
   return /[^\p{White_Space}\p{Cf}\p{Mn}\p{Mc}\p{Me}]/u.test(value);
 }
 
+const watermarkTextValueSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_IMAGE_WATERMARK_TEXT_LENGTH)
+  .refine((value) => !hasXmlInvalidChars(value), {
+    message: 'Watermark text must not contain control or XML-invalid characters.',
+    params: { reason: 'xml_invalid_characters' },
+  })
+  .refine((value) => hasVisibleWatermarkText(value), {
+    message: 'Watermark text must contain at least one visible character.',
+    params: { reason: 'invisible_watermark_text' },
+  });
+
+const watermarkLanguageCodeSchema = z.string().regex(IMAGE_WATERMARK_LANGUAGE_CODE, {
+  message: 'Watermark language keys must be ISO 639-1 codes.',
+});
+
+const watermarkTextMapSchema = z
+  .object({
+    en: watermarkTextValueSchema,
+  })
+  .catchall(watermarkTextValueSchema)
+  .superRefine((value, ctx) => {
+    for (const key of Object.keys(value)) {
+      if (!isWatermarkLanguageCode(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: 'Watermark language keys must be ISO 639-1 codes.',
+        });
+      }
+    }
+  });
+
 export const imageWatermarkSchema = z.object({
   enabled: z.boolean().optional(),
-  text: z
-    .string()
-    .trim()
-    .min(1)
-    .max(MAX_IMAGE_WATERMARK_TEXT_LENGTH)
-    .refine((value) => !hasXmlInvalidChars(value), {
-      message: 'Watermark text must not contain control or XML-invalid characters.',
-      params: { reason: 'xml_invalid_characters' },
-    })
-    .refine((value) => hasVisibleWatermarkText(value), {
-      message: 'Watermark text must contain at least one visible character.',
-      params: { reason: 'invisible_watermark_text' },
-    })
-    .optional(),
+  text: z.union([watermarkTextValueSchema, watermarkTextMapSchema]).optional(),
   position: z.enum(IMAGE_WATERMARK_POSITIONS).optional(),
   includeMcp: z.boolean().optional(),
+  size: z.enum(IMAGE_WATERMARK_SIZES).optional(),
+  language: z.union([z.literal('auto'), watermarkLanguageCodeSchema]).optional(),
+  color: z.enum(IMAGE_WATERMARK_COLORS).optional(),
 });
 
 export type TImageWatermarkConfig = z.infer<typeof imageWatermarkSchema>;
+
+export function resolveWatermarkText(
+  text: TImageWatermarkConfig['text'] | undefined,
+  language?: string | null,
+): string {
+  if (text == null) {
+    return DEFAULT_IMAGE_WATERMARK_TEXT;
+  }
+  if (typeof text === 'string') {
+    return text;
+  }
+  if (language && language !== 'en') {
+    const localized = text[language];
+    if (typeof localized === 'string' && localized.trim()) {
+      return localized;
+    }
+  }
+  return text.en;
+}
 
 export const imageCredentialsSchema = z.object({
   /** Sign generated images with C2PA Content Credentials. Needs a key and certificate from

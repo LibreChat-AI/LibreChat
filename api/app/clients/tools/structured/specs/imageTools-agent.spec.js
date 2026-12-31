@@ -273,6 +273,50 @@ describe('image tools - agent mode ToolMessage format', () => {
       },
     );
 
+    it('carries the Dutch UI cookie onto the direct Flux upload request', async () => {
+      const processFileURL = jest.fn();
+      const uploadImageBuffer = jest
+        .fn()
+        .mockResolvedValue({ filepath: '/images/watermarked.png' });
+      const readRemoteFileBuffer = jest.fn().mockResolvedValue(Buffer.from(FAKE_BASE64, 'base64'));
+      const imageGeneration = {
+        watermark: {
+          enabled: true,
+          language: 'auto',
+          text: { en: 'Company', nl: 'Bedrijf' },
+        },
+      };
+      const flux = new FluxAPI({
+        isAgent: false,
+        processFileURL,
+        uploadImageBuffer,
+        readRemoteFileBuffer,
+        req: {
+          user: { id: 'user-1', tenantId: 'tenant-a' },
+          cookies: { lang: 'nl-NL' },
+          headers: { 'accept-language': 'en' },
+          body: { conversationId: 'convo-1' },
+          config: { fileConfig: { imageGeneration } },
+        },
+        userId: 'user-1',
+        fileStrategy: 'local',
+      });
+
+      const invokePromise = flux.invoke(makeToolCall('flux', { prompt: 'a box' }));
+      await jest.runAllTimersAsync();
+      await invokePromise;
+
+      expect(uploadImageBuffer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          req: expect.objectContaining({
+            uiLanguage: 'nl-NL',
+          }),
+        }),
+      );
+      expect(uploadImageBuffer.mock.calls[0][0].req.cookies).toBeUndefined();
+      expect(uploadImageBuffer.mock.calls[0][0].req.headers).toBeUndefined();
+    });
+
     it('fails closed when direct Flux watermarking is enabled without uploadImageBuffer', async () => {
       const processFileURL = jest.fn();
       const flux = new FluxAPI({

@@ -121,3 +121,14 @@ export async function drawTint(
 export function drawSvg(svg: string): Promise<Buffer> {
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
+
+/** Raw RGBA pixels of an SVG of our own, at its own size. */
+export async function drawSvgPixels(
+  svg: string,
+): Promise<{ data: Buffer; width: number; height: number }> {
+  const { data, info } = await sharp(Buffer.from(svg))
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}

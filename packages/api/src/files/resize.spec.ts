@@ -475,6 +475,18 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
         fileConfig: { imageGeneration: { watermark: { enabled: true } } },
       },
     });
+
+    expect(
+      buildDirectImageUploadRequest({
+        userId: 'user-1',
+        imageGeneration: { watermark: { enabled: true } },
+        uiLanguage: 'nl-NL',
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        uiLanguage: 'nl-NL',
+      }),
+    );
   });
 
   it('saveDirectGeneratedImage delegates to processFileURL when off and uses bounded remote reader when enabled', async () => {
@@ -516,6 +528,24 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
         toolName: 'flux',
         resize: false,
         metadata: expect.objectContaining({ buffer: rawBytes, filename: 'b.png' }),
+      }),
+    );
+
+    await saveDirectGeneratedImage({
+      imageUrl: 'https://example.com/c.png',
+      imageName: 'c.png',
+      toolName: 'flux',
+      userId: 'user-1',
+      fileStrategy: 'local',
+      imageGeneration: { watermark: { enabled: true } },
+      uiLanguage: 'nl-NL',
+      readRemoteFileBuffer,
+      processFileURL,
+      uploadImageBuffer,
+    });
+    expect(uploadImageBuffer).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        req: expect.objectContaining({ uiLanguage: 'nl-NL' }),
       }),
     );
 

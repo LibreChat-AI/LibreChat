@@ -22,6 +22,7 @@ import {
   createRunHandover,
   packRunGrant,
   parseRunHandover,
+  restoreRunRequest,
   RUN_HANDOVER_VERSION,
 } from './handover';
 import { DISCORD_EVENT_SOURCE, readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
@@ -794,6 +795,30 @@ describe('a run on a host', () => {
     expect(parseRunHandover({ ...read, version: 1 })).toEqual(invalid);
     expect(parseRunHandover({ ...plain, version: 3 })).toEqual(invalid);
     expect(parseRunHandover({ ...read, readers: { hooks: [] } })).toEqual(invalid);
+  });
+
+  it('carries the selected UI language when the lang cookie differs from Accept-Language', () => {
+    const input = {
+      protocol: 'chat.completions' as const,
+      requestId: 'request-1',
+      ticket: 'ticket',
+      grant: packRunGrant(grant),
+    };
+    const req = {
+      headers: { 'accept-language': 'en' },
+      cookies: { lang: 'nl-NL' },
+      body: {},
+      user: person(),
+    } as unknown as RunHandoverRequest;
+    const handover = createRunHandover(req, input);
+    expect(handover.uiLanguage).toBe('nl-NL');
+    expect(handover.headers['accept-language']).toBe('en');
+    expect(parseRunHandover(handover)).toEqual({ ok: true, value: handover });
+
+    const restored = { headers: {}, body: {} } as unknown as RunHandoverRequest;
+    restoreRunRequest(restored, handover);
+    expect(restored.uiLanguage).toBe('nl-NL');
+    expect(restored.cookies).toBeUndefined();
   });
 
   it.each<[string, Partial<RunHandoverRequest>, RunSignIn]>([

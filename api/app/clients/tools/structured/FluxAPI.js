@@ -15,6 +15,7 @@ const {
   resolveFluxResultRequest,
   createImageToolArtifact,
   saveDirectGeneratedImage,
+  requestUiLanguage,
 } = require('@librechat/api');
 const { ContentTypes } = require('librechat-data-provider');
 
@@ -51,6 +52,7 @@ class FluxAPI extends Tool {
     this.tenantId = fields.req?.user?.tenantId;
     this.areaReq = getImageArea(fields.req) ? fields.req : undefined;
     this.retentionRequest = createMinimalRetentionRequest(fields.req);
+    this.uiLanguage = requestUiLanguage(fields.req);
     this.fileStrategy = fields.fileStrategy;
     this.fileStrategies = fields.req?.config?.fileStrategies;
     this.imageGeneration = fields.req?.config?.fileConfig?.imageGeneration;
@@ -538,6 +540,7 @@ class FluxAPI extends Tool {
       fileStrategies: this.fileStrategies,
       imageGeneration: this.imageGeneration,
       retentionRequest: this.retentionRequest,
+      uiLanguage: this.uiLanguage,
       readRemoteFileBuffer: this.readRemoteFileBuffer,
       processFileURL: this.processFileURL,
       uploadImageBuffer: this.uploadImageBuffer,

@@ -294,6 +294,8 @@ export async function prepareGeneratedImage(
     provider?: ProviderImage;
     /** The picture an area edit was made from, named as the parent in the signed record. */
     parent?: Buffer;
+    /** Chat UI locale, used when watermark language is `auto`. */
+    uiLanguage?: string;
     resize: (
       buffer: Buffer,
       resolution: ImageGenerationResolution,
@@ -332,7 +334,10 @@ export async function prepareGeneratedImage(
   );
 
   const watermarked = watermarkActive
-    ? await applyImageWatermark(resized.buffer, output.watermark)
+    ? await applyImageWatermark(resized.buffer, {
+        ...output.watermark,
+        uiLanguage: options.uiLanguage,
+      })
     : undefined;
   const prepared = watermarked ?? resized;
 
@@ -359,13 +364,17 @@ export async function maybeWatermarkGeneratedImage(
   options: {
     setting?: ImageGenerationSetting;
     toolName?: string;
+    uiLanguage?: string;
   },
 ): Promise<WatermarkedImageBuffer | null> {
   const output = resolveImageGenerationOutput(options.setting, undefined, options.toolName);
   if (!shouldWatermarkImageTool(options.toolName, output.watermark)) {
     return null;
   }
-  return applyImageWatermark(inputBuffer, output.watermark);
+  return applyImageWatermark(inputBuffer, {
+    ...output.watermark,
+    uiLanguage: options.uiLanguage,
+  });
 }
 
 /** The size of an image as people see it, with its EXIF rotation applied. */
@@ -443,6 +452,7 @@ export type DirectImageUploadRequest = {
   fileRetentionSource?: unknown;
   user: { id?: string; tenantId?: string };
   body?: { conversationId?: string; isTemporary?: unknown };
+  uiLanguage?: string;
   config: {
     interfaceConfig?: unknown;
     paths?: unknown;
@@ -472,6 +482,7 @@ export function buildDirectImageUploadRequest(options: {
   fileStrategy?: string;
   fileStrategies?: Record<string, string>;
   imageGeneration?: ImageGenerationSetting;
+  uiLanguage?: string;
 }): DirectImageUploadRequest {
   return {
     ...options.retentionRequest,
@@ -479,6 +490,7 @@ export function buildDirectImageUploadRequest(options: {
       id: options.retentionRequest?.user?.id ?? options.userId,
       tenantId: options.retentionRequest?.user?.tenantId ?? options.tenantId,
     },
+    ...(options.uiLanguage ? { uiLanguage: options.uiLanguage } : {}),
     config: {
       ...options.retentionRequest?.config,
       fileStrategy: options.fileStrategy,
@@ -500,6 +512,7 @@ export type DirectGeneratedImageOptions<TResult = unknown> = {
   fileStrategies?: Record<string, string>;
   imageGeneration?: ImageGenerationSetting;
   retentionRequest?: ImageRetentionRequest;
+  uiLanguage?: string;
   /** Guarded bounded remote reader (enforces timeout, byte cap, redirects, and SSRF checks). */
   readRemoteFileBuffer?: RemoteFileDownloader['readRemoteFileBuffer'];
   processFileURL: (params: {
@@ -574,6 +587,7 @@ export async function saveDirectGeneratedImage<TResult = unknown>(
         fileStrategy: options.fileStrategy,
         fileStrategies: options.fileStrategies,
         imageGeneration: options.imageGeneration,
+        uiLanguage: options.uiLanguage,
       }),
       context: FileContext.image_generation,
       resize: false,
@@ -616,6 +630,7 @@ export async function prepareUploadedImageBuffer(
     context?: string;
     setting?: ImageGenerationSetting;
     toolName?: string;
+    uiLanguage?: string;
     /** The buffer was already re-encoded, so it is not what the tool returned. */
     resized?: boolean;
   },
@@ -630,7 +645,11 @@ export async function prepareUploadedImageBuffer(
     return image;
   }
   const { setting, toolName } = options;
-  const watermarked = await maybeWatermarkGeneratedImage(image.buffer, { setting, toolName });
+  const watermarked = await maybeWatermarkGeneratedImage(image.buffer, {
+    setting,
+    toolName,
+    uiLanguage: options.uiLanguage,
+  });
   const prepared = watermarked ? { ...watermarked, type: watermarked.type ?? image.type } : image;
   if (!toolName || !shouldSignImageTool(toolName, setting)) {
     return prepared;
@@ -664,6 +683,7 @@ export async function writeGeneratedImageFile(options: {
   filepath: string;
   setting?: ImageGenerationSetting;
   toolName?: string;
+  uiLanguage?: string;
 }): Promise<void> {
   const { buffer: outputBuffer } = await prepareUploadedImageBuffer(
     { buffer: options.buffer },
@@ -671,6 +691,7 @@ export async function writeGeneratedImageFile(options: {
       context: FileContext.image_generation,
       setting: options.setting,
       toolName: options.toolName,
+      uiLanguage: options.uiLanguage,
     },
   );
   const tempPath = path.join(path.dirname(options.filepath), `.${process.pid}.${randomUUID()}.tmp`);
