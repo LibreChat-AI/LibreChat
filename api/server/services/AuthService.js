@@ -36,6 +36,7 @@ const {
   getOpenIDAppAccessToken,
   getOpenIDBearerAudiences,
   createLogoutUser,
+  answerMailRequest,
   createLocalRegistration,
 } = require('@librechat/api');
 const {
@@ -375,6 +376,37 @@ const registerUser = createLocalRegistration({
   verificationMessage: genericVerificationMessage,
 });
 
+/** Sends the link if the address belongs to an account that may reset its password. */
+const sendPasswordReset = async (email, baseConfig) => {
+  const user = await findUser({ email }, 'email _id role tenantId provider');
+  let appConfig = baseConfig;
+  if (user) {
+    try {
+      appConfig = await resolveAppConfigForUser(getAppConfig, user);
+    } catch (err) {
+      logger.error(
+        "[requestPasswordReset] Failed to resolve the account's config; no link issued:",
+        getSafeErrorMetadata(err),
+      );
+      return;
+    }
+  }
+
+  if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
+    logger.warn("[requestPasswordReset] The account's config blocked the domain");
+    return;
+  }
+  return issuePasswordReset(
+    { deleteTokens, createToken, createTokenHash, sendEmail, accountIsBanned },
+    {
+      user,
+      emailEnabled: checkEmailConfig(),
+      clientUrl: domains.client,
+      appName: process.env.APP_TITLE || 'LibreChat',
+    },
+  );
+};
+
 /**
  * Request password reset.
  *
@@ -405,32 +437,10 @@ const requestPasswordReset = async (req) => {
     return error;
   }
 
-  const user = await findUser({ email }, 'email _id role tenantId provider');
-  let appConfig = baseConfig;
-  if (user) {
-    try {
-      appConfig = await resolveAppConfigForUser(getAppConfig, user);
-    } catch (err) {
-      logger.error(
-        "[requestPasswordReset] Failed to resolve the account's config; no link issued:",
-        getSafeErrorMetadata(err),
-      );
-      return { message: genericResetMessage };
-    }
-  }
-
-  if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
-    logger.warn("[requestPasswordReset] The account's config blocked the domain");
-    return { message: genericResetMessage };
-  }
-  return issuePasswordReset(
-    { deleteTokens, createToken, createTokenHash, sendEmail, accountIsBanned },
-    {
-      user,
-      emailEnabled: checkEmailConfig(),
-      clientUrl: domains.client,
-      appName: process.env.APP_TITLE || 'LibreChat',
-    },
+  return answerMailRequest(
+    { message: genericResetMessage },
+    () => sendPasswordReset(email, baseConfig),
+    (error) => logger.error('[requestPasswordReset] Request failed', getSafeErrorMetadata(error)),
   );
 };
 
@@ -806,6 +816,17 @@ const storeOpenIDSession = async (userId, refreshToken, tenantId, previousRefres
   );
 };
 
+/** Sends a new confirmation link if the address belongs to an account. */
+const sendVerificationAgain = async (email) => {
+  const user = await findUser({ email }, 'email _id name');
+  if (!user) {
+    logger.warn('[resendVerificationEmail] [No user found]');
+    return;
+  }
+  await deleteEmailVerificationTokens(user);
+  await sendVerificationEmail(user);
+};
+
 /**
  * Resend Verification Email
  * @param {Object} req
@@ -813,62 +834,16 @@ const storeOpenIDSession = async (userId, refreshToken, tenantId, previousRefres
  * @param {String} req.body.email
  * @returns {Promise<{status: number, message: string}>}
  */
-const resendVerificationEmail = async (req) => {
-  try {
-    const { email } = req.body;
-    const user = await findUser({ email }, 'email _id name');
-
-    if (!user) {
-      logger.warn('[resendVerificationEmail] [No user found]');
-      return { status: 200, message: genericVerificationMessage };
-    }
-
-    await deleteEmailVerificationTokens(user);
-
-    const [verifyToken, hash] = await createTokenHash();
-
-    const verificationLink = `${
-      domains.client
-    }/verify?token=${verifyToken}&email=${encodeURIComponent(user.email)}`;
-
-    await sendEmail({
-      email: user.email,
-      subject: 'Verify your email',
-      payload: {
-        appName: process.env.APP_TITLE || 'LibreChat',
-        name: user.name || user.username || user.email,
-        verificationLink: verificationLink,
-        year: new Date().getFullYear(),
-      },
-      template: 'verifyEmail.handlebars',
-    });
-
-    await createToken({
-      userId: user._id,
-      email: user.email,
-      type: AuthTokenTypes.EMAIL_VERIFICATION,
-      token: hash,
-      createdAt: Date.now(),
-      expiresIn: 900,
-    });
-
-    logger.info(`[resendVerificationEmail] Verification link issued. [User ID: ${user._id}]`);
-
-    return {
-      status: 200,
-      message: genericVerificationMessage,
-    };
-  } catch (error) {
-    logger.error(
-      '[resendVerificationEmail] Error resending verification email:',
-      getSafeErrorMetadata(error),
-    );
-    return {
-      status: 200,
-      message: genericVerificationMessage,
-    };
-  }
-};
+const resendVerificationEmail = (req) =>
+  answerMailRequest(
+    { status: 200, message: genericVerificationMessage },
+    () => sendVerificationAgain(req.body.email),
+    (error) =>
+      logger.error(
+        '[resendVerificationEmail] Error resending verification email:',
+        getSafeErrorMetadata(error),
+      ),
+  );
 
 module.exports = {
   logoutUser,

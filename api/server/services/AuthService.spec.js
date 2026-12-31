@@ -35,6 +35,7 @@ jest.mock(
       getOpenIDAppAccessToken: jest.requireActual('@librechat/api').getOpenIDAppAccessToken,
       createLogoutUser: jest.requireActual('@librechat/api').createLogoutUser,
       createLocalRegistration: jest.requireActual('@librechat/api').createLocalRegistration,
+      answerMailRequest: jest.requireActual('@librechat/api').answerMailRequest,
       checkEmailConfig: jest.fn(),
       isEmailDomainAllowed: jest.fn(),
       getSafeErrorMetadata: jest.fn((error) => ({ type: error?.name ?? 'UnknownError' })),
@@ -1068,19 +1069,16 @@ describe('requestPasswordReset', () => {
     }
   });
 
-  it('propagates a ban lookup failure without issuing a reset', async () => {
+  it('issues no link when the ban lookup fails, with the general answer', async () => {
     const enabled = process.env.BAN_VIOLATIONS;
     process.env.BAN_VIOLATIONS = 'true';
     try {
       findUser.mockResolvedValueOnce({ _id: 'known-user', email: 'user@example.com' });
       const cause = new Error('database unavailable');
       mockReadBan.mockRejectedValueOnce(cause);
-      await expect(
-        requestPasswordReset({ body: { email: 'user@example.com' } }),
-      ).rejects.toMatchObject({
-        name: 'PasswordResetBanLookupError',
-        cause,
-      });
+      const known = await requestPasswordReset({ body: { email: 'user@example.com' } });
+      findUser.mockResolvedValueOnce(null);
+      expect(known).toEqual(await requestPasswordReset({ body: { email: 'nobody@example.com' } }));
       expect(createToken).not.toHaveBeenCalled();
       expect(sendEmail).not.toHaveBeenCalled();
     } finally {

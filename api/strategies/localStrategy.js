@@ -3,8 +3,7 @@ const { ErrorTypes, errorsToString } = require('librechat-data-provider');
 const { Strategy: PassportLocalStrategy } = require('passport-local');
 const {
   isEnabled,
-  comparePassword,
-  hasLocalPassword,
+  checkLocalPassword,
   grandfatherLegacyEmailVerification,
   compareSecret,
 } = require('@librechat/api');
@@ -27,23 +26,13 @@ async function passportLogin(req, email, password, done) {
     }
 
     const user = await findUser({ email: email.trim() }, '+password');
-    if (!user) {
-      logError('Passport Local Strategy - User Not Found', { email });
+    if (!(await checkLocalPassword(user, password, { compare: compareSecret }))) {
+      logError('Passport Local Strategy - Wrong email or password', {
+        email,
+        hasAccount: user != null,
+      });
       logger.error(`[Login] [Login failed] [Username: ${email}] [Request-IP: ${req.ip}]`);
-      return done(null, false, { message: 'Email does not exist.' });
-    }
-
-    if (!hasLocalPassword(user)) {
-      logError('Passport Local Strategy - User has no local password', { email });
-      logger.error(`[Login] [Login failed] [Username: ${email}] [Request-IP: ${req.ip}]`);
-      return done(null, false, { message: 'Email does not exist.' });
-    }
-
-    const isMatch = await comparePassword(user, password, { compare: compareSecret });
-    if (!isMatch) {
-      logError('Passport Local Strategy - Password does not match', { isMatch });
-      logger.error(`[Login] [Login failed] [Username: ${email}] [Request-IP: ${req.ip}]`);
-      return done(null, false, { message: 'Incorrect password.' });
+      return done(null, false, { message: 'Incorrect email or password.' });
     }
 
     if (await accountIsBanned(user._id)) {
