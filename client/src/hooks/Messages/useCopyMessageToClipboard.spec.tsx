@@ -59,12 +59,17 @@ describe('useCopyMessageToClipboard', () => {
   };
 
   it.each([
-    [false, '**Costs**\n\n|  | 2026 |\n| --- | --- |\n| Mail | 3 |'],
-    [true, undefined],
-  ])('writes out a visual unless a person typed it (%s)', (isCreatedByUser, written) => {
+    [
+      'a reply',
+      { isCreatedByUser: false },
+      '**Costs**\n\n|  | 2026 |\n| --- | --- |\n| Mail | 3 |',
+    ],
+    ['what a person typed', { isCreatedByUser: true }, undefined],
+    ['the result of a task', { isCreatedByUser: false, variant: 'lite' as const }, undefined],
+  ])('writes out a visual of a reply only: %s', (_, source, written) => {
     const text =
       '```visual\n{"kind":"bar","title":"Costs","x":["Mail"],"series":[{"name":"2026","values":[3]}]}\n```';
-    const { result } = renderHook(() => useCopyMessageToClipboard({ text, isCreatedByUser }), {
+    const { result } = renderHook(() => useCopyMessageToClipboard({ text, ...source }), {
       wrapper: ({ children }: { children: ReactNode }) => <RecoilRoot>{children}</RecoilRoot>,
     });
     act(() => {
