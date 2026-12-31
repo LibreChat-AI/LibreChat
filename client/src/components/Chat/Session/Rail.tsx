@@ -29,7 +29,9 @@ import { retryAction } from '~/hooks/useLoadFailure';
 import { useForegroundIdentity } from './foreground';
 import Section from '../BackgroundTasks/Section';
 import { sessionWorkspaceSlot } from './state';
+import { SessionChanges } from '../Work/Entry';
 import { SESSION_RAIL_ID } from './state';
+import { useWork } from '../Work/state';
 import { useLocalize } from '~/hooks';
 import SessionRow from './Row';
 import Files from './Files';
@@ -102,6 +104,7 @@ export default function SessionRail({
   onClose: (restoreFocus?: boolean) => void;
 }) {
   const localize = useLocalize();
+  const work = useWork(conversationId);
   const titleId = useId();
   const rootRef = useRef<HTMLElement | null>(null);
   const setRoot = useCallback((element: HTMLElement | null) => {
@@ -415,12 +418,17 @@ export default function SessionRail({
             {tools.map(toolRow)}
           </Section>
         )}
+        <SessionChanges id={conversationId} close={sheet ? () => onClose(false) : undefined} />
         <Files view={files} />
-        {rows.length === 0 && files.rows.length === 0 && !view.loadFailed && !view.incomplete && (
-          <div className="peer-not-empty:hidden">
-            <EmptyState icon={PanelRight} title={localize('com_ui_session_empty')} />
-          </div>
-        )}
+        {!work?.files.length &&
+          rows.length === 0 &&
+          files.rows.length === 0 &&
+          !view.loadFailed &&
+          !view.incomplete && (
+            <div className="peer-not-empty:hidden">
+              <EmptyState icon={PanelRight} title={localize('com_ui_session_empty')} />
+            </div>
+          )}
       </div>
     </Root>
   );

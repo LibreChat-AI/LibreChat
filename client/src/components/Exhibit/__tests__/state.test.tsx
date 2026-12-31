@@ -22,6 +22,7 @@ import {
   showExhibitVersionAtom,
 } from '../state';
 import { undockedArtifacts } from '~/components/Artifacts/state';
+import { reviewAtom } from '~/components/Chat/Work/state';
 import { ChatSurfaceHarness } from 'test/harness';
 import { draftsAtom } from '../edit/store';
 import stores from '~/store';
@@ -292,6 +293,7 @@ describe('the row of an artifact in a reply', () => {
     older?: string,
     isUndocked = false,
     part = call,
+    isReviewing = false,
   ) =>
     render(
       <MemoryRouter>
@@ -310,6 +312,9 @@ describe('the row of an artifact in a reply', () => {
                 store.set(activeRunFamily(0), 'run-1');
                 if (isUndocked) {
                   store.set(undockedArtifacts, { window, root: document.body });
+                }
+                if (isReviewing) {
+                  store.set(reviewAtom, { id: 'chat' });
                 }
               }}
             >
@@ -364,6 +369,23 @@ describe('the row of an artifact in a reply', () => {
 
     draw(true, true, 'older', true);
     expect(store.get(exhibitAtom)).toMatchObject({ ...artifact, quiet: true });
+  });
+
+  it('comes out from under the changes when it is asked for, and never by itself', () => {
+    const { unmount } = draw(true);
+    fireEvent.click(link());
+    act(() => store.set(sideChatRequestAtom, {}));
+    act(() => store.set(reviewAtom, { id: 'chat' }));
+    expect(store.get(sideChatRequestAtom)).toBeNull();
+    expect(link()).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(link());
+    expect(store.get(reviewAtom)).toBeNull();
+    expect(store.get(exhibitAtom)).toEqual(artifact);
+    unmount();
+
+    draw(true, true, undefined, false, call, true);
+    expect(store.get(exhibitAtom)).toBeNull();
   });
 
   it('shows what a call has saved before it answered only in its own reply', () => {

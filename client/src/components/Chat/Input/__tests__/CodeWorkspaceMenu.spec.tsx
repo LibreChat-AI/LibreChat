@@ -2351,4 +2351,52 @@ describe('CodeWorkspaceMenu', () => {
     await waitFor(() => expect(screen.getByRole('menu')).toBeVisible());
     expect(invalidate).toHaveBeenCalled();
   });
+
+  test('holds the header retry button disabled for a full turn and disables it while running', () => {
+    jest.useFakeTimers();
+    try {
+      const offlineGraph = workspace({ state: 'unavailable', canSubmit: false });
+      offlineGraph.environments[0].state = 'unavailable';
+      const { rerenderMenu } = renderMenu(
+        <CodeWorkspaceMenu
+          header
+          setConversation={jest.fn()}
+          workspace={offlineGraph}
+          disabled={false}
+        />,
+      );
+      const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+      expect(retry).toBeEnabled();
+      fireEvent.click(retry);
+      expect(retry).toBeDisabled();
+      expect(retry).toHaveAttribute('aria-busy', 'true');
+
+      act(() => {
+        jest.advanceTimersByTime(500);
+      });
+      expect(retry).toBeDisabled();
+
+      act(() => {
+        jest.advanceTimersByTime(500);
+      });
+      expect(retry).toBeEnabled();
+      expect(retry).toHaveAttribute('aria-busy', 'false');
+
+      rerenderMenu(
+        <CodeWorkspaceMenu
+          header
+          setConversation={jest.fn()}
+          workspace={offlineGraph}
+          disabled={true}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute(
+        'aria-busy',
+        'false',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

@@ -1,13 +1,14 @@
 import { useCallback } from 'react';
 import { useRecoilCallback } from 'recoil';
-import { useAtomValue, useSetAtom } from 'jotai';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import type { TArtifactAddress } from 'librechat-data-provider';
 import type { LibraryArtifact } from '@librechat/chat/react';
 import type { RecoilValue } from 'recoil';
 import { artifactsUndocked } from '~/components/Artifacts/state';
 import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
+import { reviewOpenAtom } from '~/components/Chat/Work/state';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { offerExhibitAtom } from './state';
 import store from '~/store';
@@ -17,6 +18,7 @@ export function useIsPanelFree(): () => boolean {
   /** There the panel covers the chat, so it opens only when asked for. */
   const isSheet = useScaledMaxWidth(ARTIFACTS_SHEET_MAX_WIDTH);
   const isUndocked = useAtomValue(artifactsUndocked);
+  const jotaiStore = useStore();
   /** A snapshot read: whoever asks need not follow the artifacts of other messages. */
   return useRecoilCallback(
     ({ snapshot }) =>
@@ -26,9 +28,9 @@ export function useIsPanelFree(): () => boolean {
           !isUndocked &&
           read(store.artifactsVisibility) === true &&
           read(store.currentArtifactId) != null;
-        return !isSheet && !isTaken;
+        return !isSheet && !isTaken && !jotaiStore.get(reviewOpenAtom);
       },
-    [isSheet, isUndocked],
+    [isSheet, isUndocked, jotaiStore],
   );
 }
 

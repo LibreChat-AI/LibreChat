@@ -181,6 +181,7 @@ const isActive = (row: TaskRow) => row.status === 'running' || row.status === 's
 
 /** A finished result still on its way to the agent keeps the task relevant. */
 const isAwaitingDelivery = (row: TaskRow) => row.delivery === 'pending';
+const failedHelper = (row: TaskRow) => row.kind === 'subagent' && row.status === 'error';
 const isFailedDelivery = (row: TaskRow) => row.delivery === 'failed';
 
 const rank = (row: TaskRow): number => {
@@ -201,6 +202,7 @@ export function buildTaskRows({
   foreground = [],
   stoppingThreads,
   now,
+  openedAt = now,
   describe,
   args,
 }: {
@@ -211,6 +213,7 @@ export function buildTaskRows({
   foreground?: readonly TaskRow[];
   stoppingThreads: ReadonlySet<string>;
   now: number;
+  openedAt?: number;
 }): TaskRow[] {
   const rows = tools.map((task) =>
     toolRow(task, describe(args.get(toolCallKey(task.messageId, task.toolCallId, task.stepId)))),
@@ -227,7 +230,7 @@ export function buildTaskRows({
         isAwaitingDelivery(row) ||
         isFailedDelivery(row) ||
         row.settledAt == null ||
-        now - row.settledAt <= RECENT_SUBAGENT_WINDOW_MS,
+        (failedHelper(row) ? openedAt : now) - row.settledAt <= RECENT_SUBAGENT_WINDOW_MS,
     )
     .sort((left, right) => {
       const ranked = rank(right) - rank(left);
@@ -243,7 +246,7 @@ export const countActive = (rows: readonly TaskRow[]) => rows.filter(isActive).l
 export const nextTaskExpiry = (rows: readonly TaskRow[]): number =>
   rows.reduce(
     (next, row) =>
-      row.settledAt != null && row.delivery == null && !isActive(row)
+      row.settledAt != null && row.delivery == null && !isActive(row) && !failedHelper(row)
         ? Math.min(next, row.settledAt + RECENT_SUBAGENT_WINDOW_MS + 1)
         : next,
     Infinity,

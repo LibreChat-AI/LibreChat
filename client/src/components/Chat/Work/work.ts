@@ -1,5 +1,5 @@
 import { getToolCallIntent } from '@librechat/chat/react';
-import { parseUnifiedDiff } from '@librechat/chat/components';
+import { isPreviewedToolCallPart, parseUnifiedDiff } from '@librechat/chat/components';
 import {
   Constants,
   ContentTypes,
@@ -27,6 +27,9 @@ import type {
 import type { ParsedDiff, TextEditPreview } from '@librechat/chat/components';
 import type { RecoveryEvent } from '@librechat/chat';
 
+/** A call the server shortened, and where its stored content is. */
+export type Preview = { part: ToolCallPart; index: number };
+
 export type ChangeState = 'applied' | 'waiting' | 'failed';
 
 /** One edit as the chat kept it: on a connected computer the replaced piece and the new one,
@@ -43,6 +46,8 @@ export type Change = {
   parsed: ParsedDiff;
   /** How many places one edit replaced at once; null when several were replaced without a count. */
   places: number | null;
+  /** Set while the chat holds only a shortened copy of the call. */
+  preview?: Preview;
 };
 
 export type ChangedFile = {
@@ -64,7 +69,8 @@ export type Command = {
   failed: boolean;
   recovered?: boolean;
   /** The call as it was stored, for the chat's own command row. */
-  call: Pick<FullToolCall, 'args' | 'output'> & PartMetadata;
+  call: Pick<FullToolCall, 'args' | 'output' | 'stepId' | 'backgroundTask'> & PartMetadata;
+  preview?: Preview;
 };
 
 export type Work = {
@@ -80,6 +86,7 @@ export type Work = {
   helpers: boolean;
 };
 
+type ToolCallPart = Extract<StoredContentPart, { type: ContentTypes.TOOL_CALL }>;
 type Call = FullToolCall & PartMetadata & { id: string; name: string };
 type ToolCallArgs = string | Record<string, unknown> | undefined;
 
@@ -459,7 +466,7 @@ function scanMessage(message: TMessage, prevScan?: MessageScan): MessageScan {
   let lastIntent: string | undefined;
 
   if (Array.isArray(content)) {
-    for (const part of content) {
+    for (const [index, part] of content.entries()) {
       if (part == null) continue;
       const isAsk = isAskUserQuestionPart(part);
       const isTool = part.type === ContentTypes.TOOL_CALL;
@@ -480,8 +487,9 @@ function scanMessage(message: TMessage, prevScan?: MessageScan): MessageScan {
       lastIntent = snap.intent ?? lastIntent;
       helpers ||= snap.helper;
       if (snap.event) events.push(snap.event);
-      if (snap.change) changes.push(snap.change);
-      if (snap.command) commands.push(snap.command);
+      const preview = isPreviewedToolCallPart(part) ? { part, index } : undefined;
+      if (snap.change) changes.push(preview ? { ...snap.change, preview } : snap.change);
+      if (snap.command) commands.push(preview ? { ...snap.command, preview } : snap.command);
     }
   }
 
@@ -498,6 +506,34 @@ function scanMessage(message: TMessage, prevScan?: MessageScan): MessageScan {
   };
   messageScanCache.set(message, { content, length, lastPart, scan });
   return scan;
+}
+
+/** The lines the applied changes added and removed, or nothing when one of them is not counted. */
+export function countLines(
+  changes: readonly Change[],
+): Pick<ChangedFile, 'additions' | 'deletions'> {
+  const made = changes.filter((change) => change.state === 'applied');
+  const counted = made.every(
+    ({ parsed, places, preview }) => !preview && (parsed.hasLineNumbers || places === 1),
+  );
+  if (made.length === 0 || !counted) return {};
+  return {
+    additions: made.reduce((sum, change) => sum + change.parsed.additions, 0),
+    deletions: made.reduce((sum, change) => sum + change.parsed.deletions, 0),
+  };
+}
+
+/** The change as its stored call says it, for one the chat holds only a shortened copy of. */
+export function fullChange(change: Change, part: StoredContentPart): Change {
+  const call = readToolCall(part);
+  const read = call && readChange(call.raw, call.display);
+  return { ...change, ...read, preview: undefined };
+}
+
+export function fullCommand(command: Command, part: StoredContentPart): Command {
+  const call = readToolCall(part);
+  const read = call && readCommand(call.raw, call.display);
+  return { ...command, ...read, preview: undefined };
 }
 
 function group(changes: Change[]): ChangedFile[] {
@@ -518,16 +554,7 @@ function group(changes: Change[]): ChangedFile[] {
     file.changes.push(change);
     file.created ||= change.created && change.state === 'applied';
   }
-  for (const file of files.values()) {
-    const made = file.changes.filter((change) => change.state === 'applied');
-    if (
-      made.length > 0 &&
-      made.every((change) => change.parsed.hasLineNumbers || change.places === 1)
-    ) {
-      file.additions = made.reduce((sum, change) => sum + change.parsed.additions, 0);
-      file.deletions = made.reduce((sum, change) => sum + change.parsed.deletions, 0);
-    }
-  }
+  for (const file of files.values()) Object.assign(file, countLines(file.changes));
   return [...files.values()];
 }
 

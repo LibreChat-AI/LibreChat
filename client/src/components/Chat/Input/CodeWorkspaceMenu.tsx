@@ -41,6 +41,8 @@ export default function CodeWorkspaceMenu({
   disabled,
   session,
   named,
+  header,
+  factsOnly,
   inspectOnly,
 }: {
   setConversation: SetterOrUpdater<TConversation | null>;
@@ -48,6 +50,8 @@ export default function CodeWorkspaceMenu({
   disabled: boolean;
   session?: CodeWorkspaceSelection[];
   named?: boolean;
+  header?: boolean;
+  factsOnly?: boolean;
   inspectOnly?: boolean;
 }) {
   const localize = useLocalize();
@@ -61,6 +65,8 @@ export default function CodeWorkspaceMenu({
       workspace={workspace}
       session={session}
       named={named}
+      header={header}
+      factsOnly={factsOnly}
       discover={discover}
       inspectOnly={inspectOnly}
       disabled={disabled}

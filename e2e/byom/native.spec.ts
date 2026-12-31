@@ -370,7 +370,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
         page.getByText('Default: fixture/shared (primary)', { exact: true }),
       ).toBeVisible();
       await page.keyboard.press('Escape');
-      await workspaces.getByRole('button', { name: /^Workspace options/ }).click();
+      await page.getByRole('button', { name: 'Acceptance a, primary', exact: true }).click();
       await page.getByRole('menuitem', { name: 'Add librechat', exact: true }).click();
       await expect(
         workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
@@ -480,7 +480,7 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
         });
       });
       await page.reload();
-      const menu = page.getByRole('button', { name: /^primary\./ });
+      const menu = page.getByRole('button', { name: 'Acceptance a, primary', exact: true });
       await expect(menu).toBeVisible();
       await menu.click();
       await expect(

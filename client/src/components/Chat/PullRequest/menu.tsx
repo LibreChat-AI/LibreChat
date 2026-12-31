@@ -46,7 +46,10 @@ export default function usePullRequestMenu(conversationId: string): PullRequestM
   return {
     item: {
       id: 'header-pull-request',
-      label: localize(view.labelKey, { 0: pullRequest.number }),
+      label: [
+        localize(view.labelKey, { 0: pullRequest.number }),
+        localize('com_ui_pr_checks', { 0: localize(view.checksKey) }),
+      ].join(', '),
       ariaLabel: summarizePullRequest(pullRequest, localize),
       icon: <PullRequestIcon icon={view.icon} tone={view.iconTone} />,
       onClick: () => setOpenFor(conversationId),

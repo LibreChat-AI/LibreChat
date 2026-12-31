@@ -105,7 +105,9 @@ describe('usePullRequestMenu', () => {
     mockGet.mockResolvedValue({ pullRequest: pr });
     renderHarness();
     const entry = await screen.findByTestId('menu-entry');
-    expect(entry).toHaveTextContent('com_ui_pr_label:1234');
+    expect(entry).toHaveTextContent(
+      'com_ui_pr_label:1234, com_ui_pr_checks:com_ui_pr_checks_passing',
+    );
     expect(entry.getAttribute('aria-label')).toContain(pr.title);
     expect(entry.getAttribute('aria-label')).toContain('com_ui_pr_state:com_ui_pr_state_open');
   });
@@ -137,11 +139,11 @@ describe('usePullRequestMenu', () => {
 
     goTo('convo-2');
     await waitFor(() => expect(screen.queryByTestId('pull-request-card')).not.toBeInTheDocument());
-    await screen.findByText('com_ui_pr_label:2');
+    await screen.findByText(/^com_ui_pr_label:2,/);
     expect(screen.queryByTestId('pull-request-card')).not.toBeInTheDocument();
 
     goTo('convo-1');
-    await screen.findByText('com_ui_pr_label:1');
+    await screen.findByText(/^com_ui_pr_label:1,/);
     expect(screen.queryByTestId('pull-request-card')).not.toBeInTheDocument();
   });
 

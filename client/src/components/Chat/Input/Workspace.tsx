@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { Button } from '@librechat/client';
 import type { CodeWorkspaceResult } from '~/hooks';
 import { useCodeWorkspaceRefresh } from '~/data-provider';
+import { headerWorkspaceSlot } from '../Session/state';
 import { useLocalize } from '~/hooks';
 
-export function useWorkspacePlace(id: string, workspace: CodeWorkspaceResult) {
+export function useWorkspacePlace(id: string, workspace: CodeWorkspaceResult, rail: boolean) {
+  const header = useAtomValue(headerWorkspaceSlot);
   const machine =
     workspace.mode === 'attached' && !workspace.canSubmit
       ? workspace.environments.find(({ state }) => state === 'unavailable')?.environment
@@ -19,7 +22,15 @@ export function useWorkspacePlace(id: string, workspace: CodeWorkspaceResult) {
     setUnsent(id);
     return true;
   }, [id, offline]);
+  const small = header?.small && rail && !workspace.recovery && workspace.canSubmit;
+  const element = !small && workspace.visible && header?.id === id ? header.element : null;
+  useLayoutEffect(() => {
+    if (!element || !header?.small) return;
+    header.setOccupied(id);
+    return () => header.setOccupied(null);
+  }, [element, header, id]);
   return {
+    element,
     offline,
     blocked,
     unsent: unsent === id ? (machine?.name ?? machine?.id) : undefined,

@@ -11,21 +11,31 @@ import {
   TooltipAnchor,
   OGDialogTitle,
   PopoverPortal,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
   OGDialogHeader,
   OGDialogContent,
 } from '@librechat/client';
 import type { TPreset } from 'librechat-data-provider';
-import type { FC } from 'react';
+import type { RefObject } from 'react';
 import { SaveAsPresetDialog } from '~/components/Endpoints';
 import { EditPresetDialog, PresetItems } from './Presets';
 import { useLocalize, usePresets } from '~/hooks';
 import { useChatContext } from '~/Providers';
 
-const PresetsMenu: FC = () => {
+function PresetsMenu({
+  open,
+  setOpen,
+  overflow,
+}: {
+  open?: boolean;
+  setOpen?: (open: boolean) => void;
+  overflow?: RefObject<HTMLDivElement>;
+} = {}) {
   const localize = useLocalize();
-  const presetsMenuTriggerRef = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLDivElement>(null);
+  const presetsMenuTriggerRef = overflow ?? trigger;
   const [saveAsDialogOpen, setSaveAsDialogOpen] = useState(false);
   const [presetToSave, setPresetToSave] = useState<TPreset | null>(null);
   const { conversation } = useChatContext();
@@ -64,28 +74,40 @@ const PresetsMenu: FC = () => {
   };
 
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <TooltipAnchor
-          ref={presetsMenuTriggerRef}
-          description={localize('com_endpoint_examples')}
-          render={
-            <Button
-              size="icon"
-              variant="header-action"
-              tabIndex={0}
-              id="presets-button"
-              data-testid="presets-button"
-              aria-label={localize('com_endpoint_examples')}
-              className="size-9 shrink-0"
-            >
-              <BookCopy className="size-4" aria-hidden="true" />
-            </Button>
-          }
-        ></TooltipAnchor>
-      </PopoverTrigger>
+    <Popover open={open} onOpenChange={setOpen}>
+      {overflow ? (
+        <PopoverAnchor virtualRef={overflow} />
+      ) : (
+        <PopoverTrigger asChild>
+          <TooltipAnchor
+            ref={presetsMenuTriggerRef}
+            description={localize('com_endpoint_examples')}
+            render={
+              <Button
+                size="icon"
+                variant="header-action"
+                tabIndex={0}
+                id="presets-button"
+                data-testid="presets-button"
+                aria-label={localize('com_endpoint_examples')}
+                className="size-9 shrink-0"
+              >
+                <BookCopy className="size-4" aria-hidden="true" />
+              </Button>
+            }
+          ></TooltipAnchor>
+        </PopoverTrigger>
+      )}
       <PopoverPortal>
         <PopoverContent
+          onCloseAutoFocus={
+            overflow
+              ? (event) => {
+                  event.preventDefault();
+                  overflow.current?.focus({ preventScroll: true });
+                }
+              : undefined
+          }
           side="bottom"
           align="center"
           sideOffset={8}
@@ -154,6 +176,6 @@ const PresetsMenu: FC = () => {
       )}
     </Popover>
   );
-};
+}
 
 export default PresetsMenu;

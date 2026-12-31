@@ -2,14 +2,25 @@ import { createContext, useCallback, useContext, useMemo } from 'react';
 import { atom } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys } from 'librechat-data-provider';
+import { sideChatRequestAtom } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { Work } from './work';
 import { branchReplies, readWork } from './work';
 
 export const REVIEW_ID = 'changes-panel';
-export const reviewAtom = atom<{ id: string; path?: string; opener?: HTMLButtonElement } | null>(
-  null,
+type Shown = { id: string; path?: string; opener?: HTMLButtonElement };
+const shownReviewAtom = atom<Shown | null>(null);
+
+/** Opening it is the reader's newest choice, so a side chat still being fetched is withdrawn. */
+export const reviewAtom = atom(
+  (get) => get(shownReviewAtom),
+  (_get, set, next: Shown | null) => {
+    if (next) set(sideChatRequestAtom, null);
+    set(shownReviewAtom, next);
+  },
 );
+/** Whether it lies over what the side panel held before. */
+export const reviewOpenAtom = atom((get) => get(shownReviewAtom) !== null);
 type Branch = { id: string; work: Work };
 export const BranchContext = createContext<Branch | null>(null);
 
