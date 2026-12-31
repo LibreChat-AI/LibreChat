@@ -13,8 +13,6 @@ const EVENT_CHARS = 200;
 /** Pieces are joined up to this many characters. Joined strings hold on to their pieces, which take
  *  many times their text, so a joined event of this size is copied, which leaves only its text. */
 const JOINED_CHARS = 4_096;
-/** How long a pause waits for the answer so far to be written. */
-const FLUSH_MS = 2_000;
 
 type LiveFrame = Extract<
   SubagentContentFrame,
@@ -277,7 +275,7 @@ export function createLiveAnswer({
     async flush() {
       release();
       try {
-        await withTimeout(pumping, FLUSH_MS, 'The answer was not written in time');
+        await withTimeout(pumping, limits.pauseWriteMs, 'The answer was not written in time');
       } catch (error) {
         giveUp('The answer could not be written before the pause', error);
       }

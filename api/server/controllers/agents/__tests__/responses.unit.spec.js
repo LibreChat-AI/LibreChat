@@ -162,6 +162,7 @@ function resetMockExecution() {
       return promise;
     }),
     openAnswer: jest.fn(),
+    continueAnswer: jest.fn(),
     announceChat: jest.fn().mockResolvedValue(undefined),
     endAnswer: jest.fn(),
     live: { limit: jest.fn(), write: jest.fn() },

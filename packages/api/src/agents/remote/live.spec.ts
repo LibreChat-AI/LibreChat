@@ -1,5 +1,5 @@
 import { assistantTextProtectionSchema } from 'librechat-data-provider';
-import type { TCustomConfig } from 'librechat-data-provider';
+import type { TCustomConfig, TLiveAnswerConfig } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { AssistantReplayFrame } from '~/protection/assistant';
 import type { SseStreamTelemetry } from '~/telemetry/stream';
@@ -11,7 +11,7 @@ import { createLiveAnswer } from './live';
 
 type Emitted = { event: string; data: Record<string, unknown> };
 
-function setup(limits?: { maxRunChars?: number; maxTotalChars?: number }) {
+function setup(limits?: Partial<TLiveAnswerConfig>) {
   const events: Emitted[] = [];
   const manager: jest.Mocked<LiveAnswerManager> = {
     setContentParts: jest.fn(),
@@ -192,13 +192,18 @@ describe('createLiveAnswer', () => {
   it('does not hold up a pause when the store does not answer', async () => {
     jest.useFakeTimers();
     try {
-      const { manager, open } = setup();
+      const { manager, open } = setup({ pauseWriteMs: 5_000 });
       manager.emitChunk.mockReturnValue(new Promise<void>(() => undefined));
       const live = open();
       live.write('on_message_delta', text('Hello'));
-      const flushed = live.flush();
-      await jest.advanceTimersByTimeAsync(2_000);
-      await expect(flushed).resolves.toBeUndefined();
+      let isOver = false;
+      const flushed = live.flush().then(() => {
+        isOver = true;
+      });
+      await jest.advanceTimersByTimeAsync(4_900);
+      expect(isOver).toBe(false);
+      await jest.advanceTimersByTimeAsync(100);
+      await flushed;
     } finally {
       jest.useRealTimers();
     }
