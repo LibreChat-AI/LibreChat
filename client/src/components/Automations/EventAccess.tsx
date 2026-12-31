@@ -1,7 +1,8 @@
-import { Button, Spinner } from '@librechat/client';
+import { ErrorCard, Spinner } from '@librechat/client';
 import type { EventFormModel } from './EventFields';
 import GrantTools, { grantEnd, GrantGroups, grantToolLabel } from '~/components/MCP/GrantTools';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import RenewalNote from '~/components/MCP/RenewalNote';
 import { useLocalize } from '~/hooks';
 
@@ -10,8 +11,9 @@ const HOUR_MS = 3_600_000;
 /** The tools a new trigger's runs may use, and until when. */
 export function NewEventAccess({ f }: { f: EventFormModel }) {
   const localize = useLocalize();
-  const { data, isError, isFetching, refetch } = f.offer;
-  if (data == null && isFetching) return <Spinner />;
+  const { data, isFetching } = f.offer;
+  const offerFailure = useQueryFailure(f.offer, f.agentId);
+  if (data == null && isFetching && offerFailure == null) return <Spinner />;
   const hours = f.allowing?.maxLifetimeHours;
   return (
     <div className="text-text-secondary flex flex-col gap-2 text-xs">
@@ -21,18 +23,17 @@ export function NewEventAccess({ f }: { f: EventFormModel }) {
           <GrantTools data={data} choosing state={f.tools} busy={isFetching || f.isSaving} />
         </>
       )}
-      {isError && f.roots == null && (
-        <div role="alert" className="flex flex-col items-start gap-2">
-          <p className="text-text-primary text-sm">{localize('com_ui_events_grant_unavailable')}</p>
-          <Button
-            size="compact"
-            variant="outline"
-            disabled={isFetching || f.isSaving}
-            onClick={() => refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+      {offerFailure != null && f.roots == null && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_events_grant_unavailable')}
+          manualRetryFailed={offerFailure.manualRetryFailed}
+          action={retryAction(
+            offerFailure,
+            localize('com_ui_retry'),
+            f.isSaving ? { disabled: true } : undefined,
+          )}
+        />
       )}
       <p>
         {hours == null

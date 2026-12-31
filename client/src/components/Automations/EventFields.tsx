@@ -8,6 +8,7 @@ import {
   Checkbox,
   Chip,
   ControlCombobox,
+  ErrorCard,
   Input,
   Label,
   MultiSelect,
@@ -36,6 +37,7 @@ import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces
 import { ConnectionLabel, ProviderIcon } from '~/components/Events/Provider';
 import Conditions from '~/components/SidePanel/Agents/Events/Conditions';
 import { eventLabelOf, followOnlyNote, replyNote } from './eventForm';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { RowHead } from '~/components/Workspace/Page/Section';
 import { activityHref } from '~/components/Workspace/paths';
@@ -475,6 +477,7 @@ export function EventRecentRuns({
   const { i18n } = useTranslation();
   const hour12 = useClockFormat();
   const runs = useEventRuns(subscription.id, 3);
+  const failure = useQueryFailure(runs, subscription.id);
   const items = runs.data ?? [];
   const title = localize('com_ui_automations_recent_runs');
   const all = (
@@ -501,26 +504,20 @@ export function EventRecentRuns({
           {all}
         </div>
       )}
-      {runs.isLoading && (
+      {runs.isLoading && !failure && (
         <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_events_run_loading')}
         </p>
       )}
-      {runs.isError && (
-        <p role="alert" className="text-text-destructive flex items-center gap-2 text-xs">
-          <span>{localize('com_ui_events_run_load_error')}</span>
-          <Button
-            type="button"
-            variant="link"
-            size="xs"
-            disabled={runs.isFetching}
-            onClick={() => void runs.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </p>
+      {failure && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_events_run_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
       )}
-      {!runs.isLoading && !runs.isError && items.length === 0 && (
+      {!runs.isLoading && !failure && items.length === 0 && (
         <EmptyState icon={History} title={localize('com_ui_events_run_none')} />
       )}
       {items.length > 0 && (

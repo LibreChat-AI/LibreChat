@@ -308,7 +308,7 @@ test('bot access stops taking edits when the list cannot be read again after a c
   );
   await page();
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_bot_managers_remove' }));
-  expect(await screen.findByText('com_ui_slack_bot_managers_error')).toBeInTheDocument();
+  expect(await screen.findByText('com_ui_slack_bot_managers_load_error')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'com_ui_slack_bot_managers_remove' })).toBeNull();
   expect(screen.queryByRole('combobox', { name: 'com_ui_slack_bot_managers_search' })).toBeNull();
 });

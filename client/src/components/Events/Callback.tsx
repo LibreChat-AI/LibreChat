@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Input, Label, Spinner } from '@librechat/client';
+import { Alert, Button, ErrorCard, Input, Label, Spinner } from '@librechat/client';
 import type { AdminConnection, EventSetupAccess } from 'librechat-data-provider';
 import type { Pending } from './pending';
 import { useEventBind, useEventSetupMutations } from '~/data-provider/Events';
 import { clear, isInstallation, leave, providerLabels } from './pending';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { canRetry, setupErrorText } from './errors';
 import { useLocalize } from '~/hooks';
 
@@ -41,6 +42,7 @@ export default function Callback({
     return provider === 'github' ? { installation, state, code } : { provider, state, code };
   }, [usable, named, provider, installation, state, code]);
   const bind = useEventBind(payload, pending.savedAt);
+  const bindFailure = useQueryFailure(bind, `${pending.savedAt}:${provider}:${installation ?? ''}`);
   const spent = !usable || bind.isSuccess || (bind.isError && !canRetry(bind.error));
 
   useEffect(() => {
@@ -78,18 +80,17 @@ export default function Callback({
       </div>
     );
   }
-  if (bind.isError && !bind.isFetching) {
+  if (bindFailure != null) {
+    const retryable = canRetry(bindFailure.error);
     return (
       <div className="flex flex-col items-start gap-3">
-        <Alert variant="error">{setupErrorText(localize, bind.error, title)}</Alert>
-        <div className="flex flex-wrap gap-2">
-          {canRetry(bind.error) && (
-            <Button type="button" onClick={() => void bind.refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
-          )}
-          {restart}
-        </div>
+        <ErrorCard
+          className="w-full"
+          message={setupErrorText(localize, bindFailure.error, title)}
+          manualRetryFailed={retryable && bindFailure.manualRetryFailed === true}
+          action={retryable ? retryAction(bindFailure, localize('com_ui_retry')) : undefined}
+        />
+        {restart}
         {stuck}
       </div>
     );

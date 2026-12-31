@@ -1,9 +1,10 @@
 import { useEffect, useId, useState } from 'react';
 import { Tools } from 'librechat-data-provider';
-import { Input, Label, Button, Spinner } from '@librechat/client';
+import { Input, Label, ErrorCard, Spinner } from '@librechat/client';
 import type { ScheduleReauthorization, CodeWorkspaceSelection } from 'librechat-data-provider';
 import GrantTools, { useGrantChoice } from '~/components/MCP/GrantTools';
 import { useScheduleMCPOffer } from '~/data-provider/Schedules/consent';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import RenewalNote from '~/components/MCP/RenewalNote';
 import { useLocalize } from '~/hooks';
 
@@ -43,6 +44,7 @@ export default function Authorize({
   const localize = useLocalize();
   const inputId = useId();
   const query = useScheduleMCPOffer(agentId, scheduleId, proposedRoots);
+  const failure = useQueryFailure(query, scope ?? `${agentId}:${scheduleId ?? ''}`);
   const state = useGrantChoice(query.data);
   const offer = query.data?.offer ?? null;
   /**
@@ -87,21 +89,19 @@ export default function Authorize({
     });
   }, [chosen, scope, owed, unsaved, onChange]);
 
-  if (query.isLoading && query.fetchStatus !== 'idle') return <Spinner />;
-  if (query.isError)
-    return (
-      <div role="alert" className="space-y-2">
-        <p className="text-text-primary text-sm">
-          {localize('com_ui_schedule_authorize_unavailable')}
-        </p>
-        <Button variant="outline" onClick={() => query.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
-      </div>
-    );
-  if (!query.data || !offer) return null;
+  if (query.isLoading && query.fetchStatus !== 'idle' && !failure) return <Spinner />;
+  const error = failure && (
+    <ErrorCard
+      inline
+      message={localize('com_ui_schedule_authorize_unavailable')}
+      manualRetryFailed={failure.manualRetryFailed}
+      action={retryAction(failure, localize('com_ui_retry'))}
+    />
+  );
+  if (!query.data || !offer) return error;
   return (
     <fieldset className="space-y-3">
+      {error}
       <legend className="text-text-primary text-sm font-medium">
         {localize('com_ui_schedule_authorize_title')}
       </legend>

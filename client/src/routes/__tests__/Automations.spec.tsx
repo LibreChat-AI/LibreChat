@@ -171,7 +171,7 @@ describe('Automations route and redirects', () => {
     expectWaiting(store, '?tab=connections');
 
     reject(new Error('startup failed'));
-    expect(await screen.findByText('com_ui_error_connection')).toBeVisible();
+    expect(await screen.findByText('com_ui_automations_load_error')).toBeVisible();
     expectWaiting(store, '?tab=connections');
   });
 

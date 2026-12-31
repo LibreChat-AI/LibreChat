@@ -208,7 +208,7 @@ test('transient preview 401 retains the ticket for sign-in and retry', async () 
   post.mockRejectedValueOnce({ response: { status: 401 } });
   window.history.replaceState({}, '', `/channels/link#${ticket}`);
   const first = renderRoute();
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_error');
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_load_error');
   expect(savedTicket().ticket).toBe(ticket);
   first.unmount();
   authenticated(false);
@@ -454,7 +454,7 @@ test.each(['config', 'terms'] as const)(
       jest.mocked(dataService.getStartupConfig).mockRejectedValueOnce(new Error('private failure'));
     else jest.mocked(dataService.getUserTerms).mockRejectedValueOnce(new Error('private failure'));
     renderRoute();
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_load_error');
     expect(post).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain('private failure');
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
@@ -525,7 +525,7 @@ test('renders only the policy error state without mounting Link when config fail
   renderRoute();
   const alerts = await screen.findAllByRole('alert');
   expect(alerts).toHaveLength(1);
-  expect(alerts[0]).toHaveTextContent('com_ui_channel_link_error');
+  expect(alerts[0]).toHaveTextContent('com_ui_channel_link_load_error');
   expect(screen.queryByRole('heading')).not.toBeInTheDocument();
   expect(document.querySelectorAll('main')).toHaveLength(1);
 });

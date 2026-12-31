@@ -1,5 +1,6 @@
 import { useSearchParams } from 'react-router-dom';
-import { Alert, Button, Spinner } from '@librechat/client';
+import { Alert, Button, ErrorCard, Spinner } from '@librechat/client';
+import useLoadFailure, { joinFailures, retryAction } from '~/hooks/useLoadFailure';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
 import { useGetStartupConfig } from '~/data-provider/Endpoints';
@@ -14,13 +15,20 @@ export default function BackgroundSignInRoute() {
   const [params] = useSearchParams();
   const startup = useGetStartupConfig();
   const status = useBackgroundSignInQuery();
+  const failure = joinFailures(useLoadFailure(startup), useLoadFailure(status));
   const isOff = startup.data != null && startup.data.backgroundSignIn !== true;
   const result = params.get('background_sign_in');
   if (!isAuthenticated) return null;
 
   let content = <Spinner className="size-6" aria-label={localize('com_ui_loading')} />;
-  if (status.isError || startup.isError) {
-    content = <Alert variant="error">{localize('com_ui_background_sign_in_error')}</Alert>;
+  if (failure != null) {
+    content = (
+      <ErrorCard
+        message={localize('com_ui_background_sign_in_load_error')}
+        manualRetryFailed={failure.manualRetryFailed}
+        action={retryAction(failure, localize('com_ui_retry'))}
+      />
+    );
   } else if (isOff || status.data?.enabled === false) {
     content = <Alert variant="error">{localize('com_ui_background_sign_in_unavailable')}</Alert>;
   } else if (status.data) {

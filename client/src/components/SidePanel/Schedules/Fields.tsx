@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react';
 import { Folder } from 'lucide-react';
 import { Controller } from 'react-hook-form';
-import { Button, ControlCombobox, Input } from '@librechat/client';
+import { ControlCombobox, ErrorCard, Input } from '@librechat/client';
 import type { ScheduleForm } from './form';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import { Section } from '~/components/Workspace/Page/Section';
 import { VariableEditor } from '~/components/Variables';
+import { retryAction } from '~/hooks/useLoadFailure';
 import Placeholders from './Placeholders';
 import Destination from './Destination';
 import { useLocalize } from '~/hooks';
@@ -171,19 +172,13 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
                 )}
               />
             )}
-            {projects.pinnedId == null && projects.failed && (
-              <p role="alert" className="text-text-secondary flex items-center gap-2 text-xs">
-                {localize('com_ui_projects_load_error')}
-                <Button
-                  type="button"
-                  variant="link"
-                  size="sm"
-                  onClick={projects.retry}
-                  disabled={projects.retrying}
-                >
-                  {localize('com_ui_retry')}
-                </Button>
-              </p>
+            {projects.pinnedId == null && projects.failure != null && (
+              <ErrorCard
+                inline
+                message={localize('com_ui_projects_load_error')}
+                manualRetryFailed={projects.failure.manualRetryFailed}
+                action={retryAction(projects.failure, localize('com_ui_retry'))}
+              />
             )}
           </div>
         </div>

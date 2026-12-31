@@ -894,7 +894,7 @@ it('keeps the slash commands error on screen while a Retry is pending', async ()
   await userEvent.click(retry);
   await waitFor(() => expect(check).toHaveBeenCalledTimes(before + 1));
   expect(screen.getByText('com_ui_discord_commands_error')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute('aria-busy', 'true');
+  expect(retry).toHaveAttribute('aria-busy', 'true');
   await act(async () => answer({ state: 'registered' }));
   await waitFor(() =>
     expect(screen.queryByText('com_ui_discord_commands_error')).not.toBeInTheDocument(),

@@ -1,11 +1,11 @@
 import { useId, useRef, useState } from 'react';
-import { Button, Chip } from '@librechat/client';
+import { Button, Chip, ErrorCard } from '@librechat/client';
 import type { ChannelProviderSummary, ChannelLinkProvider } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { useLinksSummary } from './queries';
 import type { TranslationKeys } from '~/hooks';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import SettingsRow from '~/components/Nav/Settings/Row';
-import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
 import Loading from '../Loading';
@@ -93,6 +93,7 @@ export default function Providers({
 }) {
   const localize = useLocalize();
   const id = useId();
+  const failure = useQueryFailure(summary, principalKey);
 
   const providers = order.flatMap(
     (provider) => summary.data?.providers.find((row) => row.provider === provider) ?? [],
@@ -107,11 +108,12 @@ export default function Providers({
       <h2 id={`${id}-title`} className="sr-only">
         {localize('com_ui_channel_link_personal')}
       </h2>
-      {summary.isLoading && <Loading label="com_ui_channel_link_loading" />}
-      {summary.isError && (
+      {summary.isLoading && !failure && <Loading label="com_ui_channel_link_loading" />}
+      {failure && (
         <ErrorCard
           message={localize('com_ui_channel_links_read_error')}
-          action={{ label: localize('com_ui_retry'), onClick: () => void summary.refetch() }}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
         />
       )}
       {providers.length > 0 && (

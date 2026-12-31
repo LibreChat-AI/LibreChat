@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { History, Plug, Workflow, X } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Alert, Button, EmptyState, FilterInput, Skeleton } from '@librechat/client';
+import { Alert, Button, EmptyState, ErrorCard, FilterInput, Skeleton } from '@librechat/client';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import type { AutomationsPanelTarget } from './state';
 import type { CreateTrigger } from './CreateMenu';
@@ -16,17 +16,17 @@ import {
   useEventGrantStates,
   useEventSetupAccess,
 } from '~/data-provider/Events';
-import useLoadFailure, { joinFailures, leadingError, useKeptFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
 import { automationsAgentFilterAtom, automationsTargetAtom, lastListSearchAtom } from './state';
-import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
 import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
+import { PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import useLoadFailure, { joinFailures } from '~/hooks/useLoadFailure';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useOpenEventConnections } from '~/components/Events/state';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -290,27 +290,20 @@ function AvailableAutomations({
   const loading =
     (canSchedules && schedules.isLoading) ||
     (canEvents && (subscriptions.isLoading || connections.isLoading));
-  /* Failed with nothing to show. Retry asks these and their errors decide whether it does so by
-     itself, so a refused refresh of another list is neither asked again nor in the way. */
-  const unanswered = [
-    ...(canSchedules ? [schedules] : []),
-    ...(canEvents ? [subscriptions, connections] : []),
-  ].filter((query) => query.isError && query.data == null);
-  const isError = unanswered.length > 0;
-  useEffect(() => {
-    if (items.length === 0 && search !== '' && !loading && !isError) {
-      setSearch('');
-    }
-  }, [items.length, search, loading, isError]);
-
-  const retrying = schedules.isFetching || subscriptions.isFetching || connections.isFetching;
-  const loadError = leadingError(...unanswered.map((query) => query.error));
-  const refetch = () => unanswered.forEach((query) => void query.refetch());
-  const retry = useRefresh({ isError, isFetching: retrying, refetch });
-  const failure = useKeptFailure(loadError, retry);
+  const schedulesFailure = useLoadFailure(schedules);
   /* The event editor needs only these two, and keeps its failure while they are asked again. */
   const connectionsFailure = useLoadFailure(connections);
   const subscriptionsFailure = useLoadFailure(subscriptions);
+  const failure = joinFailures(
+    canSchedules ? schedulesFailure : null,
+    canEvents ? subscriptionsFailure : null,
+    canEvents ? connectionsFailure : null,
+  );
+  useEffect(() => {
+    if (items.length === 0 && search !== '' && !loading && failure == null) {
+      setSearch('');
+    }
+  }, [items.length, search, loading, failure]);
 
   const maxPerUser = schedules.data?.limits.maxPerUser;
   /** A finished one has given its place back. */
@@ -789,21 +782,8 @@ function AvailableAutomations({
         className="px-3 pb-3"
       >
         {rowError != null && (
-          <div className="mb-3 flex flex-col gap-2">
-            <Alert variant="error">
-              <div className="flex items-start justify-between gap-2">
-                <span>{rowError}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={localize('com_ui_close')}
-                  onClick={() => setRowError(null)}
-                >
-                  <X className="size-3.5" aria-hidden="true" />
-                </Button>
-              </div>
-            </Alert>
+          <div className="mb-3">
+            <ErrorCard message={rowError} onDismiss={() => setRowError(null)} />
           </div>
         )}
         {canEvents && subscriptions.data?.recorded === false && (

@@ -1,11 +1,11 @@
 import { useId, useRef, useState } from 'react';
-import { Chip, InfoHoverCard, labelVariants } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Chip, ErrorCard, InfoHoverCard, labelVariants } from '@librechat/client';
 import { dataService, MutationKeys, PrincipalType, QueryKeys } from 'librechat-data-provider';
 import type { SlackWorkspace, SlackBotManager } from 'librechat-data-provider';
 import PeoplePickerSearchItem from '~/components/Sharing/PeoplePicker/PeoplePickerSearchItem';
 import { SearchPicker } from '~/components/Sharing/PeoplePicker/SearchPicker';
-import { ErrorCard } from '~/components/ui';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
 import Loading from '../Loading';
@@ -41,16 +41,21 @@ export default function Access({
   const notify = useNotify();
   const inputRef = useRef<HTMLInputElement>(null);
   const [input, setInput] = useState('');
-  const key = [QueryKeys.slackWorkspaces, principalKey, 'managers', workspace.workspaceId];
+  const key = [QueryKeys.slackWorkspaces, principalKey, 'managers', workspace.workspaceId] as const;
   const current = useQuery(key, () => dataService.getSlackBotManagers(workspace.workspaceId), {
     retry: false,
     refetchOnWindowFocus: false,
   });
+  const currentFailure = useQueryFailure(current, `${principalKey}:${workspace.workspaceId}`, key);
   const query = input.trim();
   const search = useQuery(
     [QueryKeys.slackWorkspaces, principalKey, 'managerSearch', workspace.workspaceId, query],
     () => dataService.searchSlackBotManagers(workspace.workspaceId, query),
     { enabled: query.length >= 2, retry: false, cacheTime: 0, refetchOnWindowFocus: false },
+  );
+  const searchFailure = useQueryFailure(
+    search,
+    `${principalKey}:${workspace.workspaceId}:${query}`,
   );
   const save = useMutation({
     mutationKey: [MutationKeys.slackWorkspaces, principalKey, 'managers', workspace.workspaceId],
@@ -77,7 +82,7 @@ export default function Access({
   const managers = current.data?.managers ?? [];
   const full = current.data ? managers.length >= current.data.maxManagers : true;
   /* A failed read keeps the last list on screen but not editable: its revision may be stale. */
-  const locked = disabled || save.isLoading || current.isFetching || current.isError;
+  const locked = disabled || save.isLoading || current.isFetching || currentFailure != null;
   const selected = new Set(managers.map((manager) => manager.id));
 
   return (
@@ -88,11 +93,12 @@ export default function Access({
         </h3>
         <InfoHoverCard text={localize('com_ui_slack_bot_managers_hint')} />
       </div>
-      {current.isLoading && <Loading />}
-      {current.isError && (
+      {current.isLoading && !currentFailure && <Loading />}
+      {currentFailure && (
         <ErrorCard
-          message={localize('com_ui_slack_bot_managers_error')}
-          action={{ label: localize('com_ui_retry'), onClick: () => void current.refetch() }}
+          message={localize('com_ui_slack_bot_managers_load_error')}
+          manualRetryFailed={currentFailure.manualRetryFailed}
+          action={retryAction(currentFailure, localize('com_ui_retry'))}
         />
       )}
       {current.data && (
@@ -119,7 +125,7 @@ export default function Access({
               {manager.name || manager.email}
             </Chip>
           ))}
-          {!full && !current.isError && (
+          {!full && !currentFailure && (
             <div className="min-w-40 flex-1">
               <SearchPicker
                 inputRef={inputRef}
@@ -140,7 +146,7 @@ export default function Access({
                   if (!locked) save.mutate([...managers, manager]);
                 }}
                 isLoading={search.isFetching}
-                minQueryLengthForNoResults={search.isError ? Infinity : 2}
+                minQueryLengthForNoResults={searchFailure ? Infinity : 2}
               />
             </div>
           )}
@@ -151,10 +157,11 @@ export default function Access({
           {localize('com_ui_slack_bot_managers_limit', { 0: current.data.maxManagers })}
         </p>
       )}
-      {search.isError && (
+      {searchFailure && (
         <ErrorCard
           message={localize('com_ui_slack_bot_managers_search_error')}
-          action={{ label: localize('com_ui_retry'), onClick: () => void search.refetch() }}
+          manualRetryFailed={searchFailure.manualRetryFailed}
+          action={retryAction(searchFailure, localize('com_ui_retry'))}
         />
       )}
     </section>
