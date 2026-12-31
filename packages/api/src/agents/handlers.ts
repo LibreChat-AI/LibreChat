@@ -8465,7 +8465,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                          * must not put their values on the wire. */
                         const ptcReq = mergedConfigurable?.req as ServerRequest | undefined;
                         const ptcArgumentPii = ptcReq?.config?.filters?.toolArguments?.pii;
-                        const ptcStepKey = tc.stepId ? `${agentId ?? ''}\0${tc.stepId}` : undefined;
+                        const ptcScope = getToolApprovalExecutionScope(executionContext) ?? '';
+                        const ptcStepKey =
+                          tc.stepId && tc.id
+                            ? `${agentId ?? ''}\0${ptcScope}\0${tc.stepId}\0${tc.id}`
+                            : undefined;
                         const replayedPtc = ptcStepKey != null && countedPtcSteps.has(ptcStepKey);
                         if (replayedPtc) {
                           calls.skip(tc.id);

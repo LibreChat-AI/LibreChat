@@ -869,22 +869,26 @@ describe('a tool called from code', () => {
           configurable: { toolRegistry: new Map([[INNER, callable]]) },
         }),
       });
-      const dispatch = () =>
+      const dispatch = (id = runCode.id) =>
         new Promise((resolve, reject) => {
           void handler.handle(GraphEvents.ON_TOOL_EXECUTE, {
             agentId: AGENT,
-            toolCalls: [{ ...runCode, stepId: 'step-ptc-replay' }],
+            toolCalls: [{ ...runCode, id, stepId: 'step-ptc-replay' }],
             resolve,
             reject,
           });
         });
-      await dispatch();
-      await dispatch();
+      // Replaying the same call identity does not double-count, while a distinct call in the same step still counts.
+      await dispatch('outer-1');
+      await dispatch('outer-1');
+      await dispatch('outer-2');
       const replayCalls = (await replayUsage.rows())
         .filter((r) => r.kind === 'call')
         .map((r) => `${r.agentId} ${r.itemId} ${r.cause ?? 'fine'}`);
       expect(replayCalls.sort()).toEqual([
         `${AGENT} ${INNER} fine`,
+        `${AGENT} ${INNER} fine`,
+        `${AGENT} ${Constants.BASH_PROGRAMMATIC_TOOL_CALLING} fine`,
         `${AGENT} ${Constants.BASH_PROGRAMMATIC_TOOL_CALLING} fine`,
       ]);
 
