@@ -138,7 +138,8 @@ export default function SharePointPickerDialog({
   }, [containerNode, isOpen]);
 
   const ready = status === 'ready';
-  const failed = status === 'error' || status === 'retrying';
+  const forbidden = status === 'forbidden';
+  const failed = status === 'error' || status === 'retrying' || forbidden;
 
   return (
     <OGDialog open={isOpen} onOpenChange={handleOpenChange}>
@@ -186,7 +187,11 @@ export default function SharePointPickerDialog({
               <div className="flex h-full flex-col items-center justify-center pb-24">
                 <RetryableError
                   title={localize('com_files_sharepoint_error')}
-                  detail={localize('com_files_sharepoint_error_detail')}
+                  detail={localize(
+                    forbidden
+                      ? 'com_files_sharepoint_error_permissions'
+                      : 'com_files_sharepoint_error_detail',
+                  )}
                   icon={CircleAlert}
                   autoRetry={false}
                   className="h-auto min-h-0"
@@ -196,10 +201,12 @@ export default function SharePointPickerDialog({
                     countdown: () => '',
                   }}
                 />
-                {/* Up into the message's own bottom padding, a gap's width below the text. */}
-                <div className="-mt-5">
-                  <Retry onClick={retry} working={status === 'retrying'} />
-                </div>
+                {!forbidden && (
+                  /* Up into the message's own bottom padding, a gap's width below the text. */
+                  <div className="-mt-5">
+                    <Retry onClick={retry} working={status === 'retrying'} />
+                  </div>
+                )}
               </div>
             ) : (
               <Loading />

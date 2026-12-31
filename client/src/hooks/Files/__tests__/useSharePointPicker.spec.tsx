@@ -47,8 +47,14 @@ jest.mock('~/data-provider', () => ({
 type Message = Record<string, any>;
 
 let minted = 0;
-let outage = false;
+let failure: Error | null = null;
 let getGraphApiToken: jest.SpiedFunction<typeof dataService.getGraphApiToken>;
+
+const statusError = (status: number, message = `Request failed with status code ${status}`) =>
+  Object.assign(new Error(message), {
+    isAxiosError: true,
+    response: { status, data: { message } },
+  });
 
 const issue = (): GraphTokenResponse => ({
   access_token: `token-${++minted}`,
@@ -59,11 +65,11 @@ const issue = (): GraphTokenResponse => ({
 
 beforeEach(() => {
   minted = 0;
-  outage = false;
+  failure = null;
   mockConfig = configured;
   getGraphApiToken = jest.spyOn(dataService, 'getGraphApiToken').mockImplementation(async () => {
-    if (outage) {
-      throw new Error('Request failed with status code 503');
+    if (failure) {
+      throw failure;
     }
     return issue();
   });
@@ -209,18 +215,53 @@ describe('useSharePointPicker token', () => {
 
   it('refuses to open on the cached token when the server cannot issue a new one', async () => {
     const page = await loadPage();
-    outage = true;
+    failure = statusError(503);
     await open(page);
 
     expect(page.container.querySelector('iframe')).toBeNull();
     expect(page.result.current.status).toBe('error');
   });
 
+  it('marks the picker forbidden without retrying when the token route returns 403', async () => {
+    const page = await loadPage();
+    getGraphApiToken.mockClear();
+    failure = statusError(403, 'Entra did not issue the configured SharePoint picker permissions');
+    await open(page);
+
+    expect(getGraphApiToken).toHaveBeenCalledTimes(1);
+    expect(page.container.querySelector('iframe')).toBeNull();
+    expect(page.result.current.status).toBe('forbidden');
+  });
+
+  it('keeps a retryable error when the token route returns 401', async () => {
+    const page = await loadPage();
+    failure = statusError(401, 'No federated access token available for token exchange');
+    await open(page);
+
+    expect(page.container.querySelector('iframe')).toBeNull();
+    expect(page.result.current.status).toBe('error');
+  });
+
+  it('asks for a token again after closing a forbidden picker once permissions are fixed', async () => {
+    const page = await loadPage();
+    failure = statusError(403);
+    await open(page);
+    expect(page.result.current.status).toBe('forbidden');
+
+    act(() => page.result.current.closeSharePointPicker());
+    expect(page.result.current.status).toBe('loading');
+
+    failure = null;
+    await open(page);
+
+    expect((await pickerForm(page)).token).toBe('token-2');
+  });
+
   it('opens on the next attempt once the server can issue a token again', async () => {
     const page = await loadPage();
-    outage = true;
+    failure = statusError(503);
     await open(page);
-    outage = false;
+    failure = null;
     await open(page);
 
     expect((await pickerForm(page)).token).toBe('token-2');
@@ -231,7 +272,7 @@ describe('useSharePointPicker token', () => {
     await open(page);
     const { frame, channelId } = await pickerForm(page);
     const picker = connect(frame, channelId);
-    outage = true;
+    failure = statusError(503);
 
     const answer = await picker.authenticate('1');
 
@@ -239,6 +280,25 @@ describe('useSharePointPicker token', () => {
       result: 'error',
       error: { code: 'noToken', message: 'No authentication token available' },
     });
+  });
+
+  it('moves an open picker to forbidden when renewing the token returns 403', async () => {
+    const page = await loadPage();
+    await open(page);
+    const { frame, channelId } = await pickerForm(page);
+    const picker = connect(frame, channelId);
+    act(() => picker.notify('page-loaded'));
+    expect(page.result.current.status).toBe('ready');
+
+    failure = statusError(403);
+    const answer = await picker.authenticate('1');
+
+    expect(answer.data).toEqual({
+      result: 'error',
+      error: { code: 'noToken', message: 'No authentication token available' },
+    });
+    expect(page.result.current.status).toBe('forbidden');
+    expect(page.container.querySelector('iframe')).toBeNull();
   });
 
   it('does not open a picker the user already closed while the token was loading', async () => {

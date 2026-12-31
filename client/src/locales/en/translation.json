@@ -1830,6 +1830,7 @@
   "com_files_sharepoint_adding": "Adding files from SharePoint",
   "com_files_sharepoint_error": "Couldn't open SharePoint",
   "com_files_sharepoint_error_detail": "Check your connection and try again.",
+  "com_files_sharepoint_error_permissions": "Ask an administrator to check the SharePoint permissions.",
   "com_files_sharepoint_failed": "Couldn't add {{0}}",
   "com_files_sharepoint_failed_count": "Couldn't add {{0}} files",
   "com_files_sharepoint_picker": "SharePoint file picker",
