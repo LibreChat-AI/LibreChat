@@ -1,5 +1,6 @@
-import { Label, OGDialog, OGDialogTemplate } from '@librechat/client';
+import { ErrorCard, Label, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { MutableRefObject } from 'react';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useEventConnectionUsage } from '~/data-provider/Events';
 import { useLocalize } from '~/hooks';
 
@@ -29,6 +30,7 @@ export default function Remove({
 }) {
   const localize = useLocalize();
   const usage = useEventConnectionUsage(id, open);
+  const usageFailure = useQueryFailure(usage, `${id}:${open}`);
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogTemplate
@@ -40,15 +42,18 @@ export default function Remove({
             <Label className="text-sm font-medium">
               {localize('com_ui_events_connection_remove_confirm', { 0: name })}
             </Label>
-            {usage.isLoading && (
+            {usage.isLoading && !usageFailure && (
               <p role="status" className="text-text-secondary">
                 {localize('com_ui_events_connection_usage_loading')}
               </p>
             )}
-            {usage.isError && (
-              <p role="alert" className="text-text-secondary">
-                {localize('com_ui_events_connection_usage_error')}
-              </p>
+            {usageFailure && (
+              <ErrorCard
+                inline
+                message={localize('com_ui_events_connection_usage_error')}
+                manualRetryFailed={usageFailure.manualRetryFailed}
+                action={retryAction(usageFailure, localize('com_ui_retry'))}
+              />
             )}
             {usage.data != null && (
               <p data-testid="connection-usage" className="text-text-primary">

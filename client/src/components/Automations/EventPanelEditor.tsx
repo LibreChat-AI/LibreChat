@@ -13,6 +13,7 @@ import {
   Alert,
   Button,
   ControlCombobox,
+  ErrorCard,
   Label,
   Spinner,
   Switch,
@@ -464,24 +465,10 @@ function EventPanelBody({
       >
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-4">
           {f.saveError != null && (
-            <Alert variant="error">
-              <div className="flex items-center justify-between gap-2">
-                <span>{f.saveError}</span>
-                <Button type="button" variant="ghost" size="xs" onClick={f.dismissSaveError}>
-                  {localize('com_ui_close')}
-                </Button>
-              </div>
-            </Alert>
+            <ErrorCard message={f.saveError} onDismiss={f.dismissSaveError} />
           )}
           {f.toggleError != null && (
-            <Alert variant="error">
-              <div className="flex items-center justify-between gap-2">
-                <span>{f.toggleError}</span>
-                <Button type="button" variant="ghost" size="xs" onClick={f.clearToggleError}>
-                  {localize('com_ui_close')}
-                </Button>
-              </div>
-            </Alert>
+            <ErrorCard message={f.toggleError} onDismiss={f.clearToggleError} />
           )}
           {removed && (
             <Alert variant="warning">

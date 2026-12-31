@@ -6,6 +6,7 @@ import {
   Input,
   Label,
   Button,
+  ErrorCard,
   Shimmer,
   Spinner,
   OGDialog,
@@ -19,9 +20,10 @@ import {
 } from '@librechat/client';
 import type { ConfigureSlackApp } from 'librechat-data-provider';
 import { ManifestView, slackCreateUrl } from '~/components/SidePanel/Agents/ChannelSetup';
-import { ScrollSentinel, ErrorCard } from '~/components/ui';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { ScrollSentinel } from '~/components/ui';
 import { failedRead } from '~/utils/reload';
 import { IdError, validId } from './ids';
 import useNotify from '../useNotify';
@@ -77,11 +79,13 @@ export default function Add({
   const [checked, setChecked] = useState(false);
   /** Credentials travel through a ref so React Query's mutation cache never holds the secrets. */
   const submission = useRef<ConfigureSlackApp | null>(null);
+  const appsKey = [QueryKeys.slackApps, principalKey] as const;
   const apps = useInfiniteQuery(
-    [QueryKeys.slackApps, principalKey],
+    appsKey,
     ({ pageParam }: { pageParam?: string }) => dataService.getSlackApps(pageParam),
     { getNextPageParam: (page) => page.next },
   );
+  const appsFailure = useQueryFailure(apps, principalKey, appsKey);
   /* Lets LibreChat answer the address check Slack sends for the app being created. A failure
      costs only that: Slack offers Retry once the app is saved. */
   const { mutate: openSetup } = useMutation({ mutationFn: () => dataService.openSlackSetup() });
@@ -110,12 +114,12 @@ export default function Add({
   const manifest = page?.setup?.manifest ? JSON.stringify(page.setup.manifest, null, 2) : '';
   const copy = useCopyToClipboard({ text: manifest });
   /* Apps with an active workspace are left out, so keep reading pages until one can connect. */
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
+  const { hasNextPage, isFetching, fetchNextPage } = apps;
   const unread = registrations.length === 0 && hasNextPage === true;
-  const searching = apps.data !== undefined && !apps.isError && unread;
+  const searching = apps.data !== undefined && appsFailure == null && unread;
   useEffect(() => {
-    if (searching && !isFetchingNextPage) void fetchNextPage();
-  }, [searching, isFetchingNextPage, fetchNextPage]);
+    if (searching && !isFetching) void fetchNextPage({ cancelRefetch: false });
+  }, [searching, isFetching, fetchNextPage]);
   /** The app whose Add to workspace is running; its name shimmers until the connection settles. */
   const [installing, setInstalling] = useState<string | null>(null);
   const addRef = useRef<HTMLButtonElement | null>(null);
@@ -143,11 +147,12 @@ export default function Add({
 
   return (
     <div className="flex flex-col gap-6">
-      {(apps.isInitialLoading || searching) && <Loading />}
-      {apps.isError && (
+      {((apps.isInitialLoading && !appsFailure) || searching) && <Loading />}
+      {appsFailure && (
         <ErrorCard
-          message={localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
-          action={{ label: localize('com_ui_retry'), onClick: () => void apps.refetch() }}
+          message={localize(channelErrorLabel(appsFailure.error, 'com_ui_slack_apps_load_error'))}
+          manualRetryFailed={appsFailure.manualRetryFailed}
+          action={retryAction(appsFailure, localize('com_ui_retry'))}
         />
       )}
       {registrations.length > 0 && (
@@ -210,7 +215,7 @@ export default function Add({
           <ScrollSentinel
             hasMore={apps.hasNextPage === true}
             loading={apps.isFetchingNextPage}
-            disabled={apps.isError}
+            disabled={appsFailure != null || isFetching}
             onReach={() => void apps.fetchNextPage({ cancelRefetch: false })}
           />
           {settled && (

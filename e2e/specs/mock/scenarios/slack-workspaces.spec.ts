@@ -242,7 +242,7 @@ for (const theme of ['light', 'dark'] as const) {
     const workspacePanel = page.getByRole('dialog', { name: 'Example engineering', exact: true });
     const search = workspacePanel.getByRole('combobox', { name: 'Add a bot manager' });
     await search.fill('alex');
-    await expect(workspacePanel.getByText('Could not search users. Try again.')).toBeVisible();
+    await expect(workspacePanel.getByText("Couldn't load matching users")).toBeVisible();
     await expect(workspacePanel.getByText('No results found', { exact: true })).toHaveCount(0);
     if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX)
       await page.screenshot({

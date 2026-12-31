@@ -894,12 +894,35 @@ it('keeps the slash commands error on screen while a Retry is pending', async ()
   await userEvent.click(retry);
   await waitFor(() => expect(check).toHaveBeenCalledTimes(before + 1));
   expect(screen.getByText('com_ui_discord_commands_error')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute('aria-busy', 'true');
+  expect(retry).toHaveAttribute('aria-busy', 'true');
   await act(async () => answer({ state: 'registered' }));
   await waitFor(() =>
     expect(screen.queryByText('com_ui_discord_commands_error')).not.toBeInTheDocument(),
   );
 });
+
+it.each([
+  [403, 'forbidden', 'com_ui_discord_install_forbidden', false],
+  [404, 'not_configured', 'com_ui_discord_install_disabled', false],
+  [409, 'provider_refused', 'com_ui_discord_token_invalid', true],
+  [503, 'unavailable', 'com_ui_discord_commands_error', true],
+] as const)(
+  'explains %s (%s) on slash commands check and toggles Retry appropriately',
+  async (status, code, expectedKey, hasRetry) => {
+    jest.spyOn(dataService, 'getDiscordCommands').mockRejectedValue(
+      Object.assign(new AxiosError(code), {
+        response: { status, data: { ok: false, error: { code } } },
+      }),
+    );
+    await page();
+    await openApp();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(expectedKey);
+    const retry = within(alert).queryByRole('button', { name: 'com_ui_retry' });
+    if (hasRetry) expect(retry).toBeInTheDocument();
+    else expect(retry).toBeNull();
+  },
+);
 
 it('shows saved credentials as set without sending them until one is replaced', async () => {
   const save = jest.spyOn(dataService, 'configureDiscordApplication').mockResolvedValue(app);

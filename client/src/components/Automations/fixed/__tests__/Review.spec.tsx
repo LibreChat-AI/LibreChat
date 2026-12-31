@@ -29,7 +29,9 @@ jest.mock('~/data-provider/Endpoints', () => ({
   useGetStartupConfig: () => ({ data: { interface: { schedules: { fixed: true } } } }),
 }));
 jest.mock('~/data-provider/SSE/mutations', () => ({ abortStream: jest.fn() }));
-jest.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+}));
 jest.mock('../stream', () => ({
   ...jest.requireActual('../stream'),
   followFixedPause: jest.fn(),
@@ -318,5 +320,77 @@ it('reattaches after a consumed pause refetch returns 404 with cached approval d
   } finally {
     view.unmount();
     query.clear();
+  }
+});
+
+it('shows retry with refresh hint on transient review load errors and omits retry on 403/404', async () => {
+  const conversationId = 'target-conversation';
+  const pause = {
+    conversationId,
+    scheduledFor: '2026-12-01T00:00:00.000Z',
+    agentId: 'agent',
+    generationCreatedAt: 1,
+    actionId: 'action',
+    expiresAt: Date.now() + 60_000,
+    payload: { type: 'ask_user_question' as const, question: { question: 'Question' } },
+    approvalRef: 'approval',
+    streamRef: 'stream',
+  };
+  jest.mocked(dataService.getFixedScheduleStop).mockRejectedValue({ response: { status: 404 } });
+  jest
+    .mocked(dataService.getFixedSchedulePause)
+    .mockRejectedValueOnce({ response: { status: 500 } })
+    .mockRejectedValueOnce({ response: { status: 500 } })
+    .mockResolvedValueOnce(pause);
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  const view = render(
+    <QueryClientProvider client={query}>
+      <MemoryRouter initialEntries={[`/?${FIXED_RUN_PARAM}=exact-run`]}>
+        <FixedRunReview conversationId={conversationId} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  try {
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_fixed_run_error');
+    expect(alert).not.toHaveTextContent('com_ui_retry_refresh_hint');
+
+    const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('com_ui_retry_refresh_hint'),
+    );
+    await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Answer' })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    query.clear();
+  }
+
+  for (const status of [403, 404]) {
+    jest.mocked(dataService.getFixedSchedulePause).mockRejectedValueOnce({ response: { status } });
+    const denied = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const next = render(
+      <QueryClientProvider client={denied}>
+        <MemoryRouter initialEntries={[`/?${FIXED_RUN_PARAM}=run-${status}`]}>
+          <FixedRunReview conversationId={conversationId} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    try {
+      expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_fixed_run_unavailable');
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    } finally {
+      next.unmount();
+      denied.clear();
+    }
   }
 });

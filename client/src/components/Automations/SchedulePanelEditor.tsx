@@ -2,14 +2,20 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Controller } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { PermissionTypes, Permissions, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
 import { History, Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  PermissionTypes,
+  Permissions,
+  QueryKeys,
+  SCHEDULE_CRON_MAX_LENGTH,
+} from 'librechat-data-provider';
 import {
   EmptyState,
   Alert,
   Button,
   Chip,
   ControlCombobox,
+  ErrorCard,
   Input,
   Label,
   MinutePicker,
@@ -48,6 +54,7 @@ import Placeholders from '~/components/SidePanel/Schedules/Placeholders';
 import { CompactEmpty } from '~/components/SidePanel/Agents/Tools/List';
 import Destination from '~/components/SidePanel/Schedules/Destination';
 import { DEFAULT_CRON } from '~/components/SidePanel/Schedules/values';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import useScheduleView from '~/components/SidePanel/Schedules/view';
 import useScheduleForm from '~/components/SidePanel/Schedules/form';
 import { ToolFields } from '~/components/SidePanel/Schedules/Tools';
@@ -68,6 +75,7 @@ import EditorFooter from './EditorFooter';
 import { passedReason } from './results';
 
 const PANEL_FORM_ID = 'automations-schedule-panel-form';
+const SCHEDULE_RUNS_KEY = [QueryKeys.scheduleRuns] as const;
 
 const PLACEHOLDER: TSchedule = {
   id: '',
@@ -277,6 +285,7 @@ function SchedulePanelBody({
     onAdopted(updated);
   });
   const history = useScheduleRunHistory(!isNew && current != null);
+  const historyFailure = useQueryFailure(history, current?.id, SCHEDULE_RUNS_KEY);
 
   const recentRuns = useMemo(() => {
     if (isNew || current == null) {
@@ -459,24 +468,13 @@ function SchedulePanelBody({
       >
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-4">
           {f.failed && (
-            <Alert variant="error">
-              <div className="flex items-center justify-between gap-2">
-                <span>{localize('com_ui_error')}</span>
-                <Button type="button" variant="ghost" size="xs" onClick={f.dismissFailure}>
-                  {localize('com_ui_close')}
-                </Button>
-              </div>
-            </Alert>
+            <ErrorCard
+              message={localize('com_agents_editor_save_failed')}
+              onDismiss={f.dismissFailure}
+            />
           )}
           {actions.toggleError != null && (
-            <Alert variant="error">
-              <div className="flex items-center justify-between gap-2">
-                <span>{actions.toggleError}</span>
-                <Button type="button" variant="ghost" size="xs" onClick={actions.clearToggleError}>
-                  {localize('com_ui_close')}
-                </Button>
-              </div>
-            </Alert>
+            <ErrorCard message={actions.toggleError} onDismiss={actions.clearToggleError} />
           )}
           {waits != null && (
             <Alert variant="info">
@@ -918,19 +916,13 @@ function SchedulePanelBody({
                     )}
                   />
                 )}
-                {projects.pinnedId == null && projects.failed && (
-                  <p role="alert" className="text-text-secondary flex items-center gap-2 text-xs">
-                    {localize('com_ui_projects_load_error')}
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="sm"
-                      onClick={projects.retry}
-                      disabled={projects.retrying}
-                    >
-                      {localize('com_ui_retry')}
-                    </Button>
-                  </p>
+                {projects.pinnedId == null && projects.failure != null && (
+                  <ErrorCard
+                    inline
+                    message={localize('com_ui_projects_load_error')}
+                    manualRetryFailed={projects.failure.manualRetryFailed}
+                    action={retryAction(projects.failure, localize('com_ui_retry'))}
+                  />
                 )}
               </div>
             )}
@@ -1035,24 +1027,15 @@ function SchedulePanelBody({
                     {localize('com_ui_automations_view_all')}
                   </Button>
                 </div>
-                {history.isError && (
-                  <Alert variant="error">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>{localize('com_ui_error')}</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => {
-                          void history.refetch();
-                        }}
-                      >
-                        {localize('com_ui_retry')}
-                      </Button>
-                    </div>
-                  </Alert>
+                {historyFailure && (
+                  <ErrorCard
+                    inline
+                    message={localize('com_ui_events_run_load_error')}
+                    manualRetryFailed={historyFailure.manualRetryFailed}
+                    action={retryAction(historyFailure, localize('com_ui_retry'))}
+                  />
                 )}
-                {!history.isError && !history.isLoading && recentRuns.length === 0 && (
+                {!historyFailure && !history.isLoading && recentRuns.length === 0 && (
                   <EmptyRuns icon={History} title={localize('com_ui_automations_no_runs_yet')} />
                 )}
                 {recentRuns.length > 0 && (

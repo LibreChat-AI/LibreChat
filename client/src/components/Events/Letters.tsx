@@ -9,6 +9,7 @@ import {
   Label,
   Button,
   OGDialog,
+  ErrorCard,
   DropdownPopup,
   OGDialogTemplate,
 } from '@librechat/client';
@@ -16,6 +17,7 @@ import type { AgentEventType, DeadLetter, EventSetupAccess } from 'librechat-dat
 import type { MutableRefObject } from 'react';
 import { useEventDeadLetterMutations, useEventDeadLetters } from '~/data-provider/Events';
 import { eventLabels } from '~/components/SidePanel/Agents/Events/labels';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { getMessageTimestamp, rowActionClasses } from '~/utils';
 import { setupErrorLabel } from './errors';
 import { useLocalize } from '~/hooks';
@@ -38,6 +40,7 @@ export default function Letters({
   const localize = useLocalize();
   const [offset, setOffset] = useState(0);
   const list = useEventDeadLetters({ limit: PAGE, offset }, access.read);
+  const listFailure = useQueryFailure(list, String(offset));
   const { requeue, dismiss } = useEventDeadLetterMutations();
   const [done, setDone] = useState<'requeued' | 'dismissed' | null>(null);
   const failure: unknown = requeue.error ?? dismiss.error;
@@ -81,23 +84,17 @@ export default function Letters({
         {localize('com_ui_events_dead_title')}
       </h3>
       <p className="text-text-secondary text-xs">{localize('com_ui_events_dead_description')}</p>
-      {list.isLoading && (
+      {list.isLoading && !listFailure && (
         <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_events_dead_loading')}
         </p>
       )}
-      {list.isError && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">{localize('com_ui_events_dead_error')}</Alert>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={list.isFetching}
-            onClick={() => void list.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+      {listFailure && (
+        <ErrorCard
+          message={localize('com_ui_events_dead_error')}
+          manualRetryFailed={listFailure.manualRetryFailed}
+          action={retryAction(listFailure, localize('com_ui_retry'))}
+        />
       )}
       {page != null && page.total === 0 && (
         <EmptyState icon={Mail} title={localize('com_ui_events_dead_empty')} />
@@ -124,15 +121,19 @@ export default function Letters({
         </p>
       )}
       {failure != null && <Alert variant="error">{localize(setupErrorLabel(failure))}</Alert>}
-      {page != null && (page.total > PAGE || offset > 0) && (
+      {(offset > 0 || (page != null && page.total > PAGE)) && (
         <div className="flex items-center justify-between gap-2">
-          <p className="text-text-secondary text-xs">
-            {localize('com_ui_events_dead_range', {
-              0: offset + 1,
-              1: offset + letters.length,
-              2: page.total,
-            })}
-          </p>
+          {page != null ? (
+            <p className="text-text-secondary text-xs">
+              {localize('com_ui_events_dead_range', {
+                0: offset + 1,
+                1: offset + letters.length,
+                2: page.total,
+              })}
+            </p>
+          ) : (
+            <span />
+          )}
           <div className="flex gap-2">
             <Button
               type="button"
@@ -145,7 +146,7 @@ export default function Letters({
             <Button
               type="button"
               variant="outline"
-              disabled={offset + PAGE >= page.total || list.isFetching}
+              disabled={page == null || offset + PAGE >= page.total || list.isFetching}
               onClick={() => setOffset(offset + PAGE)}
             >
               {localize('com_ui_next')}

@@ -5,8 +5,9 @@ import userEvent from '@testing-library/user-event';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { request, channelConfigSchema, dataService } from 'librechat-data-provider';
+import { request, channelConfigSchema, dataService, QueryKeys } from 'librechat-data-provider';
 import type { ChannelLinkView } from 'librechat-data-provider';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import ChannelLinkRoute from '../ChannelLinkRoute';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
@@ -60,11 +61,12 @@ function authenticated(value = true) {
 function savedTicket() {
   return JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
 }
-function renderRoute() {
+function renderRoute(seed?: (client: QueryClient) => void) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
+  seed?.(client);
   const tree = () => (
     <QueryClientProvider client={client}>
       <RecoilRoot
@@ -208,7 +210,7 @@ test('transient preview 401 retains the ticket for sign-in and retry', async () 
   post.mockRejectedValueOnce({ response: { status: 401 } });
   window.history.replaceState({}, '', `/channels/link#${ticket}`);
   const first = renderRoute();
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_error');
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_load_error');
   expect(savedTicket().ticket).toBe(ticket);
   first.unmount();
   authenticated(false);
@@ -454,7 +456,7 @@ test.each(['config', 'terms'] as const)(
       jest.mocked(dataService.getStartupConfig).mockRejectedValueOnce(new Error('private failure'));
     else jest.mocked(dataService.getUserTerms).mockRejectedValueOnce(new Error('private failure'));
     renderRoute();
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_load_error');
     expect(post).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain('private failure');
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
@@ -525,7 +527,7 @@ test('renders only the policy error state without mounting Link when config fail
   renderRoute();
   const alerts = await screen.findAllByRole('alert');
   expect(alerts).toHaveLength(1);
-  expect(alerts[0]).toHaveTextContent('com_ui_channel_link_error');
+  expect(alerts[0]).toHaveTextContent('com_ui_channel_link_load_error');
   expect(screen.queryByRole('heading')).not.toBeInTheDocument();
   expect(document.querySelectorAll('main')).toHaveLength(1);
 });
@@ -569,3 +571,28 @@ test('keeps the centered loading view until the ticket preview resolves so the c
   ).toBeInTheDocument();
   expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
 });
+
+test.each(['config', 'terms'] as const)(
+  'surfaces a failed %s refetch over cached policy data and recovers on retry',
+  async (failed) => {
+    authenticated();
+    window.history.replaceState({}, '', `/channels/link#${ticket}`);
+    const cachedConfig = { interface: { termsOfService: { modalAcceptance: true } } };
+    const cachedTerms = { termsAccepted: true, termsAcceptedAt: '2030-01-01' };
+    jest.mocked(dataService.getStartupConfig).mockResolvedValue(cachedConfig as never);
+    jest.mocked(dataService.getUserTerms).mockResolvedValue(cachedTerms);
+    if (failed === 'config') {
+      jest.mocked(dataService.getStartupConfig).mockRejectedValueOnce(new Error('stale config'));
+    } else {
+      jest.mocked(dataService.getUserTerms).mockRejectedValueOnce(new Error('stale terms'));
+    }
+    renderRoute((client) => {
+      client.setQueryData(startupConfigKey(true), cachedConfig);
+      client.setQueryData([QueryKeys.userTerms], cachedTerms);
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_load_error');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByText('U1')).toBeInTheDocument();
+  },
+);
