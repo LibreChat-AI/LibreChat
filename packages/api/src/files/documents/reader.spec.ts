@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
+import { extractionServiceSchema } from 'librechat-data-provider';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { IncomingHttpHeaders, Server } from 'node:http';
 import type { FiltersConfig } from 'librechat-data-provider';
@@ -477,7 +478,7 @@ describe('the choice of the service', () => {
   it('is not told to browsers', () => {
     const fileConfig = {
       serverFileSizeLimit: 5,
-      extractionService: { url, tokenFile, deadlineMs: 95_000 },
+      extractionService: extractionServiceSchema.parse({ url, tokenFile }),
     };
     expect(getClientFileConfig(fileConfig)).toEqual({ serverFileSizeLimit: 5 });
   });

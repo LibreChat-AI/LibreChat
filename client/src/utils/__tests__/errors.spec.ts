@@ -1,4 +1,9 @@
-import { getApiErrorMessage, getApiErrorAgentIds, getBodyParserErrorKey } from '../errors';
+import {
+  getApiErrorMessage,
+  getApiErrorAgentIds,
+  getPictureErrorKey,
+  getBodyParserErrorKey,
+} from '../errors';
 
 const axiosLikeError = (data: unknown): unknown => ({ response: { data } });
 
@@ -119,5 +124,14 @@ describe('getBodyParserErrorKey', () => {
     expect(getBodyParserErrorKey(axiosLikeError({ code: 'other_error' }))).toBeUndefined();
     expect(getBodyParserErrorKey(axiosLikeError({ code: 'toString' }))).toBeUndefined();
     expect(getBodyParserErrorKey({ response: { status: 400, data: {} } })).toBeUndefined();
+  });
+});
+
+describe('getPictureErrorKey', () => {
+  it('names the one failure that a later try can fix', () => {
+    const message = 'com_error_files_pictures_unavailable';
+    expect(getPictureErrorKey(axiosLikeError({ message }))).toBe(message);
+    expect(getPictureErrorKey(axiosLikeError({ error: 'Invalid image' }))).toBeUndefined();
+    expect(getPictureErrorKey(new Error(message))).toBeUndefined();
   });
 });

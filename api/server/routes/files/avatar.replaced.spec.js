@@ -15,6 +15,8 @@ const os = require('os');
 const path = require('path');
 const express = require('express');
 const request = require('supertest');
+const { PictureServiceError } = require('@librechat/api');
+const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const router = require('./avatar');
 
 const upload = async () => {
@@ -51,6 +53,16 @@ describe('avatar upload', () => {
     const response = await upload();
 
     expect(response.status).toBe(500);
+    expect(mockDeleteFile).not.toHaveBeenCalled();
+  });
+
+  it('asks to try again when no picture can be processed right now', async () => {
+    resizeAvatar.mockRejectedValueOnce(new PictureServiceError('UNAVAILABLE'));
+    const response = await upload();
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ message: 'com_error_files_pictures_unavailable' });
+    expect(mockProcessAvatar).not.toHaveBeenCalled();
     expect(mockDeleteFile).not.toHaveBeenCalled();
   });
 });

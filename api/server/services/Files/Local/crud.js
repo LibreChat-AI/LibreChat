@@ -137,7 +137,12 @@ async function uploadLocalFile({ req, file, file_id }) {
   let height, width;
   if (file.mimetype && file.mimetype.startsWith('image/')) {
     try {
-      const { width: imgWidth, height: imgHeight } = await resizeImageBuffer(inputBuffer, 'high');
+      const { width: imgWidth, height: imgHeight } = await resizeImageBuffer(
+        inputBuffer,
+        'high',
+        undefined,
+        { wait: false },
+      );
       height = imgHeight;
       width = imgWidth;
     } catch (error) {
