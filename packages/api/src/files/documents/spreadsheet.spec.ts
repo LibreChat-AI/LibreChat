@@ -6,7 +6,8 @@ import { performance } from 'node:perf_hooks';
 import { spreadsheetParsingSchema } from 'librechat-data-provider';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import type { ServerRequest } from '~/types';
-import { SpreadsheetBusyError } from '../upload/errors';
+import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
+import { DocumentReadError, SpreadsheetBusyError } from '../upload/errors';
 import { createSpreadsheetParser } from './spreadsheet';
 import { SPREADSHEET_LIMITS } from './workbook';
 import { parseDocument } from './crud';
@@ -252,7 +253,7 @@ describe('spreadsheet parser regressions', () => {
 describe('spreadsheet process lifecycle', () => {
   const fixture = path.join(__dirname, '__fixtures__', 'spreadsheet-worker.cjs');
 
-  it('limits concurrency without a queue, terminates synchronous stalls, and recovers admission', async () => {
+  it('limits concurrency when queueing is disabled, terminates synchronous stalls, and recovers admission', async () => {
     const parser = createSpreadsheetParser(fixture);
     let ticks = 0;
     const timer = setInterval(() => ticks++, 5);
@@ -261,7 +262,7 @@ describe('spreadsheet process lifecycle', () => {
     );
     const results = Promise.allSettled(jobs);
     try {
-      await expect(parser('extra')).rejects.toThrow('busy');
+      await expect(parser('extra', { maxQueued: 0 })).rejects.toThrow('busy');
       for (const result of await results) {
         expect(result).toMatchObject({
           status: 'rejected',
@@ -276,7 +277,7 @@ describe('spreadsheet process lifecycle', () => {
   });
 
   it.each([1, 3])(
-    'applies configured concurrency %i without a queue and recovers capacity',
+    'applies configured concurrency %i when queueing is disabled and recovers capacity',
     async (maxConcurrent) => {
       const parser = createSpreadsheetParser(fixture);
       const jobs = Promise.allSettled(
@@ -284,8 +285,10 @@ describe('spreadsheet process lifecycle', () => {
           parser('stall', { maxConcurrent, timeoutMs: 500 }),
         ),
       );
-      await expect(parser('extra', { maxConcurrent })).rejects.toBeInstanceOf(SpreadsheetBusyError);
-      await expect(parser('extra', { maxConcurrent })).rejects.toMatchObject({
+      await expect(parser('extra', { maxConcurrent, maxQueued: 0 })).rejects.toBeInstanceOf(
+        SpreadsheetBusyError,
+      );
+      await expect(parser('extra', { maxConcurrent, maxQueued: 0 })).rejects.toMatchObject({
         code: 'SPREADSHEET_BUSY',
         userErrorStatusCode: 503,
       });
@@ -393,5 +396,118 @@ describe('spreadsheet process lifecycle', () => {
     await expect(parser('normal')).rejects.toThrow(/^Spreadsheet processing failed\.$/);
     startup.mockRestore();
     await expect(parser('normal')).resolves.toBe('recovered');
+  });
+
+  it('queues spreadsheets past maxConcurrent and resolves all of them in turn', async () => {
+    const parser = createSpreadsheetParser(fixture);
+    const results = await Promise.all([
+      parser('delay:80'),
+      parser('delay:80'),
+      parser('delay:40'),
+      parser('delay:40'),
+    ]);
+    expect(results).toEqual(['delayed:80', 'delayed:80', 'delayed:40', 'delayed:40']);
+  });
+
+  it('rejects excess uploads with 503 when the waiting queue is full or wait time expires', async () => {
+    const parser = createSpreadsheetParser(fixture);
+    const running = parser('stall', { maxConcurrent: 1, timeoutMs: 400 });
+    const queued = parser('normal', { maxConcurrent: 1, maxQueued: 1, queueTimeoutMs: 2000 });
+
+    const expectedBusy = {
+      code: 'SPREADSHEET_BUSY',
+      userErrorStatusCode: 503,
+      message: 'Spreadsheet processing is busy; retry later.',
+    };
+
+    // Queue already holds 1 waiter (maxQueued: 1): another upload gets 503 immediately.
+    const queueFullError = await parser('extra', {
+      maxConcurrent: 1,
+      maxQueued: 1,
+      queueTimeoutMs: 2000,
+    }).catch((err: unknown) => err);
+    expect(queueFullError).toBeInstanceOf(SpreadsheetBusyError);
+    expect(queueFullError).toMatchObject(expectedBusy);
+    expect(resolveUploadErrorStatus(queueFullError)).toBe(503);
+    expect(resolveUploadErrorMessage(queueFullError as Error, undefined, false)).toBe(
+      expectedBusy.message,
+    );
+    expect(resolveUploadErrorMessage(queueFullError as Error, undefined, true)).toBe(
+      expectedBusy.message,
+    );
+
+    // queueTimeoutMs: 0 restores immediate fail-fast 503 behavior.
+    await expect(
+      parser('no-wait', { maxConcurrent: 1, maxQueued: 2, queueTimeoutMs: 0 }),
+    ).rejects.toMatchObject(expectedBusy);
+
+    // Wait timeout shorter than the active stall also rejects with 503.
+    const waitTimeoutError = await parser('timeout', {
+      maxConcurrent: 1,
+      maxQueued: 2,
+      queueTimeoutMs: 50,
+    }).catch((err: unknown) => err);
+    expect(waitTimeoutError).toBeInstanceOf(SpreadsheetBusyError);
+    expect(waitTimeoutError).toMatchObject(expectedBusy);
+
+    await expect(running).rejects.toMatchObject({ code: 'SPREADSHEET_LIMIT' });
+    await expect(queued).resolves.toBe('recovered');
+  });
+
+  it('releases the slot and preserves DocumentReadError when a running worker fails', async () => {
+    const parser = createSpreadsheetParser(fixture);
+    const unreadable = parser('unreadable', { maxConcurrent: 1, timeoutMs: 2000 });
+    const afterUnreadable = parser('normal', {
+      maxConcurrent: 1,
+      maxQueued: 1,
+      queueTimeoutMs: 2000,
+    });
+
+    await expect(unreadable).rejects.toBeInstanceOf(DocumentReadError);
+    await expect(unreadable).rejects.toMatchObject({
+      code: 'ENCRYPTED_DOCUMENT',
+      userErrorStatusCode: 422,
+      message: 'com_error_files_document_unreadable',
+    });
+    await expect(afterUnreadable).resolves.toBe('recovered');
+
+    const crashed = parser('crash', { maxConcurrent: 1, timeoutMs: 2000 });
+    const afterCrash = parser('normal', { maxConcurrent: 1, maxQueued: 1, queueTimeoutMs: 2000 });
+    await expect(crashed).rejects.toThrow(/^Spreadsheet processing failed\.$/);
+    await expect(afterCrash).resolves.toBe('recovered');
+  });
+
+  it('removes a cancelled upload from the queue immediately and frees its queue slot', async () => {
+    const parser = createSpreadsheetParser(fixture);
+    const running = parser('delay:200', { maxConcurrent: 1, timeoutMs: 2000 });
+
+    const cancelledController = new AbortController();
+    const cancelled = parser(
+      'normal',
+      { maxConcurrent: 1, maxQueued: 1, queueTimeoutMs: 2000 },
+      cancelledController.signal,
+    );
+    cancelledController.abort();
+    await expect(cancelled).rejects.toThrow();
+
+    // Queue slot was freed immediately, so another waiter fits under maxQueued: 1.
+    const next = parser('normal', { maxConcurrent: 1, maxQueued: 1, queueTimeoutMs: 2000 });
+    await expect(running).resolves.toBe('delayed:200');
+    await expect(next).resolves.toBe('recovered');
+  });
+
+  it('terminates an active worker on abort and admits the next queued upload', async () => {
+    const parser = createSpreadsheetParser(fixture);
+    const runningController = new AbortController();
+    const running = parser(
+      'stall',
+      { maxConcurrent: 1, timeoutMs: 5000 },
+      runningController.signal,
+    );
+    const queued = parser('normal', { maxConcurrent: 1, maxQueued: 1, queueTimeoutMs: 2000 });
+
+    runningController.abort();
+    await expect(running).rejects.toThrow();
+    await expect(queued).resolves.toBe('recovered');
   });
 });
