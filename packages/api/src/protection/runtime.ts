@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   MAX_PII_CUSTOM_PATTERNS_TOTAL,
   MAX_PII_CUSTOM_REGEX_CHARACTERS,
@@ -32,7 +33,7 @@ import {
 import { getPiiRegexProgramSize } from './programSize';
 import { finish, finishWithPauses } from './steps';
 import { isLegacyPiiFragment } from './legacy';
-import { recordAuditFinding } from './audit';
+import { getAuditInspectedFragmentHashes, recordAuditFinding } from './audit';
 
 interface CompiledFilter {
   readonly detectorId: string;
@@ -41,6 +42,12 @@ interface CompiledFilter {
   readonly fields: ReadonlySet<string> | null;
   readonly applies?: (fragment: TextContentFragment) => boolean;
   readonly inspector: PatternContentInspector;
+  /**
+   * Identifies the rule for audit dedupe across inspection stages. Structural
+   * rather than object identity, because each stage builds its own inspector
+   * and only sometimes from the same configuration object.
+   */
+  readonly auditDedupeKey: string;
 }
 
 export interface ContentInspectionConfig {
@@ -297,6 +304,12 @@ function compilePlans(plans: readonly FilterCompilationPlan[]): readonly Compile
       fields: plan.fields,
       applies: plan.applies,
       inspector,
+      auditDedupeKey: JSON.stringify([
+        plan.detectorId,
+        plan.action,
+        [...plan.sources].sort(),
+        plan.fields == null ? null : [...plan.fields].sort(),
+      ]),
     });
   }
   for (const [config, inspector] of inspectors) {
@@ -343,12 +356,30 @@ function createInspector(rules: readonly CompiledFilter[]): ConfiguredContentIns
       if (!selectsFragment(rule, fragment)) {
         continue;
       }
-      const inspectedText = (inspectedTextByRule[ruleIndex] ??= new Set<string>());
-      if (inspectedText.has(fragment.text)) {
-        continue;
-      }
-      if (inspectedText.size < MAX_INSPECTION_DEDUPE_ENTRIES_PER_RULE) {
-        inspectedText.add(fragment.text);
+      /**
+       * Audit rules dedupe against the aggregation scope when one is active,
+       * so re-inspecting the same fragment at a later stage of the request
+       * does not report its findings again. Blocking rules keep the
+       * per-session set: their outcome does not depend on the stage.
+       */
+      const auditHashes =
+        rule.action === 'audit' ? getAuditInspectedFragmentHashes(rule.auditDedupeKey) : null;
+      if (auditHashes != null) {
+        const fragmentHash = createHash('sha256').update(fragment.text).digest('hex');
+        if (auditHashes.has(fragmentHash)) {
+          continue;
+        }
+        if (auditHashes.size < MAX_INSPECTION_DEDUPE_ENTRIES_PER_RULE) {
+          auditHashes.add(fragmentHash);
+        }
+      } else {
+        const inspectedText = (inspectedTextByRule[ruleIndex] ??= new Set<string>());
+        if (inspectedText.has(fragment.text)) {
+          continue;
+        }
+        if (inspectedText.size < MAX_INSPECTION_DEDUPE_ENTRIES_PER_RULE) {
+          inspectedText.add(fragment.text);
+        }
       }
       if (rule.action === 'audit') {
         for (const finding of yield* rule.inspector.steps.all(fragment)) {

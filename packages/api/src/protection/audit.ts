@@ -21,6 +21,17 @@ interface AggregatedAuditFinding {
 interface AuditFindingAggregation {
   readonly findings: Map<string, AggregatedAuditFinding>;
   untrackedOccurrences: number;
+  /**
+   * A request-scoped aggregation outlives each inspection pass within the
+   * request: inspection scopes nested inside it flush only their own delta,
+   * and the fragment hashes below keep a later pass over the same content
+   * from reporting the same finding again.
+   */
+  readonly requestScoped: boolean;
+  /** Set once the request scope has flushed for the last time. */
+  closed: boolean;
+  /** Hashes of fragments already inspected for audit rules, by rule key. */
+  readonly inspectedFragmentHashes: Map<string, Set<string>>;
 }
 
 /**
@@ -82,7 +93,7 @@ function flushAuditFindings(aggregation: AuditFindingAggregation): void {
  */
 export function recordAuditFinding(metadata: AuditFindingMetadata): void {
   const aggregation = auditAggregationStorage.getStore();
-  if (aggregation == null) {
+  if (aggregation == null || aggregation.closed) {
     emitAuditFinding(metadata, 1);
     return;
   }
@@ -99,18 +110,88 @@ export function recordAuditFinding(metadata: AuditFindingMetadata): void {
   aggregation.findings.set(key, { metadata, occurrences: 1 });
 }
 
-function createAuditFindingAggregation(): AuditFindingAggregation {
-  return { findings: new Map<string, AggregatedAuditFinding>(), untrackedOccurrences: 0 };
+function createAuditFindingAggregation(requestScoped = false): AuditFindingAggregation {
+  return {
+    findings: new Map<string, AggregatedAuditFinding>(),
+    untrackedOccurrences: 0,
+    requestScoped,
+    closed: false,
+    inspectedFragmentHashes: new Map<string, Set<string>>(),
+  };
+}
+
+/**
+ * Hashes of the fragments already inspected under one audit rule in the
+ * current aggregation scope, or `null` outside a scope. A chat request
+ * inspects the same message at several stages (request filter, then each
+ * model-bound pass); sharing this set across those stages is what keeps one
+ * match from being reported once per stage. Hashes rather than text, so no
+ * inspected content is retained for the life of the scope.
+ */
+export function getAuditInspectedFragmentHashes(ruleKey: string): Set<string> | null {
+  const aggregation = auditAggregationStorage.getStore();
+  if (aggregation == null || aggregation.closed) {
+    return null;
+  }
+  let hashes = aggregation.inspectedFragmentHashes.get(ruleKey);
+  if (hashes == null) {
+    hashes = new Set<string>();
+    aggregation.inspectedFragmentHashes.set(ruleKey, hashes);
+  }
+  return hashes;
+}
+
+export interface RequestAuditAggregationScope {
+  run<T>(inspect: () => T): T;
+  /** Flushes anything not yet reported and closes the scope. Idempotent. */
+  flush(): void;
+}
+
+/**
+ * Opens the aggregation scope for one HTTP request. Inspection scopes opened
+ * inside it report their delta as they complete; anything recorded outside
+ * an inspection scope is reported by {@link RequestAuditAggregationScope.flush}
+ * when the response ends. Returns `null` when a scope is already active, so
+ * nested request middleware reuses the outermost one.
+ */
+export function createRequestAuditAggregationScope(): RequestAuditAggregationScope | null {
+  const existing = auditAggregationStorage.getStore();
+  if (existing != null && !existing.closed) {
+    return null;
+  }
+  const aggregation = createAuditFindingAggregation(true);
+  return {
+    run: (inspect) => auditAggregationStorage.run(aggregation, inspect),
+    flush: () => {
+      if (aggregation.closed) {
+        return;
+      }
+      aggregation.closed = true;
+      flushAuditFindings(aggregation);
+      aggregation.inspectedFragmentHashes.clear();
+    },
+  };
 }
 
 /**
  * Bounds audit logging for one inspection pass over caller-supplied content.
  * Nested scopes reuse the outermost aggregation, so a single request reports
  * each distinct audit finding once, with its occurrence count, on completion.
+ * Inside a request scope the pass instead flushes its own delta on completion,
+ * so findings are reported as each stage runs rather than at response end;
+ * fragments a previous stage already inspected are not reported again.
  */
 export async function aggregateAuditFindings<T>(inspect: () => Promise<T>): Promise<T> {
-  if (auditAggregationStorage.getStore() != null) {
-    return inspect();
+  const existing = auditAggregationStorage.getStore();
+  if (existing != null && !existing.closed) {
+    if (!existing.requestScoped) {
+      return inspect();
+    }
+    try {
+      return await inspect();
+    } finally {
+      flushAuditFindings(existing);
+    }
   }
   const aggregation = createAuditFindingAggregation();
   try {
@@ -122,8 +203,16 @@ export async function aggregateAuditFindings<T>(inspect: () => Promise<T>): Prom
 
 /** Synchronous counterpart of {@link aggregateAuditFindings}. */
 export function aggregateAuditFindingsSync<T>(inspect: () => T): T {
-  if (auditAggregationStorage.getStore() != null) {
-    return inspect();
+  const existing = auditAggregationStorage.getStore();
+  if (existing != null && !existing.closed) {
+    if (!existing.requestScoped) {
+      return inspect();
+    }
+    try {
+      return inspect();
+    } finally {
+      flushAuditFindings(existing);
+    }
   }
   const aggregation = createAuditFindingAggregation();
   try {

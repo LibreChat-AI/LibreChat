@@ -13,6 +13,7 @@ import type { Response, NextFunction, RequestHandler } from 'express';
 import type { TenantContext } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types/http';
 import { buildSafeRequestLogContext } from './auth';
+import { createRequestAuditAggregationScope } from '../protection/audit';
 import { removeStagingDir } from '~/files/staging';
 
 type ContextUser = {
@@ -123,7 +124,7 @@ export function buildRequestContext(req: ContextRequest): TenantContext {
  */
 export function requestContextMiddleware(
   req: ContextRequest,
-  _res: Response,
+  res: Response,
   next: NextFunction,
 ): void {
   const context = buildRequestContext(req);
@@ -131,7 +132,19 @@ export function requestContextMiddleware(
     context.requestId = randomUUID();
   }
   req.requestId = context.requestId;
-  runWithTenantContext(context, next);
+  /**
+   * One audit aggregation scope for the whole request, so the sequential
+   * content inspections in a chat turn report each distinct audit finding
+   * once instead of once per inspection stage.
+   */
+  const auditScope = createRequestAuditAggregationScope();
+  if (auditScope == null) {
+    runWithTenantContext(context, next);
+    return;
+  }
+  res.once('finish', auditScope.flush);
+  res.once('close', auditScope.flush);
+  runWithTenantContext(context, () => auditScope.run(next));
 }
 
 export function runWithTenantContext(context: TenantContext, next: NextFunction): void {

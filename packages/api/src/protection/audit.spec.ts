@@ -5,6 +5,7 @@ import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createShareContentPreflight } from '../shared-links/protection';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { inspectContent } from './runtime';
+import { createRequestAuditAggregationScope } from './audit';
 
 jest.mock('@librechat/data-schemas', () => ({
   FINDING_LOG: Symbol('contentFilterFinding'),
@@ -175,6 +176,46 @@ describe('audit finding aggregation', () => {
         expect.objectContaining({ ruleId: 'a b', label: 'c', occurrences: 1 }),
       ]),
     );
+  });
+
+  it('reports each finding once across the sequential inspections of one request', () => {
+    const scope = createRequestAuditAggregationScope();
+    expect(scope).not.toBeNull();
+    const storedMessages = [
+      { isCreatedByUser: true, role: 'user', content: [{ type: 'text', text: 'ORG-SECRET' }] },
+    ];
+
+    scope?.run(() => {
+      assertModelBoundContent({ filters: auditFilters, storedMessages });
+      assertModelBoundContent({ filters: auditFilters, storedMessages });
+      assertModelBoundContent({ filters: auditFilters, storedMessages });
+    });
+    scope?.flush();
+
+    expect(auditCalls().map(([, metadata]) => metadata)).toEqual([
+      expect.objectContaining({ source: 'message', field: 'content_part', occurrences: 1 }),
+      expect.objectContaining({ source: 'assembled_context', occurrences: 1 }),
+    ]);
+  });
+
+  it('still reports new findings from a later inspection in the same request', () => {
+    const scope = createRequestAuditAggregationScope();
+    const message = (text: string) => [
+      { isCreatedByUser: true, role: 'user', content: [{ type: 'text', text }] },
+    ];
+
+    scope?.run(() => {
+      assertModelBoundContent({ filters: auditFilters, storedMessages: message('ORG-FIRST') });
+      assertModelBoundContent({ filters: auditFilters, storedMessages: message('ORG-SECOND') });
+    });
+    scope?.flush();
+
+    expect(auditCalls().map(([, metadata]) => metadata)).toEqual([
+      expect.objectContaining({ source: 'message', field: 'content_part', occurrences: 1 }),
+      expect.objectContaining({ source: 'assembled_context', occurrences: 1 }),
+      expect.objectContaining({ source: 'message', field: 'content_part', occurrences: 1 }),
+      expect.objectContaining({ source: 'assembled_context', occurrences: 1 }),
+    ]);
   });
 
   it('reports findings immediately outside an aggregation scope', () => {
