@@ -2123,6 +2123,7 @@ describe('an agent that has the marker', () => {
       user: IUser,
       request: { codeExecutionContext?: CodeExecutionContext; sharesRunFiles?: boolean },
       checkCapability = async (_req: ServerRequest, _capability: string) => true,
+      references: object = { from_workspace: [{ path: 'data.js' }] },
     ) => {
       const resolve = createArtifactToolResolver({
         ...deps,
@@ -2142,7 +2143,7 @@ describe('an agent that has the marker', () => {
         loadTools: async () => ({ loadedTools: loaded ? [loaded] : [] }),
       });
       const [result] = await new Promise<ToolExecuteResult[]>((done, reject) => {
-        const args = { ...page(), from_workspace: [{ path: 'data.js' }] };
+        const args = { ...page(), ...references };
         const files = [
           {
             id: 'f',
@@ -2207,13 +2208,38 @@ describe('an agent that has the marker', () => {
       expect(await copy(member(), { codeExecutionContext: code }, withoutCode)).toMatchObject(
         refused,
       );
+      expect(importer.readWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('copies from the workspace only while the role may run code', async () => {
       const mayRunCode = (USE: boolean) =>
         db.updateAccessPermissions(SystemRoles.USER, { [PermissionTypes.RUN_CODE]: { USE } });
+      const attached = { from_attachments: [{ file: 'data.js' }] };
+      const copyBoth = async () => {
+        importer.readWorkspace.mockClear();
+        return {
+          workspace: await copy(member(), { codeExecutionContext: code }),
+          attachment: await copy(member(), { codeExecutionContext: code }, undefined, attached),
+        };
+      };
+      const copied = { version: 1, copied: ['data.js'] };
+      importer.readAttachments.mockResolvedValue({
+        ok: true,
+        files: [{ path: 'data.js', content: 'const rows = [1];' }],
+      });
+
       await mayRunCode(false);
-      const answer = await copy(member(), { codeExecutionContext: code });
-      await mayRunCode(true);
-      expect(answer).toMatchObject(refused);
+      const refused = await copyBoth();
       expect(importer.readWorkspace).not.toHaveBeenCalled();
+      await mayRunCode(true);
+      expect(refused.workspace).toMatchObject({
+        saved: false,
+        error: { code: 'workspace_unavailable' },
+      });
+      expect(refused.attachment).toMatchObject(copied);
+
+      expect(await copyBoth()).toMatchObject({ workspace: copied, attachment: copied });
+      expect(importer.readWorkspace).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -1,8 +1,14 @@
 import { AppService } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import { agentsEndpointSchema } from 'librechat-data-provider';
-import { GraphEvents, HookRegistry, executeHooks } from '@librechat/agents';
 import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
+import {
+  Constants,
+  GraphEvents,
+  HookRegistry,
+  executeHooks,
+  InMemorySubagentTaskStore,
+} from '@librechat/agents';
 import type { CodeEnvFile, HookCallback } from '@librechat/agents';
 import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
 import { registerPluginHooks } from '~/agents/hooks/runtime';
@@ -25,8 +31,13 @@ interface Turn {
   attended?: boolean;
   /** Files that reach the sandbox only when a call needs them. */
   waiting?: CodeEnvFile[];
+  /** Tools that the person always allows in this chat. */
+  always?: string[];
+  /** The call is made by a subagent, which the agent may start and not wait for. */
+  child?: 'awaited' | 'background';
 }
 
+const CHILD_TASK = 'Write the page of the child';
 let threads = 0;
 
 /** One turn in which the model writes an artifact. The tool only notes what it was called with. */
@@ -37,10 +48,13 @@ function startTurn({
   hooks,
   attended = false,
   waiting = [],
+  always,
+  child,
 }: Turn) {
   const ran: unknown[] = [];
   const given: unknown[] = [];
   const thread_id = `copies-${threads++}`;
+  const store = new InMemorySubagentTaskStore();
   const build = async () => {
     const write = tool(
       async (input, config) => {
@@ -55,8 +69,23 @@ function startTurn({
     const toolApproval = { enabled: true, mode: 'default', allow: allowed, ...rules };
     const agents = agentsEndpointSchema.parse({ toolApproval, checkpointer: { type: 'memory' } });
     const messages = [new HumanMessage('Make a page')];
+    const writer = (id: string) => ({
+      id,
+      name: id,
+      provider: 'openAI',
+      endpoint: 'openAI',
+      model: 'scripted',
+      tools: [],
+      toolContextMap: {},
+      toolDefinitions: [definition],
+      toolRegistry: new Map([[name, definition]]),
+      maxContextTokens: 100_000,
+      model_parameters: { model: 'scripted', apiKey: 'unused' },
+    });
     const run = await createRun({
       runId: thread_id,
+      toolApprovalAllows: always,
+      subagentTasks: { store, scopeId: thread_id },
       messages,
       signal: new AbortController().signal,
       streaming: false,
@@ -72,27 +101,36 @@ function startTurn({
       },
       agents: [
         {
-          id: 'agent_writer',
-          name: 'Writer',
-          provider: 'openAI',
-          endpoint: 'openAI',
-          model: 'scripted',
-          tools: [],
-          toolContextMap: {},
-          toolDefinitions: [definition],
-          toolRegistry: new Map([[name, definition]]),
-          maxContextTokens: 100_000,
-          model_parameters: { model: 'scripted', apiKey: 'unused' },
+          ...writer('agent_writer'),
+          ...(child && {
+            subagents: { enabled: true, allowSelf: false, agent_ids: ['agent_child'] },
+            subagentAgentConfigs: [writer('agent_child')],
+          }),
         },
       ],
     } as never);
     if (run.Graph == null) throw new Error('Missing graph');
-    run.Graph.overrideModel = {
-      invoke: async (sent: { getType: () => string }[]) =>
-        sent.some((message) => message.getType() === 'tool')
-          ? new AIMessageChunk('Done.')
-          : new AIMessageChunk({ content: '', tool_calls: [{ id: 'call', name, args }] }),
+    const writeIt = { id: 'call', name, args };
+    const startChild = {
+      id: 'task',
+      name: Constants.SUBAGENT,
+      args: {
+        description: CHILD_TASK,
+        subagent_type: 'agent_child',
+        ...(child === 'background' && { run_in_background: true }),
+      },
+    };
+    const model = {
+      invoke: async (sent: { content: unknown; getType: () => string }[]) => {
+        if (sent.some((message) => message.getType() === 'tool')) {
+          return new AIMessageChunk('Done.');
+        }
+        const isParent = child && !JSON.stringify(sent.map((m) => m.content)).includes(CHILD_TASK);
+        return new AIMessageChunk({ content: '', tool_calls: [isParent ? startChild : writeIt] });
+      },
     } as never;
+    run.Graph.overrideModel = model;
+    run.Graph.setSubagentModelOverride(model);
     return run;
   };
   const config = { configurable: { thread_id }, version: 'v2' as const };
@@ -100,6 +138,12 @@ function startTurn({
   return {
     ran,
     given,
+    /** Waits for the subagents that nobody waits for, and gives their number. */
+    async settled() {
+      const isRunning = () => store.list(thread_id).some(({ status }) => status === 'running');
+      while (isRunning()) await new Promise((resolve) => setTimeout(resolve, 5));
+      return store.list(thread_id).length;
+    },
     async play() {
       const run = await started;
       await run.processStream({ messages: [new HumanMessage('Make a page')] }, config);
@@ -184,6 +228,16 @@ describe('a person who follows the run', () => {
     expect(turn.given).toEqual([[file]]);
   });
 
+  it('is refused after the approval when a rule has changed during the pause', async () => {
+    let decision: 'ask' | 'deny' = 'ask';
+    const hooks = [{ hook: async () => ({ decision }), matcher: '^read_file$' }];
+    const turn = startTurn({ attended: true, rules: { mode: 'bypass', allow: [] }, hooks });
+    expect((await turn.play()).getInterrupt()).toBeDefined();
+    decision = 'deny';
+    await turn.answer({ type: 'approve' });
+    expect(turn.ran).toEqual([]);
+  });
+
   it('is told so in the question when only reading is asked about', async () => {
     const turn = startTurn({ attended: true, args: copying('a.txt', 'b.txt'), rules });
     const payload = (await turn.play()).getInterrupt()?.payload;
@@ -209,6 +263,64 @@ describe('a person who follows the run', () => {
     };
     expect(await change('secret.txt')).toEqual([]);
     expect(await change('other.txt')).toEqual([copying('other.txt')]);
+  });
+});
+
+describe('a tool that the person always allows', () => {
+  const rules = { allow: [], allowAlways: true };
+  const askedWith = async (always: string[], more: object = {}) => {
+    const turn = startTurn({ attended: true, always, rules: { ...rules, ...more } });
+    const asked = (await turn.play()).getInterrupt() !== undefined;
+    return { asked, ran: turn.ran.length };
+  };
+
+  it('is still asked about when it copies a file that may not simply be read', async () => {
+    expect(await askedWith(['create_artifact'])).toEqual({ asked: true, ran: 0 });
+    expect(await askedWith(['create_artifact'], { ask: ['read_file'] })).toEqual({
+      asked: true,
+      ran: 0,
+    });
+  });
+
+  it('is asked nothing where reading is allowed', async () => {
+    const more = { allow: ['read_file'] };
+    expect(await askedWith(['create_artifact'], more)).toEqual({ asked: false, ran: 1 });
+  });
+
+  /** Reading in a code environment has its own setting, so no chat can always allow it. */
+  it('is asked like a read, which cannot be allowed always', async () => {
+    const always = ['create_artifact', 'read_file'];
+    expect(await askedWith(always)).toEqual({ asked: true, ran: 0 });
+    const read = startTurn({
+      always,
+      attended: true,
+      name: 'read_file',
+      args: { path: 'a.txt' },
+      rules,
+    });
+    expect((await read.play()).getInterrupt()).toBeDefined();
+  });
+});
+
+describe.each(['awaited', 'background'] as const)('a subagent that is %s', (child) => {
+  it('is refused or run as the rules say of reading', async () => {
+    const seen: unknown[] = [];
+    const watch: HookCallback<'PreToolUse'> = async ({ toolInput, executingAgentId }) => {
+      seen.push([executingAgentId, toolInput.path]);
+      return {};
+    };
+    const hooks = [{ hook: watch, matcher: '^read_file$' }];
+    const play = async (more: Record<string, unknown>) => {
+      const turn = startTurn({ child, hooks, rules: more });
+      await turn.play();
+      expect(await turn.settled()).toBe(child === 'background' ? 1 : 0);
+      return turn.ran.length;
+    };
+    const allow = [...allowed, 'read_file', Constants.SUBAGENT];
+    expect(await play({ allow })).toBe(1);
+    expect(await play({ allow, deny: ['read_file'] })).toBe(0);
+    expect(await play({ allow, ask: ['read_file'] })).toBe(0);
+    expect(seen).toEqual(Array(3).fill(['agent_child', 'a.txt']));
   });
 });
 
