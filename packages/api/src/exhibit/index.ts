@@ -2,6 +2,7 @@ export * from './access';
 export * from './builder';
 export * from './checker';
 export * from './handlers';
+export { createArtifactImporter } from './import';
 export * from './service';
 export * from './origin';
 export * from './origin/mount';

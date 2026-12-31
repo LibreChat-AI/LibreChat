@@ -1,5 +1,6 @@
 import type { LCToolRegistry } from '@librechat/agents';
 import type { ArtifactService, ArtifactCaller, ArtifactCall } from '../service';
+import type { ArtifactImporter, ImportScope } from '../import';
 import type { MCPAgentTools } from '~/mcp/apps/scope';
 import type { LiveService } from '../live/service';
 import type { LiveSession } from '../live/servers';
@@ -13,9 +14,10 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 export interface ArtifactToolDeps {
   service: Pick<
     ArtifactService,
-    'create' | 'copy' | 'publish' | 'open' | 'list' | 'findReport' | 'findMarkup'
+    'create' | 'copy' | 'publish' | 'open' | 'list' | 'findMade' | 'findReport' | 'findMarkup'
   >;
   checker: Pick<DraftChecker, 'run'>;
+  importer: ArtifactImporter;
   logger: { error: (...args: unknown[]) => void };
   /** Where people open LibreChat, with its path. Without it results name no address. */
   appUrl?: string;
@@ -39,6 +41,8 @@ export interface ArtifactToolRun {
   channel?: ArtifactChannel;
   /** Only where live artifacts are on. */
   live?: LiveAuthor;
+  /** Where files can be copied from. Without it there are none. */
+  scope?: ImportScope;
 }
 
 const UNKNOWN_OUTCOME =

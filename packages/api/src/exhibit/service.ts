@@ -168,6 +168,11 @@ export interface ArtifactService {
     input: CreateInput,
     call?: ArtifactCall,
   ) => Outcome<ArtifactChange>;
+  /** What this same call has created before, or undefined if it has not. */
+  findMade: (
+    caller: ArtifactCaller,
+    call: ArtifactCall,
+  ) => Promise<ArtifactOutcome<ArtifactChange> | undefined>;
   /**
    * Makes an artifact of the caller's own from one version of one they may view. Nothing else
    * comes along: no grants, public link, labels, other versions or reports.
@@ -590,12 +595,9 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const texts = [description, call?.origin.reason, calls, ...places];
     assertArtifactAllowed(caller.config.filters, { names: [title], texts, files });
     /** Looked up first only where making it again is expensive. */
-    const done =
-      kind === 'react' && call?.key !== undefined
-        ? await db.findCreatedArtifact(caller.user.id, call.key)
-        : null;
+    const done = kind === 'react' && call ? await findMade(caller, call) : undefined;
     if (done) {
-      return reopen(caller, done);
+      return done;
     }
     const made = {
       ...rest,
@@ -603,6 +605,14 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       ...(isLive && { live: { calls: calls ?? NO_ARTIFACT_CALLS, links: findLinks(files) } }),
     };
     return (await hasRoom(caller, call?.key)) ? make(caller, made, call) : fail('artifact_limit');
+  }
+
+  async function findMade(
+    caller: ArtifactCaller,
+    { key }: ArtifactCall,
+  ): ReturnType<ArtifactService['findMade']> {
+    const done = key === undefined ? null : await db.findCreatedArtifact(caller.user.id, key);
+    return done ? reopen(caller, done) : undefined;
   }
 
   async function hasRoom(caller: ArtifactCaller, key?: string): Promise<boolean> {
@@ -1151,6 +1161,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     copy,
     label,
     create,
+    findMade,
     update,
     remove,
     report,

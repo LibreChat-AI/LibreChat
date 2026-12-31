@@ -8400,6 +8400,80 @@ describe('createToolExecuteHandler', () => {
       );
     });
 
+    describe('copying into an artifact', () => {
+      const fresh = {
+        id: 'fresh-1',
+        resource_id: 'user-1',
+        storage_session_id: 'sess-fresh',
+        name: 'input.csv',
+        kind: 'user' as const,
+      };
+      const copy = (id: string, name = 'create_artifact') => ({
+        id,
+        name,
+        args: { title: 'Hours', from_workspace: [{ path: '/mnt/data/input.csv' }] },
+      });
+      const plain = { id: 'plain', name: 'create_artifact', args: { title: 'Hours', files: [] } };
+
+      function makeArtifactHandler(provisionFiles: jest.Mock) {
+        const seen: Array<{ id?: unknown; files?: unknown }> = [];
+        const artifactTool = (name: string) => ({
+          name,
+          invoke: jest.fn(async (_args: unknown, config: { toolCall: Record<string, unknown> }) => {
+            seen.push({ id: config.toolCall.id, files: config.toolCall._injected_files });
+            return { content: '{"saved":true}' };
+          }),
+        });
+        const handler = createToolExecuteHandler({
+          provisionFiles,
+          loadTools: jest.fn(async () => ({
+            loadedTools: ['create_artifact', 'update_artifact'].map(artifactTool) as never,
+            configurable: { req, codeEnvAvailable: true },
+          })),
+        });
+        return { handler, seen };
+      }
+
+      it.each(['create_artifact', 'update_artifact'])(
+        'gives %s the files that the sandbox does not hold yet, prepared as for a read',
+        async (name) => {
+          const provisionFiles = jest.fn(async () => [fresh]);
+          const { handler, seen } = makeArtifactHandler(provisionFiles);
+
+          const [result] = await invokeHandler(handler, [copy('copy', name)]);
+
+          expect(result.status).toBe('success');
+          expect(provisionFiles.mock.calls[0]).toEqual(
+            expect.arrayContaining([[name, Constants.READ_FILE]]),
+          );
+          expect(seen).toEqual([{ id: 'copy', files: [fresh] }]);
+        },
+      );
+
+      it('prepares nothing for a call that copies nothing', async () => {
+        const provisionFiles = jest.fn(async () => []);
+        const { handler, seen } = makeArtifactHandler(provisionFiles);
+
+        await invokeHandler(handler, [plain]);
+
+        expect(provisionFiles.mock.calls[0]).toEqual(expect.arrayContaining([['create_artifact']]));
+        expect(seen).toEqual([{ id: 'plain', files: undefined }]);
+      });
+
+      it('refuses only the call that copies when the files could not be prepared', async () => {
+        const provisionFiles = jest.fn(async () => {
+          throw new Error('the sandbox is away');
+        });
+        const { handler, seen } = makeArtifactHandler(provisionFiles);
+
+        const results = await invokeHandler(handler, [copy('copy'), plain]);
+
+        expect(results.map(({ status }) => status)).toEqual(['error', 'success']);
+        expect(results[0].errorMessage).toContain('The required files could not be prepared.');
+        expect(seen.map(({ id }) => id)).toEqual(['plain']);
+      });
+    });
+
     it('rejects exact replacement amplification before writing a non-attached sandbox file', async () => {
       const writeSandboxFile = jest.fn();
       const handler = makeSandboxAuthoringHandler({
