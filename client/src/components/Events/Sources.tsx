@@ -13,6 +13,7 @@ import {
   Button,
   Spinner,
   OGDialog,
+  ErrorCard,
   MorphIcon,
   DropdownPopup,
   OGDialogTemplate,
@@ -21,6 +22,7 @@ import type { EventSetupAccess, EventSourceSecret, EventSource } from 'librechat
 import type { MutableRefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useEventSourceMutations, useEventSources } from '~/data-provider/Events';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { setupErrorLabel } from './errors';
 import { rowActionClasses } from '~/utils';
 import Share, { Owner } from './Share';
@@ -38,6 +40,7 @@ export default function Sources({ access }: { access: EventSetupAccess }) {
   const id = useId();
   const lists = access.read || access.use === true;
   const list = useEventSources(lists);
+  const listFailure = useQueryFailure(list);
   const { create, rotate, retire, remove, forget } = useEventSourceMutations();
   const [name, setName] = useState('');
   const sources = list.data?.sources ?? [];
@@ -76,23 +79,17 @@ export default function Sources({ access }: { access: EventSetupAccess }) {
           {localize('com_ui_events_sources_description')}
         </p>
       </div>
-      {list.isLoading && (
+      {list.isLoading && !listFailure && (
         <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_events_sources_loading')}
         </p>
       )}
-      {list.isError && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">{localize('com_ui_events_sources_error')}</Alert>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={list.isFetching}
-            onClick={() => void list.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+      {listFailure && (
+        <ErrorCard
+          message={localize('com_ui_events_sources_error')}
+          manualRetryFailed={listFailure.manualRetryFailed}
+          action={retryAction(listFailure, localize('com_ui_retry'))}
+        />
       )}
       {list.data != null && sources.length === 0 && (
         <EmptyState icon={Webhook} title={localize('com_ui_events_sources_empty')} />

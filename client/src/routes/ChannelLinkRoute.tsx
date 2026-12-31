@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Spinner } from '@librechat/client';
+import { ErrorCard, Spinner } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { apiBaseUrl, dataService, buildLoginRedirectUrl } from 'librechat-data-provider';
 import type { ChannelIdentityResult, ChannelConsentView } from 'librechat-data-provider';
 import { discardExpiredLink, fromFragment, readLinkTicket } from '~/utils/linkTicket';
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
+import { joinFailures, retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { linkTicketKey, rememberLink, takeLink } from '~/utils/redirect';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import Link, { resumable } from '~/components/Channels/Link';
@@ -118,25 +119,22 @@ function OwnedLink({
     },
     [onResult],
   );
-  const { config, terms, requiresTerms, termsReady, policyError } = policy;
-  const awaitingTerms = !policyError && requiresTerms && terms.data?.termsAccepted === false;
+  const { config, terms, requiresTerms, termsReady } = policy;
+  const configFailure = useQueryFailure(config, principalKey);
+  const termsFailure = useQueryFailure(terms, principalKey);
+  const policyFailure = joinFailures(configFailure, requiresTerms ? termsFailure : null);
+  const awaitingTerms =
+    policyFailure == null && requiresTerms && terms.data?.termsAccepted === false;
   let content;
-  if (policyError) {
+  if (policyFailure != null) {
     content = (
       <main className="bg-surface-primary text-text-primary flex min-h-screen items-center justify-center px-4 py-8">
-        <div className="flex w-full max-w-lg flex-col items-start gap-3 p-6">
-          <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={config.isFetching || terms.isFetching}
-            onClick={() => {
-              if (config.isError) void config.refetch();
-              else void terms.refetch();
-            }}
-          >
-            {localize('com_ui_retry')}
-          </Button>
+        <div className="w-full max-w-lg p-6">
+          <ErrorCard
+            message={localize('com_ui_channel_link_load_error')}
+            manualRetryFailed={policyFailure.manualRetryFailed}
+            action={retryAction(policyFailure, localize('com_ui_retry'))}
+          />
         </div>
       </main>
     );
@@ -166,7 +164,7 @@ function OwnedLink({
           }
           logout(buildLoginRedirectUrl('/channels/link', '', ''));
         }}
-        enabled={termsReady && !policyError}
+        enabled={termsReady && policyFailure == null}
       />
     );
   }

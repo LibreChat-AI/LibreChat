@@ -4,12 +4,20 @@ import { ExternalLink } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Input, Label, Button, Spinner, SecretInput, labelVariants } from '@librechat/client';
+import {
+  Input,
+  Label,
+  Button,
+  Spinner,
+  ErrorCard,
+  SecretInput,
+  labelVariants,
+} from '@librechat/client';
 import type { ConfigureSlackApp, SlackAppRegistration } from 'librechat-data-provider';
 import { ManifestView } from '~/components/SidePanel/Agents/ChannelSetup';
 import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { channelErrorLabel } from '~/utils/channelErrors';
-import { ErrorCard } from '~/components/ui';
 import { IdError, validId } from './ids';
 import { Body, Footer } from '../Frame';
 import useNotify from '../useNotify';
@@ -125,20 +133,22 @@ export default function App({
   /** The app as it was when Remove app opened, so its revision fences the call. */
   const [confirm, setConfirm] = useState<SlackAppRegistration | null>(null);
   const removeRef = useRef<HTMLButtonElement | null>(null);
+  const appsKey = [QueryKeys.slackApps, principalKey] as const;
   const apps = useInfiniteQuery(
-    [QueryKeys.slackApps, principalKey],
+    appsKey,
     ({ pageParam }: { pageParam?: string }) => dataService.getSlackApps(pageParam),
     { getNextPageParam: (page) => page.next },
   );
+  const appsFailure = useQueryFailure(apps, `${principalKey}:${appId}`, appsKey);
   const page = apps.data?.pages.find((page) => page.apps.some((app) => app.appId === appId));
   const app = page?.apps.find((app) => app.appId === appId);
   const setup = page?.setup;
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
-  /** A failed page stops the search; Retry refetches the loaded pages and lets it resume. */
-  const failed = apps.isError;
+  const { hasNextPage, isFetching, fetchNextPage } = apps;
+  /** A failed page stops the search; Retry asks again and lets it resume. */
+  const failed = appsFailure != null;
   useEffect(() => {
-    if (!app && !failed && hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [app, failed, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (!app && !failed && hasNextPage && !isFetching) void fetchNextPage({ cancelRefetch: false });
+  }, [app, failed, hasNextPage, isFetching, fetchNextPage]);
   const save = useMutation({
     mutationKey: [MutationKeys.slackApps, principalKey, 'save'],
     mutationFn: async () => {
@@ -202,8 +212,11 @@ export default function App({
     return (
       <Body>
         <ErrorCard
-          message={localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
-          action={{ label: localize('com_ui_retry'), onClick: () => void apps.refetch() }}
+          message={localize(
+            channelErrorLabel(appsFailure?.error ?? apps.error, 'com_ui_slack_apps_load_error'),
+          )}
+          manualRetryFailed={appsFailure?.manualRetryFailed}
+          action={retryAction(appsFailure, localize('com_ui_retry'))}
         />
       </Body>
     );

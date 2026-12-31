@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
-import { Alert, Button } from '@librechat/client';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery } from '@tanstack/react-query';
+import { Alert, Button, ErrorCard } from '@librechat/client';
 import {
   QueryKeys,
   dataService,
@@ -9,12 +9,12 @@ import {
   buildLoginRedirectUrl,
 } from 'librechat-data-provider';
 import { announceInstall } from '~/components/Channels/discord/settled';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import SetupPage from '~/components/Channels/discord/SetupPage';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { installDestination } from '~/utils/redirect';
 import Loading from '~/components/Channels/Loading';
-import { ErrorCard } from '~/components/ui';
 
 /** A flow ID as the server makes it; anything else on the address counts as none. */
 const FLOW_ID = /^[a-f\d]{64}$/;
@@ -30,8 +30,12 @@ function Result() {
   if (installation) search.set('installationId', installation);
   const retry = installDestination('?' + search.toString());
   const connected = params.get('result') === 'connected' && !!retry && !!installation;
+  const guildsKey = [
+    QueryKeys.discordGuilds,
+    JSON.stringify([user?.tenantId ?? null, user?.id]),
+  ] as const;
   const guilds = useInfiniteQuery(
-    [QueryKeys.discordGuilds, JSON.stringify([user?.tenantId ?? null, user?.id])],
+    guildsKey,
     ({ pageParam }) => dataService.getDiscordGuilds(pageParam),
     {
       enabled: connected && isAuthenticated && !!user,
@@ -39,6 +43,11 @@ function Result() {
       cacheTime: 0,
       getNextPageParam: (page) => page.next,
     },
+  );
+  const guildsFailure = useQueryFailure(
+    guilds,
+    `${user?.id ?? ''}:${installation ?? ''}`,
+    guildsKey,
   );
   const guild = guilds.data?.pages
     .flatMap((page) => page.guilds)
@@ -119,30 +128,33 @@ function Result() {
       {isAuthReady && isAuthenticated && (
         <>
           {!connected && <Alert variant="error">{localize(message)}</Alert>}
-          {connected && guilds.isLoading && <Loading label="com_ui_discord_checking_servers" />}
-          {connected && guilds.isError && (
+          {connected && guilds.isLoading && !guildsFailure && (
+            <Loading label="com_ui_discord_checking_servers" />
+          )}
+          {connected && guildsFailure && (
             <ErrorCard
               message={localize('com_ui_discord_guild_error')}
-              action={{ label: localize('com_ui_retry'), onClick: () => void guilds.refetch() }}
+              manualRetryFailed={guildsFailure.manualRetryFailed}
+              action={retryAction(guildsFailure, localize('com_ui_retry'))}
             />
           )}
-          {connected && guilds.isSuccess && guild && (
+          {connected && guilds.isSuccess && !guildsFailure && guild && (
             <Alert variant="success" role="status">
               {localize('com_ui_discord_install_verified', { 0: guild.name })}
             </Alert>
           )}
-          {connected && guilds.isSuccess && !guild && guilds.hasNextPage && (
+          {connected && guilds.isSuccess && !guildsFailure && !guild && guilds.hasNextPage && (
             <Button
               type="button"
               variant="outline"
               className="self-start"
               disabled={guilds.isFetchingNextPage}
-              onClick={() => void guilds.fetchNextPage()}
+              onClick={() => void guilds.fetchNextPage({ cancelRefetch: false })}
             >
               {localize('com_ui_discord_check_next_servers')}
             </Button>
           )}
-          {connected && guilds.isSuccess && !guild && !guilds.hasNextPage && (
+          {connected && guilds.isSuccess && !guildsFailure && !guild && !guilds.hasNextPage && (
             <Alert variant="error">{localize('com_ui_discord_install_gone')}</Alert>
           )}
         </>

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
+import en from '~/locales/en/translation.json';
 import Binding from './Binding';
 
 jest.mock('librechat-data-provider', () => {
@@ -289,3 +290,114 @@ it('says why a write was refused instead of reporting a change', async () => {
   );
   expect(mockToast).not.toHaveBeenCalledWith(failureToast('com_ui_discord_changed'));
 });
+
+it('keeps loaded bindings on later-page error, hints refresh on failed retry, and omits Retry on 403', async () => {
+  const firstRow = {
+    installationId: guild.installationId,
+    applicationId: guild.applicationId,
+    guildId: guild.guildId,
+    serverName: 'Engineering',
+    externalChannelId: '100',
+    channelName: 'general',
+    revision: 'r1',
+  };
+  const secondRow = {
+    installationId: guild.installationId,
+    applicationId: guild.applicationId,
+    guildId: guild.guildId,
+    serverName: 'Engineering',
+    externalChannelId: '200',
+    channelName: 'alerts',
+    revision: 'r2',
+  };
+  jest
+    .spyOn(dataService, 'getDiscordAgentBindings')
+    .mockResolvedValueOnce({ bindings: [firstRow], next: 'page-2' })
+    .mockRejectedValueOnce(new Error('page 2 failed'))
+    .mockRejectedValueOnce(new Error('page 2 failed again'))
+    .mockResolvedValueOnce({ bindings: [secondRow] });
+  const user = userEvent.setup();
+  renderBinding();
+
+  expect(
+    await screen.findByText('com_ui_discord_destination_names:Engineering/general'),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'com_ui_load_more' }));
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('com_ui_discord_bindings_error');
+  expect(alert).not.toHaveTextContent(en.com_ui_retry_refresh_hint);
+  expect(
+    screen.getByText('com_ui_discord_destination_names:Engineering/general'),
+  ).toBeInTheDocument();
+
+  const retry = screen.getByRole('button', { name: 'com_ui_retry' });
+  await user.click(retry);
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent(en.com_ui_retry_refresh_hint),
+  );
+  await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+
+  await user.click(retry);
+  expect(
+    await screen.findByText('com_ui_discord_destination_names:Engineering/alerts'),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText('com_ui_discord_destination_names:Engineering/general'),
+  ).toBeInTheDocument();
+
+  jest
+    .spyOn(dataService, 'getDiscordAgentBindings')
+    .mockRejectedValueOnce(
+      Object.assign(new AxiosError('forbidden'), { response: { status: 403 } }),
+    );
+  renderBinding();
+  const alerts = await screen.findAllByRole('alert');
+  const forbidden = alerts[alerts.length - 1];
+  expect(forbidden).toHaveTextContent('com_ui_discord_bindings_error');
+  expect(within(forbidden).queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
+});
+
+it('clears a channel inspection error immediately when the channel input changes', async () => {
+  jest
+    .spyOn(dataService, 'getDiscordBinding')
+    .mockRejectedValueOnce(new Error('inspect failed'))
+    .mockReturnValueOnce(new Promise(() => {}));
+  renderBinding();
+  const user = userEvent.setup();
+  const input = await screen.findByLabelText('com_ui_discord_channel_link');
+  await user.type(input, '789');
+
+  expect(await screen.findByText('com_ui_discord_inspect_failed')).toBeInTheDocument();
+
+  await user.clear(input);
+  await user.type(input, '790');
+  await waitFor(() =>
+    expect(screen.queryByText('com_ui_discord_inspect_failed')).not.toBeInTheDocument(),
+  );
+});
+
+it.each([
+  [403, 'forbidden', 'com_ui_discord_install_forbidden', false],
+  [404, 'not_configured', 'com_ui_discord_install_disabled', false],
+  [409, 'provider_refused', 'com_ui_discord_access_needed', true],
+  [503, 'unavailable', 'com_ui_discord_inspect_failed', true],
+] as const)(
+  'explains %s (%s) on channel inspection and toggles Retry appropriately',
+  async (status, code, expectedKey, hasRetry) => {
+    jest.spyOn(dataService, 'getDiscordBinding').mockRejectedValueOnce(
+      Object.assign(new AxiosError(code), {
+        response: { status, data: { ok: false, error: { code } } },
+      }),
+    );
+    renderBinding();
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('com_ui_discord_channel_link'), '789');
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(expectedKey);
+    const retry = within(alert).queryByRole('button', { name: 'com_ui_retry' });
+    if (hasRetry) expect(retry).toBeInTheDocument();
+    else expect(retry).toBeNull();
+  },
+);
