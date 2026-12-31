@@ -388,4 +388,54 @@ describe('concurrent calls on a shared OBO connection when a token is rejected',
     ).toHaveLength(1);
     expect(bearers[bearers.length - 1]).toBe('Bearer token-2');
   });
+
+  it('reuses a sibling renewed token instead of forcing a second exchange when a paused call hits 401', async () => {
+    await expect(call()).resolves.toBeDefined();
+    expect(sessions.size).toBe(1);
+
+    taken = new Set(['token-2']);
+    let releaseCall2!: () => void;
+    const call2Gate = new Promise<void>((resolve) => {
+      releaseCall2 = resolve;
+    });
+    let call2Paused!: () => void;
+    const call2PausedGate = new Promise<void>((resolve) => {
+      call2Paused = resolve;
+    });
+    let call2AuthorizeCalls = 0;
+
+    // Launch Call 2 first so it resolves cached token-1 and pauses inside authorize before dispatch.
+    const call2 = call({
+      scheduledMCPInvocation: {
+        identity: {
+          scheduleId: 's',
+          ownerId: user.id,
+          tenantId: null,
+          agentId: 'root',
+          invocationMode: 'delegated' as const,
+        },
+        enrolled: false,
+        agentId: 'root',
+        authorize: async () => {
+          call2AuthorizeCalls += 1;
+          if (call2AuthorizeCalls === 1) {
+            call2Paused();
+            await call2Gate;
+          }
+        },
+      },
+    });
+    await call2PausedGate;
+
+    // Call 1 hits 401 on token-1, forces a single exchange to token-2, and completes.
+    await expect(call()).resolves.toBeDefined();
+    expect(forced()).toHaveLength(1);
+
+    // Call 2 resumes with its isolated token-1, gets 401, and reuses cached token-2 without forcing.
+    releaseCall2();
+    await expect(call2).resolves.toBeDefined();
+    expect(sessions.size).toBe(1);
+    expect(forced()).toHaveLength(1);
+    expect(bearers[bearers.length - 1]).toBe('Bearer token-2');
+  });
 });

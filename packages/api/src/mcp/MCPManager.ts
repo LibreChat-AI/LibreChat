@@ -2350,6 +2350,16 @@ export class MCPManager extends UserConnectionManager {
           installOboTokens(await resolveObo(true));
         };
 
+        const recoverOboAfterRejection = async (): Promise<void> => {
+          const wasAlreadyRejected = connection!.isOboTokenRejected?.(currentOboToken) === true;
+          connection!.markOboTokenRejected?.(currentOboToken);
+          if (wasAlreadyRejected) {
+            await recoverRejectedObo();
+            return;
+          }
+          await applyOboAuthorization(true);
+        };
+
         /**
          * Resolves the downstream token for this call and installs it as the request
          * bearer. `forceRefresh` bypasses the resolver's cache, which is what a
@@ -2439,8 +2449,7 @@ export class MCPManager extends UserConnectionManager {
           logger.info(
             `${logPrefix}[${toolName}] OBO token rejected during connection check; re-exchanging`,
           );
-          connection.markOboTokenRejected?.(currentOboToken);
-          await applyOboAuthorization(true);
+          await recoverOboAfterRejection();
           connection.setRequestHeaders(resolvedHeaders);
           connectionIsActive = await withMCPRequestHeaders(connection, resolvedHeaders, () =>
             connection!.isConnected(options?.signal),
@@ -2770,8 +2779,7 @@ export class MCPManager extends UserConnectionManager {
             logger.info(
               `${logPrefix}[${toolName}] OBO token rejected by server; re-exchanging and retrying once`,
             );
-            connection.markOboTokenRejected?.(currentOboToken);
-            await applyOboAuthorization(true);
+            await recoverOboAfterRejection();
             connection.setRequestHeaders(resolvedHeaders);
             result = await requestTool();
           } else {
@@ -3217,10 +3225,18 @@ export class MCPManager extends UserConnectionManager {
           !hasExchangedAgain &&
           exchange
         ) {
-          hasExchangedAgain = true;
-          const next = await exchange.getTokens(true);
-          if (isReplaced(tokens, next)) {
-            tokens = next;
+          const cached = await exchange.getTokens(false);
+          if (
+            isReplaced(tokens, cached) &&
+            !connection.isOboTokenRejected?.(cached.obo?.access_token)
+          ) {
+            tokens = cached;
+          } else {
+            hasExchangedAgain = true;
+            const next = await exchange.getTokens(true);
+            if (isReplaced(tokens, next)) {
+              tokens = next;
+            }
           }
         }
         /** At once: a chat of the same person may send its own request between two steps. */
@@ -3375,10 +3391,23 @@ export class MCPManager extends UserConnectionManager {
         /** Making a connection has already tried this for the token of `obo`. */
         const isUntried = !hasExchangedAgain && Boolean(connection || tokens?.graph);
         if (tokens && exchange && isUntried && !signal?.aborted && isAuthorizationRequired(error)) {
+          const wasAlreadyRejected =
+            tokens.obo?.access_token != null &&
+            connection?.isOboTokenRejected?.(tokens.obo.access_token) === true;
           if (tokens.obo?.access_token) {
             connection?.markOboTokenRejected?.(tokens.obo.access_token);
           }
           hasExchangedAgain = true;
+          if (wasAlreadyRejected) {
+            const cached = await exchange.getTokens(false);
+            if (
+              isReplaced(tokens, cached) &&
+              !connection?.isOboTokenRejected?.(cached.obo?.access_token)
+            ) {
+              tokens = cached;
+              continue;
+            }
+          }
           const next = await exchange.getTokens(true);
           if (isReplaced(tokens, next)) {
             tokens = next;
