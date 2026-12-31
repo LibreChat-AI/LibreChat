@@ -13,6 +13,7 @@ import {
   DocumentReadError,
   DocumentServiceError,
   InvalidImageError,
+  SpreadsheetBusyError,
   UploadRefusalError,
 } from '~/files/upload/errors';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
@@ -134,6 +135,7 @@ export function resolveUploadErrorMessage(
     error instanceof DocumentReadError ||
     error instanceof DocumentServiceError ||
     error instanceof InvalidImageError ||
+    error instanceof SpreadsheetBusyError ||
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;
@@ -221,6 +223,9 @@ export function sendUploadErrorResponse({
   message: string;
   metadata?: { temp_file_id?: string; tool_resource?: string };
 }): void {
+  if (res.destroyed || res.writableEnded) {
+    return;
+  }
   const code = resolveUploadErrorStatus(error);
   const messageParams = resolveUploadErrorParams(error);
   if (sseStream) {
