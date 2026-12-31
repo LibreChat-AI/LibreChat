@@ -89,14 +89,26 @@ export function createRunSignInClient(
     token,
     source: () => {
       let issued: string | undefined;
+      let next = 0;
+      let recorded = 0;
       let renewal: ReturnType<RunSignInClient['token']> | undefined;
       const read = async (question: { renew?: boolean; signal?: AbortSignal }) => {
+        const turn = ++next;
         const tokens = await token({ issued, ...question });
-        issued = tokens?.access_token ?? issued;
+        if (tokens?.access_token && turn >= recorded) {
+          recorded = turn;
+          issued = tokens.access_token;
+        }
         return tokens;
       };
       return ({ forceRefresh, signal } = {}) => {
-        if (!forceRefresh) return read({ signal });
+        if (!forceRefresh) {
+          if (!renewal) return read({ signal });
+          return detachOnAbort(renewal, signal).catch(() => {
+            signal?.throwIfAborted();
+            return read({ signal });
+          });
+        }
         /**
          * The web process renews a user's tokens at most once a minute, so calls that were
          * refused together wait for one renewal. Stopping one of them does not end it.

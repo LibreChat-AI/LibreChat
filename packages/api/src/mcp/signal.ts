@@ -7,7 +7,36 @@ interface MCPRequestScope {
 }
 const requestScopes = new AsyncLocalStorage<MCPRequestScope>();
 
+interface MCPRequestHeaderScope {
+  connection: object;
+  headers: Record<string, string>;
+  parent?: MCPRequestHeaderScope;
+}
+const requestHeaderScopes = new AsyncLocalStorage<MCPRequestHeaderScope>();
+
 export type MCPRequestScopeRunner = (operation: () => Promise<void>) => Promise<void>;
+
+/** Binds normalized per-call headers to one connection for this async call tree only. */
+export function withMCPRequestHeaders<T>(
+  connection: object,
+  headers: Record<string, string>,
+  operation: () => T,
+): T {
+  const normalized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    normalized[key.toLowerCase()] = value;
+  }
+  const parent = requestHeaderScopes.getStore();
+  return requestHeaderScopes.run({ connection, headers: normalized, parent }, operation);
+}
+
+/** Returns the per-call headers bound to this exact connection, if any. */
+export function getMCPRequestHeaders(connection: object): Record<string, string> | undefined {
+  for (let scope = requestHeaderScopes.getStore(); scope; scope = scope.parent) {
+    if (scope.connection === connection) return scope.headers;
+  }
+  return undefined;
+}
 
 /** Abort listeners execute in the aborter's context, so SDK cancellation needs explicit attribution. */
 export function captureMCPRequestScope(onSettled: () => void): MCPRequestScopeRunner | undefined {
@@ -31,7 +60,7 @@ export function holdMCPRequestFailure(failure: Promise<never>): void {
 
 /** Autonomous initialization/stream recovery does not inherit a finished caller's cutoff. */
 export function outsideMCPRequestScope<T>(operation: () => T): T {
-  return requestScopes.exit(operation);
+  return requestScopes.exit(() => requestHeaderScopes.exit(operation));
 }
 
 /** The MCP SDK retains its abort listener after a response; never give it a long-lived run signal. */
