@@ -132,19 +132,23 @@ export const updateArtifactSchema = z
 const liveShape = { live: live.optional() };
 const embedsShape = { embeds: embeds.optional() };
 const workspaceShape = { from_workspace: workspace.optional() };
+const recordsShape = { records: z.literal(true).optional() };
 export interface PageExtras {
   /** The agent works in a sandbox of this deployment, whose files can be copied. */
   workspace: boolean;
   /** Live artifacts are on, and the agent has tools of MCP servers that a page could call. */
   live: boolean;
+  /** Only create_artifact may opt in to shared records. */
+  records?: boolean;
   /** Artifacts may show others. */
   embeds: boolean;
 }
 function withPageExtras<S extends z.ZodRawShape>(schema: z.ZodObject<S>, has: PageExtras) {
+  const base = has.records && 'kind' in schema.shape ? schema.extend(recordsShape) : schema;
   if (has.live) {
-    return has.embeds ? schema.extend({ ...liveShape, ...embedsShape }) : schema.extend(liveShape);
+    return has.embeds ? base.extend({ ...liveShape, ...embedsShape }) : base.extend(liveShape);
   }
-  return has.embeds ? schema.extend(embedsShape) : schema;
+  return has.embeds ? base.extend(embedsShape) : base;
 }
 export function withExtras<S extends z.ZodRawShape>(schema: z.ZodObject<S>, has: PageExtras) {
   return has.workspace
@@ -196,7 +200,10 @@ interface ExtraArgs {
   embeds?: EmbedArgs;
   from_workspace?: WorkspaceArgs;
 }
-export type CreateArtifactArgs = z.output<typeof createBuiltLiveArtifactSchema> & ExtraArgs;
+export type CreateArtifactArgs = z.output<typeof createBuiltLiveArtifactSchema> &
+  ExtraArgs & {
+    records?: true;
+  };
 export type UpdateArtifactArgs = z.output<typeof updateLiveArtifactSchema> & ExtraArgs;
 export type ReadArtifactArgs = z.output<typeof readMarkedArtifactSchema>;
 export type ListArtifactsArgs = z.output<typeof listArtifactsSchema>;
@@ -297,3 +304,7 @@ export const LIVE_GUIDE_DESCRIPTION: string =
   'For html and react it also covers live data: how a page makes the calls declared with live, and what it has to handle.';
 export const EMBEDS_GUIDE_DESCRIPTION: string =
   'For html and react it also covers how a page shows other artifacts inside itself.';
+export const RECORDS_DESCRIPTION =
+  'For a tracker or form that saves records between sessions, read artifact_guide before creating the app with records set to true. Everyone with access can see its records. Use no live calls or embeds with records.';
+export const RECORDS_GUIDE_DESCRIPTION =
+  'For pages it also covers saving form entries and showing updates from other people.';

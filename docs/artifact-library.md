@@ -192,6 +192,129 @@ exhibits:
     enabled: true
 ```
 
+## Shared records
+
+An agent can build a small app whose entries survive closing the browser. Try asking it to
+“Create a shipment dashboard with shared records. Show the shipment number and status, and let
+contributors add a shipment.” The dashboard starts private. When the owner shares it, the people
+they add see the same entries, including those saved before they joined.
+
+Follow [Turning it on](#turning-it-on) first. Once every server has been updated, add `records`
+under `exhibits` in `librechat.yaml`. It is off by default. The example shows the default limits.
+
+```yaml
+exhibits:
+  enabled: true
+  origin:
+    url: https://artifacts.example.com
+  records:
+    enabled: true
+    maxRows: 250
+    maxRowBytes: 4096
+    maxPerMinute: 30
+    refreshSeconds: 5
+```
+
+Use **Share** on the artifact to grant access. The deployment still controls who may share
+artifacts with `interface.artifacts`.
+
+| Role                | What the person can do                                                      |
+| ------------------- | --------------------------------------------------------------------------- |
+| Viewer or Commenter | Read the records. A Commenter can also leave notes where notes are enabled. |
+| Contributor         | Read and add records.                                                       |
+| Editor              | Read, add, replace and delete records and publish changes to the app.       |
+| Owner               | All of the above, plus sharing and deleting the artifact.                   |
+
+Choose **Show records** to let the current version read the entries. Chrome 152 and later and
+current Edge can display records when the browser passes the same isolation check as a
+[live artifact](#live-artifacts). Review each proposed change in LibreChat and confirm it
+before it is saved. **Hide records** reloads the app and clears unsaved input. Reopening the app
+requires approval again.
+
+- Publishing or restoring a version keeps the current records. Restoring the code cannot undo a
+  record change. Changes to the app should keep reading the fields earlier versions wrote.
+- Historical versions, public links, shared chats and embedded views cannot read records. A copy
+  starts with an empty set. The artifact tools expose the files and the fact that the app uses
+  records. Keep actual entries out of the files.
+- Archiving the artifact or disabling the feature makes the records unavailable. Deleting the
+  artifact removes the records. There is no separate history of record edits.
+- An open panel polls for changes every `refreshSeconds` (2 to 300 seconds). The server rechecks
+  access each time. A page watching for records picks up changes on its next refresh. Two people
+  can add rows at the same time. When two edits to one row conflict, the second person must check
+  the latest values and try again.
+
+### Building a form
+
+Set `records: true` when calling `create_artifact` for a new HTML or React app. This choice stays
+with the app. Use a separate classic script file for HTML. Pages with records cannot declare
+external tool calls or embeds. They work with `exhibits.live.enabled` off.
+
+Draw the form before asking for records. The first call waits for approval. For example, a
+shipment form can start with its submit button disabled and an empty list.
+
+```html
+<form>
+  <label>Shipment <input name="shipment" required /></label>
+  <button disabled>Add shipment</button>
+</form>
+<p id="status" role="status">Waiting for access to shared records</p>
+<ul></ul>
+<script src="app.js"></script>
+```
+
+In `app.js`, render entries as text and preserve the draft until LibreChat confirms the save.
+
+```js
+const form = document.querySelector('form');
+const button = form.querySelector('button');
+const status = document.querySelector('#status');
+const list = document.querySelector('ul');
+let saving = false;
+let canAdd = false;
+
+const stop = window.librechat.watch('records', {}, (reply) => {
+  canAdd = reply.ok && reply.data.canAdd;
+  button.disabled = saving || !canAdd;
+  if (!reply.ok) {
+    status.textContent = 'Shared records are unavailable.';
+    return;
+  }
+  status.textContent = canAdd ? 'Everyone with access can see saved shipments.' : 'View only';
+  const items = reply.data.rows.map(({ values }) => {
+    const item = document.createElement('li');
+    item.textContent = values.shipment;
+    return item;
+  });
+  list.replaceChildren(...items);
+});
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!canAdd || saving) return;
+  saving = true;
+  button.disabled = true;
+  const shipment = form.elements.shipment;
+  shipment.readOnly = true;
+  const reply = await window.librechat.call('add_record', { shipment: shipment.value });
+  if (reply.ok) form.reset();
+  shipment.readOnly = false;
+  saving = false;
+  button.disabled = !canAdd;
+});
+```
+
+Call `stop()` when the view unmounts. Each row has `id`, `revision` and `values`. If
+`reply.data.canEdit` is true, offer `replace_record` with the complete new values plus the
+original `id` and `revision`, or `remove_record` with just those two fields.
+
+Each row holds one to eight strings, finite numbers or booleans. Field names start with an ASCII
+letter and contain up to 64 ASCII letters, digits or underscores. The names `id`, `revision`,
+`constructor` and `prototype` are reserved. Each string can contain up to 2,048 UTF-16 code
+units. The UTF-8 encoding of the JSON values must fit `maxRowBytes` (at most 8,192).
+`maxRows` allows up to 1,000 rows per artifact. `maxPerMinute` limits how many changes each person
+can submit across all artifacts in one minute. Reading the dashboard and uploading files do
+not count toward that limit. The deployment's file filters apply to entries.
+
 ## Live artifacts
 
 With `exhibits.live.enabled`, a page can read current data: it calls tools of MCP servers when it is

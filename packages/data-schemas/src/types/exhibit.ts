@@ -20,6 +20,13 @@ export interface ArtifactSource {
   number: number;
 }
 
+/** Stored as text so that field names chosen by an artifact never become database paths. */
+export interface StoredArtifactRow {
+  id: string;
+  revision: string;
+  json: string;
+}
+
 export interface IArtifact {
   /** Public id. Version and blob rows reference it so they can be read in parallel with the row. */
   artifactId: string;
@@ -32,6 +39,11 @@ export interface IArtifact {
   currentVersion: number;
   /** Whether the page of the live version may make calls. */
   isLive?: boolean;
+  /** Chosen at creation and kept across every code version. */
+  records?: boolean;
+  recordRevision?: string;
+  /** Excluded from ordinary reads, including all queries that serve files to the sandbox. */
+  rows?: StoredArtifactRow[];
   /** When a note was kept on it last, while there is one. Saves opening it a query. */
   notedAt?: Date;
   /** Notes are shown without the names of their authors. */
@@ -554,6 +566,7 @@ export type BuildArtifact = (
 ) => Promise<ArtifactResult<ArtifactBundle, ArtifactBuildFailure | { code: 'version_not_found' }>>;
 
 export interface CreateArtifactInput {
+  records?: true;
   author: string | Types.ObjectId;
   title: string;
   description?: string;

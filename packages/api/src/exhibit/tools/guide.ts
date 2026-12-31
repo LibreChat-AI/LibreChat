@@ -93,8 +93,15 @@ Who may open the page may not be able to open what is in it. Tell the person to 
 
 On a page with live data, an artifact of kind html inside it runs only script files, no script text in its HTML. If an artifact reads live data itself, it does so inside the page only with live: true in its entry, and each viewer is asked for it separately. The whole page then follows the rules of a live page.`;
 
+const RECORDS = `Shared records
+On a new HTML or React app that needs persistent form entries, set records to true. This choice stays with the app. Every signed-in person with access to the app can read the same rows. Tell people that before they enter data. Public links and shared chats receive none. Do not put actual records in the files. Use no live or embeds. Put HTML scripts in a separate classic app.js, with no inline handlers or modules.
+
+Use window.librechat.watch('records', {}, reply => { ... }) to get a snapshot and updates. It returns a function to stop watching. When reply.ok is true, reply.data contains rows, canAdd and canEdit. Each row has id, revision and values. Render values as plain text. Show an unavailable state on errors. Never reset a form just because another row changed.
+
+When canAdd, a submit button can await window.librechat.call('add_record', {shipment: 'A', status: 'Sent'}). Pass the form values, up to eight string, number or boolean fields with simple names (letters first, then letters, digits or underscores, excluding id and revision). When canEdit, replace a row with window.librechat.call('replace_record', {...values, id: row.id, revision: row.revision}) or remove it with window.librechat.call('remove_record', {id: row.id, revision: row.revision}). Only call from a user action. LibreChat shows the change for confirmation. Wait for reply.ok before clearing the form. If refused, preserve the draft and let the person try again.`;
+
 export function artifactGuide({ topic }: ArtifactGuideArgs, has?: PageExtras): string {
   const isPage = topic === 'html' || topic === 'react';
-  const extras = isPage ? [has?.live && LIVE, has?.embeds && EMBEDS] : [];
+  const extras = isPage ? [has?.records && RECORDS, has?.live && LIVE, has?.embeds && EMBEDS] : [];
   return [TOPICS[topic], ...extras].filter(Boolean).join('\n\n');
 }

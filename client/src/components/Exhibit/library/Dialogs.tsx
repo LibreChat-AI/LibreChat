@@ -2,6 +2,7 @@ import { ResourceType } from 'librechat-data-provider';
 import type { TArtifact } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 import type { Dialog } from './Menu';
+import { RecordSharingContext } from '~/components/Sharing/container';
 import { useRefreshSharedArtifact } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import Alone from '../public/Alone';
@@ -47,24 +48,26 @@ export default function Dialogs({
     return <Unlink artifact={artifact} onClose={onClose} triggerRef={triggerRef} />;
   }
   return (
-    <GenericGrantAccessDialog
-      open
-      triggerRef={triggerRef}
-      resourceDbId={artifact._id}
-      resourceName={artifact.title}
-      resourceType={ResourceType.ARTIFACT}
-      onOpenChange={(open) => !open && onClose()}
-      onGrantAccess={refresh}
-      alone={<Alone artifactId={artifact.artifactId} />}
-      extra={
-        <Sharing
-          artifactId={artifact.artifactId}
-          kind={artifact.kind}
-          isLive={artifact.isLive}
-          hidesNames={artifact.hidesNames}
-          shown={shown ?? artifact.currentVersion}
-        />
-      }
-    />
+    <RecordSharingContext.Provider value={artifact.records === true}>
+      <GenericGrantAccessDialog
+        open
+        triggerRef={triggerRef}
+        resourceDbId={artifact._id}
+        resourceName={artifact.title}
+        resourceType={ResourceType.ARTIFACT}
+        onOpenChange={(open) => !open && onClose()}
+        onGrantAccess={refresh}
+        alone={<Alone artifactId={artifact.artifactId} />}
+        extra={
+          <Sharing
+            artifactId={artifact.artifactId}
+            kind={artifact.kind}
+            isLive={artifact.isLive}
+            hidesNames={artifact.hidesNames}
+            shown={shown ?? artifact.currentVersion}
+          />
+        }
+      />
+    </RecordSharingContext.Provider>
   );
 }

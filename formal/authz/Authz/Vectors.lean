@@ -67,7 +67,7 @@ theorem principalTypes_complete (p : Principal) : p.typeName ∈ principalTypes 
 /-- `permissionBits_are_single_bits` shows these are exactly `SingleBit` from `Bits.lean`. -/
 def permissionBits : List (String × Bits) :=
   [("VIEW", VIEW), ("EDIT", EDIT), ("DELETE", DELETE), ("SHARE", SHARE),
-    ("VIEW_INSIGHTS", VIEW_INSIGHTS), ("COMMENT", COMMENT)]
+    ("VIEW_INSIGHTS", VIEW_INSIGHTS), ("COMMENT", COMMENT), ("CONTRIBUTE", CONTRIBUTE)]
 
 theorem permissionBits_are_single_bits (b : Bits) :
     SingleBit b ↔ b ∈ permissionBits.map (·.2) := by
@@ -199,33 +199,38 @@ def shareHeader (n : Nat) : String :=
 public, then near misses: another tenant, another resource type, another resource. -/
 def resourceAtoms (rt other : ResourceType) : List AclEntry :=
   let a : Option TenantId := some "tenant-a"
-  [ ⟨.user viewerId, rt, targetId, 1#6, a⟩,
-    ⟨.user viewerId, rt, targetId, 3#6, a⟩,
-    ⟨.user viewerId, rt, targetId, 15#6, a⟩,
-    ⟨.role "USER", rt, targetId, 1#6, a⟩,
-    ⟨.group g1, rt, targetId, 1#6, a⟩,
-    ⟨.group g2, rt, targetId, 15#6, a⟩,
-    ⟨.pub, rt, targetId, 1#6, a⟩,
-    ⟨.user viewerId, rt, targetId, 15#6, some "tenant-b"⟩,
-    ⟨.user viewerId, other, targetId, 15#6, a⟩,
-    ⟨.user viewerId, rt, otherId, 15#6, a⟩ ]
+  [ ⟨.user viewerId, rt, targetId, VIEW, a⟩,
+    ⟨.user viewerId, rt, targetId, 3, a⟩,
+    ⟨.user viewerId, rt, targetId, 15, a⟩,
+    ⟨.role "USER", rt, targetId, VIEW, a⟩,
+    ⟨.group g1, rt, targetId, VIEW, a⟩,
+    ⟨.group g2, rt, targetId, 15, a⟩,
+    ⟨.pub, rt, targetId, VIEW, a⟩,
+    ⟨.user viewerId, rt, targetId, 15, some "tenant-b"⟩,
+    ⟨.user viewerId, other, targetId, 15, a⟩,
+    ⟨.user viewerId, rt, otherId, 15, a⟩ ]
 
 /-- Rows that must not grant the viewer: another user, a role or group they lack, bit 16 with VIEW
 (`17`, which still covers VIEW), and a row with no tenant. -/
 def negativeResourceAtoms (rt : ResourceType) : List AclEntry :=
   let a : Option TenantId := some "tenant-a"
-  [ ⟨.user strangerId, rt, targetId, 15#6, a⟩,
-    ⟨.role "ADMIN", rt, targetId, 15#6, a⟩,
-    ⟨.group g3, rt, targetId, 15#6, a⟩,
-    ⟨.user viewerId, rt, targetId, 17#6, a⟩,
-    ⟨.user viewerId, rt, targetId, 15#6, none⟩ ]
+  [ ⟨.user strangerId, rt, targetId, 15, a⟩,
+    ⟨.role "ADMIN", rt, targetId, 15, a⟩,
+    ⟨.group g3, rt, targetId, 15, a⟩,
+    ⟨.user viewerId, rt, targetId, VIEW ||| VIEW_INSIGHTS, a⟩,
+    ⟨.user viewerId, rt, targetId, 15, none⟩ ]
 
 def agentAtoms : List AclEntry := resourceAtoms "agent" "sharedLink"
 def sharedLinkAtoms : List AclEntry := resourceAtoms "sharedLink" "agent"
 
+/-- Artifact Viewer and Contributor grants on the same resource. -/
+def artifactAtoms : List AclEntry :=
+  [VIEW, VIEW ||| CONTRIBUTE].map fun bits =>
+    ⟨.user viewerId, "artifact", targetId, bits, some "tenant-a"⟩
+
 def resourceAtomTable : List AclEntry :=
   (agentAtoms ++ sharedLinkAtoms ++ negativeResourceAtoms "agent" ++
-    negativeResourceAtoms "sharedLink").eraseDups
+    negativeResourceAtoms "sharedLink" ++ artifactAtoms).eraseDups
 
 def resourceGroups : List Group := groupsFor (some "tenant-a")
 
@@ -238,8 +243,8 @@ def resourceLine (i : Nat) (viewer : Option Viewer) (cap resolved : Bool) (rt : 
     ("required", toString need.toNat), ("entries", indexes resourceAtomTable entries),
     ("expected", q out.name)]
 
-/-- The full four-bit grid for `agent`; `sharedLink` checks only that the resource type is passed
-through, so VIEW with subsets of size ≤ 1 suffices there. -/
+/-- The full four-bit grid for `agent`. `sharedLink` checks that the resource type is passed
+through. For `artifact`, a Contributor can add records while editing still requires EDIT. -/
 def resourceScenarios :
     List (Option Viewer × Bool × Bool × ResourceType × Bits × Acl) :=
   let va : Option Viewer := some viewerA
@@ -264,8 +269,10 @@ def resourceScenarios :
     ((negativeResourceAtoms "sharedLink").map fun e =>
       (va, false, true, "sharedLink", VIEW, [e])) ++
     ((negativeResourceAtoms "agent").map fun e => (vn, false, true, "agent", VIEW, [e]))
+  let artifactRows := artifactAtoms.flatMap fun e =>
+    [VIEW, CONTRIBUTE, EDIT].map fun need => (va, false, true, "artifact", need, [e])
   agentRows ++ sharedLinkRows ++ unfilteredRows ++ capabilityRows ++ unresolvedRows ++
-    anonymousRows ++ negativeRows
+    anonymousRows ++ negativeRows ++ artifactRows
 
 def resourceLines : List String :=
   resourceScenarios.zipIdx.map fun ((v, cap, resolved, rt, need, es), i) =>

@@ -20,6 +20,7 @@ export { createCallCounter } from './live/limits';
 export { createLiveServers } from './live/servers';
 export { createArtifactReportLimiter } from './report';
 export { createArtifactMarkupLimiter } from './markup';
+export { createArtifactRecordLimiter } from './records';
 export * from './store';
 export * from './sweep';
 export * from './tools/register';

@@ -32,7 +32,8 @@ const originalStrict = process.env.TENANT_ISOLATION_STRICT;
 
 const EXPECTED_CAPABILITY_COUNT = Object.values(SystemCapabilities).length;
 const EXPECTED_CATEGORY_COUNT = defaultAgentCategories.length;
-const EXPECTED_ACCESS_ROLE_COUNT = 37;
+const EXPECTED_ACCESS_ROLES = Object.values(AccessRoleIds).sort();
+const EXPECTED_ACCESS_ROLE_COUNT = EXPECTED_ACCESS_ROLES.length;
 
 async function runSeed(methods: ReturnType<typeof createMethods>): Promise<void> {
   await runAsSystem(async () => {
@@ -97,10 +98,7 @@ describe('concurrent startup seeding', () => {
         expect(await indexNames('Role')).toContain('name_1_tenantId_1');
 
         const accessRoles = await mongoose.models.AccessRole.find({}).lean();
-        expect(accessRoles).toHaveLength(EXPECTED_ACCESS_ROLE_COUNT);
-        expect(new Set(accessRoles.map((r) => r.accessRoleId)).size).toBe(
-          EXPECTED_ACCESS_ROLE_COUNT,
-        );
+        expect(accessRoles.map((r) => r.accessRoleId).sort()).toEqual(EXPECTED_ACCESS_ROLES);
         expect(await indexNames('AccessRole')).toContain('accessRoleId_1_tenantId_1');
 
         const categories = await mongoose.models.AgentCategory.find({}).lean();

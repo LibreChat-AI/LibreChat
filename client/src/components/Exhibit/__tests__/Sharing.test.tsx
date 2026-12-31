@@ -3,6 +3,7 @@ import { dataService } from 'librechat-data-provider';
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TArtifactView, TLiveCall, TStartupConfig } from 'librechat-data-provider';
+import { RecordSharingContext } from '~/components/Sharing/container';
 import Sharing from '../Sharing';
 
 jest.mock('librechat-data-provider', () => {
@@ -50,18 +51,28 @@ const view = (calls: Record<string, TLiveCall>): TArtifactView => ({
     createdAt: '2026-12-01T09:00:00.000Z',
   },
 });
-const open = (isLive?: boolean) =>
+const open = (isLive?: boolean, records = false) =>
   render(
     <QueryClientProvider
       client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
     >
-      <Sharing artifactId="sales" kind="html" shown={1} isLive={isLive} />
+      <RecordSharingContext.Provider value={records}>
+        <Sharing artifactId="sales" kind="html" shown={1} isLive={isLive} />
+      </RecordSharingContext.Provider>
     </QueryClientProvider>,
   );
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockStartup = { exhibitsLive: { cacheSeconds: 60, minRefreshSeconds: 60 } };
+});
+
+it('explains who can see and change records without looking for external tools', () => {
+  open(true, true);
+  expect(screen.getByText(/existing and future records/)).toHaveTextContent(
+    /Contributors can add entries/,
+  );
+  expect(loaded).not.toHaveBeenCalled();
 });
 
 it('names the tools that a live page may call, with what is hidden in a name', async () => {

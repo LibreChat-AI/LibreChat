@@ -10,6 +10,7 @@ import {
 import {
   RoleBits,
   createModels,
+  MAX_PERM_BITS,
   createMethods,
   tenantStorage,
   permissionBitSupersets,
@@ -563,11 +564,12 @@ describe('role-only ACL writes', () => {
 
   test('preserves stored bits outside the known permission enum', async () => {
     const role = await methods.findRoleByIdentifier(AccessRoleIds.AGENT_VIEWER);
+    const unknownBit = MAX_PERM_BITS + 1;
     /** Written past the schema validator, as a legacy or external writer could. */
     await entries.collection.insertOne({
       ...filter,
       principalModel: PrincipalModel.USER,
-      permBits: PermissionBits.VIEW | 64,
+      permBits: PermissionBits.VIEW | unknownBit,
       roleId: role!._id,
       grantedBy,
       grantedAt: new Date(),
@@ -577,6 +579,6 @@ describe('role-only ACL writes', () => {
 
     const entry = (await entries.findOne(filter).lean())!;
     expect(entry.permBits & RoleBits.OWNER).toBe(RoleBits.EDITOR);
-    expect(entry.permBits & 64).toBe(64);
+    expect(entry.permBits & unknownBit).toBe(unknownBit);
   });
 });

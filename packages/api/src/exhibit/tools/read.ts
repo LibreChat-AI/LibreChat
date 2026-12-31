@@ -65,7 +65,10 @@ export const readArtifact = (
       ...(artifact.description && { description: artifact.description }),
       shared_with: audience,
       entry: version.entry,
-      ...(version.live && isLiveOn(caller.config) && { live: describeCalls(version.live) }),
+      ...(artifact.records && { records: true }),
+      ...(!artifact.records &&
+        version.live &&
+        isLiveOn(caller.config) && { live: describeCalls(version.live) }),
       ...(version.embeds &&
         areEmbedsOn(caller.config) && { embeds: describeEmbeds(version.embeds) }),
       ...(markup !== undefined && {

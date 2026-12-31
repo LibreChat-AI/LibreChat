@@ -252,6 +252,8 @@ const MESSAGES: Readonly<
     'Nothing was saved, because of the artifacts in embeds. Correct every entry listed here and send the change again.',
   embeds_disabled:
     'Artifacts cannot show others here for this person. Save the artifact without embeds.',
+  records_disabled:
+    'Shared records are disabled here. Tell the person the page cannot save their entries.',
   live_disabled: 'Live data is not available here for this person. Save the artifact without live.',
   busy: 'The server is too busy to apply edits now. Nothing is known to be wrong with them. Send the same change again shortly.',
   check_failed:
