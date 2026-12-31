@@ -872,15 +872,41 @@ export const DEFAULT_IMAGE_WATERMARK_SIZE: ImageWatermarkSize = 'large';
 export const IMAGE_WATERMARK_ICON_ASPECT = 22 / 16;
 export const IMAGE_WATERMARK_ICON_TOKEN = '{{0}}';
 
+function normalizeWatermarkSegment(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
 export function splitWatermarkLabel(label: string): {
   text: string;
+  prefix: string;
+  suffix: string;
   iconAtEnd: boolean;
   hasIcon: boolean;
 } {
+  const token = IMAGE_WATERMARK_ICON_TOKEN;
+  const index = label.indexOf(token);
+  if (index < 0) {
+    return {
+      text: normalizeWatermarkSegment(label),
+      prefix: '',
+      suffix: '',
+      iconAtEnd: false,
+      hasIcon: false,
+    };
+  }
+  const prefix = normalizeWatermarkSegment(label.slice(0, index));
+  const suffix = normalizeWatermarkSegment(
+    label
+      .slice(index + token.length)
+      .split(token)
+      .join(''),
+  );
   return {
-    text: label.split(IMAGE_WATERMARK_ICON_TOKEN).join('').replace(/\s+/g, ' ').trim(),
-    iconAtEnd: label.trimEnd().endsWith(IMAGE_WATERMARK_ICON_TOKEN),
-    hasIcon: label.includes(IMAGE_WATERMARK_ICON_TOKEN),
+    text: [prefix, suffix].filter(Boolean).join(' '),
+    prefix,
+    suffix,
+    iconAtEnd: !suffix && (Boolean(prefix) || label.trimEnd().endsWith(token)),
+    hasIcon: true,
   };
 }
 

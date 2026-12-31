@@ -276,18 +276,31 @@ describe('imageGeneration config validation', () => {
   it('splits the watermark icon token from the label text', () => {
     expect(splitWatermarkLabel('{{0}} Generated')).toEqual({
       text: 'Generated',
+      prefix: '',
+      suffix: 'Generated',
       iconAtEnd: false,
       hasIcon: true,
     });
     expect(splitWatermarkLabel('Gemaakt met {{0}}')).toEqual({
       text: 'Gemaakt met',
+      prefix: 'Gemaakt met',
+      suffix: '',
       iconAtEnd: true,
       hasIcon: true,
     });
     expect(splitWatermarkLabel('AI-generated')).toEqual({
       text: 'AI-generated',
+      prefix: '',
+      suffix: '',
       iconAtEnd: false,
       hasIcon: false,
+    });
+    expect(splitWatermarkLabel('Generated with {{0}} for Company')).toEqual({
+      text: 'Generated with for Company',
+      prefix: 'Generated with',
+      suffix: 'for Company',
+      iconAtEnd: false,
+      hasIcon: true,
     });
   });
 });

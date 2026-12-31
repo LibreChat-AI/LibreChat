@@ -329,14 +329,35 @@ function contentWidthEm(label: string, hasIcon: boolean): number {
   return textEm + iconEm + gapEm;
 }
 
-function contentWidthPx(
-  textWidth: number,
+function iconLabelGapPx(fontSize: number, prefix: string, suffix: string): number {
+  const gap = Math.round(fontSize * 0.35);
+  return (prefix ? gap : 0) + (suffix ? gap : 0);
+}
+
+async function measureIconLabelTextWidth(
+  prefix: string,
+  suffix: string,
   fontSize: number,
-  hasIcon: boolean,
-  hasLabel: boolean,
-): number {
-  const gap = hasIcon && hasLabel ? Math.round(fontSize * 0.35) : 0;
-  return textWidth + iconWidthFor(fontSize, hasIcon) + gap;
+): Promise<number> {
+  const prefixWidth = prefix ? await measureRenderedTextWidth(prefix, fontSize) : 0;
+  const suffixWidth = suffix ? await measureRenderedTextWidth(suffix, fontSize) : 0;
+  return prefixWidth + suffixWidth;
+}
+
+function watermarkTextNode(
+  text: string,
+  x: number,
+  y: number,
+  anchor: 'middle' | 'start',
+  fontSize: number,
+  fill: string,
+  textOpacity: number,
+): string {
+  return (
+    `<text x="${x}" y="${y}" text-anchor="${anchor}" ` +
+    `font-family="${WATERMARK_FONT_FAMILY}" ` +
+    `font-size="${fontSize}" font-weight="600" fill="${fill}" fill-opacity="${textOpacity}">${escapeSvgText(text)}</text>`
+  );
 }
 
 /**
@@ -415,6 +436,8 @@ export async function buildWatermarkOverlay(options: {
   const maxFontForHeight = Math.floor(maxPillHeight / PILL_HEIGHT_RATIO);
   let fontSize = Math.min(baseFontSize, maxFontForHeight);
   let label: string | null = null;
+  let prefix = '';
+  let suffix = '';
   let hasIcon = false;
   let iconAtEnd = false;
 
@@ -427,15 +450,19 @@ export async function buildWatermarkOverlay(options: {
     const parts = splitWatermarkLabel(sanitized);
     hasIcon = parts.hasIcon;
     iconAtEnd = parts.iconAtEnd;
+    prefix = parts.prefix;
+    suffix = parts.suffix;
     const candidate = parts.hasIcon ? parts.text : sanitized;
     /** eduGenAI: fit icon labels to measured text width */
     const neededPx = async (size: number) => {
       if (!hasIcon) {
         return size * (contentWidthEm(candidate, hasIcon) + PILL_HORIZONTAL_PADDING_EM);
       }
-      const textWidth = candidate ? await measureRenderedTextWidth(candidate, size) : 0;
+      const textWidth = await measureIconLabelTextWidth(prefix, suffix, size);
       return (
-        contentWidthPx(textWidth, size, hasIcon, Boolean(candidate)) +
+        textWidth +
+        iconWidthFor(size, true) +
+        iconLabelGapPx(size, prefix, suffix) +
         size * PILL_HORIZONTAL_PADDING_EM
       );
     };
@@ -447,11 +474,44 @@ export async function buildWatermarkOverlay(options: {
     if (needed <= maxPillWidth || (hasIcon && !candidate)) {
       label = candidate;
     } else {
-      const reservedPx = hasIcon
-        ? Math.round(MIN_FONT_SIZE * IMAGE_WATERMARK_ICON_ASPECT) + Math.round(MIN_FONT_SIZE * 0.35)
-        : 0;
-      label = await truncateTextToFit(candidate, MIN_FONT_SIZE, maxPillWidth - reservedPx, hasIcon);
       fontSize = MIN_FONT_SIZE;
+      if (prefix && suffix) {
+        /** eduGenAI: truncate a middle-icon label without dropping either side first **/
+        const gap = Math.round(fontSize * 0.35);
+        const reservedPx = Math.round(fontSize * IMAGE_WATERMARK_ICON_ASPECT) + gap * 2;
+        const prefixWidth = await measureRenderedTextWidth(prefix, fontSize);
+        if (prefixWidth + reservedPx + fontSize * PILL_HORIZONTAL_PADDING_EM > maxPillWidth) {
+          prefix =
+            (await truncateTextToFit(
+              prefix,
+              fontSize,
+              maxPillWidth - Math.round(fontSize * IMAGE_WATERMARK_ICON_ASPECT) - gap,
+              true,
+            )) ?? '';
+          suffix = '';
+        } else {
+          const remain =
+            maxPillWidth -
+            prefixWidth -
+            Math.round(fontSize * IMAGE_WATERMARK_ICON_ASPECT) -
+            gap * 2;
+          suffix = (await truncateTextToFit(suffix, fontSize, remain, true)) ?? '';
+        }
+        label = [prefix, suffix].filter(Boolean).join(' ') || null;
+      } else {
+        const reservedPx = hasIcon
+          ? Math.round(MIN_FONT_SIZE * IMAGE_WATERMARK_ICON_ASPECT) +
+            Math.round(MIN_FONT_SIZE * 0.35)
+          : 0;
+        label = await truncateTextToFit(
+          candidate,
+          MIN_FONT_SIZE,
+          maxPillWidth - reservedPx,
+          hasIcon,
+        );
+        prefix = iconAtEnd ? (label ?? '') : '';
+        suffix = hasIcon && !iconAtEnd ? (label ?? '') : '';
+      }
     }
   }
 
@@ -475,9 +535,10 @@ export async function buildWatermarkOverlay(options: {
   }
 
   const displayLabel = label ?? '';
+  const iconInMiddle = Boolean(hasIcon && prefix && suffix);
   let textWidth = 0;
-  if (displayLabel && hasIcon) {
-    textWidth = await measureRenderedTextWidth(displayLabel, fontSize);
+  if (hasIcon) {
+    textWidth = await measureIconLabelTextWidth(prefix, suffix, fontSize);
   } else if (displayLabel) {
     textWidth = fontSize * estimateTextEmWidth(displayLabel);
   }
@@ -485,7 +546,9 @@ export async function buildWatermarkOverlay(options: {
     maxPillWidth,
     Math.ceil(
       hasIcon
-        ? contentWidthPx(textWidth, fontSize, hasIcon, Boolean(displayLabel)) +
+        ? textWidth +
+            iconWidthFor(fontSize, true) +
+            iconLabelGapPx(fontSize, prefix, suffix) +
             fontSize * PILL_HORIZONTAL_PADDING_EM
         : fontSize * (contentWidthEm(displayLabel, hasIcon) + PILL_HORIZONTAL_PADDING_EM),
     ),
@@ -496,7 +559,7 @@ export async function buildWatermarkOverlay(options: {
   const textY = Math.round(pillHeight / 2 + fontSize * 0.35);
   const iconWidth = iconWidthFor(fontSize, hasIcon);
   const iconHeight = hasIcon ? fontSize : 0;
-  const gap = hasIcon && displayLabel ? Math.round(fontSize * 0.35) : 0;
+  const gap = Math.round(fontSize * 0.35);
   const padX = Math.max(4, Math.round((fontSize * PILL_HORIZONTAL_PADDING_EM) / 2));
   const iconY = (pillHeight - iconHeight) / 2;
   let iconX = padX;
@@ -504,7 +567,20 @@ export async function buildWatermarkOverlay(options: {
   let textAnchor: 'middle' | 'start' = 'middle';
   let textClipX = 0;
   let textClipWidth = pillWidth;
-  if (hasIcon && iconAtEnd) {
+  let suffixX = 0;
+  let suffixClipX = 0;
+  let suffixClipWidth = 0;
+  if (iconInMiddle) {
+    const prefixWidth = await measureRenderedTextWidth(prefix, fontSize);
+    iconX = padX + prefixWidth + gap;
+    textX = padX;
+    textAnchor = 'start';
+    textClipX = padX;
+    textClipWidth = Math.max(1, iconX - gap - textClipX);
+    suffixX = iconX + iconWidth + gap;
+    suffixClipX = suffixX;
+    suffixClipWidth = Math.max(1, pillWidth - padX - suffixClipX);
+  } else if (hasIcon && iconAtEnd) {
     iconX = Math.max(0, pillWidth - padX - iconWidth);
     textX = padX;
     textAnchor = 'start';
@@ -519,20 +595,34 @@ export async function buildWatermarkOverlay(options: {
   }
 
   let content = '';
-  if (hasIcon) {
+  if (iconInMiddle) {
+    content += `<g clip-path="url(#label)">${watermarkTextNode(prefix, textX, textY, 'start', fontSize, paint.foreground, paint.textOpacity)}</g>`;
     content += aiMarkSvg(iconX, iconY, iconWidth, iconHeight, paint.foreground);
-  }
-  if (displayLabel) {
-    const textNode =
-      `<text x="${textX}" y="${textY}" text-anchor="${textAnchor}" ` +
-      `font-family="${WATERMARK_FONT_FAMILY}" ` +
-      `font-size="${fontSize}" font-weight="600" fill="${paint.foreground}" fill-opacity="${paint.textOpacity}">${escapeSvgText(displayLabel)}</text>`;
-    content += hasIcon ? `<g clip-path="url(#label)">${textNode}</g>` : textNode;
+    content += `<g clip-path="url(#label)">${watermarkTextNode(suffix, suffixX, textY, 'start', fontSize, paint.foreground, paint.textOpacity)}</g>`;
+  } else {
+    if (hasIcon) {
+      content += aiMarkSvg(iconX, iconY, iconWidth, iconHeight, paint.foreground);
+    }
+    if (displayLabel) {
+      const textNode = watermarkTextNode(
+        displayLabel,
+        textX,
+        textY,
+        textAnchor,
+        fontSize,
+        paint.foreground,
+        paint.textOpacity,
+      );
+      content += hasIcon ? `<g clip-path="url(#label)">${textNode}</g>` : textNode;
+    }
   }
 
-  const labelClip = hasIcon
-    ? `<clipPath id="label"><rect x="${textClipX}" y="0" width="${textClipWidth}" height="${pillHeight}"/></clipPath>`
-    : '';
+  let labelClip = '';
+  if (iconInMiddle) {
+    labelClip = `<clipPath id="label"><rect x="${textClipX}" y="0" width="${textClipWidth}" height="${pillHeight}"/><rect x="${suffixClipX}" y="0" width="${suffixClipWidth}" height="${pillHeight}"/></clipPath>`;
+  } else if (hasIcon) {
+    labelClip = `<clipPath id="label"><rect x="${textClipX}" y="0" width="${textClipWidth}" height="${pillHeight}"/></clipPath>`;
+  }
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${pillWidth}" height="${pillHeight}">` +
     `<defs><clipPath id="p"><rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="${rx}"/></clipPath>${labelClip}</defs>` +

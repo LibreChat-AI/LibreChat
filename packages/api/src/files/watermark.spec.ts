@@ -67,14 +67,14 @@ function svgWithoutIcon(svg: string): string {
 function svgWithoutText(svg: string): string {
   return svg
     .replace(/<clipPath id="label">[\s\S]*?<\/clipPath>/, '')
-    .replace(/<g clip-path="url\(#label\)">[\s\S]*?<\/g>/, '')
-    .replace(/<text[\s\S]*?<\/text>/, '');
+    .replace(/<g clip-path="url\(#label\)">[\s\S]*?<\/g>/g, '')
+    .replace(/<text[\s\S]*?<\/text>/g, '');
 }
 
 function svgWithoutLabelClip(svg: string): string {
   return svg
     .replace(/<clipPath id="label">[\s\S]*?<\/clipPath>/, '')
-    .replace(/<g clip-path="url\(#label\)">([\s\S]*?)<\/g>/, '$1');
+    .replace(/<g clip-path="url\(#label\)">([\s\S]*?)<\/g>/g, '$1');
 }
 
 describe('shouldWatermarkImageTool', () => {
@@ -263,6 +263,30 @@ describe('buildWatermarkOverlay', () => {
       : textInk.minX - iconInk.maxX;
     expect(gap).toBeGreaterThanOrEqual(2);
     expect(gap).toBeLessThanOrEqual(Math.round(fontSize * 0.7));
+  });
+
+  it('places the icon between Generated with and for Company', async () => {
+    const overlay = await buildWatermarkOverlay({
+      width: 1024,
+      height: 1024,
+      text: 'Generated with {{0}} for Company',
+      position: 'bottom-right',
+      color: 'black',
+      size: 'large',
+    });
+    expect(overlay.svg).toContain('>Generated with</text>');
+    expect(overlay.svg).toContain('>for Company</text>');
+    expect(overlay.svg).not.toContain('Generated with for Company');
+
+    const prefixInk = await lightInkBounds(
+      svgWithoutIcon(overlay.svg).replace(/<text[^>]*>for Company<\/text>/, ''),
+    );
+    const suffixInk = await lightInkBounds(
+      svgWithoutIcon(overlay.svg).replace(/<text[^>]*>Generated with<\/text>/, ''),
+    );
+    const iconInk = await lightInkBounds(svgWithoutText(overlay.svg));
+    expect(prefixInk.maxX).toBeLessThan(iconInk.minX);
+    expect(iconInk.maxX).toBeLessThan(suffixInk.minX);
   });
 
   it.each([
