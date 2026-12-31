@@ -10,6 +10,7 @@ export default function LengthError({ json }: ErrorRendererProps): ReactNode {
   const localize = useLocalize();
   const thinking = readNumber(json, 'reasoningTokens');
   const written = readNumber(json, 'outputTokens');
+  const isKnown = thinking != null && written != null && thinking > 0 && thinking <= written;
   return (
     <ErrorBody>
       <p>
@@ -19,7 +20,7 @@ export default function LengthError({ json }: ErrorRendererProps): ReactNode {
             : 'com_error_output_budget_exhausted',
         )}
       </p>
-      {thinking != null && written != null && (
+      {isKnown && (
         <p>
           {localize('com_error_thinking_share', {
             0: formatNumber(thinking),

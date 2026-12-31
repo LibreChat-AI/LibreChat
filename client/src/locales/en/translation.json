@@ -1775,7 +1775,7 @@
   "com_error_token_balance_generations": "Recent generations",
   "com_error_token_balance_hidden": "You do not have enough balance left for this request.",
   "com_error_token_balance_prompt": "Prompt size: {{0}} tokens.",
-  "com_error_thinking_share": "{{0}} of {{1}} tokens went into thinking.",
+  "com_error_thinking_share": "{{0}} of the {{1}} tokens it wrote went into thinking.",
   "com_error_tool_call_limit": "You have reached the tool call limit. Wait a moment and try again.",
   "com_error_tool_call_truncated": "The model reached its maximum output token limit before finishing a tool call. Increase Max Output Tokens or ask for a smaller output, then try again.",
   "com_error_tts_limit": "You have reached the text-to-speech limit of {{0}} requests per {{1}}.",

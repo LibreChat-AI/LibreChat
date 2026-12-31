@@ -1067,7 +1067,7 @@ describe('Error: output budget exhausted', () => {
 
 describe('Error: tokens that went into thinking', () => {
   const share = { reasoningTokens: 31744, outputTokens: 32000 };
-  const text = '31,744 of 32,000 tokens went into thinking.';
+  const text = '31,744 of the 32,000 tokens it wrote went into thinking.';
 
   it.each([
     [ErrorTypes.OUTPUT_BUDGET_EXHAUSTED, catalog.com_error_output_budget_exhausted],
@@ -1078,8 +1078,13 @@ describe('Error: tokens that went into thinking', () => {
     expect(screen.getByText(text)).toBeInTheDocument();
   });
 
-  it('are not mentioned where they are not', () => {
-    renderError(JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED, reasoningTokens: 5 }));
+  it.each([
+    ['one number is missing', { reasoningTokens: 5 }],
+    ['nothing went into it', { reasoningTokens: 0, outputTokens: 5 }],
+    ['the numbers do not fit together', { reasoningTokens: 6, outputTokens: 5 }],
+  ])('are not mentioned when %s', (_, numbers) => {
+    renderError(JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED, ...numbers }));
+    expect(screen.getByText(catalog.com_error_tool_call_truncated)).toBeInTheDocument();
     expect(screen.queryByText(/went into thinking/)).not.toBeInTheDocument();
   });
 });
