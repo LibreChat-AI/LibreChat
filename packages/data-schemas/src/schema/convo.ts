@@ -16,6 +16,7 @@ import {
 import { agentA2AContextDefinition, agentFadingContextDefinition } from './fading';
 import { conversationPreset } from './defaults';
 import { contextEntrySchema } from './context';
+import { limitTitle } from '~/utils/string';
 import { IConversation } from '~/types';
 
 /** The SDK signs the evidence, so what is read back must be exactly what was stored: without
@@ -74,6 +75,8 @@ const convoSchema: Schema<IConversation> = new Schema(
       type: String,
       default: 'New Chat',
       meiliIndex: true,
+      /** Runs for documents and updates alike, so for imports, forks and renames too. */
+      set: (title: unknown) => (typeof title === 'string' ? limitTitle(title) : title),
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },

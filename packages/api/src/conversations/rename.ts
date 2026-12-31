@@ -1,3 +1,4 @@
+import { limitTitle } from '@librechat/data-schemas';
 import { CONVERSATION_TITLE_OWNERSHIP_VERSION } from 'librechat-data-provider';
 import type { AppConfig, ConversationMethods } from '@librechat/data-schemas';
 import type { TStartupConfig } from 'librechat-data-provider';
@@ -65,7 +66,7 @@ export function createRenameConversationHandler(
           return res.status(409).json({ error: 'conversation_title_ownership_not_ready' });
         }
       }
-      const sanitizedTitle = title.trim().slice(0, 1024);
+      const sanitizedTitle = limitTitle(title.trim());
       if (req.config?.filters != null) {
         const finding = inspectContent(extractConversationTitleContent({ title: sanitizedTitle }), {
           filters: req.config.filters,

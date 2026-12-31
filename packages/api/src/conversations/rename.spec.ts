@@ -152,10 +152,10 @@ describe('rename conversation', () => {
     const { app, deps } = setup({ current: { title: 'Chat', isTemporary: true, expiredAt } });
     await request(app)
       .post('/rename')
-      .send({ arg: { ...arg, title: `  ${'x'.repeat(1100)} ` } });
+      .send({ arg: { ...arg, title: `  ${'x'.repeat(2000)} ` } });
     expect(deps.saveConvo).toHaveBeenCalledWith(
       expect.objectContaining({ isTemporary: true, expiredAt }),
-      { ...arg, title: 'x'.repeat(1024) },
+      { ...arg, title: 'x'.repeat(1900) },
       expect.anything(),
     );
   });
