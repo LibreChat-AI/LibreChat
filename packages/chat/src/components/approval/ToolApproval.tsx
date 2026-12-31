@@ -28,8 +28,8 @@ import { forceResize, insertTextAtCursor } from '../../core/textarea';
 import { useComposerPresentsApproval } from '../../react/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { approvalTextAtom } from '../../react/parts/unsent';
-import { getSubmitFailure } from '../../react/parts/ask';
 import { ChatContext } from '../../react/chat/context';
+import { useSubmitFailure } from './failure';
 import AutoHeight from '../parts/AutoHeight';
 
 /**
@@ -184,7 +184,12 @@ export default function ToolApproval({
   }, [registerToolCall, unregisterToolCall, actionId, toolCallId]);
 
   const status = getStatus(actionId);
-  const failure = getSubmitFailure(status);
+  const failure = useSubmitFailure(
+    actionId,
+    status,
+    'com_ui_approval_error',
+    'com_ui_approval_refused',
+  );
   /** A view with no way to resume keeps every control disabled and says why, so a decision is
    *  never taken in and dropped. */
   const locked =
@@ -542,7 +547,7 @@ export default function ToolApproval({
           {failure && (
             <span className="text-text-warning flex items-center text-xs">
               <TriangleAlert className="me-1.5 h-4 w-4" aria-hidden="true" />
-              {localize(failure)}
+              {failure}
             </span>
           )}
         </div>

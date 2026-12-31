@@ -6,6 +6,7 @@ import { Provider, createStore } from 'jotai';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { AskAnswerView, AskPopoverProps } from '../Popover';
 import { composerOverlayCountFamily } from '../../../../react/overlay';
+import { keepAnswerRefusal } from '../../../../react/parts/inputs';
 import { initEnglish } from '../../../../__fixtures__/i18n';
 import AskPopover from '../Popover';
 
@@ -151,6 +152,21 @@ describe('AskPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Or type your answer below' }));
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Composer' }));
     expect(screen.getByRole('alert')).toHaveTextContent("Your answer couldn't be sent. Try again.");
+  });
+
+  it('names what the content rules found in an answer', () => {
+    const store = createStore();
+    keepAnswerRefusal(store, 'ask-1', {
+      response: { data: { error: 'content_filter_block', rule: 'email_address' } },
+    });
+    render(
+      <Provider store={store}>
+        <Host initial={view({ errored: true })} />
+      </Provider>,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Your answer was not sent. Found: email address. Remove it and try again.',
+    );
   });
 
   it('names an empty balance as the reason an answer failed', () => {

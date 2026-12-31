@@ -10,6 +10,7 @@ import BalanceError from './BalanceError';
 import ContextError from './ContextError';
 import FilterError from './FilterError';
 import PluginError from './PluginError';
+import LengthError from './LengthError';
 import ModelError from './ModelError';
 import LimitError from './LimitError';
 import AgentError from './AgentError';
@@ -46,6 +47,8 @@ function errorRenderers(): Record<string, ErrorRenderer> {
     [ErrorTypes.NO_SYSTEM_MESSAGES]: ProviderError,
     [ErrorTypes.MODEL_NOT_FOUND]: ProviderError,
     [ErrorTypes.MODEL_RATE_LIMIT]: ProviderError,
+    [ErrorTypes.OUTPUT_BUDGET_EXHAUSTED]: LengthError,
+    [ErrorTypes.TOOL_CALL_TRUNCATED]: LengthError,
     [ErrorTypes.INPUT_LENGTH]: ContextError,
     [ErrorTypes.EMPTY_MESSAGES]: ContextError,
     [ErrorTypes.FINAL_CONTEXT_OVERFLOW]: ContextError,

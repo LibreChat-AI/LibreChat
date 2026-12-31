@@ -1,3 +1,8 @@
+import type { ModelOutputWithFinishReason } from '../truncation';
+import type { ThinkingShare } from '../completion';
+import { isToolCallTruncated } from '../truncation';
+import { readThinkingShare } from '../completion';
+
 const MAX_ERROR_GRAPH_NODES = 32;
 const MAX_AGGREGATE_ENTRIES_INSPECTED = 32;
 
@@ -7,11 +12,19 @@ export interface ModelErrorTrackerCallback {
   readonly name: 'librechat-upstream-model-error-tracker';
   readonly awaitHandlers: true;
   readonly handleLLMError: (error: unknown) => void;
+  readonly handleLLMEnd: (result: ModelResult) => void;
+}
+
+/** What the callback of a finished model call is given, as far as the tracker reads it. */
+interface ModelResult {
+  generations?: readonly (readonly { message?: ModelOutputWithFinishReason }[])[];
 }
 
 export interface ModelErrorTracker {
   readonly callback: ModelErrorTrackerCallback;
   readonly getUpstreamModelError: (error: unknown) => object | null;
+  /** What the one call that was cut off inside a tool call spent on thinking, if it is known. */
+  readonly getCutOffThinking: () => ThinkingShare | undefined;
 }
 
 function isObjectLike(value: unknown): value is ObjectLike {
@@ -41,6 +54,7 @@ function isArray(value: unknown): value is unknown[] {
  */
 export function createModelErrorTracker(): ModelErrorTracker {
   const modelErrors = new WeakSet<object>();
+  const cutOff: (ThinkingShare | undefined)[] = [];
 
   const callback: ModelErrorTrackerCallback = Object.freeze({
     name: 'librechat-upstream-model-error-tracker',
@@ -49,6 +63,10 @@ export function createModelErrorTracker(): ModelErrorTracker {
       if (isObjectLike(error)) {
         modelErrors.add(error);
       }
+    },
+    handleLLMEnd({ generations }: ModelResult) {
+      const message = generations?.[0]?.[0]?.message;
+      if (isToolCallTruncated(message)) cutOff.push(readThinkingShare(message?.usage_metadata));
     },
   });
 
@@ -112,5 +130,9 @@ export function createModelErrorTracker(): ModelErrorTracker {
     return null;
   };
 
-  return Object.freeze({ callback, getUpstreamModelError });
+  return Object.freeze({
+    callback,
+    getUpstreamModelError,
+    getCutOffThinking: () => (cutOff.length === 1 ? cutOff[0] : undefined),
+  });
 }

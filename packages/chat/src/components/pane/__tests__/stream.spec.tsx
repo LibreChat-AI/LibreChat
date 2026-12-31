@@ -310,6 +310,39 @@ describe('a streaming reply in ChatPanel', () => {
     await waitFor(() => expect(row()).not.toHaveTextContent('Reading sales'));
   });
 
+  it('shows a starting sandbox and the calls of a program, as the main chat does', async () => {
+    await start();
+    await write(
+      {
+        event: 'on_run_step',
+        data: {
+          id: 'program',
+          runId: live,
+          index: 1,
+          type: 'tool_calls',
+          stepDetails: {
+            type: 'tool_calls',
+            tool_calls: [
+              { id: 'call-program', name: 'run_tools_with_bash', args: '{"code":"total"}' },
+            ],
+          },
+          usage: null,
+        },
+      },
+      { event: 'on_sandbox_starting', data: { tool_call_id: 'call-program' } },
+    );
+    await frame();
+    await waitFor(() => expect(row()).toHaveTextContent('com_ui_sandbox_starting'));
+    const call = { tool_call_id: 'call-program', runId: live, call_id: 'c1', name: 'read_sales' };
+    await write({ event: 'on_ptc_tool_call', data: { ...call, status: 'running' } });
+    fireEvent.click(screen.getByRole('button', { name: /com_ui_sandbox_starting/ }));
+    await waitFor(() => expect(row()).toHaveTextContent('read_sales'));
+    await act(async () => {
+      Stream.opened[0].dispatchEvent(new Event('error'));
+    });
+    await waitFor(() => expect(row()).not.toHaveTextContent('com_ui_sandbox_starting'));
+  });
+
   it('keeps the words that were waiting on a frame when the stream drops', async () => {
     await start();
     await write(delta(' far'));

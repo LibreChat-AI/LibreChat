@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { useAtomValue } from 'jotai';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
@@ -11,10 +12,12 @@ import {
   QueryKeys,
   ToolCallTypes,
 } from 'librechat-data-provider';
-import type { TMessage, ChatEvent } from 'librechat-data-provider';
+import type { TMessage, ChatEvent, ChatStepFrame, PtcToolCallEvent } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ChatStream, ChatTransport, ChatStreamStatus } from '../../core';
 import type { FollowChatOptions } from '../follow';
+import { ptcTraceByToolCallId, ptcTraceKey } from '../stream/ptc';
+import { sandboxStartingByToolCallId } from '../stream/sandbox';
 import { MAX_RETRIES, getReconnectDelay } from '../../core';
 import { ABSENT_RETRIES, useFollowChat } from '../follow';
 import { useToolProgress } from '../stream/progress';
@@ -271,6 +274,58 @@ describe('useFollowChat', () => {
     shown.rerender();
     expect(shown.result.current).toBeNull();
     unmount();
+  });
+
+  it('shows a starting sandbox while it starts, and keeps the calls of a program', async () => {
+    const { transport, streams } = createTransport(running);
+    const { unmount } = setup({ transport });
+    const shown = renderHook(() => ({
+      starting: useAtomValue(sandboxStartingByToolCallId('call-1')),
+      trace: useAtomValue(ptcTraceByToolCallId(ptcTraceKey('task-1:assistant', 'call-1'))).entries,
+    }));
+    const step = (data: ChatStepFrame): ChatEvent => ({ type: 'step', data });
+    const call = (call_id: string, status: PtcToolCallEvent['status']) =>
+      step({
+        event: StepEvents.ON_PTC_TOOL_CALL,
+        data: {
+          tool_call_id: 'call-1',
+          runId: 'task-1:assistant',
+          call_id,
+          name: 'read_sales',
+          status,
+        },
+      });
+    const starting = step({
+      event: StepEvents.ON_SANDBOX_STARTING,
+      data: { tool_call_id: 'call-1' },
+    });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => streams[0].push(snapshot('Hel')));
+    act(() => streams[0].push(starting));
+    act(() => streams[0].push(call('c1', 'running')));
+    act(() => streams[0].push(call('c2', 'running')));
+    act(() => streams[0].push(call('c1', 'success')));
+    await settle();
+    expect(shown.result.current.starting).toBe(true);
+    expect(shown.result.current.trace).toMatchObject([
+      { callId: 'c1', status: 'success' },
+      { callId: 'c2', status: 'running' },
+    ]);
+
+    act(() => streams[0].push(snapshot('Hel')));
+    await settle();
+    expect(shown.result.current.trace).toMatchObject([
+      { callId: 'c1', status: 'success' },
+      { callId: 'c2', status: 'interrupted' },
+    ]);
+
+    act(() => streams[0].push(final('Hello')));
+    await settle();
+    expect(shown.result.current.starting).toBe(false);
+    expect(shown.result.current.trace).toHaveLength(2);
+    unmount();
+    shown.rerender();
+    expect(shown.result.current.trace).toEqual([]);
   });
 
   it('says when the list is settled: after a read, and with the frame a generation ended on', async () => {

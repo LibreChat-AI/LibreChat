@@ -1065,6 +1065,25 @@ describe('Error: output budget exhausted', () => {
   });
 });
 
+describe('Error: tokens that went into thinking', () => {
+  const share = { reasoningTokens: 31744, outputTokens: 32000 };
+  const text = '31,744 of 32,000 tokens went into thinking.';
+
+  it.each([
+    [ErrorTypes.OUTPUT_BUDGET_EXHAUSTED, catalog.com_error_output_budget_exhausted],
+    [ErrorTypes.TOOL_CALL_TRUNCATED, catalog.com_error_tool_call_truncated],
+  ])('are named below the notice for %s, where they are known', (type, copy) => {
+    renderError(JSON.stringify({ type, ...share }));
+    expect(screen.getByText(copy)).toBeInTheDocument();
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+  it('are not mentioned where they are not', () => {
+    renderError(JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED, reasoningTokens: 5 }));
+    expect(screen.queryByText(/went into thinking/)).not.toBeInTheDocument();
+  });
+});
+
 describe('Error: model stopped without an answer', () => {
   it.each([
     [ErrorTypes.MODEL_TOOL_CALL_FAILED, catalog.com_error_model_tool_call_failed],

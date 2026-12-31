@@ -10,8 +10,8 @@ import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../reac
 import { buildApprovalPreviews } from '../../core/parts/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { useComposerOverlay } from '../../react/overlay';
-import { getSubmitFailure } from '../../react/parts/ask';
 import { isCancelKey } from '../../core/shortcuts';
+import { useSubmitFailure } from './failure';
 import { classes } from '../parts/classes';
 import ApprovalCard from './Card';
 
@@ -110,6 +110,14 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
     return () => region.removeEventListener('keydown', onKeyDown);
   }, [open, pendingAction]);
 
+  const status = getStatus(actionId ?? '');
+  const failure = useSubmitFailure(
+    actionId ?? '',
+    status,
+    'com_ui_approval_error',
+    'com_ui_approval_refused',
+  );
+
   if (!open || pendingAction == null) {
     return null;
   }
@@ -117,9 +125,8 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
   const collapse = () => collapseRef.current();
 
   const decisions = getDecisions(pendingAction.actionId);
-  const status = getStatus(pendingAction.actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
-  const failure = getSubmitFailure(status);
+
   const batch = reviews.length > 1;
   /** One dot per call while they fit beside the count; a longer batch is said by the count alone,
    *  so the footer never pushes Continue out of the panel. */
@@ -215,7 +222,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
             role="alert"
           >
             <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
-            {localize(failure)}
+            {failure}
           </p>
         )}
         <div className="flex shrink-0 items-center justify-between gap-3 ps-3.25">

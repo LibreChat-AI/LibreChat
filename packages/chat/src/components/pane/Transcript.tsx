@@ -30,12 +30,12 @@ import {
 import { isStartRefusal, parseSSEErrorData, getSSEErrorText } from '../../core/resumable/errors';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
 import { toStartGenerationError } from '../../core/resumable/start';
-import { createProgressWriter } from '../../react/stream/progress';
 import { withdrawnTurnMessages } from '../../core/turns/prepare';
 import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
 import { HEADERS_ERROR } from '../../core/transport/headers';
 import { causeKeys, causeOf } from '../../core/errors/cause';
+import { createToolWriter } from '../../react/stream/tools';
 import { stopUnanswered } from '../../core/transport/stop';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
@@ -359,6 +359,8 @@ function Recovery({
 }): ReactElement {
   const client = useQueryClient();
   const store = useStore();
+  const tools = useMemo(() => createToolWriter(store), [store]);
+  useEffect(() => () => tools.release(), [tools]);
   const [seed] = useState(initial);
   const host = useRef({ route, watcher });
   useEffect(() => {
@@ -543,10 +545,9 @@ function Recovery({
         sender: model ? replySender(messages, { endpoint, model }) : undefined,
       };
     };
-    const progress = createProgressWriter(store);
     const applier = createEventApplier({
       schedule: onFrame,
-      onEffect: progress.apply,
+      onEffect: tools.apply,
       author,
       turn: () => (foreign ? undefined : opened?.turn.submission),
       onAttachment({ data, submission }) {
@@ -781,6 +782,7 @@ function Recovery({
         if (event.type === 'created') {
           reply.name(event.data.turn?.responseMessageId);
         } else if (event.type === 'sync') {
+          tools.prune();
           reply.name(event.data.resumeState?.responseMessageId);
         }
         if (bringsText(event, kind !== 'continue')) {
@@ -826,7 +828,7 @@ function Recovery({
         /* A run can end with no last frame. Words still waiting on a page frame are drawn now, so
            they cannot land later on top of the saved reply. */
         applier.flush();
-        progress.reset();
+        tools.reset();
         /* A settled start ran without a frame, and its answer is read below. */
         if (!shows && !isSettled) void withdraw();
         if (!began) {
@@ -884,9 +886,9 @@ function Recovery({
       lifetime.abort();
       follow.dispose();
       applier.reset();
-      progress.reset();
+      tools.reset();
     };
-  }, [backend, client, id, refetch, refreshing, seed, sessionKey, store]);
+  }, [backend, client, id, refetch, refreshing, seed, sessionKey, store, tools]);
   /** The same functions for the life of the chat: every row reads them, so new ones would
    *  re-render the whole thread. */
   const controls = useMemo(() => {

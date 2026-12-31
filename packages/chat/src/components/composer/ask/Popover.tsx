@@ -4,7 +4,9 @@ import { ChevronDown, CornerDownLeft, TriangleAlert } from 'lucide-react';
 import type { KeyboardEvent, ReactNode, RefObject } from 'react';
 import type { Agents } from 'librechat-data-provider';
 import type { findLiveAskUserQuestion } from '../../../core/ask';
+import type { AskAnswerStatus } from '../../../react/parts/ask';
 import { useComposerOverlay } from '../../../react/overlay';
+import { useSubmitFailure } from '../../approval/failure';
 import { isCancelKey } from '../../../core/shortcuts';
 import AskOptions from '../../parts/AskOptions';
 
@@ -137,13 +139,16 @@ function QuestionPanel({
     }
   }, [selected]);
 
+  let status: AskAnswerStatus = 'error';
+  if (exhausted) status = 'balance';
+  else if (unavailable) status = 'unavailable';
+  const failure = useSubmitFailure(liveAsk?.actionId ?? '', status, 'com_ui_ask_answer_error');
+
   if (!liveAsk) {
     return null;
   }
 
   const composerHasText = composerText.trim().length > 0;
-  const refused = unavailable ? 'com_ui_approval_not_sent' : 'com_ui_ask_answer_error';
-  const failure = exhausted ? 'com_error_token_balance_hidden' : refused;
 
   return (
     <div className="absolute bottom-full z-10 mb-2 w-full">
@@ -189,7 +194,7 @@ function QuestionPanel({
             className="text-text-warning flex shrink-0 items-center gap-1.5 px-2 pt-1 text-xs"
           >
             <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {localize(failure)}
+            {failure}
           </div>
         )}
         <div className="flex shrink-0 items-center justify-between gap-2 p-2">

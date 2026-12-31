@@ -16,6 +16,28 @@ export const SubagentNotice = {
     'A team was left out after a member was edited. Do not retry that team in the answer that started this task. A new answer will check the team again.',
 } as const;
 
+/** Why a call that waited for an answer ended early, where the person is told the reason. */
+export const LostCallReason = {
+  undelivered: 'before the answer reached it',
+  unanswered: 'because nobody answered its question in time',
+} as const;
+
+/** What the model reads of a call that ended before its tool did. */
+export const formatLostCall = (server: string, tool: string, reason: string): string =>
+  `The call of \`${tool}\` on the server "${server}" ended ${reason}. The tool may ` +
+  'have done a part of its work. Do not call it again unless the user asks for it.';
+
+const LOST_CALL =
+  /The call of `[^`]+` on the server ".+" ended (.+)\. The tool may have done a part /;
+
+/** Reads why a call ended early from what {@link formatLostCall} wrote into its output. */
+export function readLostCall(output: string): keyof typeof LostCallReason | 'other' | undefined {
+  const reason = LOST_CALL.exec(output)?.[1];
+  if (reason == null) return undefined;
+  if (reason === LostCallReason.undelivered) return 'undelivered';
+  return reason === LostCallReason.unanswered ? 'unanswered' : 'other';
+}
+
 const TOOL_CALL_ERROR_PREFIX = /^Error:\s*(?:\[[^\]]*\]\s*)*tool call failed:\s*/i;
 
 export function hasToolCallErrorPrefix(text: string): boolean {

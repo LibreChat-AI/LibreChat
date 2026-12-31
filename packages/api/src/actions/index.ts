@@ -1,4 +1,5 @@
 export * from './body';
+export * from './callback';
 export * from './credentials';
 export * from './crypto';
 export * from './deletion';

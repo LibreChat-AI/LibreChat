@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as wait } from 'node:timers/promises';
+import { LostCallReason, formatLostCall } from 'librechat-data-provider';
 import { SdkError, SdkErrorCode, isInputRequiredResult } from '@modelcontextprotocol/client';
 import type {
   InputRequiredResult,
@@ -96,10 +97,7 @@ const WITHDRAW_MS = 5_000;
 /** A kept call that ended before its tool did. It is never sent again by itself. */
 export class KeptCallError extends Error {
   constructor(serverName: string, toolName: string, reason: string) {
-    super(
-      `The call of \`${toolName}\` on the server "${serverName}" ended ${reason}. The tool may ` +
-        'have done a part of its work. Do not call it again unless the user asks for it.',
-    );
+    super(formatLostCall(serverName, toolName, reason));
     this.name = 'KeptCallError';
   }
 }
@@ -469,7 +467,7 @@ export class KeptCall {
     const round = ++this.round;
     this.shown = { reply, round };
     this.expiry = setTimeout(
-      () => this.endBecause('because nobody answered its question in time'),
+      () => this.endBecause(LostCallReason.unanswered),
       this.options.access.maxMs,
     );
     this.expiry.unref();
@@ -624,7 +622,7 @@ export class KeptCall {
 }
 
 const createLostError = ({ serverName, toolName }: CallOwner) =>
-  new KeptCallError(serverName, toolName, 'before the answer reached it');
+  new KeptCallError(serverName, toolName, LostCallReason.undelivered);
 
 /**
  * The question handler of a connection that says it can answer. A question that came outside the

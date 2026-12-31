@@ -8,7 +8,7 @@ import { isCancelKey, isReboundSubmitChord, splitOtherOption } from '../../../co
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import useAskQuestionsForm from '../../../react/parts/questionsForm';
-import { getSubmitFailure } from '../../../react/parts/ask';
+import { useSubmitFailure } from '../../approval/failure';
 import { localizeQuestion } from './remote';
 import AutoHeight from '../AutoHeight';
 import AskOptions from '../AskOptions';
@@ -49,7 +49,7 @@ export default function AskUserQuestions({
   const localize = useLocalize();
   const promptId = useId();
   const form = useAskQuestionsForm(actionId, questions, submitAskAnswer);
-  const failure = getSubmitFailure(form.status, 'com_ui_ask_answer_error');
+  const failure = useSubmitFailure(actionId, form.status, 'com_ui_ask_answer_error');
   const composerBindings = useOptionalChatSurface()?.composerBindings;
   const { goToStep, selectOption } = form;
 
@@ -421,7 +421,7 @@ export default function AskUserQuestions({
           {failure && (
             <div className="text-text-warning flex items-center gap-1.5 pt-2 text-xs">
               <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {localize(failure)}
+              {failure}
             </div>
           )}
           {showRemaining && (

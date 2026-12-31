@@ -6,7 +6,10 @@ import {
   ContentTypes,
   ErrorTypes,
 } from 'librechat-data-provider';
+import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { AssistantRun } from '../protection/assistant';
+import type { ThinkingShare } from './completion';
+import { readThinkingShare } from './completion';
 
 /**
  * Gemini's raw finish reasons for a call that stopped at its output budget. `CONTINUATION` ends a
@@ -32,6 +35,7 @@ export interface ModelOutputWithFinishReason {
    */
   response_metadata?: Record<string, unknown>;
   additional_kwargs?: Record<string, unknown>;
+  usage_metadata?: UsageMetadata;
 }
 
 /**
@@ -88,6 +92,8 @@ const ENDING_ERRORS: Partial<Record<ModelCallEnding, ErrorTypes>> = {
 /** The latest answer call's ending per agent node, filled at model end. */
 export interface OutputTruncationSink {
   calls?: Record<string, ModelCallEnding>;
+  /** What the call of an agent that wrote no answer spent on thinking, where that was reported. */
+  thinking?: Record<string, ThinkingShare | undefined>;
 }
 
 /** A response content part as far as settling needs to write one. */
@@ -286,14 +292,17 @@ export function recordModelTruncation(
     return;
   }
   const node = typeof metadata?.langgraph_node === 'string' ? metadata.langgraph_node : '';
-  sink.calls = { ...sink.calls, [node]: getModelCallEnding(output) };
+  const ending = getModelCallEnding(output);
+  const thinking = ending === 'exhausted' ? readThinkingShare(output?.usage_metadata) : undefined;
+  sink.calls = { ...sink.calls, [node]: ending };
+  sink.thinking = { ...sink.thinking, [node]: thinking };
 }
 
 /**
  * Settles a finished run's output truncation into its response, returning the fields the response
  * row persists. An agent whose latest call wrote no answer text adds an error part carrying only
  * the code for why (`output_budget_exhausted`, or a Gemini stop such as a malformed tool call),
- * one per distinct code, after the reasoning already in `contentParts`. Otherwise an answer cut off
+ * with the tokens that went into thinking when one agent alone ran out, one per distinct code, after the reasoning already in `contentParts`. Otherwise an answer cut off
  * mid-way finishes as `length`, which offers Continue. A continued row finishes as `stop` in every
  * other case, so a finish reason stored by the segment it continues does not survive the
  * continuation.
@@ -311,10 +320,13 @@ export function settleOutputTruncation(
       codes.add(code);
     }
   }
+  const alone = endings.filter((ending) => ending === 'exhausted').length === 1;
+  const thinking = alone ? Object.values(sink?.thinking ?? {}).find(Boolean) : undefined;
   for (const code of codes) {
+    const share = code === ErrorTypes.OUTPUT_BUDGET_EXHAUSTED ? thinking : undefined;
     contentParts.push({
       type: ContentTypes.ERROR,
-      [ContentTypes.ERROR]: JSON.stringify({ type: code }),
+      [ContentTypes.ERROR]: JSON.stringify({ type: code, ...share }),
     });
   }
   if (endings.includes('filtered')) {
@@ -327,6 +339,28 @@ export function settleOutputTruncation(
   return continued || run?.Graph?.providerTextProtection?.batching != null
     ? { finish_reason: 'stop' }
     : undefined;
+}
+
+/** The values by which `@librechat/agents` knows that a call stopped at its output limit. */
+const LENGTH_STOP = /^(?:max_?tokens?|max_output_tokens|length)$/i;
+
+/** Whether a call stopped at its output limit with a tool call open, which the SDK then throws on. */
+export function isToolCallTruncated(output?: ModelOutputWithFinishReason | null): boolean {
+  const meta = output?.response_metadata;
+  const nested = (value: unknown, key: string): unknown =>
+    value != null && typeof value === 'object' ? Reflect.get(value, key) : undefined;
+  return (
+    hasToolCalls(output) &&
+    [
+      meta?.stopReason,
+      meta?.stop_reason,
+      meta?.finish_reason,
+      meta?.finishReason,
+      nested(meta?.messageStop, 'stopReason'),
+      nested(meta?.incomplete_details, 'reason'),
+      output?.additional_kwargs?.stop_reason,
+    ].some((reason) => typeof reason === 'string' && LENGTH_STOP.test(reason.trim()))
+  );
 }
 
 const MAX_TRUNCATION_CAUSE_DEPTH = 4;
