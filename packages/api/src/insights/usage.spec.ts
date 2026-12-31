@@ -50,6 +50,7 @@ function fixture() {
     agents: new Map([['agent_a', 'Support helper']]),
     servers: [],
   }));
+  const editor = { use: true, edit: false, manage: false };
   const handler = createUsageHandler({
     isInsightsEnabled: () => false,
     resolveAccess: createInsightsAccessResolver({
@@ -68,7 +69,11 @@ function fixture() {
           ? [{ principalType: PrincipalType.ROLE, principalId: 'analyst' }]
           : []),
       ],
-      hasCapabilityForPrincipals: async () => false,
+      getRoleByName: async () => ({ permissions: { AGENTS: { USE: editor.use } } }),
+      getEffectivePermissions: async () =>
+        PermissionBits.VIEW | (editor.edit ? PermissionBits.EDIT : 0),
+      hasCapabilityForPrincipals: async ({ capability }) =>
+        capability === 'manage:agents' && editor.manage,
       findAccessibleResources: async (principals, _type, required, ids) => {
         const granted = principals.some(
           ({ principalType, principalId }) =>
@@ -100,7 +105,7 @@ function fixture() {
     );
   });
   const client = request(app);
-  return { client, viewer, totals, settings, toolRating, getToolResults, getUsageCalls };
+  return { client, viewer, totals, settings, toolRating, getToolResults, getUsageCalls, editor };
 }
 
 it('limits small audiences for owners only and rechecks access every time', async () => {
@@ -245,3 +250,21 @@ it.each(['sections', 'tools', 'fixes'])(
     await client.get(url + 'agent_a').expect(404);
   },
 );
+
+it('offers the selected agent editor only while the viewer can open it', async () => {
+  const { client, viewer, editor } = fixture();
+  const report = async () =>
+    (await client.get('/fixes?days=7&scope=agents&agentIds=agent_a').expect(200)).body;
+  viewer.id = 'viewer';
+  expect(await report()).toMatchObject({ canOpenAgent: false, items: [{ tool: 'web_search' }] });
+  editor.edit = true;
+  expect(await report()).toMatchObject({ canOpenAgent: true });
+  editor.use = false;
+  expect(await report()).toMatchObject({ canOpenAgent: false });
+  editor.use = true;
+  editor.edit = false;
+  viewer.role = SystemRoles.ADMIN;
+  expect(await report()).toMatchObject({ canOpenAgent: false });
+  editor.manage = true;
+  expect(await report()).toMatchObject({ canOpenAgent: true });
+});

@@ -103,6 +103,8 @@ export type ToolFix = {
   since?: string;
 };
 export type ToolFixes = {
+  /** Whether the selected agent can be opened in the workspace editor. */
+  canOpenAgent?: boolean;
   items: ToolFix[];
   /** Whether results are checked, so that reasons from the check can appear. */
   checked: boolean;

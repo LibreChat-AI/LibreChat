@@ -9,6 +9,8 @@ const createDeps = (enabled = true): jest.Mocked<InsightsAgentAccessDeps> =>
   ({
     isInsightsEnabled: jest.fn().mockReturnValue(enabled),
     getAgents: jest.fn().mockResolvedValue([agentA, agentB]),
+    getRoleByName: jest.fn().mockResolvedValue({ permissions: { AGENTS: { USE: true } } }),
+    getEffectivePermissions: jest.fn().mockResolvedValue(PermissionBits.VIEW),
     getUserPrincipals: jest
       .fn()
       .mockResolvedValue([

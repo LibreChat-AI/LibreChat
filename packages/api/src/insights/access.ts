@@ -1,7 +1,17 @@
 import { SystemCapabilities } from '@librechat/data-schemas';
-import { PermissionBits, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
+import {
+  PermissionBits,
+  PrincipalType,
+  ResourceType,
+  SystemRoles,
+  hasPermissions,
+  PermissionTypes,
+  Permissions,
+} from 'librechat-data-provider';
 import type { InsightsScope, TInsightsAgent } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
+import type { CheckAccessParams } from '~/middleware/access';
+import { checkAccess } from '~/middleware/access';
 
 type Principal = { principalType: PrincipalType; principalId?: string | Types.ObjectId };
 type AgentRecord = {
@@ -25,6 +35,8 @@ export type InsightsAccess = {
   enabled: boolean;
   scopes: InsightsScope[];
   agents: TInsightsAgent[];
+  /** Only the selected fixes report requests an editor destination. */
+  canOpenAgent?: boolean;
 };
 
 export type InsightsAgentAccessDeps = {
@@ -42,9 +54,15 @@ export type InsightsAgentAccessDeps = {
   }) => Promise<Principal[]>;
   hasCapabilityForPrincipals: (input: {
     principals: Principal[];
-    capability: typeof SystemCapabilities.READ_INSIGHTS;
+    capability: typeof SystemCapabilities.READ_INSIGHTS | typeof SystemCapabilities.MANAGE_AGENTS;
     tenantId?: string;
   }) => Promise<boolean>;
+  getRoleByName: CheckAccessParams['getRoleByName'];
+  getEffectivePermissions: (
+    principals: Principal[],
+    resourceType: ResourceType,
+    resourceId: string,
+  ) => Promise<number>;
   findAccessibleResources: (
     principals: Principal[],
     resourceType: ResourceType,
@@ -73,6 +91,7 @@ const none: InsightsAccess = { enabled: true, scopes: [], agents: [] };
 export type InsightsAccessOptions = {
   /** `interface.insights`: whether administrators read Insights without `ENABLE_INSIGHTS`. */
   adminDefault?: boolean;
+  editorFor?: string;
 };
 
 export function hasAdminInsights(
@@ -86,27 +105,61 @@ export function hasAdminInsights(
 export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
   return async (
     user: InsightsAccessUser,
-    { adminDefault = true }: InsightsAccessOptions = {},
+    { adminDefault = true, editorFor }: InsightsAccessOptions = {},
   ): Promise<InsightsAccess> => {
     const tenantFilter = user.tenantId
       ? { tenantId: user.tenantId }
       : { tenantId: { $exists: false } };
     const enabled = deps.isInsightsEnabled();
 
+    const getPrincipals = () =>
+      deps.getUserPrincipals({
+        userId: user.id,
+        role: user.role,
+        idOnTheSource: user.idOnTheSource,
+      });
+    const result = async (
+      agents: AgentRecord[],
+      scopes: InsightsScope[],
+      loaded?: Principal[],
+    ): Promise<InsightsAccess> => {
+      const access = { enabled: true, scopes, agents: sortChoices(agents) };
+      const target = editorFor && agents.find(({ id }) => id === editorFor);
+      if (!target) return access;
+
+      // The workspace reads both the basic record and its expanded editor. The panel
+      // only allows the manage-agents bypass for administrators.
+      const principals = loaded ?? (await getPrincipals());
+      const [use, bits, manage] = await Promise.all([
+        checkAccess({
+          user,
+          permissionType: PermissionTypes.AGENTS,
+          permissions: [Permissions.USE],
+          getRoleByName: deps.getRoleByName,
+        }),
+        deps.getEffectivePermissions(principals, ResourceType.AGENT, target._id.toString()),
+        user.role === SystemRoles.ADMIN &&
+          deps.hasCapabilityForPrincipals({
+            principals,
+            capability: SystemCapabilities.MANAGE_AGENTS,
+            tenantId: user.tenantId,
+          }),
+      ]);
+      const canOpenAgent =
+        use && (manage || hasPermissions(bits, PermissionBits.VIEW | PermissionBits.EDIT));
+      return { ...access, canOpenAgent };
+    };
+
     if (hasAdminInsights(user.role, adminDefault, enabled)) {
       const agents = await deps.getAgents(tenantFilter, '_id id name tenantId avatar');
-      return { enabled: true, scopes: ['all', 'agents'], agents: sortChoices(agents) };
+      return result(agents, ['all', 'agents']);
     }
     if (!enabled) {
       return disabled;
     }
 
     const agentsPromise = deps.getAgents(tenantFilter, '_id id name tenantId avatar');
-    const principals = await deps.getUserPrincipals({
-      userId: user.id,
-      role: user.role,
-      idOnTheSource: user.idOnTheSource,
-    });
+    const principals = await getPrincipals();
     const [agents, hasGlobalAccess] = await Promise.all([
       agentsPromise,
       deps.hasCapabilityForPrincipals({
@@ -116,7 +169,7 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
       }),
     ]);
     if (hasGlobalAccess) {
-      return { enabled: true, scopes: ['all', 'agents'], agents: sortChoices(agents) };
+      return result(agents, ['all', 'agents'], principals);
     }
     if (agents.length === 0) {
       return none;
@@ -133,8 +186,6 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
     );
     const allowed = new Set(resourceIds.map((id) => id.toString()));
     const accessible = agents.filter((agent) => allowed.has(agent._id.toString()));
-    return accessible.length > 0
-      ? { enabled: true, scopes: ['agents'], agents: sortChoices(accessible) }
-      : none;
+    return accessible.length > 0 ? result(accessible, ['agents'], principals) : none;
   };
 }

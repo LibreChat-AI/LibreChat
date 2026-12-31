@@ -123,7 +123,7 @@ export default function Tools({ period, locale }: Props) {
         <EmptyState icon={SectionIcons.insights} title={localize('com_ui_tool_results_none')} />
       )}
       {rows.length > 0 && (
-        <div className="-mx-4 -mb-4 overflow-x-auto tabular-nums @xl/insights:-mx-5 @xl/insights:-mb-5">
+        <div className="-mx-4 overflow-x-auto tabular-nums">
           <Table unwrapped className="table-fixed" aria-label={localize('com_ui_tool_results')}>
             <TableHeader filled={false}>
               <TableRow interactive={false}>

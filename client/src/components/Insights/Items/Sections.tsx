@@ -78,7 +78,13 @@ export default function Sections({ agentId, range, period, locale, fallback }: P
   if (!query.data) return <Skeleton className="h-72 rounded-xl" />;
   const empty = agentId && query.data[0]?.empty;
   if (empty && !staleFailure) {
-    return <EmptyState icon={SectionIcons.insights} title={localize(messages[empty])} />;
+    return (
+      <EmptyState
+        icon={SectionIcons.insights}
+        title={localize(messages[empty])}
+        description={empty === 'outside' ? localize('com_insights_empty_period_detail') : undefined}
+      />
+    );
   }
   const scope = JSON.stringify([user.tenantId, user.id, user.role, selection]);
   return (

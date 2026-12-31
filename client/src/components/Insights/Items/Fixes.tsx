@@ -106,7 +106,12 @@ export default function Fixes({ agentId, range, period, locale }: Props) {
         </p>
       )}
       {data != null && data.items.length > 0 && (
-        <List agentId={agentId} items={data.items} locale={locale} />
+        <List
+          agentId={agentId}
+          items={data.items}
+          locale={locale}
+          canOpenAgent={query.isSuccess && data.canOpenAgent === true}
+        />
       )}
     </Card>
   );
@@ -126,7 +131,11 @@ function Help({ off }: { off: boolean }) {
 type Target = { to: string; label: TranslationKeys };
 
 /** Where a line's button leads. Only a page that the viewer can open is offered. */
-function useTarget(servers: MCPServersListResponse | undefined, agentId?: string) {
+function useTarget(
+  servers: MCPServersListResponse | undefined,
+  canOpenAgent: boolean,
+  agentId?: string,
+) {
   /* Beside the chat these pages have no address: the route returns to the chat. */
   const workspace = useWorkspace();
   const sections = new Set(useUnifiedSidebarLinks().map(({ id }) => id));
@@ -148,6 +157,7 @@ function useTarget(servers: MCPServersListResponse | undefined, agentId?: string
         !Object.hasOwn(servers, server) ||
         !sections.has('mcp-builder'))
     ) {
+      if (agentId && (!canOpenAgent || id !== agentId)) return;
       const to = `/workspace/agents?agent=${encodeURIComponent(id)}`;
       return sections.has('agents') ? { to, label: 'com_ui_fixes_open_agent' } : undefined;
     }
@@ -164,15 +174,26 @@ function useTarget(servers: MCPServersListResponse | undefined, agentId?: string
   };
 }
 
-function List({ items, locale, agentId }: { items: ToolFix[]; locale: string; agentId?: string }) {
+function List({
+  items,
+  locale,
+  agentId,
+  canOpenAgent,
+}: {
+  items: ToolFix[];
+  locale: string;
+  agentId?: string;
+  canOpenAgent: boolean;
+}) {
   const { data: servers } = useMCPServersQuery();
-  const target = useTarget(servers, agentId);
+  const target = useTarget(servers, canOpenAgent, agentId);
   return (
     <ul className="divide-border-light -my-2.5 flex flex-col divide-y">
       {items.map((fix) => (
         <Line
           key={JSON.stringify([fix.reason, fix.server, fix.tool, fix.agent?.id])}
           fix={fix}
+          selected={!!agentId}
           locale={locale}
           target={target(fix)}
           server={(fix.server && servers?.[fix.server]?.title?.trim()) || fix.server}
@@ -184,11 +205,13 @@ function List({ items, locale, agentId }: { items: ToolFix[]; locale: string; ag
 
 function Line({
   fix,
+  selected,
   locale,
   server,
   target,
 }: {
   fix: ToolFix;
+  selected: boolean;
   locale: string;
   /** The name that the server has in the server list. */
   server?: string;
@@ -211,8 +234,9 @@ function Line({
   const rest = tool ?? localize('com_ui_fixes_tools', { count: fix.tools });
   const place = !agent && subject === server ? rest : server;
   let who: string | undefined;
-  if (!agent && every) who = localize('com_ui_fixes_every_agent');
-  else if (!agent && agents > 0) who = localize('com_ui_fixes_agents', { count: agents });
+  if (!selected && !agent && every) who = localize('com_ui_fixes_every_agent');
+  else if (!selected && !agent && agents > 0)
+    who = localize('com_ui_fixes_agents', { count: agents });
   const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const since =
     fix.since && localize('com_ui_fixes_since', { date: date.format(new Date(fix.since)) });

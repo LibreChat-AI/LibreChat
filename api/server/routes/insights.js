@@ -15,6 +15,8 @@ const isInsightsEnabled = () => isEnabled(process.env.ENABLE_INSIGHTS);
 const resolveAccess = createInsightsAccessResolver({
   isInsightsEnabled,
   getAgents: db.getAgents,
+  getRoleByName: db.getRoleByName,
+  getEffectivePermissions: db.getEffectivePermissions,
   getUserPrincipals: db.getUserPrincipals,
   hasCapabilityForPrincipals: db.hasCapabilityForPrincipals,
   findAccessibleResources: db.findAccessibleResources,

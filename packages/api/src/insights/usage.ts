@@ -146,14 +146,19 @@ export function createUsageHandler(deps: Deps) {
 
       const { scope: requested, agentIds, ...query } = req.query;
       let agentId: string | undefined;
+      let canOpenAgent = false;
       if (requested != null || agentIds != null) {
         const parsed = selected.safeParse({ scope: requested, agentIds });
         if (!parsed.success || view === 'comparison') {
           res.sendStatus(400);
           return;
         }
-        const access = await deps.resolveAccess(user, { adminDefault: insights.enabled });
         agentId = parsed.data.agentIds;
+        const access = await deps.resolveAccess(user, {
+          adminDefault: insights.enabled,
+          editorFor: view === 'fixes' ? agentId : undefined,
+        });
+        canOpenAgent = access.canOpenAgent === true;
         if (
           !access.enabled ||
           !access.scopes.includes('agents') ||
@@ -199,6 +204,7 @@ export function createUsageHandler(deps: Deps) {
         const short = window.end.getTime() - window.start.getTime() < rules.minDays * day;
         const report: ToolFixes = {
           items: findFixes(calls, rules),
+          ...(agentId && { canOpenAgent }),
           checked: req.config?.endpoints?.agents?.toolRating?.enabled === true,
           partial: partial(window.start, since),
           ...(short && { minDays: rules.minDays }),
