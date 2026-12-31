@@ -1,4 +1,5 @@
 const { maxWorkers, workerIdleMemoryLimit } = require('../config/jest.workers.cjs');
+const markdown = require('../config/jest.markdown.cjs');
 const swcTransformer = require.resolve('../config/jest.swc.cjs');
 
 const esModules = [
@@ -25,6 +26,7 @@ const esModules = [
   'domutils',
   'dom-serializer',
   'entities',
+  ...markdown,
 ].join('|');
 
 module.exports = {
