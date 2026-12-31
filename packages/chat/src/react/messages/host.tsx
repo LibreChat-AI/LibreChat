@@ -1,6 +1,7 @@
 import { memo, useRef, createContext, useContext } from 'react';
 import type {
   Agent,
+  Agents,
   AgentDisplay,
   TFile,
   TMessage,
@@ -220,7 +221,26 @@ export type MessageUsageProps = {
 
 /** The answer so far of a run that this page did not start. `messageId` is the id it is stored
  *  under, and `startedAt` when the run began. */
-export type LiveAnswer = Pick<TMessage, 'messageId' | 'content'> & { startedAt?: number };
+export type LiveAnswer = Pick<TMessage, 'messageId' | 'content'> & {
+  startedAt?: number;
+  /** Set while the run waits for its owner, with the page where the owner answers it. */
+  waiting?: AnswerWaiting;
+  /** Stops the run, for one that can be stopped from here. */
+  stop?: AnswerStop;
+};
+
+export type AnswerStop = {
+  run: () => void;
+  isPending: boolean;
+  /** The last try failed, so the control offers another one. */
+  isError: boolean;
+};
+
+export type AnswerWaiting = {
+  /** What the run asks. */
+  payload: Agents.HumanInterruptPayload;
+  href: string;
+};
 
 /**
  * Everything the message list reads from the app: viewer preferences, and render slots for the

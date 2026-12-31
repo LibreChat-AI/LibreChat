@@ -83,6 +83,7 @@ jest.mock('~/hooks/Chat/target', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
+  useAnsweringRun: () => undefined,
   useCachedMessages: () => ({ data: null }),
   useProjectQuery: () => ({ data: undefined }),
 }));

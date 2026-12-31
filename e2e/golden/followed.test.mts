@@ -239,3 +239,25 @@ test('an open chat gets the answer around each approval', { timeout }, async () 
     assert.equal(at(page.frames.at(-1)?.data, 'final'), true);
   }
 });
+
+test('an open chat is told that its owner stopped a waiting run', { timeout }, async () => {
+  const { ended } = await begin('background', true);
+  const response = text(await ended, 'id');
+  const { run } = await until('the chat', active);
+  const page = await follow(run);
+  await shows(page, 'on_pending_action');
+  await remote.poll(response, (body) => at(body, 'required_action') != null);
+  const jobs = await harness.client.expect('/api/agents/chat/active', own());
+  assert.deepEqual(at(jobs, 'stoppableRunIds'), [run]);
+  await harness.client.expect(`/api/agents/responses/${response}/cancel`, { ...own(), body: {} });
+  await page.ended;
+  assert.equal(at(page.frames.at(-1)?.data, 'final'), true, sent(page).slice(-1500));
+  assert.equal(at((await remote.poll(response)).body, 'status'), 'cancelled');
+});
+
+test('the owner is offered no stop for a run that has no route for it', { timeout }, async () => {
+  await begin('completions', false);
+  await until('the chat', active);
+  const jobs = await harness.client.expect('/api/agents/chat/active', own());
+  assert.equal(at(jobs, 'stoppableRunIds'), undefined);
+});

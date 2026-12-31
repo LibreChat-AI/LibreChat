@@ -44,11 +44,12 @@ export function createActiveJobsHandler({
         logger.warn('[schedules] scheduled chat not read:', getSafeErrorMetadata(error));
         return undefined;
       });
-    const [{ activeJobIds, waitingJobIds = [], besideJobIds: helpers = [], answering }, scheduled] =
-      await Promise.all([
-        jobs.getActiveChatsForUser(user.id, user.tenantId),
-        typeof chat === 'string' && chat ? readScheduled(chat) : undefined,
-      ]);
+    const [running, scheduled] = await Promise.all([
+      jobs.getActiveChatsForUser(user.id, user.tenantId),
+      typeof chat === 'string' && chat ? readScheduled(chat) : undefined,
+    ]);
+    const { activeJobIds, waitingJobIds = [], besideJobIds: helpers = [] } = running;
+    const { answering, stoppableRunIds } = running;
     const candidates = new Set(helpers);
     for (const id of [
       ...getChildren().unstreamedChats(user.id, user.tenantId),
@@ -69,6 +70,7 @@ export function createActiveJobsHandler({
       ...(besideJobIds.length && { besideJobIds }),
       ...(waitingJobIds.length > 0 && { waitingJobIds }),
       ...(Object.keys(answering).length > 0 && { answering }),
+      ...(stoppableRunIds && { stoppableRunIds }),
       ...(scheduled && { scheduled }),
     });
   };

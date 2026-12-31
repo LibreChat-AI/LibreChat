@@ -31,7 +31,8 @@ const KIND_LABELS: Record<ApprovalPreview['kind'], string> = {
   generic: 'com_ui_proposed_arguments',
 };
 
-function previewTitle(preview: ApprovalPreview, localize: ApprovalReviewCopy): string {
+/** What a paused call is called, on every surface that names one. */
+export function previewTitle(preview: ApprovalPreview, localize: ApprovalReviewCopy): string {
   if (preview.kind === 'command') return localize('com_ui_review_run_command');
   if (preview.skill != null) return localize('com_ui_review_improve_skill', { 0: preview.skill });
   if (preview.kind === 'create') {

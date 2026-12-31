@@ -8,6 +8,10 @@ import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettin
 import { ChatTransportContext } from '~/Providers/ChatTransportContext';
 import useAnswer from '../answer';
 
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { id: 'user-1' } }),
+}));
+
 const CHAT = 'chat-1';
 const RUN = 'resp_1';
 const row = (messageId: string, isCreatedByUser: boolean, parentMessageId: string): TMessage => ({
@@ -45,7 +49,7 @@ const snapshot = {
   data: { sync: true, resumeState: resumed, pendingEvents: [] },
 } as unknown as ChatEvent;
 
-function follow(answering?: Record<string, string[]>) {
+function follow(answering?: Record<string, string[]>, stoppableRunIds?: string[]) {
   const streams: { url: string; options: ChatTransportOptions }[] = [];
   const transport = {
     stream: () => ({
@@ -56,16 +60,22 @@ function follow(answering?: Record<string, string[]>) {
       },
     }),
   } as unknown as Transport;
-  const status = jest.spyOn(request, 'get').mockResolvedValue({
-    active: true,
-    streamId: RUN,
-    createdAt: 1_000,
-    generationProtocolVersion: 2,
-  });
+  const review = jest.fn(async (): Promise<object> => ({}));
+  const status = jest
+    .spyOn(request, 'get')
+    .mockImplementation(async (url: string) =>
+      url.endsWith('/review')
+        ? review()
+        : { active: true, streamId: RUN, createdAt: 1_000, generationProtocolVersion: 2 },
+    );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const read = jest.fn(async () => [QUESTION, STORED]);
   queryClient.setQueryData([QueryKeys.messages, CHAT], [QUESTION]);
-  queryClient.setQueryData([QueryKeys.activeJobs], { activeJobIds: [], answering });
+  queryClient.setQueryData([QueryKeys.activeJobs], {
+    activeJobIds: [],
+    answering,
+    stoppableRunIds,
+  });
   const settings = { ...defaultChatSettings, auth: { token: 'token', isAuthenticated: true } };
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
@@ -84,7 +94,7 @@ function follow(answering?: Record<string, string[]>) {
   };
   const hook = renderHook(useBoth, { wrapper });
   const send = (event: ChatEvent) => act(async () => streams[0].options.onEvent(event));
-  return { ...hook, queryClient, streams, status, read, send, drawn };
+  return { ...hook, queryClient, streams, status, review, read, send, drawn };
 }
 
 afterEach(() => jest.restoreAllMocks());
@@ -195,4 +205,69 @@ it('looks again for the error of a failed run, which is stored after its end is 
   expect(read).toHaveBeenCalledTimes(2);
   for (const { answer, messages } of drawn)
     expect(messages.length > 1 || answer?.content?.length === 1).toBe(true);
+});
+
+it('says that the run waits, with the page to answer on, until it goes on', async () => {
+  const { result, streams, review, send } = follow({ [CHAT]: [RUN] });
+  review.mockResolvedValue({
+    responseId: RUN,
+    status: 'in_progress',
+    canSubmitDecision: true,
+    pendingAction: pause,
+  });
+  await waitFor(() => expect(streams).toHaveLength(1));
+  await send({ type: 'open' } as ChatEvent);
+  await send(snapshot);
+  await waitFor(() => expect(result.current?.content).toHaveLength(1));
+  expect(result.current?.waiting).toBeUndefined();
+  expect(review).not.toHaveBeenCalled();
+
+  await send({ type: 'pending_action', data: pause } as unknown as ChatEvent);
+  await waitFor(() =>
+    expect(result.current?.waiting).toEqual({
+      payload: pause.payload,
+      href: expect.stringMatching(/\/responses\/resp_1\/review$/),
+    }),
+  );
+  expect(result.current?.content).toHaveLength(1);
+
+  await send({
+    type: 'step',
+    data: { event: 'on_run_step_completed', data: { result: { id: 'step_1', index: 1 } } },
+  } as unknown as ChatEvent);
+  await waitFor(() => expect(result.current?.waiting).toBeUndefined());
+});
+
+it('does not say so once the request can no longer be answered', async () => {
+  const { result, streams, review, send } = follow({ [CHAT]: [RUN] });
+  review.mockResolvedValue({ responseId: RUN, status: 'in_progress', canSubmitDecision: false });
+  await waitFor(() => expect(streams).toHaveLength(1));
+  await send({ type: 'open' } as ChatEvent);
+  await send({ type: 'pending_action', data: pause } as unknown as ChatEvent);
+  await waitFor(() => expect(review).toHaveBeenCalled());
+  await act(async () => undefined);
+  expect(result.current?.waiting).toBeUndefined();
+});
+
+it('stops only a run that its owner can stop, through its own route', async () => {
+  const others = follow({ [CHAT]: [RUN] }, ['resp_2']);
+  await waitFor(() => expect(others.streams).toHaveLength(1));
+  expect(others.result.current?.stop).toBeUndefined();
+  others.unmount();
+
+  const { result } = follow({ [CHAT]: [RUN] }, [RUN]);
+  const post = jest.spyOn(request, 'post').mockRejectedValueOnce(new Error('offline'));
+  await waitFor(() => expect(result.current?.stop).toBeDefined());
+  act(() => result.current?.stop?.run());
+  await waitFor(() =>
+    expect(result.current?.stop).toMatchObject({ isError: true, isPending: false }),
+  );
+
+  post.mockResolvedValueOnce({ id: RUN, status: 'cancelled' });
+  act(() => result.current?.stop?.run());
+  await waitFor(() =>
+    expect(result.current?.stop).toMatchObject({ isError: false, isPending: true }),
+  );
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[0][0]).toMatch(/\/api\/agents\/responses\/resp_1\/cancel$/);
 });

@@ -34,6 +34,7 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import useScheduledAnswer from '~/hooks/Chat/scheduled';
+import useWithoutUnderWay from '~/hooks/Chat/underWay';
 import { joinFailures } from '~/hooks/useLoadFailure';
 import PlaygroundHost from './Playground/Host';
 import { branchMemory } from '~/utils/branch';
@@ -121,7 +122,9 @@ function ChatViewScreen({
   configuredFooter,
   submission,
 }: ChatViewScreenProps) {
-  const { messages, isLoading, isFetching } = useChatSessionMessages(conversationId, index);
+  const session = useChatSessionMessages(conversationId, index);
+  const { isLoading, isFetching } = session;
+  const messages = useWithoutUnderWay(session.messages, conversationId);
   const pauses = useDrawnAskPauses(messages);
   useBranchRecall({
     conversationId,

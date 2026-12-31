@@ -85,6 +85,7 @@ export interface BackgroundResponsesHostDependencies
     | 'isRedis'
     | 'isPublishing'
     | 'abortJob'
+    | 'endWatch'
     | 'getResumeState'
     | 'finishProviderTerminalPersistence'
   >;
