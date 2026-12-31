@@ -62,6 +62,7 @@ jest.mock('@librechat/api', () => ({
   handleSTTServiceError: jest.requireActual('@librechat/api').handleSTTServiceError,
   extractSTTResponseText: jest.requireActual('@librechat/api').extractSTTResponseText,
   assertUsableSTTTranscript: jest.requireActual('@librechat/api').assertUsableSTTTranscript,
+  STTRefusalError: jest.requireActual('@librechat/api').STTRefusalError,
   removeStagedUpload: jest.requireActual('@librechat/api').removeStagedUpload,
 }));
 jest.mock('librechat-data-provider', () => ({
@@ -528,7 +529,7 @@ describe('STT transcript content filtering', () => {
 
     expect(res.sendStatus).toHaveBeenCalledWith(500);
     expect(logger.error).toHaveBeenCalledWith(
-      '[STT] An error occurred while processing the audio:',
+      '[STT] An error occurred while processing the audio (status 503):',
       { type: 'Error', status: 503 },
     );
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(rawProviderDetail);
@@ -734,7 +735,7 @@ describe('STT OpenAI language fallback and extraParams integration', () => {
     expect(text).toBe('');
   });
 
-  it('returns 400 com_error_files_no_readable_text from processSpeechToText for silent audio', async () => {
+  it('returns 400 EMPTY_EXTRACTED_TEXT without error logging from processSpeechToText for silent audio', async () => {
     axios.post.mockResolvedValueOnce({ status: 200, data: { text: '   ' } });
     const service = new STTService();
     const res = createResponse();
@@ -742,7 +743,49 @@ describe('STT OpenAI language fallback and extraParams integration', () => {
     await service.processSpeechToText(createRequest(baseOpenAISchema, ''), res);
 
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith({ message: 'com_error_files_no_readable_text' });
+    expect(res.json).toHaveBeenCalledWith({
+      code: 'EMPTY_EXTRACTED_TEXT',
+      message: 'com_error_files_no_readable_text',
+    });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('maps Azure local size and format refusals to 413 and 415 in processSpeechToText', async () => {
+    const azureReq = (mimetype) => ({
+      config: {
+        speech: {
+          stt: {
+            azureOpenAI: {
+              instanceName: 'inst',
+              apiKey: 'sk',
+              deploymentName: 'dep',
+              apiVersion: '2024',
+            },
+          },
+        },
+      },
+      file: { path: '/tmp/audio.webm', originalname: 'audio.webm', mimetype, size: 5 },
+      body: {},
+    });
+    const service = new STTService();
+
+    readFileSpy.mockResolvedValueOnce(Buffer.alloc(25 * 1024 * 1024 + 1));
+    const oversizeRes = createResponse();
+    await service.processSpeechToText(azureReq('audio/wav'), oversizeRes);
+    expect(oversizeRes.status).toHaveBeenCalledWith(413);
+    expect(oversizeRes.json).toHaveBeenCalledWith({
+      code: 'STT_AUDIO_TOO_LARGE',
+      message: 'com_ui_speech_audio_too_large',
+    });
+
+    readFileSpy.mockResolvedValueOnce(Buffer.from('audio'));
+    const formatRes = createResponse();
+    await service.processSpeechToText(azureReq('audio/aac'), formatRes);
+    expect(formatRes.status).toHaveBeenCalledWith(415);
+    expect(formatRes.json).toHaveBeenCalledWith({
+      code: 'STT_UNSUPPORTED_AUDIO',
+      message: 'com_ui_speech_audio_unsupported',
+    });
   });
 
   it('still throws Missing data when the STT response omits the text field', async () => {

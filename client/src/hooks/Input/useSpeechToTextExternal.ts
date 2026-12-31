@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
+import { STTErrorCode } from 'librechat-data-provider';
+import type { TranslationKeys } from '../useLocalize';
 import { isSilent, END_SILENCE_MS, START_SILENCE_MS } from './silence';
 import { claimMicrophone, releaseMicrophone } from './microphone';
 import { useSpeechToTextMutation } from '~/data-provider';
@@ -41,6 +43,42 @@ export const getBestSupportedMimeType = (
 };
 
 type Take = { takeId?: number; unattended: boolean };
+
+type SpeechErrorResponse = {
+  response?: {
+    status?: unknown;
+    data?: unknown;
+  };
+};
+
+const getSpeechErrorToast = (
+  error: unknown,
+): { key: TranslationKeys; status: 'warning' | 'error' } => {
+  const response =
+    error != null && typeof error === 'object'
+      ? (error as SpeechErrorResponse).response
+      : undefined;
+  const data =
+    response?.data != null && typeof response.data === 'object'
+      ? (response.data as { code?: unknown })
+      : undefined;
+  const code = typeof data?.code === 'string' ? data.code : undefined;
+  const status = typeof response?.status === 'number' ? response.status : undefined;
+
+  if (code === STTErrorCode.EMPTY_TRANSCRIPT) {
+    return { key: 'com_ui_speech_no_speech', status: 'warning' };
+  }
+  if (code === STTErrorCode.AUDIO_TOO_LARGE || status === 413) {
+    return { key: 'com_ui_speech_audio_too_large', status: 'error' };
+  }
+  if (code === STTErrorCode.RATE_LIMITED || status === 429) {
+    return { key: 'com_ui_speech_busy', status: 'error' };
+  }
+  if (code === STTErrorCode.UNSUPPORTED_AUDIO || status === 415) {
+    return { key: 'com_ui_speech_audio_unsupported', status: 'error' };
+  }
+  return { key: 'com_ui_speech_transcription_failed', status: 'error' };
+};
 
 const useSpeechToTextExternal = (
   setText: (text: string, takeId?: number) => void,
@@ -136,11 +174,19 @@ const useSpeechToTextExternal = (
         if (!isMountedRef.current) {
           return;
         }
-        const extractedText = data.text;
+        const extractedText = typeof data?.text === 'string' ? data.text : '';
+        if (extractedText.trim().length === 0) {
+          if (takeRef.current != null && takeRef.current.takeId === takeId) {
+            showToast({ message: localize('com_ui_speech_no_speech'), status: 'warning' });
+          }
+          setIsRequestBeingMade(false);
+          onTranscriptionSettled(takeId);
+          return;
+        }
         setText(extractedText, takeId);
         setIsRequestBeingMade(false);
         onTranscriptionSettled(takeId);
-        if (autoSend && autoSendText > -1 && speechToText && extractedText.length > 0) {
+        if (autoSend && autoSendText > -1 && speechToText) {
           if (autoSendTimerRef.current != null) {
             clearTimeout(autoSendTimerRef.current);
             autoSendTimerRef.current = null;
@@ -151,10 +197,16 @@ const useSpeechToTextExternal = (
           }, autoSendText * 1000);
         }
       },
-      /* The server answers a provider failure, an empty transcript and audio too
-         short to transcribe with the same bare 500, so the toast names no cause. */
-      onError: () => {
-        showToast({ message: localize('com_ui_speech_transcription_failed'), status: 'error' });
+      /* Empty transcripts use the calm no-speech warning; actionable refusals name only the
+         safe localized cause, and unexpected failures keep the generic error toast. */
+      onError: (error) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        if (takeRef.current != null && takeRef.current.takeId === takeId) {
+          const { key, status } = getSpeechErrorToast(error);
+          showToast({ message: localize(key), status });
+        }
         setIsRequestBeingMade(false);
         onTranscriptionSettled(takeId);
       },

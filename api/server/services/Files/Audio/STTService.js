@@ -21,6 +21,7 @@ const {
   handleSTTServiceError,
   extractSTTResponseText,
   assertUsableSTTTranscript,
+  STTRefusalError,
   removeStagedUpload,
 } = require('@librechat/api');
 const {
@@ -210,7 +211,7 @@ class STTService {
     const apiKey = sttSchema.apiKey ? resolveConfigSecret(sttSchema.apiKey) || '' : '';
 
     if (audioBuffer.byteLength > 25 * 1024 * 1024) {
-      throw new Error('The audio file size exceeds the limit of 25MB');
+      throw new STTRefusalError(413, 'The audio file size exceeds the limit of 25MB');
     }
 
     const acceptedFormats = ['flac', 'mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'ogg', 'wav', 'webm'];
@@ -222,7 +223,7 @@ class STTService {
       !acceptedFormats.includes(normalizedFormat) &&
       !(isAudioMime && acceptedFormats.includes(rawFormat))
     ) {
-      throw new Error(`The audio file format ${rawFormat} is not accepted`);
+      throw new STTRefusalError(415, `The audio file format ${rawFormat} is not accepted`);
     }
 
     const formData = new FormData();

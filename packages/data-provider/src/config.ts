@@ -9090,6 +9090,14 @@ export enum STTProviders {
   AZURE_OPENAI = 'azureOpenAI',
 }
 
+export enum STTErrorCode {
+  EMPTY_TRANSCRIPT = 'EMPTY_EXTRACTED_TEXT',
+  AUDIO_REJECTED = 'STT_AUDIO_REJECTED',
+  AUDIO_TOO_LARGE = 'STT_AUDIO_TOO_LARGE',
+  UNSUPPORTED_AUDIO = 'STT_UNSUPPORTED_AUDIO',
+  RATE_LIMITED = 'STT_RATE_LIMITED',
+}
+
 export enum TTSProviders {
   /**
    * Provider for OpenAI TTS
