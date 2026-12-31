@@ -1,6 +1,7 @@
-import { Button, Spinner } from '@librechat/client';
+import { ErrorCard, Spinner } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { getPromptResolveErrorMessage } from '~/utils';
+import { canRetryError } from '~/hooks/useLoadFailure';
 import PromptTextCard from './PromptTextCard';
 import { useLocalize } from '~/hooks';
 
@@ -48,18 +49,23 @@ const PromptResolvedBody = ({
   }
 
   if (error) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-3 text-sm">
-        <p role={quietError ? undefined : 'alert'} className="text-text-destructive text-center">
-          {getPromptResolveErrorMessage(error, localize)}
-        </p>
-        {onRetry && (
-          <Button type="button" variant="outline" onClick={onRetry}>
-            {localize('com_ui_retry')}
-          </Button>
-        )}
-      </div>
+    const canRetry = onRetry != null && canRetryError(error);
+    const card = (
+      <ErrorCard
+        inline={quietError}
+        quiet={quietError}
+        message={getPromptResolveErrorMessage(error, localize)}
+        action={
+          canRetry
+            ? {
+                label: localize('com_ui_retry'),
+                onClick: onRetry,
+              }
+            : undefined
+        }
+      />
     );
+    return quietError ? <div className="flex h-full items-center p-3">{card}</div> : card;
   }
 
   return <PromptTextCard mainText={mainText} action={action} />;

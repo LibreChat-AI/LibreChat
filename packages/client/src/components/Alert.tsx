@@ -72,12 +72,24 @@ export interface AlertProps
     VariantProps<typeof alertVariants> {
   /** Override the default per-variant icon, or pass `false` to hide it. */
   icon?: React.ReactNode | false;
+  /** Omit the default `role="alert"` when the host announces the message itself or keeps it quiet. */
+  quiet?: boolean;
 }
 
 const Alert: React.ForwardRefExoticComponent<AlertProps & React.RefAttributes<HTMLDivElement>> =
   React.forwardRef<HTMLDivElement, AlertProps>(
     (
-      { className, variant = 'info', elevation, size, icon, role = 'alert', children, ...props },
+      {
+        className,
+        variant = 'info',
+        elevation,
+        size,
+        icon,
+        quiet = false,
+        role = 'alert',
+        children,
+        ...props
+      },
       ref,
     ) => {
       const resolvedVariant = (variant ?? 'info') as AlertVariant;
@@ -85,7 +97,7 @@ const Alert: React.ForwardRefExoticComponent<AlertProps & React.RefAttributes<HT
       return (
         <div
           ref={ref}
-          role={role}
+          role={quiet ? undefined : role}
           className={cn(alertVariants({ variant, elevation, size }), className)}
           {...props}
         >

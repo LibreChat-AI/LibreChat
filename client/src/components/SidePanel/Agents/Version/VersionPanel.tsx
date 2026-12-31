@@ -12,6 +12,7 @@ import { getInstructionsPromptErrorCode } from '../instructionsPromptUtils';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import BackButton from '~/components/SidePanel/BackButton';
+import { useQueryFailure } from '~/hooks/useLoadFailure';
 import { findActiveVersion } from './isActiveVersion';
 import { useAgentPanelContext } from '~/Providers';
 import VersionContent from './VersionContent';
@@ -49,12 +50,12 @@ export default function VersionPanel({
   const { data: agent } = useGetExpandedAgentByIdQuery(selectedAgentId, {
     enabled: !!selectedAgentId,
   });
-  const {
-    data: versionsData,
-    isLoading,
-    error,
-    refetch,
-  } = useGetAgentVersionsQuery(selectedAgentId);
+  const versionsQuery = useGetAgentVersionsQuery(selectedAgentId);
+  const { data: versionsData, isLoading, refetch } = versionsQuery;
+  const versionsFailure = useQueryFailure(
+    { ...versionsQuery, isError: versionsQuery.isError || Boolean(versionsQuery.error) },
+    selectedAgentId,
+  );
 
   const revertAgentVersion = useRevertAgentVersionMutation({
     onSuccess: () => {
@@ -163,9 +164,8 @@ export default function VersionPanel({
       <Versions
         context={versionContext}
         count={countLabel}
-        pending={isLoading || revertAgentVersion.isLoading || isSaving}
-        failed={!!error}
-        retry={() => void refetch()}
+        pending={(isLoading && versionsFailure == null) || revertAgentVersion.isLoading || isSaving}
+        failure={versionsFailure}
         restore={handleRestore}
       />
     );
@@ -193,8 +193,9 @@ export default function VersionPanel({
       <div className="flex flex-col px-2 pt-2">
         <VersionContent
           selectedAgentId={selectedAgentId}
-          isLoading={isLoading}
-          error={error}
+          isLoading={isLoading && versionsFailure == null}
+          error={versionsFailure?.error ?? null}
+          failure={versionsFailure}
           versionContext={versionContext}
           onRestore={handleRestore}
         />

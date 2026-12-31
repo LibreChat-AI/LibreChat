@@ -22,7 +22,7 @@ let mockCapabilities: string[] = [];
 let mockActivePanel = 'builder';
 let mockFormValues: Record<string, unknown> = {};
 let mockHasSkillsAccess = true;
-let mockCatalogFailure: { error: Error; isRetrying: boolean; retry: jest.Mock } | null = null;
+let mockCatalogFailure: { error: unknown; isRetrying: boolean; retry: jest.Mock } | null = null;
 
 jest.mock('react-hook-form', () => ({
   useFormContext: () => ({
@@ -544,6 +544,20 @@ describe('ToolsSection page view (workspace)', () => {
     );
     expect(screen.getByText('com_ui_tools_load_error')).toBeInTheDocument();
     expect(screen.queryByText('com_ui_tools_empty')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+
+    mockCatalogFailure = {
+      error: { isAxiosError: true, response: { status: 403 } },
+      isRetrying: false,
+      retry: jest.fn(),
+    };
+    rerender(
+      <WorkspaceContext.Provider value={true}>
+        <ToolsSection agentId="agent_1" />
+      </WorkspaceContext.Provider>,
+    );
+    expect(screen.getByText('com_ui_tools_load_error')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 
   test('renders 4 and 5+ tools directly without a View all or Show less toggle', () => {

@@ -419,7 +419,7 @@ test.describe('marketplace recovery', () => {
     });
 
     await page.goto('/agents/all');
-    const retry = page.getByRole('button', { name: translations.com_agents_error_retry });
+    const retry = page.getByRole('button', { name: translations.com_ui_retry });
     await expect(retry).toBeVisible({ timeout: 30_000 });
 
     /* A retry the reader pressed has two outcomes, and the browser treats them

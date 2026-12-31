@@ -2,6 +2,7 @@ import { useLayoutEffect } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { RetryableError } from '@librechat/client';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
+import { canRetryError, retryAction } from '~/hooks/useLoadFailure';
 import { usePanelShown } from '~/Providers/ActivePanelContext';
 import { isTransientError } from '~/utils/errors';
 import { useLocalize } from '~/hooks';
@@ -36,6 +37,7 @@ export default function LoadError({
   retryDelaysMs,
 }: LoadErrorProps) {
   const { error, isRetrying, retry } = failure;
+  const canRetry = canRetryError(error);
   const localize = useLocalize();
   const ref = useAnchor<HTMLDivElement>(!beside);
   /** A panel out of sight does not keep asking. */
@@ -81,18 +83,14 @@ export default function LoadError({
         <ErrorCard
           className={cn('shrink-0', className)}
           message={title}
-          action={{
-            id,
-            label: localize('com_ui_retry'),
-            onClick: retry,
-            'aria-busy': isRetrying,
-          }}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'), id ? { id } : undefined)}
         />
       ) : (
         <RetryableError
           icon={TriangleAlert}
           title={title}
-          onRetry={retry}
+          onRetry={canRetry ? retry : undefined}
           isRetrying={isRetrying}
           autoRetry={shown && isTransientError(error)}
           retryDelaysMs={retryDelaysMs}

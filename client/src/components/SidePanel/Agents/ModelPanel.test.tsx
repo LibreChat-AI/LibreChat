@@ -11,6 +11,7 @@ import type {
   TStartupConfig,
 } from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { AgentForm } from '~/common';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import ModelPanel from './ModelPanel';
@@ -21,14 +22,10 @@ const mockEndpoints = jest.fn<TEndpointsConfig, []>(() => ({}));
 const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
-  disclosureChevronVariants: () => '',
-  Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
   InfoHoverCard: ({ text, content }: { text?: string; content?: React.ReactNode }) => (
     <div>{content ?? text}</div>
-  ),
-  Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
-    <div role={role}>{children}</div>
   ),
   Switch: ({
     id,
@@ -52,21 +49,6 @@ jest.mock('@librechat/client', () => ({
       aria-label={ariaLabel}
       onClick={() => onCheckedChange(!checked)}
     />
-  ),
-  HoverCard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  HoverCardPortal: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  HoverCardTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  HoverCardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  CircleHelpIcon: () => null,
-  Button: ({
-    children,
-    onClick,
-    type,
-    'aria-label': ariaLabel,
-  }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button type={type} onClick={onClick} aria-label={ariaLabel}>
-      {children}
-    </button>
   ),
 }));
 
@@ -142,6 +124,7 @@ function TestForm({
   formRef,
   modelsError = false,
   modelsReady,
+  modelFailure,
   providers = [{ label: 'Custom', value: 'custom' }],
   setActivePanel = jest.fn(),
 }: {
@@ -154,6 +137,7 @@ function TestForm({
   models: Record<string, string[]>;
   modelsError?: boolean;
   modelsReady: boolean;
+  modelFailure?: LoadFailure | null;
   providers?: Array<{ label: string; value: string }>;
   setActivePanel?: jest.Mock;
 }) {
@@ -175,6 +159,7 @@ function TestForm({
         providers={providers}
         modelsError={modelsError}
         modelsReady={modelsReady}
+        modelFailure={modelFailure}
         setActivePanel={setActivePanel}
       />
     </FormProvider>
@@ -429,12 +414,58 @@ describe('ModelPanel', () => {
   });
 
   it('explains the failure when the catalogue cannot be loaded', () => {
-    const { getByRole, container } = render(
-      <TestForm defaultProvider="custom" models={{}} modelsError={true} modelsReady={true} />,
+    const retry = jest.fn();
+    const { getByRole, queryByRole, container, rerender } = render(
+      <TestForm
+        defaultProvider="custom"
+        models={{}}
+        modelsError={true}
+        modelsReady={true}
+        modelFailure={{
+          error: new Error('down'),
+          isRetrying: false,
+          manualRetryFailed: false,
+          retry,
+        }}
+      />,
     );
 
     expect(getByRole('alert')).toHaveTextContent('com_error_models_not_loaded');
     expect(container.firstChild).toHaveAttribute('aria-busy', 'false');
+    fireEvent.click(getByRole('button', { name: 'com_ui_retry' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TestForm
+        defaultProvider="custom"
+        models={{}}
+        modelsError={true}
+        modelsReady={true}
+        modelFailure={{
+          error: new Error('down'),
+          isRetrying: true,
+          manualRetryFailed: true,
+          retry,
+        }}
+      />,
+    );
+    expect(getByRole('button', { name: 'Retrying' })).toHaveAttribute('aria-busy', 'true');
+    expect(getByRole('alert')).toHaveTextContent('Try refreshing the page');
+
+    rerender(
+      <TestForm
+        defaultProvider="custom"
+        models={{}}
+        modelsError={true}
+        modelsReady={true}
+        modelFailure={{
+          error: { isAxiosError: true, response: { status: 403 } },
+          isRetrying: false,
+          retry,
+        }}
+      />,
+    );
+    expect(queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
   });
 
   it('offers one selector for the provider and model in place of the two dropdowns', () => {
@@ -453,8 +484,13 @@ describe('ModelPanel', () => {
 
     expect(getByTestId('model-select')).toHaveTextContent('custom,other');
     expect(container.querySelector('label[for="provider"]')).not.toBeNull();
+    expect(container.querySelector('label[for="model"]')).toBeNull();
     expect(container.querySelector('#model')).toBeNull();
-    expect(container.querySelectorAll('label:not([for="agent-text-only"])')).toHaveLength(1);
+    expect(
+      container.querySelectorAll(
+        'label:not([for="agent-text-only"]):not([for$="-dynamic-switch"])',
+      ),
+    ).toHaveLength(1);
     expect(queryByTestId('parameters-model')).toBeNull();
   });
 

@@ -97,6 +97,7 @@ export default function Agents() {
   /* An empty list whose refresh failed says so too, rather than that there are none. */
   const lost = failure ?? (rows.length === 0 ? stale : null);
   const kept = rows.length > 0 ? (stale ?? failure) : null;
+  const empty = !agents.isLoading && !agents.isError && !lost && !offline && rows.length === 0;
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label={localize('com_ui_agents')}>
       {/* The editor has nothing to search, so its bar leads back to the list instead. */}
@@ -173,14 +174,14 @@ export default function Agents() {
                   retryDelaysMs={delays}
                 />
               )}
-              {!agents.isLoading && !agents.isError && rows.length === 0 && query !== '' && (
+              {empty && query !== '' && (
                 <EmptyState
                   icon={SectionIcons.agents}
                   title={localize('com_ui_no_results_found')}
                   description={localize('com_agents_search_no_results', { query })}
                 />
               )}
-              {!agents.isLoading && !agents.isError && rows.length === 0 && query === '' && (
+              {empty && query === '' && (
                 <EmptyState
                   icon={SectionIcons.agents}
                   title={localize('com_agents_none_title')}

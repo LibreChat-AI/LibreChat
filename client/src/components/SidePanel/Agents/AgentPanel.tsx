@@ -49,6 +49,7 @@ import {
 } from './instructionsPromptUtils';
 import { useAgentEditor, AgentEditorContext } from '~/components/Automations/useAgentEditor';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
+import useLoadFailure, { retryAction, useLoadFailures } from '~/hooks/useLoadFailure';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
@@ -732,7 +733,9 @@ function AgentPanelBody({
     instructionsPromptStatus = expandedAgentQuery.isError ? 'error' : 'loading';
   }
   const retryInstructionsPrompt = useCallback(() => {
-    expandedAgentQuery.refetch();
+    if (!expandedAgentQuery.isFetching) {
+      void expandedAgentQuery.refetch({ cancelRefetch: false });
+    }
   }, [expandedAgentQuery]);
 
   const models = useMemo(() => {
@@ -763,16 +766,35 @@ function AgentPanelBody({
   const selectedProvider = String(
     typeof providerOption === 'string' ? providerOption : (providerOption?.value ?? ''),
   );
-  const selectedModelsQuery =
-    modelsQuery.endpointQueries[
-      resolveModelCatalogKey(selectedProvider, modelsQuery.endpointQueries)
-    ];
+  const selectedProviderKey = resolveModelCatalogKey(selectedProvider, modelsQuery.endpointQueries);
   const modelsReady = !selectedProvider || isProviderReady(selectedProvider);
-  const modelsError =
-    selectedModelsQuery?.isFetchedAfterMount === true && selectedModelsQuery.isError;
-  const failedModels = providerEndpoints
-    .map((endpoint) => modelsQuery.endpointQueries[endpoint])
-    .filter((query) => query?.isError && query.isFetchedAfterMount);
+  const endpointFailureQueries = useMemo(
+    () =>
+      Object.fromEntries(
+        providerEndpoints.map((endpoint) => {
+          const q = modelsQuery.endpointQueries[endpoint];
+          return [
+            endpoint,
+            q && {
+              ...q,
+              data: q.isSuccess ? true : undefined,
+              isError: q.isFetchedAfterMount === true && q.isError === true,
+            },
+          ];
+        }),
+      ),
+    [providerEndpoints, modelsQuery.endpointQueries],
+  );
+  const selectedModelFailure = useLoadFailure(
+    endpointFailureQueries[selectedProviderKey] ?? {},
+    `${current_agent_id ?? ''}|${selectedProviderKey}`,
+  );
+  const modelFailure = useLoadFailures(
+    endpointFailureQueries,
+    providerEndpoints,
+    current_agent_id ?? '',
+  );
+  const modelsError = selectedModelFailure != null;
   const submittedStartersRef = useRef<SubmittedStarters | null>(null);
   const submittedInstructionsRef = useRef<{
     agentId: string;
@@ -1361,7 +1383,15 @@ function AgentPanelBody({
   const selectionError = selectionFailed ? (
     <LoadError
       messageKey="com_agents_error_title"
-      onRetry={basicFailed ? () => void basicAgentQuery.refetch() : retryInstructionsPrompt}
+      onRetry={
+        basicFailed
+          ? () => {
+              if (!basicAgentQuery.isFetching) {
+                void basicAgentQuery.refetch({ cancelRefetch: false });
+              }
+            }
+          : retryInstructionsPrompt
+      }
       retrying={basicFailed ? basicAgentQuery.isFetching : expandedAgentQuery.isFetching}
     />
   ) : null;
@@ -1471,33 +1501,13 @@ function AgentPanelBody({
     />
   );
   const modelPanel = (
-    <>
-      <ModelPanel
-        providers={providers}
-        modelsError={modelsError}
-        modelsReady={modelsReady}
-        setActivePanel={setActivePanel}
-      />
-      {providerEndpoints.map((endpoint) => {
-        const query = modelsQuery.endpointQueries[endpoint];
-        if (!query?.isError) {
-          return null;
-        }
-        return (
-          <Button
-            key={endpoint}
-            type="button"
-            variant="outline"
-            disabled={query.isFetching}
-            onClick={() => {
-              void query.refetch();
-            }}
-          >
-            {localize('com_ui_retry')} ({endpoint})
-          </Button>
-        );
-      })}
-    </>
+    <ModelPanel
+      providers={providers}
+      modelsError={modelsError}
+      modelsReady={modelsReady}
+      modelFailure={modelFailure}
+      setActivePanel={setActivePanel}
+    />
   );
   const footer = !covered &&
     canEditAgent &&
@@ -1601,13 +1611,11 @@ function AgentPanelBody({
                   <PageForm
                     modelPanel={modelPanel}
                     modelError={
-                      failedModels.length > 0 && (
+                      modelFailure != null && (
                         <ErrorCard
                           message={localize('com_error_models_not_loaded')}
-                          action={{
-                            label: localize('com_ui_retry'),
-                            onClick: () => failedModels.forEach((query) => void query.refetch()),
-                          }}
+                          manualRetryFailed={modelFailure.manualRetryFailed}
+                          action={retryAction(modelFailure, localize('com_ui_retry'))}
                         />
                       )
                     }

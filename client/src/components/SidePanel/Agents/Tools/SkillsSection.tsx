@@ -14,10 +14,10 @@ import type { TSkillSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
 import type { AgentForm } from '~/common';
+import { joinFailures, retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize, useAuthContext, useSkillActiveState } from '~/hooks';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { Collapse, ErrorCard } from '~/components/ui';
 import { buildSkillItems } from './items/catalog';
@@ -206,8 +206,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
     { enabled: mode === SkillsScope.all || (workspace && mode === SkillsScope.selected) },
   );
 
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isError, refetch } = query;
-  const stale = useStaleFailure(query);
+  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isError } = query;
 
   /** The first page is enough for the collapsed header; the rest is only worth
    *  fetching once the list is open. The accessible catalog is unbounded and
@@ -246,22 +245,46 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
   /** Both requests have to land before the catalog can be described: the
    *  skills themselves, and the overrides that decide which of them the
    *  runtime would actually inject. */
-  const catalogError = isError || statesError === true;
+  const queryFailure = useQueryFailure(query, resetKey);
+  const statesFailure = useQueryFailure(
+    {
+      isError: statesError === true,
+      isFetching: statesLoading === true,
+      refetch: refetchStates,
+    },
+    resetKey,
+  );
+  const joinedFailure = joinFailures(queryFailure, statesFailure);
+  const catalogFailed = joinedFailure != null;
   const catalogLoading = data == null || statesLoading === true;
   const count = availableSkills.length;
   const countLabel = catalogLoading
     ? localize('com_ui_loading')
     : localize(availableCountKey(count, hasNextPage === true), { count });
 
-  const handleRetry = useCallback(() => {
-    if (workspace && stale) {
-      stale.retry();
-    } else {
-      void refetch();
-    }
-    void refetchStates?.();
-  }, [refetch, refetchStates, stale, workspace]);
+  const catalogErrorCard = joinedFailure && (
+    <ErrorCard
+      message={localize('com_ui_skills_load_error')}
+      manualRetryFailed={joinedFailure.manualRetryFailed}
+      action={retryAction(joinedFailure, localize('com_ui_retry'), {
+        onClick: () => {
+          if (joinedFailure.isRetrying) {
+            return;
+          }
+          joinedFailure.retry();
+          if (statesFailure == null) {
+            void refetchStates?.();
+          } else if (queryFailure == null) {
+            void query.refetch({ cancelRefetch: false });
+          }
+        },
+      })}
+    />
+  );
 
+  const showAllList =
+    bodyMode === SkillsScope.all &&
+    (!catalogFailed || (!statesError && availableSkills.length > 0));
   const showAddInHeader = mode === SkillsScope.selected;
 
   if (workspace) {
@@ -277,12 +300,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
         {mode === SkillsScope.none && (
           <CompactEmpty icon={SectionIcons.skills} title={localize('com_ui_skills_off')} />
         )}
-        {mode !== SkillsScope.none && catalogError && (
-          <ErrorCard
-            message={localize('com_ui_skills_load_error')}
-            action={{ label: localize('com_ui_retry'), onClick: handleRetry }}
-          />
-        )}
+        {mode !== SkillsScope.none && catalogErrorCard}
         {mode === SkillsScope.all && (
           <button
             type="button"
@@ -300,13 +318,13 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
             </span>
           </button>
         )}
-        {mode === SkillsScope.selected && !catalogError && catalogLoading && (
+        {mode === SkillsScope.selected && !catalogFailed && catalogLoading && (
           <p role="status" className="text-text-secondary text-sm">
             {localize('com_ui_loading')}
           </p>
         )}
         {mode === SkillsScope.selected &&
-          (!catalogError || items.length > 0) &&
+          (!catalogFailed || items.length > 0) &&
           !catalogLoading && (
             <List
               minRows={1}
@@ -395,34 +413,9 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
        *   Selected, and expanding the available list all tween the same
        *   measured height. */}
       <Collapse open={mode !== SkillsScope.none}>
-        <div className="pt-2">
-          {bodyMode === SkillsScope.all && catalogError && (
-            <>
-              {/** A failed catalog request must not read as an empty catalog: the
-               *  agent still uses every skill it can reach at runtime, so report
-               *  the failure and offer a retry instead of a count derived from
-               *  missing data. Mirrors the picker's alert. */}
-              <div
-                role="alert"
-                className={cn(
-                  ROW,
-                  'border-border-light text-text-secondary justify-between rounded-lg border-[0.5px] text-sm',
-                )}
-              >
-                <span className="truncate">{localize('com_ui_skills_load_error')}</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleRetry}
-                  className="shrink-0"
-                >
-                  {localize('com_ui_retry')}
-                </Button>
-              </div>
-            </>
-          )}
-          {bodyMode === SkillsScope.all && !catalogError && (
+        <div className="flex flex-col gap-2 pt-2">
+          {bodyMode === SkillsScope.all && catalogErrorCard}
+          {showAllList && (
             <div className="border-border-light overflow-hidden rounded-lg border-[0.5px]">
               <button
                 type="button"
