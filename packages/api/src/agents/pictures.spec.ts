@@ -329,8 +329,11 @@ describe('when a picture cannot be shown', () => {
     },
   );
 
-  it('a half-written file is called incomplete', async () => {
-    const png = await picture(400, 300, true).png().toBuffer();
+  it.each([
+    ['small', 400, 300],
+    ['large', 900, 700],
+  ])('a half-written %s file is called incomplete', async (_label, width, height) => {
+    const png = await picture(width, height, true).png().toBuffer();
     answer = send(png.subarray(0, png.length / 2), 'image/png');
     const result = await read('workspace/a.png');
 

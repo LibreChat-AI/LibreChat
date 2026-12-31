@@ -144,6 +144,30 @@ describe('a picture that an agent looked at', () => {
     expect(answer.emit).toHaveBeenCalledTimes(2);
   });
 
+  it('is one file when only the metadata of two copies differs', async () => {
+    const place = store();
+    const answer = answering(place);
+    const picture = sharp(await png('#336699'));
+    await answer.read(
+      await picture
+        .clone()
+        .withExif({ IFD0: { Model: 'One' } })
+        .toBuffer(),
+      'call-1',
+    );
+    await answer.read(
+      await picture
+        .clone()
+        .withExif({ IFD0: { Model: 'Two' } })
+        .toBuffer(),
+      'call-2',
+    );
+    await Promise.all(answer.artifactPromises);
+
+    expect(place.records.size).toBe(1);
+    expect(place.stored.size).toBe(1);
+  });
+
   it('keeps its record when the answer goes on after a pause, and gets its own in the next answer', async () => {
     const place = store();
     const bytes = await png('#445566');
