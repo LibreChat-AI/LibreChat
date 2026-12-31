@@ -85,6 +85,7 @@ import type { RunFileSession } from './files/session';
 import type { ToolProgressEmitter } from './progress';
 import type { SkillCallRecord } from './aggregation';
 import type { CodeApiUploadRegistry } from '~/utils';
+import type { ActionFailure } from '~/actions/save';
 import type { TurnUsage } from '~/insights/record';
 import type { BackgroundTask } from './background';
 import type { CodeToolBatch } from './hitl/code';
@@ -215,6 +216,7 @@ import { FilesUnavailableError, getProvisionedFileNotice } from '~/files/provisi
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { toInputRequired, createKeepAccess, getBackgroundAdvice } from '~/mcp/questions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
+import { trackCalls, bindCallTrack, createProgramCallTracker } from '~/insights/tools';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/paths';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
@@ -229,7 +231,6 @@ import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
 import { toolValidationFeedback } from './validationFeedback';
 import { isStorageNotFoundError } from '~/files/encode/utils';
-import { trackCalls, bindCallTrack } from '~/insights/tools';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
@@ -243,6 +244,7 @@ import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
 import { isMcpImageToolName } from '~/files/watermark';
+import { observeActionFailure } from '~/actions/save';
 import { createToolPreparation } from './preparation';
 import { MCPToolRateLimitError } from '~/mcp/errors';
 import { resolveDownloadPath } from '~/storage/path';
@@ -6099,6 +6101,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
   /** Kept by each task this run sends to the background, for the turn that reports it. */
   const trigger = captureTrigger(runContext);
   const callTrack: CallTrack = { endings: new Map(), usage: handlerOptions.turnUsage };
+  const countedPtcSteps = new Set<string>();
 
   const handler: EventHandler = {
     handle: async (_event: string, data: CodeToolBatch) => {
@@ -6165,12 +6168,15 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
       /** Reports a settled result so the agent graph can emit that call's
        * completion immediately instead of waiting for the whole batch;
        * `resolve` below remains the authoritative batch outcome. */
-      const reportResult = (result: ToolExecuteResult): ToolExecuteResult => {
+      const reportResult = (
+        result: ToolExecuteResult,
+        failure?: ActionFailure,
+      ): ToolExecuteResult => {
         /* Every per-call return in the batch funnels through here, so this is
          * the one place that observes a `skill` call settling whatever path
          * produced its result, including the filtered and error paths. */
         skillFilesHandoff?.record(result);
-        calls.report(result);
+        calls.report(failure ? { ...result, ...failure } : result);
         try {
           onResult?.(result);
         } catch (callbackError) {
@@ -7176,35 +7182,40 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   background: true,
                 };
                 noteToolApprovalDispatch(approvalDispatch);
+                let backgroundActionFailure: ActionFailure | undefined;
+                const runBackground = () =>
+                  tool.invoke(normalizedArgs, {
+                    /** Full invoke config (not just identity): a detached
+                     *  code call still needs `session_id`/`_injected_files`/
+                     *  `_runtime_session_hint` or it runs fileless on the
+                     *  Code API's default runtime session. */
+                    toolCall: buildToolCallConfig(tc, mergedConfigurable),
+                    signal: backgroundAbortController.signal,
+                    configurable: {
+                      ...mergedConfigurable,
+                      [BACKGROUND_TOOL_INVOCATION_CONFIG_KEY]: true,
+                      ...(detachedReservation?.status === 'reserved'
+                        ? {
+                            eventActorDetachedAction: {
+                              taskId: detachedReservation.taskId,
+                              idempotencyKey: detachedReservation.idempotencyKey,
+                            },
+                          }
+                        : {}),
+                    },
+                    metadata: bindToolApprovalInvocation(
+                      { ...metadata, executingAgentId: agentId },
+                      approvalDispatch,
+                    ),
+                  } as Record<string, unknown>);
                 let invokePromise: Promise<CausedResult>;
                 try {
                   invokePromise = observeToolExecution(
                     { ...toolTelemetryIdentity(tc, 'background'), backgroundTaskId: task.id },
                     () =>
-                      tool.invoke(normalizedArgs, {
-                        /** Full invoke config (not just identity): a detached
-                         *  code call still needs `session_id`/`_injected_files`/
-                         *  `_runtime_session_hint` or it runs fileless on the
-                         *  Code API's default runtime session. */
-                        toolCall: buildToolCallConfig(tc, mergedConfigurable),
-                        signal: backgroundAbortController.signal,
-                        configurable: {
-                          ...mergedConfigurable,
-                          [BACKGROUND_TOOL_INVOCATION_CONFIG_KEY]: true,
-                          ...(detachedReservation?.status === 'reserved'
-                            ? {
-                                eventActorDetachedAction: {
-                                  taskId: detachedReservation.taskId,
-                                  idempotencyKey: detachedReservation.idempotencyKey,
-                                },
-                              }
-                            : {}),
-                        },
-                        metadata: bindToolApprovalInvocation(
-                          { ...metadata, executingAgentId: agentId },
-                          approvalDispatch,
-                        ),
-                      } as Record<string, unknown>),
+                      observeActionFailure(runBackground, (failure) => {
+                        backgroundActionFailure = failure;
+                      }),
                     {
                       signal: backgroundAbortController.signal,
                       getAbortSource: () => backgroundAbortSource,
@@ -7219,7 +7230,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 invokePromise = invokePromise.finally(() =>
                   finishToolApprovalDispatch(approvalDispatch),
                 );
-                calls.settle(tc.id, invokePromise, () => backgroundAbortSource);
+                calls.settle(
+                  tc.id,
+                  invokePromise,
+                  () => backgroundAbortSource,
+                  () => backgroundActionFailure,
+                );
                 const persistDetachedTerminal = async (
                   input:
                     | { status: 'succeeded'; result: unknown }
@@ -8039,6 +8055,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   return reportResult(backgroundResult);
                 }
 
+                let actionFailure: ActionFailure | undefined;
                 const execute = async (
                   sandboxContext?: SandboxSessionContext,
                 ): Promise<ToolExecuteResult> => {
@@ -8448,6 +8465,16 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                          * must not put their values on the wire. */
                         const ptcReq = mergedConfigurable?.req as ServerRequest | undefined;
                         const ptcArgumentPii = ptcReq?.config?.filters?.toolArguments?.pii;
+                        const ptcStepKey = tc.stepId ? `${agentId ?? ''}\0${tc.stepId}` : undefined;
+                        const replayedPtc = ptcStepKey != null && countedPtcSteps.has(ptcStepKey);
+                        if (replayedPtc) {
+                          calls.skip(tc.id);
+                        } else if (ptcStepKey != null) {
+                          countedPtcSteps.add(ptcStepKey);
+                        }
+                        const ptcUsage = replayedPtc
+                          ? undefined
+                          : createProgramCallTracker(callTrack.usage, agentId, runSignal);
                         const trace: PtcTraceParams = {
                           toolCallId: tc.id,
                           runId: (metadata as Record<string, unknown>)?.run_id as
@@ -8460,6 +8487,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                             eligiblePtcToolMap.keys(),
                             ptcReq,
                           ),
+                          usage: ptcUsage,
                           emit: (event) => {
                             if (!(runSignal?.reason instanceof SteerToolInterrupt)) {
                               emitPtcProgress?.(event);
@@ -8557,11 +8585,15 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                          *  intentionally use their own controller instead. */
                         ...(runSignal != null && { signal: runSignal }),
                       } as Record<string, unknown>);
+                    const observedInvoke = () =>
+                      observeActionFailure(invoke, (failure) => {
+                        actionFailure = failure;
+                      });
                     const result = await observeToolExecution(
                       toolTelemetryIdentity(tc, 'foreground'),
                       toolCallConfig.hookContext
-                        ? () => withProgramChecks(runSignal, invoke)
-                        : invoke,
+                        ? () => withProgramChecks(runSignal, observedInvoke)
+                        : observedInvoke,
                       { signal: runSignal },
                     ).finally(() => progress?.stop());
 
@@ -8750,7 +8782,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     : execute(sandboxContext);
                 const queueKey = getFileAuthoringQueueKey(tc, mergedConfigurable);
                 if (!queueKey) {
-                  return reportResult(await executeWithFileScope());
+                  return reportResult(await executeWithFileScope(), actionFailure);
                 }
                 let sandboxContext: SandboxSessionContext | undefined;
                 if (queueKey.startsWith('sandbox:')) {
@@ -8771,7 +8803,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     () => undefined,
                   ),
                 );
-                return reportResult(await resultPromise);
+                return reportResult(await resultPromise, actionFailure);
               }),
             );
 

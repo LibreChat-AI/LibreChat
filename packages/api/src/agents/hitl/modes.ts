@@ -20,8 +20,12 @@ import {
   withoutProgramChecks,
   getToolApprovalExecutionScope,
 } from '~/tools/approval';
+import {
+  withToolApprovalExecution,
+  getToolApprovalIdentity,
+  markToolRefusal,
+} from '~/tools/approval';
 import { bindToolApproval, getToolApprovalBinding, getToolApprovalName } from '~/tools/approval';
-import { withToolApprovalExecution, getToolApprovalIdentity } from '~/tools/approval';
 import { bindToolReviewAuthority, getToolReviewAuthority } from '~/tools/approval';
 import { requiresEphemeralUserConnection } from '~/mcp/utils';
 import { projectMCPApprovalAuthority } from '~/mcp/approval';
@@ -456,7 +460,7 @@ export function createAgentToolApprovalSession({
       // Recheck the agent mode under a fresh ID that cannot inherit a reviewed call.
       const agentId = caller?.executingAgentId;
       if (!agentId || !owners.has(agentId)) {
-        throw new Error('MCP approval requires the executing agent identity.');
+        throw markToolRefusal(new Error('MCP approval requires the executing agent identity.'));
       }
       const executionScope = getToolApprovalExecutionScope(caller.executionContext);
       const callId = randomUUID();

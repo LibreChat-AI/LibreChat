@@ -1,4 +1,5 @@
 import { runWithDetachedSubagentUsage } from '~/agents/subagentTaskContext';
+import { REDIS_STREAM_INTERRUPTED } from '~/stream/redisOutage';
 import { createAgentUsage } from './runs';
 
 function turn() {
@@ -201,4 +202,101 @@ it('blames a failed run on its own agent, not on a remote one that it called', (
     { id: 'agent_root', failed: true },
     { id: 'agent_remote', failed: false },
   ]);
+});
+
+it('does not count user-stopped parent, foreground child or detached child as failed', async () => {
+  const { usage, uses } = turn();
+  const stop = new AbortController();
+  const detachedStop = new AbortController();
+  const root = usage.callback('agent_root', false, stop.signal)!;
+  const child = usage.callback('agent_child', true, stop.signal)!;
+  const detached = usage.callback('agent_bg', true, stop.signal)!;
+  const children = usage.children(undefined, stop.signal);
+
+  root.handleChatModelStart({}, [], 'root-1');
+  root.handleLLMEnd({}, 'root-1');
+  child.handleChatModelStart({}, [], 'child-1');
+  stop.abort();
+  child.handleLLMError(new DOMException('This operation was aborted', 'AbortError'), 'child-1');
+  children.handle('on_subagent_update', {
+    runId: 'parent',
+    subagentRunId: 'child',
+    subagentType: 'worker',
+    subagentAgentId: 'agent_child',
+    phase: 'error',
+    data: { message: 'This operation was aborted' },
+    timestamp: new Date().toISOString(),
+  } as never);
+
+  await expect(
+    runWithDetachedSubagentUsage(
+      [],
+      async () => {
+        detached.handleChatModelStart({}, [], 'bg-1');
+        detachedStop.abort();
+        throw new DOMException('This operation was aborted', 'AbortError');
+      },
+      detachedStop.signal,
+    ),
+  ).rejects.toThrow('aborted');
+
+  usage.finish(false, true);
+  expect(uses).toEqual([
+    { id: 'agent_root', failed: false },
+    { id: 'agent_child', failed: false },
+    { id: 'agent_bg', failed: false },
+  ]);
+});
+
+it('still counts a real failure in the same moment as a stop, a timeout and a Redis outage', async () => {
+  // Real provider error racing a user stop
+  {
+    const { usage, uses } = turn();
+    const stop = new AbortController();
+    const root = usage.callback('agent_root', false, stop.signal)!;
+    const child = usage.callback('agent_child', true, stop.signal)!;
+    const children = usage.children(undefined, stop.signal);
+    root.handleChatModelStart({}, [], 'r1');
+    root.handleLLMEnd({}, 'r1');
+    child.handleChatModelStart({}, [], 'c1');
+    stop.abort();
+    child.handleLLMError(new Error('Provider HTTP 500'), 'c1');
+    children.handle('on_subagent_update', {
+      runId: 'parent',
+      subagentRunId: 'child',
+      subagentType: 'worker',
+      subagentAgentId: 'agent_child',
+      phase: 'error',
+      data: { message: 'Provider HTTP 500' },
+      timestamp: new Date().toISOString(),
+    } as never);
+    usage.finish(false, true);
+    expect(uses).toEqual([
+      { id: 'agent_root', failed: false },
+      { id: 'agent_child', failed: true },
+    ]);
+  }
+
+  // Timeout abort (TimeoutError) counts as failed
+  {
+    const { usage, uses } = turn();
+    const timeout = new DOMException('The operation timed out', 'TimeoutError');
+    const signal = AbortSignal.abort(timeout);
+    const root = usage.callback('agent_root', false, signal)!;
+    root.handleChatModelStart({}, [], 'r1');
+    root.handleLLMError(timeout, 'r1');
+    usage.finish(true);
+    expect(uses).toEqual([{ id: 'agent_root', failed: true }]);
+  }
+
+  // Redis outage counts as failed
+  {
+    const { usage, uses } = turn();
+    const signal = AbortSignal.abort(REDIS_STREAM_INTERRUPTED);
+    const root = usage.callback('agent_root', false, signal)!;
+    root.handleChatModelStart({}, [], 'r1');
+    root.handleLLMError(REDIS_STREAM_INTERRUPTED, 'r1');
+    usage.finish(true);
+    expect(uses).toEqual([{ id: 'agent_root', failed: true }]);
+  }
 });

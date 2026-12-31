@@ -29,8 +29,10 @@ import { captureRunToolApprovalBindings } from './hitl/modes';
 import { createGuardFailureRule } from '~/agents/hooks/guard';
 import { registerPluginHooks } from '~/agents/hooks/runtime';
 import { setPluginHookSource } from '~/agents/hooks/source';
+import { markMCPToolResultError } from '~/mcp/status';
 import { createToolExecuteHandler } from './handlers';
 import { createMCPStructuredTool } from '~/mcp/tools';
+import { createTurnUsage } from '~/insights/record';
 import * as codeRules from '~/agents/hitl/code';
 import { createRun } from './run';
 
@@ -169,6 +171,8 @@ interface Turn {
   /** Whether the run can put a question to a person. */
   hitlCapable?: boolean;
   call?: typeof callDirectly | typeof runCode;
+  turnUsage?: ReturnType<typeof createTurnUsage>;
+  innerHandler?: (input: unknown) => Promise<unknown>;
 }
 
 /** Runs one turn in which code, or the model itself, calls the tool. */
@@ -180,6 +184,8 @@ async function playTurn({
   call: first = runCode,
   mode,
   approved = (id) => id === (inSubagent ? CHILD : AGENT),
+  turnUsage,
+  innerHandler,
 }: Turn = {}) {
   const removed: string[] = [];
   const received: unknown[] = [];
@@ -203,6 +209,7 @@ async function playTurn({
         received.push(input);
         const id = (input as { id?: string } | null)?.id ?? 'default';
         calls.push(getToolApprovalTransportCallId());
+        if (innerHandler) return innerHandler(input);
         removed.push(id);
         return `removed ${id}`;
       },
@@ -219,6 +226,7 @@ async function playTurn({
   });
   const trace: PtcToolCallEvent[] = [];
   const handler = createToolExecuteHandler({
+    turnUsage,
     emitPtcProgress: (event) => trace.push(event),
     loadTools: async (_names, agentId) => {
       executed.push(agentId);
@@ -718,4 +726,180 @@ describe('a tool called from code', () => {
       );
     },
   );
+
+  describe('insights usage for tools called inside a program', () => {
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    const makeUsage = () => {
+      const write = jest.fn().mockResolvedValue(undefined);
+      const usage = createTurnUsage({
+        enabled: true,
+        user: { id: 'user' },
+        secret: 'secret',
+        write,
+      });
+      const rows = async () => {
+        await flush();
+        await flush();
+        return write.mock.calls.flat();
+      };
+      return { usage, rows };
+    };
+
+    it('counts each inner call once for the executing agent with cause and fault, keeps outer count, and never doubles MCP', async () => {
+      const { usage, rows } = makeUsage();
+      innerIds = ['ok-1', 'err-1', 'timeout-1', 'empty-1'];
+      let idx = 0;
+      await playTurn({
+        inSubagent: true,
+        turnUsage: usage,
+        innerHandler: async () => {
+          const step = idx++;
+          if (step === 0) return 'removed ok';
+          if (step === 1) {
+            return markMCPToolResultError(
+              ['HTTP 401 Unauthorized: bad token', { isError: true }] as [string, object],
+              true,
+            );
+          }
+          if (step === 2) throw new Error('MCP error -32001: Request timed out');
+          return '(No response)';
+        },
+      });
+
+      const recorded = await rows();
+      const mcpRows = recorded.filter((r) => r.kind === 'mcp');
+      expect(mcpRows).toEqual([]);
+      const callRows = recorded
+        .filter((r) => r.kind === 'call')
+        .map((r) => [r.agentId, r.itemId, r.cause ?? 'fine', r.fault].filter(Boolean).join(' '));
+      expect(callRows.sort()).toEqual([
+        `${CHILD} ${INNER} empty`,
+        `${CHILD} ${INNER} failed auth`,
+        `${CHILD} ${INNER} fine`,
+        `${CHILD} ${INNER} timeout`,
+        `${CHILD} ${Constants.BASH_PROGRAMMATIC_TOOL_CALLING} fine`,
+      ]);
+      const toolRows = recorded
+        .filter((r) => r.kind === 'tool')
+        .map((r) => [r.itemId, r.cause ?? 'fine'].join(' '));
+      expect(toolRows.sort()).toEqual([
+        `${INNER} empty`,
+        `${INNER} failed`,
+        `${INNER} fine`,
+        `${INNER} timeout`,
+        `${Constants.BASH_PROGRAMMATIC_TOOL_CALLING} fine`,
+      ]);
+    });
+
+    it('counts refused inner calls (PreToolUse and approval mode) as unstarted', async () => {
+      const hookDenied = makeUsage();
+      await playTurn({
+        inSubagent: true,
+        turnUsage: hookDenied.usage,
+        toolApproval: { enabled: true, mode: 'bypass', deny: [INNER] },
+      });
+      const hookCalls = (await hookDenied.rows())
+        .filter((r) => r.kind === 'call')
+        .map((r) => `${r.agentId} ${r.itemId} ${r.cause ?? 'fine'}`);
+      expect(hookCalls.sort()).toEqual([
+        `${CHILD} ${INNER} unstarted`,
+        `${CHILD} ${Constants.BASH_PROGRAMMATIC_TOOL_CALLING} fine`,
+      ]);
+
+      const modeRefused = makeUsage();
+      await playTurn({
+        mode: 'always',
+        hitlCapable: true,
+        turnUsage: modeRefused.usage,
+        toolApproval: { enabled: true, mode: 'bypass' },
+        approved: () => false,
+      });
+      const modeCalls = (await modeRefused.rows())
+        .filter((r) => r.kind === 'call')
+        .map((r) => `${r.agentId} ${r.itemId} ${r.cause ?? 'fine'}`);
+      expect(modeCalls.sort()).toEqual([
+        `${AGENT} ${INNER} unstarted`,
+        `${AGENT} ${Constants.BASH_PROGRAMMATIC_TOOL_CALLING} fine`,
+      ]);
+    });
+
+    it('does not count a resumed or replayed program twice and writes nothing when usageStats is off', async () => {
+      // 1. Approval pause on the program itself -> 0 counts before resume, 1 inner + 1 outer after resume.
+      const pausedUsage = makeUsage();
+      const { run, asked } = await playTurn({
+        hitlCapable: true,
+        turnUsage: pausedUsage.usage,
+        toolApproval: {
+          enabled: true,
+          mode: 'bypass',
+          ask: [Constants.BASH_PROGRAMMATIC_TOOL_CALLING],
+        },
+      });
+      expect(asked).toBe(true);
+      expect(await pausedUsage.rows()).toEqual([]);
+
+      await run.resume(
+        { [runCode.id]: { type: 'approve' } },
+        { configurable: { thread_id: 'thread-code' }, version: 'v2' },
+      );
+      const afterResume = (await pausedUsage.rows())
+        .filter((r) => r.kind === 'call')
+        .map((r) => `${r.agentId} ${r.itemId} ${r.cause ?? 'fine'}`);
+      expect(afterResume.sort()).toEqual([
+        `${AGENT} ${INNER} fine`,
+        `${AGENT} ${Constants.BASH_PROGRAMMATIC_TOOL_CALLING} fine`,
+      ]);
+
+      // 2. Replayed ON_TOOL_EXECUTE for the same PTC stepId does not count inner or outer calls twice.
+      const replayUsage = makeUsage();
+      const program = createBashProgrammaticToolCallingTool({ baseUrl });
+      const innerTool = Object.assign(
+        createMCPStructuredTool(async () => 'ok', {
+          name: INNER,
+          description: 'Removes a note',
+          schema,
+        }),
+        { mcp: true, schema },
+      );
+      const handler = createToolExecuteHandler({
+        turnUsage: replayUsage.usage,
+        loadTools: async () => ({
+          loadedTools: [program, innerTool],
+          configurable: { toolRegistry: new Map([[INNER, callable]]) },
+        }),
+      });
+      const dispatch = () =>
+        new Promise((resolve, reject) => {
+          void handler.handle(GraphEvents.ON_TOOL_EXECUTE, {
+            agentId: AGENT,
+            toolCalls: [{ ...runCode, stepId: 'step-ptc-replay' }],
+            resolve,
+            reject,
+          });
+        });
+      await dispatch();
+      await dispatch();
+      const replayCalls = (await replayUsage.rows())
+        .filter((r) => r.kind === 'call')
+        .map((r) => `${r.agentId} ${r.itemId} ${r.cause ?? 'fine'}`);
+      expect(replayCalls.sort()).toEqual([
+        `${AGENT} ${INNER} fine`,
+        `${AGENT} ${Constants.BASH_PROGRAMMATIC_TOOL_CALLING} fine`,
+      ]);
+
+      // 3. usageStats off -> turnUsage is undefined and nothing is recorded.
+      const disabledWrite = jest.fn();
+      const disabledUsage = createTurnUsage({
+        enabled: false,
+        user: { id: 'user' },
+        secret: 'secret',
+        write: disabledWrite,
+      });
+      expect(disabledUsage).toBeUndefined();
+      await playTurn({ turnUsage: disabledUsage });
+      await flush();
+      expect(disabledWrite).not.toHaveBeenCalled();
+    });
+  });
 });

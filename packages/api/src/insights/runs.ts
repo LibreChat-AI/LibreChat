@@ -1,9 +1,10 @@
 import { isEphemeralAgentId, stripAgentIdSuffix } from 'librechat-data-provider';
 import type { EventHandler } from '@librechat/agents';
 import type { DetachedLifetime } from '~/agents/subagentTaskContext';
+import { isRunStopError, isStoppedSubagentMessage } from './stop';
 import { detachedLifetime } from '~/agents/subagentTaskContext';
 
-type Execution = { id: string; failed: boolean };
+type Execution = { id: string; failed: boolean; settled: boolean };
 type Graph = { attempts: Map<string, Execution>; active?: string };
 
 /** A user turn includes its detached descendants. Each graph settles its own
@@ -17,10 +18,13 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
   let published = false;
   let pendingTasks = 0;
 
-  function settleGraph(graph: Graph, failed: boolean) {
+  function settleGraph(graph: Graph, failed: boolean, stopped = false) {
     let providerFailed = false;
     for (const attempt of graph.attempts.values()) {
       if (!attempt.failed) continue;
+      // An in-flight attempt cancelled by a deliberate stop never failed; a settled
+      // error in the same moment still counts.
+      if (stopped && !attempt.settled) continue;
       failures.add(attempt.id);
       providerFailed = true;
     }
@@ -55,8 +59,8 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
     const graph: Graph = { attempts: new Map() };
     detached.set(lifetime, graph);
     const release = reserve();
-    lifetime.finish = (failed) => {
-      settleGraph(graph, failed);
+    lifetime.finish = (failed, stopped) => {
+      settleGraph(graph, failed, stopped);
       release();
     };
     return graph;
@@ -75,7 +79,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
       started.add(id);
       if (!child) current().active = id;
     },
-    children(next?: EventHandler): EventHandler {
+    children(next?: EventHandler, signal?: AbortSignal): EventHandler {
       const members = new Map<string, string>();
       return {
         handle(event, data, metadata, graph) {
@@ -85,14 +89,25 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
             if (phase === 'error' || phase === 'stop') {
               const id = stripAgentIdSuffix(members.get(subagentRunId) ?? subagentAgentId);
               members.delete(subagentRunId);
-              if (phase === 'error' && started.has(id)) failures.add(id);
+              const detail =
+                'data' in data && data.data != null && typeof data.data === 'object'
+                  ? Reflect.get(data.data, 'message')
+                  : undefined;
+              const activeSignal = detachedLifetime()?.signal ?? signal;
+              if (
+                phase === 'error' &&
+                started.has(id) &&
+                !isStoppedSubagentMessage(detail, activeSignal)
+              ) {
+                failures.add(id);
+              }
             }
           }
           return next?.handle(event, data, metadata, graph);
         },
       };
     },
-    callback(runtimeId: string, child: boolean) {
+    callback(runtimeId: string, child: boolean, signal?: AbortSignal) {
       if (isEphemeralAgentId(runtimeId)) return;
       const id = stripAgentIdSuffix(runtimeId);
       const pending = new Map<string, Execution>();
@@ -101,6 +116,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
         if (!execution) return;
         pending.delete(call);
         execution.failed = failed;
+        execution.settled = true;
       }
       return {
         name: 'librechat-agent-usage' as const,
@@ -116,7 +132,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
         ): void {
           if (metadata?.summarization === true || published) return;
           const graph = current();
-          const execution = { id, failed: true };
+          const execution: Execution = { id, failed: true, settled: false };
           started.add(id);
           pending.set(call, execution);
           // Retries replace a previous attempt in this invocation. Parallel
@@ -126,18 +142,19 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
           graph.attempts.set(invocation, execution);
           if (!child || graph !== foreground) graph.active = id;
         },
-        handleLLMError(_error: unknown, call: string): void {
-          settle(call, true);
+        handleLLMError(error: unknown, call: string): void {
+          const activeSignal = detachedLifetime()?.signal ?? signal;
+          settle(call, !isRunStopError(error, activeSignal));
         },
         handleLLMEnd(_result: unknown, call: string): void {
           settle(call, false);
         },
       };
     },
-    finish(failed: boolean): void {
+    finish(failed: boolean, stopped = false): void {
       if (finished) return;
       finished = true;
-      settleGraph(foreground, failed);
+      settleGraph(foreground, failed, stopped);
       flush();
     },
   };
