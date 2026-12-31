@@ -28,6 +28,7 @@ import {
 } from './codes';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { InvalidPrincipalError } from './principals';
+import { accessDenied } from '~/middleware/access';
 import { userPrincipalsCache } from '~/cache';
 
 type BulkPrincipal = Omit<TPrincipal, 'id'> & {
@@ -79,6 +80,15 @@ export class ResourcePermissionsBusyError extends Error {
   }
 }
 
+/** The person may not change this resource's permissions; answered as by the route's own check. */
+export class ResourceAccessDeniedError extends Error {
+  readonly statusCode = 403;
+
+  constructor(readonly resourceType: ResourceType) {
+    super('Insufficient permissions to change this resource');
+  }
+}
+
 const APPROVED_ERROR_CODES = new Set([
   PRINCIPAL_PREPARATION_FAILED,
   DIRECTORY_VERIFICATION_UNAVAILABLE,
@@ -97,7 +107,12 @@ export const permissionErrorCode = (error: unknown): { code: string } | undefine
  * What the HTTP body may say about a failed permission update: the approved code, and the text only
  * of errors whose messages are fixed. Any other message can carry ids, queries or host names.
  */
-export function permissionErrorBody(error: unknown): { code?: string; details?: string } {
+export function permissionErrorBody(
+  error: unknown,
+): { code?: string; details?: string } | ReturnType<typeof accessDenied> {
+  if (error instanceof ResourceAccessDeniedError) {
+    return accessDenied(error.resourceType);
+  }
   const approved = permissionErrorCode(error);
   const details =
     error instanceof InvalidPrincipalError || (approved && error instanceof Error)
