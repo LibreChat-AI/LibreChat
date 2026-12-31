@@ -1006,6 +1006,40 @@ function toStoredArtifact(
  */
 export class BackgroundTaskRegistryClass {
   private readonly buckets = new Map<string, TaskBucket>();
+  /** Index only live invocations, never retained results. Scoped at dispatch
+   * so an active-jobs poll visits at most this owner's running tasks. */
+  private readonly running = new Map<
+    string,
+    Map<BackgroundTask, { conversationId: string; tenantId?: string }>
+  >();
+
+  private normalizeTenant(tenantId?: string): string | undefined {
+    return tenantId || undefined;
+  }
+
+  private removeRunning(userId: string, task: BackgroundTask): void {
+    const running = this.running.get(userId);
+    running?.delete(task);
+    if (running?.size === 0) this.running.delete(userId);
+  }
+
+  runningChats(userId: string, tenantId?: string): string[] {
+    const tasks = this.running.get(userId);
+    if (!tasks) return [];
+    const expectedTenant = this.normalizeTenant(tenantId);
+    const ids = new Set<string>();
+    for (const [task, scope] of [...tasks]) {
+      const live = this.buckets.get(this.key(userId, scope.conversationId))?.tasks.get(task.id);
+      if (live !== task || task.status !== 'running') {
+        tasks.delete(task);
+        continue;
+      }
+      if (scope.tenantId === expectedTenant) ids.add(scope.conversationId);
+    }
+    if (tasks.size === 0) this.running.delete(userId);
+    return [...ids];
+  }
+
   private readonly retainedUsage = new WeakMap<BackgroundTask, RetainedPayloadUsage>();
   /** Live invocation controls are intentionally process-local and are never
    * exposed through task snapshots or durable receipts. */
@@ -1423,6 +1457,7 @@ export class BackgroundTaskRegistryClass {
    */
   create(params: {
     taskId?: string;
+    tenantId?: string;
     userId: string;
     conversationId: string;
     toolCallId: string;
@@ -1515,7 +1550,17 @@ export class BackgroundTaskRegistryClass {
       createdAt: nextDispatchStamp(now),
       updatedAt: now,
     };
+    const previous = bucket.tasks.get(task.id);
+    if (previous != null) {
+      this.removeRunning(params.userId, previous);
+    }
     bucket.tasks.set(task.id, task);
+    const running = this.running.get(params.userId) ?? new Map();
+    running.set(task, {
+      conversationId: params.conversationId,
+      tenantId: this.normalizeTenant(params.tenantId),
+    });
+    this.running.set(params.userId, running);
     bucket.byToolCall.set(dedupeKey, task.id);
     if (params.requestCancellation != null) {
       this.cancellationRequests.set(task, params.requestCancellation);
@@ -1610,11 +1655,11 @@ export class BackgroundTaskRegistryClass {
     }
 
     await this.waitForShutdownHandles(flushAt);
-    const remaining = [...this.shutdownHandles.values()];
+    const remaining = [...this.shutdownHandles.entries()];
     let durable = 0;
     await waitUntil(
       Promise.allSettled(
-        remaining.map((handle) =>
+        remaining.map(([, handle]) =>
           handle.flush(options.reason).then(() => {
             durable++;
           }),
@@ -1622,6 +1667,13 @@ export class BackgroundTaskRegistryClass {
       ),
       options.deadlineAt,
     );
+    for (const [task] of remaining) {
+      for (const [owner, tasks] of this.running) {
+        if (tasks.delete(task) && tasks.size === 0) {
+          this.running.delete(owner);
+        }
+      }
+    }
     return {
       tracked,
       interrupted,
@@ -1656,6 +1708,7 @@ export class BackgroundTaskRegistryClass {
     }
     Object.assign(task, patch, { updatedAt: now });
     if (settles) {
+      this.removeRunning(userId, task);
       this.notifySettled(this.key(userId, conversationId), taskId);
     }
     return true;

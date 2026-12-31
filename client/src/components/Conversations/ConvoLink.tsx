@@ -12,6 +12,9 @@ interface ConvoLinkProps {
   isUnseen: boolean;
   /** The avatar's ring is decorative, so the label carries the running state. */
   isGenerating?: boolean;
+  isWorking?: boolean;
+  /** The run is paused waiting for an answer, so the label carries "Needs you". */
+  isWaiting?: boolean;
   /** The chat's own address, so the row can be opened in a new tab. */
   href: string;
   title: string | null;
@@ -58,6 +61,8 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
   isSharedBadgeVisible,
   isUnseen,
   isGenerating = false,
+  isWorking = false,
+  isWaiting = false,
   href,
   title,
   subtitle,
@@ -239,8 +244,12 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
               : localize('com_ui_conversation_label', {
                   title: displayTitle,
                 })) +
-            (isGenerating ? `, ${localize('com_ui_generating')}` : '') +
-            (isUnseen && !isGenerating ? `, ${localize('com_ui_unread')}` : '')
+            (isWaiting ? `, ${localize('com_ui_work_needs_you')}` : '') +
+            (isGenerating && !isWaiting ? `, ${localize('com_ui_generating')}` : '') +
+            (isWorking && !isGenerating && !isWaiting
+              ? `, ${localize('com_ui_running_chats')}`
+              : '') +
+            (isUnseen && !isGenerating && !isWaiting ? `, ${localize('com_ui_unread')}` : '')
           }
         >
           {children}
@@ -248,7 +257,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
             <span
               ref={titleRef}
               className={cn(
-                isUnseen && !isGenerating && 'font-semibold',
+                (isWaiting || (isUnseen && !isGenerating)) && 'font-semibold',
                 tile && 'text-sm',
                 'relative block min-w-0 overflow-hidden [text-align:start] whitespace-nowrap',
                 caption == null && 'flex-1',

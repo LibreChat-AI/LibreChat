@@ -575,5 +575,29 @@ describe('ExpandedPanel', () => {
       expect(accountWrapper).not.toHaveClass('mt-auto');
       expect(accountWrapper?.previousElementSibling).toHaveClass('shrink-0', 'empty:hidden');
     });
+
+    it('announces waiting chats on the Chats rail entry only when the chat list is hidden', () => {
+      harness.client.setQueryData([QueryKeys.activeJobs], {
+        activeJobIds: ['chat-1'],
+        waitingJobIds: ['chat-1'],
+      });
+
+      const collapsed = renderPanel({ expanded: false });
+      expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAccessibleName(
+        'com_ui_chats, com_a11y_chats_waiting_section',
+      );
+      collapsed.unmount();
+
+      const expandedView = renderPanel({ expanded: true, initialPanel: DEFAULT_PANEL });
+      expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAccessibleName('com_ui_chats');
+      expandedView.unmount();
+
+      renderPanel({
+        expanded: false,
+        workspace: true,
+        route: `/workspace/${DEFAULT_PANEL}`,
+      });
+      expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAccessibleName('com_ui_chats');
+    });
   });
 });

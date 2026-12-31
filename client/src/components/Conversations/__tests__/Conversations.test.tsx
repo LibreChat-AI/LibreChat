@@ -18,6 +18,7 @@ import store from '~/store';
  * tree needs a client even though the data hooks themselves are mocked. */
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 let mockActiveJobIds: string[] = [];
+let mockWaitingJobIds: string[] | undefined = undefined;
 let mockAnswering: Record<string, string[]> | undefined;
 let mockRunningRows: TConversation[] = [];
 const mockRunningConversationsQuery = jest.fn((ids: readonly string[]) =>
@@ -89,7 +90,13 @@ jest.mock('@librechat/client', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  useActiveJobs: () => ({ data: { activeJobIds: mockActiveJobIds, answering: mockAnswering } }),
+  useActiveJobs: () => ({
+    data: {
+      activeJobIds: mockActiveJobIds,
+      ...(mockWaitingJobIds !== undefined && { waitingJobIds: mockWaitingJobIds }),
+      answering: mockAnswering,
+    },
+  }),
   useRunningConversationsQuery: (ids: readonly string[]) => mockRunningConversationsQuery(ids),
   useAssignConversationToProjectMutation: () => ({ mutate: jest.fn() }),
   usePinConversationMutation: () => ({ mutate: jest.fn() }),
@@ -106,9 +113,11 @@ jest.mock('../Convo', () => ({
   default: ({
     conversation,
     showProjectBadge,
+    isWaiting,
   }: {
     conversation: TConversation;
     showProjectBadge?: boolean;
+    isWaiting?: boolean;
   }) => {
     /* Stands in for the row's local state (an open delete dialog, a rename field):
      * captured on mount, so it shows which chat the mounted row was created for. */
@@ -118,6 +127,7 @@ jest.mock('../Convo', () => ({
         data-testid="convo"
         data-opened-for={openedFor}
         data-project-badge={String(showProjectBadge === true)}
+        data-waiting={String(isWaiting === true)}
       >
         {conversation.title}
       </div>
@@ -593,7 +603,26 @@ describe('Conversations: Running lists chats outside the Chats list', () => {
 
   afterEach(() => {
     mockActiveJobIds = [];
+    mockWaitingJobIds = undefined;
     mockRunningRows = [];
+  });
+
+  it('shows a waiting project chat in Needs you ahead of Running', () => {
+    mockActiveJobIds = ['project-chat', 'idle'];
+    mockWaitingJobIds = ['project-chat'];
+    renderList();
+
+    expect(
+      screen.getByRole('heading', { name: 'com_a11y_chats_waiting_section' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'com_a11y_chats_running_section' }),
+    ).toBeInTheDocument();
+    const rows = screen.getAllByTestId('convo');
+    expect(rows.map((row) => [row.textContent, row.getAttribute('data-waiting')])).toEqual([
+      ['Project chat', 'true'],
+      ['Idle chat', 'false'],
+    ]);
   });
 
   it('shows a running project chat in Running with its project badge', () => {

@@ -13,12 +13,13 @@ import {
 import type { TConversation } from 'librechat-data-provider';
 import type { CSSProperties, FC, ReactNode } from 'react';
 import type { MeasuredCellParent } from '~/components/Conversations/Conversations';
+import { runningChats, waitingChats, besideChats } from '~/components/Conversations/running';
 import { areConversationListItemFieldsEqual } from '~/components/Conversations/utils';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from './format';
-import { runningChats } from '~/components/Conversations/running';
 import { OverflowTooltip, useRefresh } from '~/components/ui';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
 import { useKeptFailure } from '~/hooks/useLoadFailure';
+import { isConversationUnseen } from '~/utils/convos';
 import ProjectChatOptions from './ProjectChatOptions';
 import LoadError from '~/components/ui/LoadError';
 import { useActiveJobs } from '~/data-provider';
@@ -104,6 +105,8 @@ const ConversationRow = memo(
     conversation,
     openChat,
     isGenerating,
+    isWorking,
+    isWaiting,
     locale,
     sortBy,
     now,
@@ -111,6 +114,8 @@ const ConversationRow = memo(
     conversation: TConversation;
     openChat?: ProjectChatListProps['openChat'];
     isGenerating: boolean;
+    isWorking: boolean;
+    isWaiting: boolean;
     locale?: string;
     sortBy: ChatSortField;
     now: Date;
@@ -130,6 +135,22 @@ const ConversationRow = memo(
       yesterdayLabel: localize('com_ui_date_yesterday'),
     });
     const [isMenuOpen, setIsMenuOpen] = useState(false);
+    let statusIndicator: ReactNode = null;
+    if (isWaiting) {
+      statusIndicator = (
+        <>
+          <span aria-hidden="true" className="bg-status-warning size-2 shrink-0 rounded-full" />
+          <span className="sr-only">{localize('com_ui_work_needs_you')}</span>
+        </>
+      );
+    } else if (isGenerating || isWorking) {
+      statusIndicator = (
+        <Spinner
+          className="size-3.5 shrink-0"
+          aria-label={localize(isGenerating ? 'com_ui_generating' : 'com_ui_running_chats')}
+        />
+      );
+    }
 
     return (
       <article
@@ -160,15 +181,23 @@ const ConversationRow = memo(
                 <span
                   data-overflow-target=""
                   dir="auto"
-                  className="text-text-primary min-w-0 flex-1 truncate text-start text-sm font-normal"
+                  className={cn(
+                    'text-text-primary min-w-0 flex-1 truncate text-start text-sm font-normal',
+                    isWaiting && 'font-semibold',
+                  )}
                 >
                   {title}
                 </span>
               }
             />
-            {isGenerating ? (
-              <Spinner className="size-3.5 shrink-0" aria-label={localize('com_ui_generating')} />
-            ) : null}
+            {statusIndicator}
+            {isWorking && !isGenerating && !isWaiting && isConversationUnseen(conversation) && (
+              <span
+                role="img"
+                aria-label={localize('com_ui_unread')}
+                className="bg-status-info size-2 shrink-0 rounded-full"
+              />
+            )}
             {activity ? (
               <time
                 dateTime={activity.raw}
@@ -195,6 +224,8 @@ const ConversationRow = memo(
     areConversationListItemFieldsEqual(prevProps.conversation, nextProps.conversation) &&
     prevProps.openChat === nextProps.openChat &&
     prevProps.isGenerating === nextProps.isGenerating &&
+    prevProps.isWorking === nextProps.isWorking &&
+    prevProps.isWaiting === nextProps.isWaiting &&
     prevProps.locale === nextProps.locale &&
     prevProps.sortBy === nextProps.sortBy &&
     prevProps.now.getTime() === nextProps.now.getTime(),
@@ -222,6 +253,8 @@ const ProjectChatList = ({
   const { data: activeJobsData } = useActiveJobs();
   const remScale = useRemScale();
   const activeJobIds = useMemo(() => runningChats(activeJobsData), [activeJobsData]);
+  const besideIds = useMemo(() => besideChats(activeJobsData), [activeJobsData]);
+  const waitingIds = useMemo(() => waitingChats(activeJobsData), [activeJobsData]);
   const retry = useRefresh(
     {
       isError,
@@ -309,13 +342,16 @@ const ProjectChatList = ({
       }
 
       /** Keyed by chat so a row's local state stays with its chat when rows move. */
+      const convoId = item.convo.conversationId ?? '';
       const convoKey = item.convo.conversationId ? `convo-${item.convo.conversationId}` : key;
       return (
         <MeasuredRow key={convoKey} {...rowProps} rowKey={convoKey}>
           <ConversationRow
             conversation={item.convo}
             openChat={openChat}
-            isGenerating={activeJobIds.has(item.convo.conversationId ?? '')}
+            isGenerating={activeJobIds.has(convoId)}
+            isWorking={besideIds.has(convoId)}
+            isWaiting={waitingIds.has(convoId)}
             locale={locale}
             sortBy={sortBy}
             now={now}
@@ -323,7 +359,7 @@ const ProjectChatList = ({
         </MeasuredRow>
       );
     },
-    [activeJobIds, cache, flattenedItems, locale, now, openChat, sortBy],
+    [activeJobIds, besideIds, waitingIds, cache, flattenedItems, locale, now, openChat, sortBy],
   );
 
   const getRowHeight = useCallback(

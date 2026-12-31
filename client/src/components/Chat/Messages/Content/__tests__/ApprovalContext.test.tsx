@@ -1,4 +1,5 @@
 import React from 'react';
+import { QueryKeys } from 'librechat-data-provider';
 import { act, renderHook } from '@testing-library/react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -229,5 +230,77 @@ describe('app approval resume host', () => {
     expect(result.current.ask.getAskStatus('ask-left')).toBe('unavailable');
     act(() => result.current.resume.submitAskAnswer('ask-left', 'answer'));
     expect(mockAskMutate).toHaveBeenCalledTimes(2);
+  });
+
+  test('clears waitingJobIds on success and keeps it on transient failure', async () => {
+    let resolveAnswer: () => void = () => undefined;
+    mockAskMutate.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (resolveAnswer = resolve)),
+    );
+    const queryClient = new QueryClient();
+    queryClient.setQueryData([QueryKeys.activeJobs], {
+      activeJobIds: ['conversation-1', 'other-chat'],
+      waitingJobIds: ['conversation-1', 'other-chat'],
+    });
+    const { result } = renderHook(() => useResumeSubmit(), {
+      wrapper: createWrapper(1000, queryClient),
+    });
+
+    act(() => result.current.submitAskAnswer('ask-1', 'yes'));
+    expect(
+      queryClient.getQueryData<{ waitingJobIds?: string[] }>([QueryKeys.activeJobs])?.waitingJobIds,
+    ).toEqual(['conversation-1', 'other-chat']);
+
+    await act(async () => resolveAnswer());
+    expect(
+      queryClient.getQueryData<{ waitingJobIds?: string[] }>([QueryKeys.activeJobs])?.waitingJobIds,
+    ).toEqual(['other-chat']);
+
+    let rejectAnswer: (error: unknown) => void = () => undefined;
+    mockAskMutate.mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => (rejectAnswer = reject)),
+    );
+    queryClient.setQueryData([QueryKeys.activeJobs], {
+      activeJobIds: ['conversation-1'],
+      waitingJobIds: ['conversation-1'],
+    });
+    act(() => result.current.submitAskAnswer('ask-2', 'yes'));
+    await act(async () => rejectAnswer({ response: { status: 500 } }));
+    expect(
+      queryClient.getQueryData<{ waitingJobIds?: string[] }>([QueryKeys.activeJobs])?.waitingJobIds,
+    ).toEqual(['conversation-1']);
+  });
+
+  test('cancels in-flight activeJobs polls on success and invalidates on 404/410 stale pause', async () => {
+    const queryClient = new QueryClient();
+    const cancelSpy = jest.spyOn(queryClient, 'cancelQueries');
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+    queryClient.setQueryData([QueryKeys.activeJobs], {
+      activeJobIds: ['conversation-1'],
+      waitingJobIds: ['conversation-1'],
+    });
+    const { result } = renderHook(() => useResumeSubmit(), {
+      wrapper: createWrapper(1000, queryClient),
+    });
+
+    mockAskMutate.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      result.current.submitAskAnswer('ask-cancel', 'yes');
+      await Promise.resolve();
+    });
+    expect(cancelSpy).toHaveBeenCalledWith([QueryKeys.activeJobs]);
+    expect(
+      queryClient.getQueryData<{ waitingJobIds?: string[] }>([QueryKeys.activeJobs])?.waitingJobIds,
+    ).toEqual([]);
+
+    for (const status of [404, 410]) {
+      invalidateSpy.mockClear();
+      mockAskMutate.mockRejectedValueOnce({ response: { status } });
+      await act(async () => {
+        result.current.submitAskAnswer(`ask-${status}`, 'yes');
+        await Promise.resolve();
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.activeJobs]);
+    }
   });
 });

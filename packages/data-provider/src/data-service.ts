@@ -3294,6 +3294,10 @@ export function getGraphApiToken(params: q.GraphTokenParams): Promise<q.GraphTok
 /* Active Jobs */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
+  /** Chats paused for this person to answer a request or question. */
+  waitingJobIds?: string[];
+  /** A helper or background tool is working here independently of the answer. */
+  besideJobIds?: string[];
   /** The chats that runs without a stream the page can follow write into, with their ids. */
   answering?: Record<string, string[]>;
   /** Of the chat asked about. Absent when none was, or when it cannot be read at the moment. */
