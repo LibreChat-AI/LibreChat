@@ -1,18 +1,21 @@
 import { readFile } from 'node:fs/promises';
-import { excelMimeTypes } from 'librechat-data-provider';
+import { excelMimeTypes, megabyte } from 'librechat-data-provider';
 import type { PdfPageCountLimits } from 'librechat-data-provider';
 import type { DocumentFile, ParseDocumentParams } from './crud';
 import type { MistralOCRUploadResult } from '~/types';
 import type { OfficeHtmlOptions } from './html';
+import { DocumentReadError, DocumentServiceError, UploadRefusalError } from '../upload/errors';
 import { bufferToOfficeHtml, isOfficePreviewCdnDisabled, officeHtmlBucket } from './html';
-import { DocumentReadError, DocumentServiceError } from '../upload/errors';
-import { parseDocument as parseInProcess } from './crud';
+import { ODT_MAX_DECOMPRESSED_SIZE, parseDocument as parseInProcess } from './crud';
 import { parsePdfInProcess } from '../pdf-process';
 import { SpreadsheetLimitError } from './workbook';
 import { getDocumentService } from './service';
 import { ExtractionError } from './client';
+import { PPTX_MAX_SLIDES } from './pptx';
 
 const ODS = 'application/vnd.oasis.opendocument.spreadsheet';
+const ODT = 'application/vnd.oasis.opendocument.text';
+const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 /** Starting a process and sending the document, on top of the time that counting may take. */
 const PAGE_COUNT_OVERHEAD_MS = 5_000;
 
@@ -29,6 +32,27 @@ function toReadError(error: unknown, mimeType: string): unknown {
   }
   if (isSpreadsheet(mimeType) && /_LIMIT$|^DEADLINE$/.test(error.code)) {
     return new SpreadsheetLimitError();
+  }
+  if (mimeType === PPTX && error.code === 'STRUCTURE_LIMIT') {
+    const message = `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`;
+    return new UploadRefusalError(message, 413, {
+      code: 'STRUCTURE_LIMIT',
+      redactedMessage: message,
+    });
+  }
+  if (mimeType === ODT && error.code === 'DECOMPRESSION_LIMIT') {
+    const message = `Document exceeds the ${ODT_MAX_DECOMPRESSED_SIZE / megabyte}MB decompressed size limit. Try a shorter document.`;
+    return new UploadRefusalError(message, 413, {
+      code: 'DECOMPRESSION_LIMIT',
+      redactedMessage: message,
+    });
+  }
+  if (mimeType === PPTX && error.code === 'DECOMPRESSION_LIMIT') {
+    const message = 'Presentation exceeds the decompressed size limit. Try a shorter presentation.';
+    return new UploadRefusalError(message, 413, {
+      code: 'DECOMPRESSION_LIMIT',
+      redactedMessage: message,
+    });
   }
   return new DocumentReadError(error.code);
 }

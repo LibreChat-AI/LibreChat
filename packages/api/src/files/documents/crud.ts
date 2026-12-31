@@ -59,7 +59,7 @@ export type DocumentFile = Pick<Express.Multer.File, 'path' | 'mimetype' | 'orig
 type FileParseFn = (file: DocumentFile) => Promise<string | DocumentText>;
 
 export const DOCUMENT_PARSER_MAX_FILE_SIZE: number = 15 * megabyte;
-const ODT_MAX_DECOMPRESSED_SIZE = 50 * megabyte;
+export const ODT_MAX_DECOMPRESSED_SIZE: number = 50 * megabyte;
 
 export interface ParseDocumentParams {
   file: DocumentFile;
@@ -85,7 +85,7 @@ export async function parseDocument({
     throw new UploadRefusalError(
       `Unsupported file type in document parser: ${file.mimetype}`,
       415,
-      { userMessage: 'com_error_files_unsupported' },
+      { code: 'UNSUPPORTED_FORMAT', userMessage: 'com_error_files_unsupported' },
     );
   }
 
@@ -97,6 +97,7 @@ export async function parseDocument({
       `File "${file.originalname}" exceeds the ${limitMB}MB document parser limit (${sizeMB}MB). Try a shorter document.`,
       413,
       {
+        code: 'INPUT_LIMIT',
         redactedMessage: `File exceeds the ${limitMB}MB document parser limit. Try a shorter document.`,
       },
     );
@@ -294,6 +295,7 @@ function extractOdtContentXml(filePath: string): Promise<string> {
                   `ODT content.xml exceeds the ${limitMB}MB decompressed limit. Try a shorter document.`,
                   413,
                   {
+                    code: 'DECOMPRESSION_LIMIT',
                     redactedMessage: `Document exceeds the ${limitMB}MB decompressed size limit. Try a shorter document.`,
                   },
                 ),

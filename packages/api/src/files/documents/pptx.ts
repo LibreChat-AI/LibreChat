@@ -13,7 +13,7 @@ const PPTX_MAX_ENTRY_SIZE = 50 * megabyte;
 
 /** Cap on the number of slides we'll read — pathological decks bail early. The preview
  *  stops there; text extraction refuses the deck rather than drop slides unseen. */
-const PPTX_MAX_SLIDES = 500;
+export const PPTX_MAX_SLIDES: number = 500;
 
 const PRESENTATION = 'ppt/presentation.xml';
 const RELATIONSHIPS = 'ppt/_rels/presentation.xml.rels';
@@ -117,6 +117,7 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
                   `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${limitMB}MB decompressed limit. Try a shorter presentation.`,
                   413,
                   {
+                    code: 'DECOMPRESSION_LIMIT',
                     redactedMessage: `Presentation exceeds the ${limitMB}MB decompressed size limit. Try a shorter presentation.`,
                   },
                 ),
@@ -363,7 +364,10 @@ export async function pptxToText(buffer: Buffer): Promise<string> {
   const parts = await extractPptxParts(buffer);
   if (parts.truncated) {
     const message = `Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit. Try a shorter presentation.`;
-    throw new UploadRefusalError(message, 413, { redactedMessage: message });
+    throw new UploadRefusalError(message, 413, {
+      code: 'STRUCTURE_LIMIT',
+      redactedMessage: message,
+    });
   }
   const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
   const order = slideOrder(parts) ?? [...xml.keys()];

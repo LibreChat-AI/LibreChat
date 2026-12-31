@@ -217,6 +217,38 @@ describe('documents read by the extraction service', () => {
     }
   });
 
+  it.each([
+    [
+      'sample.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'STRUCTURE_LIMIT',
+      'Presentation exceeds the 500 slide document parser limit. Try a shorter presentation.',
+    ],
+    [
+      'sample.odt',
+      'application/vnd.oasis.opendocument.text',
+      'DECOMPRESSION_LIMIT',
+      'Document exceeds the 50MB decompressed size limit. Try a shorter document.',
+    ],
+    [
+      'sample.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'DECOMPRESSION_LIMIT',
+      'Presentation exceeds the decompressed size limit. Try a shorter presentation.',
+    ],
+  ])(
+    'preserves 413 limit refusals for %s (%s) across the document service',
+    async (name, mimetype, code, expectedMessage) => {
+      answer = refuse(413, code);
+      const error = await parseDocument({ file: await upload(name, mimetype) }).catch(
+        (reason) => reason,
+      );
+      expect(resolveUploadErrorStatus(error)).toBe(413);
+      expect(resolveUploadErrorMessage(error, undefined, false)).toBe(expectedMessage);
+      expect(resolveUploadErrorMessage(error, undefined, true)).toBe(expectedMessage);
+    },
+  );
+
   it('takes no answer that is not about this document', async () => {
     const log = jest.spyOn(logger, 'error').mockImplementation(() => logger);
     const file = await upload('sample.docx', DOCX);

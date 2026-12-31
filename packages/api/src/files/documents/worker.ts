@@ -11,8 +11,8 @@ import path from 'node:path';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { documentParserMimeTypes, excelMimeTypes } from 'librechat-data-provider';
 import type { TPptxMetafileConfig } from 'librechat-data-provider';
+import { DocumentReadError, EmptyExtractedTextError, UploadRefusalError } from '../upload/errors';
 import { DOCUMENT_PARSER_MAX_FILE_SIZE, parseDocument, readPdfPages } from './crud';
-import { DocumentReadError, EmptyExtractedTextError } from '../upload/errors';
 import { createThreadMetafileConverter } from './thread';
 import { SpreadsheetLimitError } from './workbook';
 import { ZipBombError } from './zipSafety';
@@ -63,6 +63,16 @@ function codeOf(error: unknown): DocumentErrorCode {
   }
   if (error instanceof SpreadsheetLimitError) {
     return 'STRUCTURE_LIMIT';
+  }
+  if (error instanceof UploadRefusalError) {
+    if (
+      error.code === 'INPUT_LIMIT' ||
+      error.code === 'DECOMPRESSION_LIMIT' ||
+      error.code === 'STRUCTURE_LIMIT' ||
+      error.code === 'UNSUPPORTED_FORMAT'
+    ) {
+      return error.code;
+    }
   }
   if (error instanceof DocumentReadError) {
     return error.code === 'ENCRYPTED_DOCUMENT' ? 'ENCRYPTED_DOCUMENT' : 'INVALID_DOCUMENT';
