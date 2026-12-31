@@ -19,6 +19,10 @@ import type { DeliveryRuns } from './events/outcome';
 import type { JobSource } from './events/subject';
 import type { LostWorkEnder } from './presence';
 import {
+  BACKGROUND_SIGN_IN_REQUIRED_CODE,
+  BACKGROUND_SIGN_IN_REQUIRED_MESSAGE,
+} from '~/auth/background/errors';
+import {
   getSourceKey,
   restoreExecutionContext,
   createTriggerExecutionContext,
@@ -175,6 +179,7 @@ function reasonOf(error: unknown): string {
   if (error != null && typeof error === 'object' && 'code' in error) {
     const { code } = error;
     if (typeof code === 'string' && CODE.test(code)) return code;
+    if (code === BACKGROUND_SIGN_IN_REQUIRED_MESSAGE) return BACKGROUND_SIGN_IN_REQUIRED_CODE;
     // A run refused because an MCP server it needs did not load settles with the readiness
     // error's text, which begins with its code.
     if (typeof code === 'string' && readScheduleMCPOutcomes(code).length > 0)

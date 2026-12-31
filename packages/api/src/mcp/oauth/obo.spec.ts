@@ -10,6 +10,7 @@ import {
   resolveOboToken,
   selectMCPUpstreamTokenProvider,
 } from './obo';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
@@ -20,6 +21,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/utils/oidc', () => ({
+  ...jest.requireActual('~/utils/oidc'),
   isOpenIDTokenValid: jest.fn(),
   extractOpenIDTokenInfo: jest.fn(),
 }));
@@ -694,6 +696,18 @@ describe('resolveOboToken', () => {
         expect(resolver).toHaveBeenCalledTimes(2);
       },
     );
+
+    it('says that the stored sign-in has ended when it cannot be renewed', async () => {
+      const ended = new BackgroundSignInRequiredError('missing');
+      const source: UpstreamTokenProvider = async (options) => {
+        if (options?.forceRefresh) throw ended;
+        return { ...liveTokens, access_token: 'stored-token-that-ended' };
+      };
+      const resolver: OboTokenResolver = jest.fn().mockRejectedValue(invalidGrant());
+      await expect(resolveOboToken(mockUser as IUser, oboConfig, resolver, source)).rejects.toBe(
+        ended,
+      );
+    });
 
     it('logs the codes of a refusal and nothing else the provider wrote', async () => {
       const refusal = Object.assign(new Error('AADSTS65001 for someone@example.com'), {

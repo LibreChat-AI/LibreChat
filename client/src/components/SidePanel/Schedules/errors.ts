@@ -61,6 +61,7 @@ export function scheduleMCPStatusLabel(outcome: ScheduleMCPOutcome): Translation
   // administrator are not what reconnecting the server does.
   if (needsBackgroundSignIn(outcome)) return 'com_ui_schedule_mcp_background_sign_in';
   if (needsUnattendedProvider(outcome)) return 'com_ui_schedule_mcp_unattended_auth';
+  if (outcome.signedOut) return 'com_ui_schedule_mcp_signed_out';
   if (needsScheduleAuthorization(outcome)) return 'com_ui_schedule_mcp_authorization';
   if (outcome.skipped === true && outcome.status !== 'ready')
     return MCP_SKIPPED_LABELS[outcome.status];
@@ -164,6 +165,7 @@ export function scheduleMCPCardOutcomes(
 const needsOtherRecovery = (outcome: ScheduleMCPOutcome): boolean =>
   outcome.status === 'ready' ||
   outcome.status === 'mcp_permission_denied' ||
+  outcome.signedOut === true ||
   needsUnattendedProvider(outcome) ||
   needsScheduleAuthorization(outcome);
 

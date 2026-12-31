@@ -10,8 +10,8 @@ import {
   getAgentTriggerIdempotencyKey,
 } from '../agents/triggers/envelope';
 import { hasEnd, onceAt, withRun, nextRunOf, readCadence, cadenceIntervalMinutes } from './cadence';
+import { decisionOf, latestStart, needsOnlySignIn, onlyUnreachable, recheckAt } from './wait';
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
-import { decisionOf, latestStart, onlyUnreachable, recheckAt } from './wait';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
 import { PreflightError } from '~/agents/authority/preflight';
 import { skipUnready } from '~/agents/authority/readiness';
@@ -352,16 +352,17 @@ export async function fireSchedule(
 
     // The owner's stored sign-in is missing or ended. Only they can renew it, so the schedule is
     // turned off and says why. A store or provider outage throws, and the occurrence is retried.
-    if (await deps.isSignInRequired?.(user)) {
+    const refuseSignedOut = async (): Promise<FireResult> => {
       if (options?.manual) {
         // The owner is looking at the answer, so there is nothing to turn off.
         await releaseManualLease();
-        return { fired: false, skipped: 'sign_in_required' as const };
+        return { fired: false, skipped: 'sign_in_required' };
       }
       await methods.disableSchedule(schedule.id, 'sign_in_required', claimToken);
       await advance();
-      return { fired: false, skipped: 'sign_in_required' as const };
-    }
+      return { fired: false, skipped: 'sign_in_required' };
+    };
+    if (await deps.isSignInRequired?.(user)) return refuseSignedOut();
 
     // The owner-config generation this occurrence was CLAIMED under, stamped onto every
     // run row (fired or skipped) so bookkeeping can derive its fence from the row.
@@ -607,6 +608,8 @@ export async function fireSchedule(
         mcp = failure.outcomes.map(skipUnready);
       } else if (failure && options?.manual !== true && onlyUnreachable(failure.outcomes)) {
         return skipForMCP(failure.outcomes.map(skipUnready));
+      } else if (failure?.code === 'mcp_reauth_required' && needsOnlySignIn(failure.outcomes)) {
+        return refuseSignedOut();
       } else {
         mcpFailure = { error: failure, message: failure?.message ?? 'MCP preflight unavailable' };
       }

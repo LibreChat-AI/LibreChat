@@ -12,6 +12,7 @@ export async function connectSlack(
   harness: Harness,
   agent: string,
   secrets: Record<string, string> = {},
+  person: string = harness.owner.id,
 ) {
   const { db } = harness.store;
   const channelId = randomUUID();
@@ -19,7 +20,7 @@ export async function connectSlack(
   const actor = { ...slack, externalUserId: `U${channelId.slice(0, 8)}` };
   /* The app writes it with a person's first channel. Without it their account counts as deleted. */
   const account = createHash('sha256')
-    .update(JSON.stringify([null, harness.owner.id, null]))
+    .update(JSON.stringify([null, person, null]))
     .digest('hex');
   await db
     .collection<{ _id: string }>('responsescopes')
@@ -31,7 +32,7 @@ export async function connectSlack(
   await db.collection('agentchannels').insertOne({
     channelId,
     agentId: agent,
-    createdBy: harness.owner.id,
+    createdBy: person,
     type: 'slack',
     status: 'active',
     credentialMode: 'per_user',
@@ -51,7 +52,7 @@ export async function connectSlack(
     ticketHash: randomUUID(),
     ticketExpiresAtMs: Date.now(),
     expiresAtMs: Date.now() + 3_600_000,
-    userId: harness.owner.id,
+    userId: person,
   });
 
   const post = (path: string, body: Json) =>

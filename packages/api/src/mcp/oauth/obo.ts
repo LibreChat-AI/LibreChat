@@ -9,6 +9,7 @@ import type { OpenIDTokenInfo } from '~/utils/oidc';
 import type { MCPOAuthTokens } from './types';
 import { getSkewedTokenExpiresAtMs, getTokenExpiresAtMs } from '~/oauth/expiry';
 import { extractOpenIDTokenInfo, isOpenIDTokenValid } from '~/utils/oidc';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { getSafeErrorMetadata, isAbortError } from '~/utils/errors';
 import { detachOnAbort } from '~/utils/promises';
 
@@ -398,7 +399,8 @@ async function readUpstreamTokens(
   try {
     return await provide(options);
   } catch (error) {
-    if (isAbortError(error)) throw error;
+    /** The person has left no sign-in for such runs, which has a way out of its own. */
+    if (isAbortError(error) || error instanceof BackgroundSignInRequiredError) throw error;
     if (error instanceof OboTokenResolutionError && error.reason === 'missing_upstream_provider') {
       throw error;
     }
@@ -568,7 +570,11 @@ export async function resolveOboToken(
     };
   } catch (error) {
     if (isAbortError(error)) throw error;
-    if (error instanceof OboTokenResolutionError) {
+    /** The latter from a renewal, when the stored sign-in has ended too. */
+    if (
+      error instanceof OboTokenResolutionError ||
+      error instanceof BackgroundSignInRequiredError
+    ) {
       throw error;
     }
 

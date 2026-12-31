@@ -38,12 +38,14 @@ function* objects(value: unknown): Generator<Json> {
  * The real gateway program between the app and a stand-in for Slack. It takes signed messages and
  * clicks as Slack sends them. Needs `slack: 'webhook'` and the built gateway.
  */
-export async function startGateway(harness: Harness, agent: string) {
+export async function startGateway(harness: Harness, agent: string, person?: string) {
   const key = harness.server.env.CREDS_KEY ?? '';
-  const { channelId, actor } = await connectSlack(harness, agent, {
-    encryptedBotToken: seal(key, TOKEN),
-    encryptedSigningSecret: seal(key, SIGNING),
-  });
+  const { channelId, actor } = await connectSlack(
+    harness,
+    agent,
+    { encryptedBotToken: seal(key, TOKEN), encryptedSigningSecret: seal(key, SIGNING) },
+    person,
+  );
 
   const sent: Sent[] = [];
   const slack = createServer((request, response) => {

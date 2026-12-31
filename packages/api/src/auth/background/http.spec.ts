@@ -11,6 +11,7 @@ import {
 import { BackgroundSignInError, BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignInHttp, isReturnPath } from './http';
 import { readUpstreamTokens } from '~/auth/openid/upstream';
+import { getTokenRefusal } from '~/utils/oidc';
 
 const mockWorker = jest.fn();
 jest.mock('~/agents/responses/worker', () => ({
@@ -53,6 +54,7 @@ function setup(identity: Identity = { user: owner() }, body?: object, remote?: R
     complete: jest.fn(async (_flow: string, _callback: URL) => undefined),
     resolve: jest.fn(),
     isEnabled: jest.fn(async () => true),
+    isRequired: jest.fn(async () => true),
     provide: jest.fn(),
     /** What the source answers, and the source itself. */
     tokens: jest.fn(async () => ({ access_token: 'secret-token' })),
@@ -393,6 +395,36 @@ describe('attaching the sign-in to a run', () => {
 
     expect((await request(app).post('/run')).body.ran).toBe(true);
     expect(runOfKey).not.toHaveBeenCalled();
+  });
+
+  it('lets the run go on where the sign-in is required only when needed', async () => {
+    const { app, signIn } = setup({ user: owner(), apiKeyId: 'key' });
+    signIn.isRequired.mockResolvedValue(false);
+    signIn.tokens.mockRejectedValue(new BackgroundSignInRequiredError('missing'));
+    const response = await request(app).post('/run').send({});
+    expect(response.status).toBe(200);
+    expect(response.body.token).toBeFalsy();
+  });
+
+  it('lets it go on through an outage too, and tells whatever asks for the token', async () => {
+    const identity = { user: owner(), apiKeyId: 'key' };
+    const { app, signIn } = setup(identity);
+    signIn.isRequired.mockResolvedValue(false);
+    signIn.tokens.mockRejectedValueOnce(new Error('secret-token leaked'));
+    const response = await request(app).post('/run').send({});
+    expect(response.status).toBe(200);
+    expect(getTokenRefusal(identity.user)).toMatchObject({
+      statusCode: 503,
+      code: 'background_sign_in_unavailable',
+      message: expect.not.stringContaining('secret'),
+    });
+  });
+
+  it('refuses the run when it cannot be told whether the sign-in is required', async () => {
+    const { app, signIn } = setup({ user: owner(), apiKeyId: 'key' });
+    signIn.isRequired.mockRejectedValue(new Error('config unavailable'));
+    signIn.tokens.mockRejectedValue(new BackgroundSignInRequiredError('missing'));
+    expect((await request(app).post('/run').send({})).status).toBe(401);
   });
 
   it('does not let a dispatcher take the refusal for its own credential', async () => {

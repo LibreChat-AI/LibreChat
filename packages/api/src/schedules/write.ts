@@ -58,7 +58,7 @@ export interface ScheduleWriteDeps {
   /** Whether this user's account deletion has begun. Fail-closed (unknown == true). */
   isUserDeleting: (userId: string) => Promise<boolean>;
   /** Whether this owner's runs need a stored sign-in they do not have, as each fire checks. */
-  isSignInRequired?: (userId: string) => Promise<boolean>;
+  isSignInRequired?: (userId: string, needed: boolean) => Promise<boolean>;
 }
 
 /** Why a write was refused, for a caller that has to tell the reasons apart. */
@@ -446,11 +446,12 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
    * with a reason has its own way out, and an unanswered lookup keeps the servers' own.
    */
   async function needsSignIn({ outcomes }: PreflightError, userId: string): Promise<boolean> {
-    const signedOut = outcomes.some(
+    const refused = outcomes.some(
       ({ status, reason }) => status === 'mcp_reauth_required' && reason == null,
     );
-    if (!signedOut || !deps.isSignInRequired) return false;
-    return deps.isSignInRequired(userId).catch(() => false);
+    if (!refused || !deps.isSignInRequired) return false;
+    const needed = outcomes.some(({ signedOut }) => signedOut === true);
+    return deps.isSignInRequired(userId, needed).catch(() => false);
   }
 
   async function checkMCP(

@@ -956,6 +956,7 @@
   "com_ui_schedule_mcp_try_again": "Try again",
   "com_ui_schedule_mcp_set_up": "Set up",
   "com_ui_schedule_mcp_run_again": "Run again now",
+  "com_ui_schedule_mcp_signed_out": "This server acts as you, so it needs a background sign-in. Sign in under Settings, Integrations.",
   "com_ui_schedule_mcp_skipped_reauth": "The last run went without it because it needs you to sign in.",
   "com_ui_schedule_mcp_skipped_configuration": "The last run went without it because it is not set up.",
   "com_ui_schedule_mcp_skipped_permission": "Your role may not use MCP servers. An administrator can restore that.",

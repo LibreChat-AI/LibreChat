@@ -21,8 +21,8 @@ const scheduleWrites = {
   // Durable account-deletion barrier. A one-shot disable scan cannot close the
   // create race, so every scheduling WRITE consults the user-level flag instead.
   isUserDeleting,
-  isSignInRequired: (userId) =>
-    require('~/server/services/BackgroundSignIn').isBlocked('automations', userId),
+  isSignInRequired: (userId, needed) =>
+    require('~/server/services/BackgroundSignIn').isBlocked('automations', userId, needed),
   // Where consent is on, a schedule is authorized in the same write that creates it.
   grant: (identity, choice, options) =>
     require('./consent').consent.service.grant(identity, choice, options),

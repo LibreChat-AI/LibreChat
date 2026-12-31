@@ -1537,6 +1537,26 @@ describe('unattended MCP admission', () => {
     },
   );
 
+  it.each([
+    ['needs it', { signedOut: true as const }, true],
+    ['wants a sign-in of its own', {}, false],
+  ])(
+    'says whether a server %s when it looks for the stored sign-in',
+    async (_case, detail, needed) => {
+      const isSignInRequired = jest.fn(async () => false);
+      const deps = makeCreateDeps({
+        isSignInRequired,
+        preflightMCP: async () => {
+          throw new PreflightError([{ server: 'Graph', status: 'mcp_reauth_required', ...detail }]);
+        },
+      });
+      const req = makeCreateReq();
+      Object.assign(req.body, { mcpStrict: true });
+      await createSchedulesHandlers(deps).createSchedule(req, makeRes().res);
+      expect(isSignInRequired).toHaveBeenCalledWith(expect.any(String), needed);
+    },
+  );
+
   it('still refuses a create when the check names no server to leave out, or could not be made', async () => {
     for (const failure of [new PreflightError([]), new Error('registry down')]) {
       const deps = makeCreateDeps({
