@@ -89,8 +89,12 @@ function show(reading: VisualReading): Shown | null {
   const text = describeVisual(reading);
   if (!text) return null;
   const { visual, whole, drawable } = reading;
-  if (!visual || !whole || !drawable) return { text: visualToMarkdown(text) };
   const { title, summary, note } = text;
+  /** Half of the values would say something else than all of them. */
+  if (!whole) {
+    return title || summary ? { text: visualToMarkdown({ title, summary, rows: [] }) } : null;
+  }
+  if (!visual || !drawable) return { text: visualToMarkdown(text) };
   if (visual.kind === 'flow') {
     return {
       text: [visualToMarkdown({ title, summary, rows: [] }), listOf(text.rows)]

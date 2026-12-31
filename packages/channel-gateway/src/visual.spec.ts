@@ -160,6 +160,7 @@ describe('splitVisuals', () => {
       splitVisuals('A\n\n```visual\n{"title":"Costs","summary":"Most is hosting.","x":["H'),
     ).toEqual(['A\n\n**Costs**\n\nMost is hosting.']);
     expect(splitVisuals('A\n\n```visual\n{"v":1,"ki')).toEqual(['A']);
+    expect(splitVisuals('A\n\n```visual\n{"v":1,"kind":"bar","x":["Hosting","Ma')).toEqual(['A']);
     expect(splitVisuals('```visual\n{')).toEqual([]);
   });
 
