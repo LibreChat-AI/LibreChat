@@ -4,6 +4,7 @@ import {
   Alert,
   Button,
   Skeleton,
+  ErrorCard,
   labelVariants,
   Collapsible,
   CollapsibleTrigger,
@@ -14,9 +15,9 @@ import {
   useReviewVersionQuery,
   useReviewVersionFileQuery,
 } from '~/data-provider/Marketplace/review';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
-import Retry from '../Retry';
 
 const FIELDS = {
   description: 'com_marketplace_field_description',
@@ -135,20 +136,26 @@ export function Section({
 function File({ versionId, path }: { versionId: string; path: string }) {
   const localize = useLocalize();
   const file = useReviewVersionFileQuery(versionId, path);
-  if (file.isLoading) {
+  const failure = useQueryFailure(file, `${versionId}:${path}`);
+  if (file.isLoading && !failure) {
     return <Skeleton className="h-24 w-full rounded-xl" aria-busy="true" />;
   }
-  if (file.isError || !file.data) {
-    return (
-      <Alert variant="error">
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <span>{localize('com_marketplace_content_file_error')}</span>
-          <Retry working={file.isFetching} onClick={() => file.refetch()} />
-        </div>
-      </Alert>
-    );
+  const error = (failure || !file.data) && (
+    <ErrorCard
+      message={localize('com_marketplace_content_file_error')}
+      manualRetryFailed={failure?.manualRetryFailed}
+      action={retryAction(failure, localize('com_ui_retry'))}
+    />
+  );
+  if (!file.data) {
+    return error;
   }
-  return <pre className={RAW}>{file.data.content}</pre>;
+  return (
+    <div className="flex flex-col gap-2">
+      {error}
+      <pre className={RAW}>{file.data.content}</pre>
+    </div>
+  );
 }
 
 function Files({ versionId, files }: { versionId: string; files: TReviewVersion['files'] }) {
@@ -272,7 +279,8 @@ export function ContentBody({
   const localize = useLocalize();
   const own = useReviewVersionQuery(versionId, lifted == null);
   const query = lifted ?? own;
-  if (query.isLoading) {
+  const failure = useQueryFailure(query, versionId);
+  if (query.isLoading && !failure) {
     return (
       <div className="flex flex-col gap-3" aria-busy="true">
         <span className="sr-only" role="status">
@@ -283,19 +291,20 @@ export function ContentBody({
       </div>
     );
   }
-  if (query.isError || !query.data) {
-    return (
-      <Alert variant="error">
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <span>{localize('com_marketplace_content_error')}</span>
-          <Retry working={query.isFetching} onClick={() => query.refetch()} />
-        </div>
-      </Alert>
-    );
+  const error = (failure || !query.data) && (
+    <ErrorCard
+      message={localize('com_marketplace_content_error')}
+      manualRetryFailed={failure?.manualRetryFailed}
+      action={retryAction(failure, localize('com_ui_retry'))}
+    />
+  );
+  if (!query.data) {
+    return error;
   }
   const { payload, listing, changelog, scanWarnings, files } = query.data;
   return (
     <div className="flex flex-col gap-4">
+      {error}
       {warnings && scanWarnings.length > 0 && (
         <Alert variant="warning">
           <div>

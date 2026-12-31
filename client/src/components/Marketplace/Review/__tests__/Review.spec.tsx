@@ -35,6 +35,7 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       getReviewQueue: jest.fn(),
+      getReportedListings: jest.fn(),
       getReviewVersion: jest.fn(),
       getIncompleteListingJobs: jest.fn(),
       getListingJobs: jest.fn(),
@@ -45,6 +46,7 @@ jest.mock('librechat-data-provider', () => {
 });
 
 const getReviewQueue = dataService.getReviewQueue as jest.Mock;
+const getReportedListings = dataService.getReportedListings as jest.Mock;
 const getReviewVersion = dataService.getReviewVersion as jest.Mock;
 const getIncompleteListingJobs = dataService.getIncompleteListingJobs as jest.Mock;
 const getListingJobs = dataService.getListingJobs as jest.Mock;
@@ -84,6 +86,7 @@ describe('Review queue', () => {
     jest.clearAllMocks();
     mockConfig.current = { marketplaceModerator: true };
     getReviewQueue.mockResolvedValue({ items: [item], nextCursor: null });
+    getReportedListings.mockResolvedValue({ items: [], nextCursor: null });
     getIncompleteListingJobs.mockResolvedValue({ items: [], nextCursor: null });
     getReviewVersion.mockResolvedValue({
       ...item,
@@ -228,5 +231,79 @@ describe('Review queue', () => {
     expect(await screen.findByText('com_marketplace_job_failed')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_takedown_retry' }));
     await waitFor(() => expect(retryListingJob).toHaveBeenCalledWith('gone'));
+  });
+
+  it('retries version content with keyboard only: keeps focus on failed retry, then recovers', async () => {
+    getReviewVersion
+      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('still down'))
+      .mockResolvedValueOnce({
+        ...item,
+        state: 'pending',
+        payload: { body: 'Loaded after retry' },
+        files: [],
+        listing: { id: 'l1', kind: 'skill', slug: 'shell', state: 'published' },
+      });
+    renderAt();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_marketplace_review_item' }),
+    );
+
+    const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
+    retry.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Try refreshing the page')).toBeInTheDocument();
+    expect(retry).toHaveFocus();
+
+    await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Loaded after retry')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_approve' })).toBeEnabled();
+  });
+
+  it('keeps loaded queue rows on later-page failure, drops error on tab switch, and omits Retry on 403/404', async () => {
+    getReviewQueue
+      .mockResolvedValueOnce({ items: [item], nextCursor: 'c2' })
+      .mockRejectedValueOnce(new Error('page 2 down'))
+      .mockResolvedValueOnce({
+        items: [{ ...item, versionId: 'v3', card: { ...item.card, name: 'Second item' } }],
+        nextCursor: null,
+      });
+    const first = renderAt();
+    await screen.findByText('Shell helper');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_load_more' }));
+
+    expect(await screen.findByText('com_marketplace_review_error')).toBeInTheDocument();
+    expect(screen.getByText('Shell helper')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByText('Second item')).toBeInTheDocument();
+    expect(getReviewQueue).toHaveBeenLastCalledWith('c2');
+    first.unmount();
+
+    // Tab switch drops pending error immediately, and 403 omits Retry.
+    getReviewQueue.mockRejectedValueOnce(
+      Object.assign(new Error('403'), { isAxiosError: true, response: { status: 403 } }),
+    );
+    renderAt();
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_marketplace_review_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: 'com_marketplace_reported' }));
+    expect(screen.queryByText('com_marketplace_review_error')).not.toBeInTheDocument();
+  });
+
+  it('keeps rejection notes and dialog open when rejecting fails', async () => {
+    rejectListingVersion.mockRejectedValueOnce(new Error('server error'));
+    renderAt();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_marketplace_review_item' }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_reject' }));
+    const notes = screen.getByRole('textbox');
+    await userEvent.type(notes, 'Needs permission scope');
+    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_reject_version' }));
+
+    await waitFor(() => expect(rejectListingVersion).toHaveBeenCalledTimes(1));
+    expect(notes).toHaveValue('Needs permission scope');
+    expect(screen.getByRole('button', { name: 'com_marketplace_reject_version' })).toBeEnabled();
   });
 });

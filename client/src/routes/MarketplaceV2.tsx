@@ -1,4 +1,4 @@
-import { Alert, Skeleton } from '@librechat/client';
+import { Skeleton } from '@librechat/client';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import MarketplaceV1, { MarketplaceHostProvider } from './Marketplace';
@@ -13,8 +13,9 @@ import { SidePanelGroup } from '~/components/SidePanel';
 import Review from '~/components/Marketplace/Review';
 import Detail from '~/components/Marketplace/Detail';
 import { useAuthContext } from '~/hooks/AuthContext';
+import useLoadFailure from '~/hooks/useLoadFailure';
 import { useHasAccess, useLocalize } from '~/hooks';
-import Retry from '~/components/Marketplace/Retry';
+import LoadError from '~/components/ui/LoadError';
 
 /** v1 category pages that name no category filter of their own. */
 const UNFILTERED = new Set(['all', 'promoted']);
@@ -52,7 +53,8 @@ export default function MarketplaceRoute() {
   const { slug, category } = useParams();
   const location = useLocation();
   const localize = useLocalize();
-  const { data: config, isLoading, isError, isFetching, refetch } = useGetStartupConfig();
+  const startup = useGetStartupConfig();
+  const { data: config, isLoading } = startup;
   const { user, roles } = useAuthContext();
   const roleLoaded = user?.role != null && roles?.[user.role] != null;
   /** The same query the auth context runs, read here for its failure so the page can offer a retry. */
@@ -61,17 +63,18 @@ export default function MarketplaceRoute() {
     permissionType: PermissionTypes.MARKETPLACE,
     permission: Permissions.USE,
   });
+  const configFailure = useLoadFailure(startup);
+  const roleFailure = useLoadFailure(role, user?.role);
 
   /** Without the startup config neither marketplace can be chosen: offer a retry, not a blank page. */
-  if (isError && config == null) {
+  if (configFailure && config == null) {
     return (
       <Shell>
-        <div className="p-4">
-          <Alert variant="error">
-            <span>{localize('com_marketplace_error_load')}</span>
-            <Retry className="ms-3" working={isFetching} onClick={() => refetch()} />
-          </Alert>
-        </div>
+        <LoadError
+          title={localize('com_marketplace_error_load')}
+          failure={configFailure}
+          className="min-h-0 flex-1"
+        />
       </Shell>
     );
   }
@@ -80,15 +83,15 @@ export default function MarketplaceRoute() {
     return slug ? <Navigate to={MARKETPLACE_PATH} replace /> : <MarketplaceV1 />;
   }
   /** v2 needs the role to decide access; a failed role load offers a retry, not a skeleton forever. */
-  if (config != null && !roleLoaded && role.isError) {
+  if (config != null && !roleLoaded && roleFailure) {
     return (
       <Shell>
-        <div className="p-4">
-          <Alert variant="error">
-            <span>{localize('com_marketplace_error_load')}</span>
-            <Retry className="ms-3" working={role.isFetching} onClick={() => role.refetch()} />
-          </Alert>
-        </div>
+        <LoadError
+          title={localize('com_marketplace_error_load')}
+          failure={roleFailure}
+          retryDelaysMs={config.interface?.marketplace?.retryDelaysMs}
+          className="min-h-0 flex-1"
+        />
       </Shell>
     );
   }

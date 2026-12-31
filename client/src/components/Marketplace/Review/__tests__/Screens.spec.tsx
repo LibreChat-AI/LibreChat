@@ -153,4 +153,70 @@ describe('Moderation screens', () => {
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(await screen.findByText('com_marketplace_job_running')).toBeInTheDocument();
   });
+
+  it('drops a file load error at once when switching files and omits Retry on 404', async () => {
+    service.getReviewVersion.mockResolvedValue({
+      ...item,
+      state: 'pending',
+      payload: { name: 'shell', description: 'Runs things', body: 'echo' },
+      files: [
+        { path: 'scripts/broken.sh', size: 10 },
+        { path: 'scripts/ok.sh', size: 10 },
+      ],
+      listing: { id: 'l1', kind: 'skill', slug: 'shell', state: 'published' },
+    });
+    service.getReviewVersionFile
+      .mockRejectedValueOnce(
+        Object.assign(new Error('404'), { isAxiosError: true, response: { status: 404 } }),
+      )
+      .mockResolvedValueOnce({ path: 'scripts/ok.sh', content: 'echo ok' });
+    renderWithClient(
+      <table>
+        <tbody>
+          <Item item={item} now={Date.now()} />
+        </tbody>
+      </table>,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_review_item' }));
+    await userEvent.click(await screen.findByRole('button', { name: /scripts\/broken\.sh/ }));
+    expect(await screen.findByText('com_marketplace_content_file_error')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /scripts\/ok\.sh/ }));
+    expect(screen.queryByText('com_marketplace_content_file_error')).not.toBeInTheDocument();
+    expect(await screen.findByText('echo ok')).toBeInTheDocument();
+  });
+
+  it('keeps loaded reports on later-page failure and retries only the failed page', async () => {
+    service.getReportedListings.mockResolvedValue({
+      items: [
+        { id: 'l1', kind: 'skill', slug: 'shell', state: 'published', card: item.card, reports: 2 },
+      ],
+      nextCursor: null,
+    });
+    service.getListingReports
+      .mockResolvedValueOnce({
+        items: [{ reason: 'malicious', note: 'First report', reportedAt: '2026-12-01T00:00:00Z' }],
+        nextCursor: 'r2',
+      })
+      .mockRejectedValueOnce(new Error('page 2 failed'))
+      .mockResolvedValueOnce({
+        items: [{ reason: 'broken', note: 'Second report', reportedAt: '2026-12-02T00:00:00Z' }],
+        nextCursor: null,
+      });
+    renderWithClient(<Reported />);
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_marketplace_review_item' }),
+    );
+    await screen.findByText('First report');
+
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_load_more' }));
+    expect(await screen.findByText('com_marketplace_reports_error')).toBeInTheDocument();
+    expect(screen.getByText('First report')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByText('Second report')).toBeInTheDocument();
+    expect(service.getListingReports).toHaveBeenLastCalledWith('l1', 'r2');
+  });
 });
