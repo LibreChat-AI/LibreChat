@@ -2,13 +2,14 @@ import { memo, useEffect, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Maximize2, Minimize2 } from 'lucide';
 import { ListTodo, Square, X } from 'lucide-react';
-import { Button, MorphIcon, IconButton, TooltipAnchor } from '@librechat/client';
+import { Button, ErrorCard, MorphIcon, IconButton, TooltipAnchor } from '@librechat/client';
 import {
   useOpenSubagentPanel,
   durableSubagentSelection,
   useParentSubagents,
 } from '@librechat/chat/react';
 import type { TaskRow } from './rows';
+import { retryAction } from '~/hooks/useLoadFailure';
 import useBackgroundTasks from './useTasks';
 import { visitTaskTarget } from './jump';
 import { useTaskExpiry } from './clock';
@@ -185,16 +186,19 @@ function BackgroundTasksButton({
               {localize('com_ui_background_tasks_incomplete')}
             </p>
           )}
-          {view.loadFailed && (
-            <div role="alert" className="text-status-error text-sm">
-              <p>{localize('com_ui_background_tasks_load_failed')}</p>
-              <button
-                type="button"
-                className="text-text-primary focus-visible:ring-focus-control rounded px-2 py-1 underline focus-visible:ring-2"
-                onClick={() => void view.retry()}
-              >
-                {localize('com_ui_retry')}
-              </button>
+          {view.loadFailure && (
+            <div>
+              <ErrorCard
+                inline
+                message={localize('com_ui_background_tasks_load_failed')}
+                manualRetryFailed={view.loadFailure.manualRetryFailed}
+                action={retryAction(view.loadFailure, localize('com_ui_retry'))}
+              />
+              {!incomplete && (
+                <p className="text-text-secondary mt-1 text-xs">
+                  {localize('com_ui_background_tasks_load_failed_hint')}
+                </p>
+              )}
             </div>
           )}
           {running.length > 0 && (

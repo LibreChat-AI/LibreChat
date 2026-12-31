@@ -3,6 +3,7 @@ import { OGDialog, OGDialogContent, OGDialogHeader, OGDialogTitle } from '@libre
 import type { ReactNode } from 'react';
 import type * as t from '~/common';
 import { useConversationPullRequestQuery } from '~/data-provider';
+import { useStaleFailure } from '~/hooks/useLoadFailure';
 import { summarizePullRequest } from './summary';
 import { presentPullRequest } from './status';
 import { useLocalize } from '~/hooks';
@@ -35,8 +36,9 @@ export default function usePullRequestMenu(conversationId: string): PullRequestM
     setOpenFor((current) => (current === conversationId ? current : null));
   }, [conversationId]);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const { data, isError, refetch } = useConversationPullRequestQuery(conversationId);
-  const pullRequest = data?.pullRequest;
+  const query = useConversationPullRequestQuery(conversationId);
+  const failure = useStaleFailure(query, conversationId);
+  const pullRequest = query.data?.pullRequest;
 
   if (pullRequest == null) return { dialog: null };
 
@@ -65,11 +67,7 @@ export default function usePullRequestMenu(conversationId: string): PullRequestM
           <OGDialogHeader>
             <OGDialogTitle>{localize('com_ui_pull_request')}</OGDialogTitle>
           </OGDialogHeader>
-          <PullRequestCard
-            pullRequest={pullRequest}
-            refreshFailed={isError}
-            onRetry={() => void refetch()}
-          />
+          <PullRequestCard pullRequest={pullRequest} failure={failure} />
         </OGDialogContent>
       </OGDialog>
     ),

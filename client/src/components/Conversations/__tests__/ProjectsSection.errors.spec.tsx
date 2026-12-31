@@ -153,7 +153,7 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows a retryable error alert on HTTP 500, enters loading while retrying, and recovers to rows', async () => {
+  it('shows a retryable error alert on HTTP 500, stays busy while retrying, and recovers to rows', async () => {
     let attempt = 0;
     let resolveRetry: ((value: ProjectListResponse) => void) | null = null;
     handleProjectsRequest = async () => {
@@ -177,7 +177,7 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     fireEvent.click(retryButton);
 
     await waitFor(() =>
-      expect(screen.getByRole('status', { name: 'com_ui_loading' })).toBeInTheDocument(),
+      expect(within(alert).getByRole('button')).toHaveAttribute('aria-busy', 'true'),
     );
     expect(projectRequests).toHaveLength(2);
 
@@ -190,16 +190,16 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     expect(screen.queryByTestId('projects-section-error')).not.toBeInTheDocument();
   });
 
-  it('renders a permission error message on HTTP 403', async () => {
+  it('renders a permission error message without Retry on HTTP 403', async () => {
     handleProjectsRequest = async () => {
       throw { response: { status: 403 } };
     };
 
     renderSection();
 
-    expect(await screen.findByTestId('projects-section-error')).toHaveTextContent(
-      'com_ui_projects_permission_error',
-    );
+    const alert = await screen.findByTestId('projects-section-error');
+    expect(alert).toHaveTextContent('com_ui_projects_permission_error');
+    expect(within(alert).queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 
   it('preserves cached project rows if a subsequent refetch fails', async () => {
@@ -223,5 +223,53 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     expect(screen.getByText('Project 2')).toBeInTheDocument();
     expect(screen.queryByTestId('projects-section-error')).not.toBeInTheDocument();
     expect(projectRequests).toHaveLength(2);
+  });
+
+  it('shows refresh hint after a failed keyboard retry while keeping focus, then recovers', async () => {
+    let attempt = 0;
+    handleProjectsRequest = async () => {
+      attempt += 1;
+      if (attempt <= 2) {
+        throw Object.assign(new Error('500'), { isAxiosError: true, response: { status: 500 } });
+      }
+      return { projects: [makeProject(1)], nextCursor: null };
+    };
+
+    renderSection();
+    const alert = await screen.findByTestId('projects-section-error');
+    const retry = within(alert).getByRole('button', { name: 'com_ui_retry' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(alert).toHaveTextContent('Try refreshing the page'));
+    const retryAgain = await within(alert).findByRole('button', { name: 'com_ui_retry' });
+    expect(retryAgain).toHaveFocus();
+
+    fireEvent.click(retryAgain);
+    expect(await screen.findByText('Project 1')).toBeInTheDocument();
+    expect(screen.queryByTestId('projects-section-error')).not.toBeInTheDocument();
+  });
+
+  it('shows the error card with Retry when a refresh fails over a cached empty list', async () => {
+    let fail = false;
+    handleProjectsRequest = async () => {
+      if (fail) {
+        throw Object.assign(new Error('500'), { isAxiosError: true, response: { status: 500 } });
+      }
+      return { projects: [], nextCursor: null };
+    };
+
+    const { queryClient } = renderSection();
+    expect(await screen.findByText('com_ui_no_projects')).toBeInTheDocument();
+
+    fail = true;
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+
+    const alert = await screen.findByTestId('projects-section-error');
+    expect(alert).toHaveTextContent('com_ui_projects_load_error');
+    expect(within(alert).getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_no_projects')).not.toBeInTheDocument();
   });
 });

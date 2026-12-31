@@ -319,7 +319,7 @@ test.describe('project dialogs', () => {
     await expect(picker.getByText('first-page-file.txt')).toBeVisible();
     /* The list asks for its next page as the end comes into reach, with no button to press. */
 
-    const alert = picker.getByRole('alert').filter({ hasText: 'Could not load project files' });
+    const alert = picker.getByRole('alert').filter({ hasText: "Couldn't load project files" });
     await expect(alert).toBeVisible({ timeout: 20000 });
     await expect(picker.getByText('first-page-file.txt')).toBeVisible();
 

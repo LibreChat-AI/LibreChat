@@ -1,6 +1,7 @@
 import * as Ariakit from '@ariakit/react';
 import type { TConversationPullRequest } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import { useLocalize } from '~/hooks';
 import PullRequestCard from './Card';
 
@@ -16,8 +17,7 @@ export const panelClass =
 export default function PullRequestPanel({
   store,
   pullRequest,
-  refreshFailed,
-  onRetry,
+  failure,
   finalFocus,
   flip = true,
   getAnchorRect,
@@ -32,8 +32,7 @@ export default function PullRequestPanel({
   getAnchorRect?: Ariakit.HovercardProps['getAnchorRect'];
   store: Ariakit.HovercardStore;
   pullRequest: TConversationPullRequest;
-  refreshFailed: boolean;
-  onRetry: () => void;
+  failure: LoadFailure | null;
 }) {
   const localize = useLocalize();
   const panelElement = Ariakit.useStoreState(store, 'contentElement');
@@ -56,12 +55,7 @@ export default function PullRequestPanel({
       onContextMenu={stop}
       onKeyDown={stop}
     >
-      <PullRequestCard
-        pullRequest={pullRequest}
-        refreshFailed={refreshFailed}
-        onRetry={onRetry}
-        portalElement={panelElement}
-      />
+      <PullRequestCard pullRequest={pullRequest} failure={failure} portalElement={panelElement} />
     </Ariakit.Hovercard>
   );
 }

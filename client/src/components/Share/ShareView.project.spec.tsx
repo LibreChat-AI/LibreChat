@@ -1,7 +1,7 @@
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TProjectChatMessagesResponse } from 'librechat-data-provider';
@@ -29,10 +29,28 @@ jest.mock('./MessagesView', () => ({
 }));
 /** Its own bundle, which does not see the data service mocked below. */
 const mockLink = jest.fn();
+let mockLinkState: {
+  data?: TProjectChatMessagesResponse;
+  error?: unknown;
+  isError?: boolean;
+  isLoading?: boolean;
+  isFetching?: boolean;
+  refetch?: jest.Mock;
+} | null = null;
 jest.mock('librechat-data-provider/react-query', () => ({
   ...jest.requireActual('librechat-data-provider/react-query'),
   useGetSharedMessages: (shareId: string, { enabled }: { enabled: boolean }) => {
     mockLink(shareId, enabled);
+    if (mockLinkState != null) {
+      return {
+        data: enabled ? mockLinkState.data : undefined,
+        error: enabled ? mockLinkState.error : null,
+        isError: enabled ? mockLinkState.isError === true : false,
+        isLoading: enabled ? mockLinkState.isLoading === true : false,
+        isFetching: enabled ? mockLinkState.isFetching === true : false,
+        refetch: mockLinkState.refetch ?? jest.fn(),
+      };
+    }
     return { data: enabled ? mockChat : undefined, isLoading: false, isFetching: false };
   },
 }));
@@ -91,6 +109,8 @@ const open = (path = '/workspace/projects/p-1/chats/s-1') => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  api.getProjectChat.mockReset();
+  mockLinkState = null;
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
   const config = { appTitle: 'App' } as Awaited<ReturnType<typeof dataService.getStartupConfig>>;
   api.getStartupConfig.mockResolvedValue(config);
@@ -154,4 +174,45 @@ it('still opens a link as before', async () => {
   expect(screen.queryByText(/com_ui_project_/)).not.toBeInTheDocument();
   await waitFor(() => expect(api.getSharedStartupConfig).toHaveBeenCalledWith('link-1'));
   expect(api.getProjectChat).not.toHaveBeenCalled();
+});
+
+it.each([404, 403])(
+  'shows unavailable without Retry for a public link returning %i',
+  async (status) => {
+    mockLinkState = { isError: true, error: refusal(status) };
+    open('/share/expired-link');
+    expect(await screen.findByText('com_ui_shared_link_not_found')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(screen.queryByText('hello team')).not.toBeInTheDocument();
+  },
+);
+
+it('keeps focus on keyboard retry across a failed attempt, then recovers on success', async () => {
+  api.getProjectChat
+    .mockRejectedValueOnce(refusal(500))
+    .mockRejectedValueOnce(refusal(500))
+    .mockResolvedValueOnce(mockChat);
+  open();
+  const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
+  retry.focus();
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(api.getProjectChat).toHaveBeenCalledTimes(2));
+  const retryAgain = await screen.findByRole('button', { name: 'com_ui_retry' });
+  expect(retryAgain).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  expect(await screen.findByText('hello team')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('clears the error immediately when navigating to another shared chat', async () => {
+  api.getProjectChat
+    .mockRejectedValueOnce(refusal(500))
+    .mockResolvedValueOnce({ ...mockChat, shareId: 's-2' });
+  const router = open('/workspace/projects/p-1/chats/s-1');
+  expect(await screen.findByText('com_ui_project_chat_open_error')).toBeInTheDocument();
+  await act(async () => {
+    await router.navigate('/workspace/projects/p-1/chats/s-2');
+  });
+  expect(await screen.findByText('hello team')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_project_chat_open_error')).not.toBeInTheDocument();
 });

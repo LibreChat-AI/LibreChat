@@ -380,7 +380,8 @@ describe('Palette', () => {
       expect(retrySkills).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByRole('button', { name: 'Show all Skills' }));
       const dialog = await screen.findByRole('dialog');
-      fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_composer_retry_skills' }));
+      expect(within(dialog).getByRole('alert')).toHaveTextContent('com_ui_skills_load_error');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_retry' }));
       expect(retrySkills).toHaveBeenCalledTimes(2);
     });
 

@@ -73,16 +73,18 @@ const refusal = (code: string, status = 409) =>
     response: { status, data: { code } },
   });
 
-const show = (ui: ReactElement) =>
-  render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+const show = (ui: ReactElement) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrap = (node: ReactElement) => (
+    <QueryClientProvider client={client}>
       <RecoilRoot>
-        <MemoryRouter>{ui}</MemoryRouter>
+        <MemoryRouter>{node}</MemoryRouter>
       </RecoilRoot>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(wrap(ui));
+  return { ...view, rerender: (next: ReactElement) => view.rerender(wrap(next)) };
+};
 const button = (name: string) => screen.getByRole('button', { name });
 
 beforeEach(() => {
@@ -302,5 +304,22 @@ describe('SharedChats', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'com_ui_load_more' }));
     expect(await screen.findByRole('link', { name: /Older/ })).toBeInTheDocument();
     expect(api.listProjectChats).toHaveBeenLastCalledWith('p-1', 'next');
+  });
+
+  it('keeps loaded chats visible when a later page fails and omits Retry on 403', async () => {
+    api.listProjectChats.mockResolvedValueOnce({ chats: [item], nextCursor: 'next' });
+    api.listProjectChats.mockRejectedValueOnce(new Error('page-2-down'));
+    const view = show(<SharedChats project={viewer} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_load_more' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_project_chats_error');
+    expect(screen.getByRole('link', { name: /Plan/ })).toBeInTheDocument();
+    expect(button('com_ui_retry')).toBeInTheDocument();
+
+    api.listProjectChats.mockRejectedValueOnce(
+      Object.assign(new Error('forbidden'), { isAxiosError: true, response: { status: 403 } }),
+    );
+    view.rerender(<SharedChats project={{ ...viewer, _id: 'p-2' }} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_project_chats_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 });
