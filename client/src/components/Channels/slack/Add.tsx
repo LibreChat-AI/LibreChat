@@ -114,12 +114,12 @@ export default function Add({
   const manifest = page?.setup?.manifest ? JSON.stringify(page.setup.manifest, null, 2) : '';
   const copy = useCopyToClipboard({ text: manifest });
   /* Apps with an active workspace are left out, so keep reading pages until one can connect. */
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
+  const { hasNextPage, isFetching, fetchNextPage } = apps;
   const unread = registrations.length === 0 && hasNextPage === true;
   const searching = apps.data !== undefined && appsFailure == null && unread;
   useEffect(() => {
-    if (searching && !isFetchingNextPage) void fetchNextPage({ cancelRefetch: false });
-  }, [searching, isFetchingNextPage, fetchNextPage]);
+    if (searching && !isFetching) void fetchNextPage({ cancelRefetch: false });
+  }, [searching, isFetching, fetchNextPage]);
   /** The app whose Add to workspace is running; its name shimmers until the connection settles. */
   const [installing, setInstalling] = useState<string | null>(null);
   const addRef = useRef<HTMLButtonElement | null>(null);
@@ -215,7 +215,7 @@ export default function Add({
           <ScrollSentinel
             hasMore={apps.hasNextPage === true}
             loading={apps.isFetchingNextPage}
-            disabled={appsFailure != null}
+            disabled={appsFailure != null || isFetching}
             onReach={() => void apps.fetchNextPage({ cancelRefetch: false })}
           />
           {settled && (

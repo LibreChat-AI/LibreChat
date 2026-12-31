@@ -15,8 +15,8 @@ import {
   labelVariants,
 } from '@librechat/client';
 import type { DiscordBindingChange } from 'librechat-data-provider';
+import { failureCode, failureMessage, readFailureMessage } from './failure';
 import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
-import { failureCode, failureMessage } from './failure';
 import { useDebounce, useLocalize } from '~/hooks';
 import { discordChannelId } from './destination';
 import { failedRead } from '~/utils/reload';
@@ -365,7 +365,13 @@ export default function Binding({
             gap={3}
           >
             <ErrorCard
-              message={localize('com_ui_discord_inspect_failed')}
+              message={localize(
+                readFailureMessage(
+                  statusFailure?.error,
+                  'com_ui_discord_inspect_failed',
+                  'com_ui_discord_access_needed',
+                ),
+              )}
               manualRetryFailed={statusFailure?.manualRetryFailed}
               action={retryAction(statusFailure, localize('com_ui_retry'))}
             />

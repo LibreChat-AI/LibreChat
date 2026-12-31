@@ -255,7 +255,7 @@ export default function Routes({
       <ScrollSentinel
         hasMore={routes.hasNextPage === true}
         loading={routes.isFetchingNextPage}
-        disabled={routesFailure != null}
+        disabled={routesFailure != null || routes.isFetching}
         onReach={() => void routes.fetchNextPage({ cancelRefetch: false })}
       />
       {routesFailure && (

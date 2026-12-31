@@ -143,13 +143,12 @@ export default function App({
   const page = apps.data?.pages.find((page) => page.apps.some((app) => app.appId === appId));
   const app = page?.apps.find((app) => app.appId === appId);
   const setup = page?.setup;
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
+  const { hasNextPage, isFetching, fetchNextPage } = apps;
   /** A failed page stops the search; Retry asks again and lets it resume. */
   const failed = appsFailure != null;
   useEffect(() => {
-    if (!app && !failed && hasNextPage && !isFetchingNextPage)
-      void fetchNextPage({ cancelRefetch: false });
-  }, [app, failed, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (!app && !failed && hasNextPage && !isFetching) void fetchNextPage({ cancelRefetch: false });
+  }, [app, failed, hasNextPage, isFetching, fetchNextPage]);
   const save = useMutation({
     mutationKey: [MutationKeys.slackApps, principalKey, 'save'],
     mutationFn: async () => {

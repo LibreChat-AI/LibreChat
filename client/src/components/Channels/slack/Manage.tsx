@@ -119,12 +119,12 @@ export default function Manage({
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
       : undefined;
   /* Add workspace hides apps whose workspace is active, so it reads every workspace page first. */
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = status;
+  const { hasNextPage, isFetching, fetchNextPage } = status;
   const failed = statusFailure != null;
   const discovering = view.kind === 'add' && hasNextPage === true;
   useEffect(() => {
-    if (discovering && !isFetchingNextPage && !failed) void fetchNextPage({ cancelRefetch: false });
-  }, [discovering, isFetchingNextPage, failed, fetchNextPage]);
+    if (discovering && !isFetching && !failed) void fetchNextPage({ cancelRefetch: false });
+  }, [discovering, isFetching, failed, fetchNextPage]);
   const go = (next: View) => {
     setView(next);
     // The header stays mounted across views; focus moves to the new title for screen readers.
@@ -307,7 +307,7 @@ export default function Manage({
                       <ScrollSentinel
                         hasMore={status.hasNextPage === true}
                         loading={status.isFetchingNextPage}
-                        disabled={failed}
+                        disabled={failed || isFetching}
                         onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
                       />
                       {showLink && linkable && <Hint provider="slack" />}

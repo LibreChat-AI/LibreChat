@@ -376,3 +376,28 @@ it('clears a channel inspection error immediately when the channel input changes
     expect(screen.queryByText('com_ui_discord_inspect_failed')).not.toBeInTheDocument(),
   );
 });
+
+it.each([
+  [403, 'forbidden', 'com_ui_discord_install_forbidden', false],
+  [404, 'not_configured', 'com_ui_discord_install_disabled', false],
+  [409, 'provider_refused', 'com_ui_discord_access_needed', true],
+  [503, 'unavailable', 'com_ui_discord_inspect_failed', true],
+] as const)(
+  'explains %s (%s) on channel inspection and toggles Retry appropriately',
+  async (status, code, expectedKey, hasRetry) => {
+    jest.spyOn(dataService, 'getDiscordBinding').mockRejectedValueOnce(
+      Object.assign(new AxiosError(code), {
+        response: { status, data: { ok: false, error: { code } } },
+      }),
+    );
+    renderBinding();
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('com_ui_discord_channel_link'), '789');
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(expectedKey);
+    const retry = within(alert).queryByRole('button', { name: 'com_ui_retry' });
+    if (hasRetry) expect(retry).toBeInTheDocument();
+    else expect(retry).toBeNull();
+  },
+);

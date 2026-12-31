@@ -6,6 +6,7 @@ import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import Refresh, { useRefresh } from './Refresh';
+import { readFailureMessage } from './failure';
 import { failedRead } from '~/utils/reload';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
@@ -126,7 +127,13 @@ export default function Commands({
       </div>
       <Reveal open={statusFailure != null} gap={2}>
         <ErrorCard
-          message={localize('com_ui_discord_commands_error')}
+          message={localize(
+            readFailureMessage(
+              statusFailure?.error,
+              'com_ui_discord_commands_error',
+              'com_ui_discord_token_invalid',
+            ),
+          )}
           manualRetryFailed={statusFailure?.manualRetryFailed}
           action={retryAction(
             statusFailure,

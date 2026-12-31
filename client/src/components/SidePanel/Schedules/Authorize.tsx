@@ -31,12 +31,14 @@ export interface Authorization {
 export default function Authorize({
   agentId,
   scheduleId,
+  creating = scheduleId == null,
   proposedRoots,
   scope,
   onChange,
 }: {
   agentId: string;
   scheduleId?: string;
+  creating?: boolean;
   proposedRoots?: CodeWorkspaceSelection[] | null;
   scope?: string;
   onChange: (authorization: Authorization) => void;
@@ -98,7 +100,18 @@ export default function Authorize({
       action={retryAction(failure, localize('com_ui_retry'))}
     />
   );
-  if (!query.data || !offer) return error;
+  if (!query.data || !offer) {
+    if (!error) return null;
+    if (!creating) return error;
+    return (
+      <div className="space-y-1.5">
+        {error}
+        <p className="text-text-secondary text-xs">
+          {localize('com_ui_schedule_authorize_unavailable_hint')}
+        </p>
+      </div>
+    );
+  }
   return (
     <fieldset className="space-y-3">
       {error}
