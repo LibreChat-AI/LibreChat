@@ -1,6 +1,12 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
+  PermissionBits,
+  PrincipalType,
+  PrincipalModel,
+  ResourceType,
+} from 'librechat-data-provider';
+import {
   createModels,
   createMethods,
   createResponseStorage,
@@ -25,13 +31,14 @@ import {
 } from '~/agents/responses/background';
 import { createChannelResponseProjection, createChannelResponseRetirement } from './responses';
 import { createResponseRetirement } from '~/agents/responses/retirement';
+import { answerTasks } from '~/agents/remote/preview';
 import { GenerationJobManager } from '~/stream';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
 let stored: StoredResponseRecord;
 let run: ChannelRunRecord;
-const owner = { userId: 'user', tenantId: 'projection-test' };
+const owner = { userId: '000000000000000000000003', tenantId: 'projection-test' };
 const scoped = <T>(work: () => Promise<T>) => tenantStorage.run(owner, work);
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({
@@ -131,6 +138,7 @@ function fixture(readJob?: (responseId: string) => Promise<ChannelGenerationJob 
       readResponse: service.retrieve,
       cancelResponse: service.cancel,
       readJob,
+      getAgentName: createMethods(mongoose).getAgentName,
       now: () => 6000,
     }),
     cancel,
@@ -564,6 +572,110 @@ describe('the answer so far', () => {
       expect(result.snapshot.text).toBe('Recovered answer');
       expect(readJob).not.toHaveBeenCalled();
     }));
+
+  const transfer = (id: string, target = 'child') => ({
+    type: 'function_call' as const,
+    id,
+    call_id: id,
+    name: `lc_transfer_to_${target}`,
+    arguments: '{}',
+    status: 'completed' as const,
+  });
+
+  it('names only visible handoffs and distinguishes a transfer from a rejected or unfinished call', () =>
+    scoped(async () => {
+      const agent = await mongoose.models.Agent.create({
+        id: 'child',
+        name: 'Team Writer',
+        author: new mongoose.Types.ObjectId(),
+        provider: 'openAI',
+        model: 'test',
+      });
+      const viewer = new mongoose.Types.ObjectId(owner.userId);
+      const project = fixture().project;
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'completed',
+        completed_at: 5,
+        output: [
+          transfer('handoff'),
+          { ...transfer('tool'), name: 'check_background_task' },
+          {
+            type: 'function_call_output',
+            id: 'result',
+            call_id: 'tool',
+            output: 'Done',
+            status: 'completed',
+          },
+          transfer('rejected', 'deleted'),
+          {
+            type: 'function_call_output',
+            id: 'error',
+            call_id: 'rejected',
+            output:
+              'Error: Tool lc_transfer_to_deleted not found (tool_not_selected)\n Please fix your mistakes.',
+            status: 'completed',
+          },
+          { ...transfer('ordinary'), name: 'search' },
+          { ...transfer('pending'), status: 'in_progress' },
+          { ...transfer('partial'), status: 'incomplete' },
+        ],
+      });
+      expect((await project(run)).tasks?.[0]).toEqual({
+        id: 'handoff',
+        name: 'Agent',
+        status: 'complete',
+      });
+      await mongoose.models.AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: viewer,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        permBits: PermissionBits.VIEW,
+        grantedBy: viewer,
+        grantedAt: new Date(),
+      });
+      const live = answerTasks(
+        [
+          {
+            type: 'tool_call',
+            tool_call: { id: 'handoff', name: 'lc_transfer_to_child', args: '{}', progress: 1 },
+          },
+        ],
+        (id) => (id === 'child' ? 'Team Writer' : undefined),
+      );
+      expect((await project(run)).tasks).toEqual([
+        ...live,
+        { id: 'tool', name: 'check_background_task', status: 'complete' },
+        { id: 'rejected', name: 'Agent', status: 'error' },
+        { id: 'ordinary', name: 'search', status: 'error' },
+        { id: 'pending', name: 'Team Writer', status: 'error' },
+        { id: 'partial', name: 'Team Writer', status: 'error' },
+      ]);
+      await runAsSystem(() =>
+        mongoose.models.Agent.updateOne({ _id: agent._id }, { tenantId: 'other' }).exec(),
+      );
+      expect((await project(run)).tasks?.[0].name).toBe('Agent');
+      await runAsSystem(() => mongoose.models.Agent.deleteOne({ _id: agent._id }).exec());
+      expect((await project(run)).tasks?.[0].name).toBe('Agent');
+    }));
+
+  it.each(['failed', 'incomplete', 'cancelled'] as const)(
+    'does not infer a handoff from a %s response',
+    (status) =>
+      scoped(async () => {
+        await publish({
+          ...buildPendingBackgroundResponse(stored),
+          status,
+          completed_at: 5,
+          output: [transfer('handoff')],
+        });
+        expect((await fixture().project(run)).tasks).toEqual([
+          { id: 'handoff', name: 'Agent', status: 'error' },
+        ]);
+      }),
+  );
 
   const skipped = { server: 'files', status: 'mcp_unavailable', skipped: true } as const;
   it.each<[string, Partial<Response>, object]>([

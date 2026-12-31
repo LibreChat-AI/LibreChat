@@ -249,6 +249,53 @@ describe('channel preview settings', () => {
 });
 
 describe('answerTasks', () => {
+  it('uses admitted handoff names and keeps rejected and stopped transfers failed', () => {
+    const call = (
+      id: string,
+      target: string,
+      progress: number,
+      runStepStatus?: string,
+      output?: string,
+    ) => ({
+      type: ContentTypes.TOOL_CALL as const,
+      tool_call: {
+        id,
+        name: `lc_transfer_to_${target}`,
+        args: '{}',
+        progress,
+        runStepStatus,
+        output,
+      },
+    });
+    const names = new Map([
+      ['writer', '  Team\nWriter '],
+      ['unnamed', '  '],
+    ]);
+    const tasks = answerTasks(
+      [
+        call('starting', 'writer', 0),
+        call('done', 'writer', 1),
+        call(
+          'missing',
+          'unknown',
+          1,
+          'completed',
+          'Error: Tool lc_transfer_to_unknown not found (tool_not_selected)\n Please fix your mistakes.',
+        ),
+        call('stopped', 'writer', 1, 'cancelled'),
+        call('failed', 'unnamed', 1, 'failed'),
+      ],
+      (id) => names.get(id),
+    );
+    expect(tasks).toEqual([
+      { id: 'starting', name: 'Team Writer', status: 'in_progress' },
+      { id: 'done', name: 'Team Writer', status: 'complete' },
+      { id: 'missing', name: 'Agent', status: 'error' },
+      { id: 'stopped', name: 'Team Writer', status: 'error' },
+      { id: 'failed', name: 'Agent', status: 'error' },
+    ]);
+  });
+
   it('projects sanitized tool names and statuses without leaking arguments or output', () => {
     const tasks = answerTasks([
       {

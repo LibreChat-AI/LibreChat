@@ -26,6 +26,7 @@ const mockActualSchemas = jest.requireActual('@librechat/data-schemas');
 const mockActualApi = jest.requireActual('@librechat/api');
 jest.mock('@librechat/api', () => ({
   ...mockActualApi,
+  createChannelResponseProjection: jest.fn(mockActualApi.createChannelResponseProjection),
   createChannelRunHandlers: jest.fn(mockActualApi.createChannelRunHandlers),
 }));
 jest.mock('~/models', () => mockDb);
@@ -134,6 +135,13 @@ it('returns a safe unavailable result when effective owner configuration fails',
   mockConfig.mockRejectedValue(new Error('private configuration details'));
   await call().expect(503, { error: 'channel_operation_failed' });
   expect(reached).not.toHaveBeenCalled();
+});
+
+it('uses the viewer-scoped agent reader for terminal handoff titles', () => {
+  const { createChannelResponseProjection } = require('@librechat/api');
+  expect(createChannelResponseProjection).toHaveBeenCalledWith(
+    expect.objectContaining({ getAgentName: mockDb.getAgentName }),
+  );
 });
 
 it('installs the channel owner-review URL with the owning review page', () => {

@@ -24,11 +24,11 @@ import type { ExecuteAgentRunParams, AgentExecutionConnection } from '../remote/
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
+import type { AnswerPreview, HandoffName } from '../remote/preview';
 import type { ResponseTerminalCompletion } from './foreground';
 import type { TurnContextPin } from '../turnContext/pin';
 import type { ResponsesRunEnvelope } from '../envelope';
 import type { cancelPausedA2ATasks } from '../a2a/run';
-import type { AnswerPreview } from '../remote/preview';
 import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
@@ -227,7 +227,10 @@ export interface ResponseExecutionRuntime {
   graphMessages: <T>(messages: T[]) => T[];
   /** Publishes the answer so far on the run's job, for a channel that shows it while it is
    *  written; nothing for other runs or when the channel preview is off. */
-  answerPreview?: (execution: { createdAt: number }) => AnswerPreview | undefined;
+  answerPreview?: (
+    execution: { createdAt: number },
+    handoffName?: HandoffName,
+  ) => AnswerPreview | undefined;
   toolContext: (execution: { createdAt: number }) => {
     streamId: string | null;
     jobCreatedAt?: number;
@@ -1274,7 +1277,7 @@ export function createResponseExecutionRuntime(
         stoppedOutput(response.output),
         storedFailure(error, continuation.describeFailure),
       ),
-    answerPreview(execution) {
+    answerPreview(execution, handoffName) {
       const jobs = continuation.jobs;
       if (!admission || !jobs?.updateMetadata) return;
       const intervalMs = previewInterval(
@@ -1288,6 +1291,7 @@ export function createResponseExecutionRuntime(
       const textOnly = requestKey.startsWith(A2A_TASK_PREFIX);
       return createAnswerPreview({
         intervalMs,
+        handoffName,
         prefix: prior ? responseOutputText(prior) : '',
         write: async (preview, previewLength, previewActivity, previewTasks) => {
           await jobs.updateMetadata?.(

@@ -20,8 +20,8 @@ import type {
 import type { FunctionCallOutputItem, Response } from '~/agents/responses/types';
 import type { BackgroundResponseResult } from '~/agents/responses/background';
 import type { GenerationJobMetadata } from '~/types';
+import { handoffTarget, sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { BACKGROUND_SIGN_IN_REQUIRED_CODE } from '~/auth/background/errors';
-import { sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { responseOutputText } from '~/agents/responses/segments';
 import { NOT_STARTED_IN_TIME } from '~/agents/responses/refusal';
 import { getToolFailure } from '~/agents/failures/reason';
@@ -49,6 +49,11 @@ export interface ChannelResponseProjection {
 
 export interface ChannelResponseProjectionDependencies {
   storage: Pick<ResponseStorage, 'read'>;
+  getAgentName?: (
+    agentId: string,
+    tenantId: string | undefined,
+    viewer: { userId: string },
+  ) => Promise<string | undefined>;
   /** Reads through live source-key, owner, tenant, role and Agent authorization. */
   readResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
   cancelResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
@@ -177,24 +182,46 @@ function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
 }
 
 /** Projects terminal tool-call outcomes from `response.output` without reading the job store. */
-function responseTasks(response: Response): ChannelRunLiveTask[] {
+async function responseTasks(
+  response: Response,
+  owner: ResponseOwner,
+  getAgentName: ChannelResponseProjectionDependencies['getAgentName'],
+): Promise<ChannelRunLiveTask[]> {
+  const names = new Map<string, string | undefined>();
   const outputs = new Map<string, FunctionCallOutputItem>();
   for (const item of response.output) {
     if (item.type === 'function_call_output') outputs.set(item.call_id, item);
+    if (item.type === 'function_call' && getAgentName) {
+      const target = handoffTarget(item.name);
+      if (target) names.set(target, undefined);
+    }
   }
+  if (getAgentName && names.size) {
+    await Promise.all(
+      Array.from(names.keys(), async (id) => {
+        try {
+          names.set(id, await getAgentName(id, owner.tenantId, { userId: owner.userId }));
+        } catch (error) {
+          logger.warn('[Channels] Handoff name unavailable', getSafeErrorMetadata(error));
+        }
+      }),
+    );
+  }
+  const handoffName = (id: string) => names.get(id);
   const tasks: ChannelRunLiveTask[] = [];
   let index = 0;
   for (const item of response.output) {
     if (item.type !== 'function_call') continue;
     index++;
-    const identity = sanitizePreviewTaskIdentity(item.call_id, item.name, index);
+    const identity = sanitizePreviewTaskIdentity(item.call_id, item.name, index, handoffName);
     if (!identity) continue;
     const result = outputs.get(item.call_id);
+    // A transfer moves control without a tool result. Rejections do have a result.
     const succeeded =
-      result != null &&
       item.status === 'completed' &&
-      result.status === 'completed' &&
-      !isFailedToolOutput(result.output);
+      (result != null
+        ? result.status === 'completed' && !isFailedToolOutput(result.output)
+        : response.status === 'completed' && !!handoffTarget(item.name));
     tasks.push({ ...identity, status: succeeded ? 'complete' : 'error' });
   }
   return tasks;
@@ -272,7 +299,7 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       status === 'running' && !run.cancellationRequested
         ? await live(response.id, owner, stored.generationCreatedAt)
         : undefined;
-    const tasks = terminal ? responseTasks(response) : undefined;
+    const tasks = terminal ? await responseTasks(response, owner, deps.getAgentName) : undefined;
     const incomplete = reachedLimit(response);
     const reason = failureReason(response);
     const skipped = leftOut(response);
