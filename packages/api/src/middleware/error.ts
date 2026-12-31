@@ -47,6 +47,11 @@ function isCustomError(err: unknown): err is CustomError {
   return err !== null && typeof err === 'object' && 'statusCode' in err && 'body' in err;
 }
 
+/** Type guard for a form with more text fields than its route accepts */
+function isFormFieldError(err: Error): boolean {
+  return err.name === 'MulterError' && 'code' in err && err.code === 'LIMIT_FIELD_COUNT';
+}
+
 /**
  * Builds an error that `ErrorController` relays to the client verbatim. `isCustomError` matches only
  * when both `statusCode` and `body` are present, so a plain `Error` falls through to a bare 500 and
@@ -117,6 +122,10 @@ export const ErrorController = (
 
     if (isCustomError(error) && error.statusCode && error.body) {
       return res.status(error.statusCode).send(error.body);
+    }
+
+    if (isFormFieldError(err)) {
+      return res.status(400).send({ message: 'Too many form fields' });
     }
 
     const tenantIsolationContext = buildTenantIsolationErrorLogContext(req, err);

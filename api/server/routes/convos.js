@@ -48,6 +48,7 @@ const {
   createFileExclusionReadHandler,
   createGetConversationHandler,
   createSavedSpecTargetResolver,
+  formLimits,
   resolveImportMaxFileSize,
   createLegacyImportUploadMiddleware,
   restoreTenantContextFromReq,
@@ -805,7 +806,7 @@ const importMaxFileSize = resolveImportMaxFileSize();
 const upload = multer({
   storage,
   fileFilter: importFileFilter,
-  limits: { fileSize: importMaxFileSize },
+  limits: formLimits({ fileSize: importMaxFileSize }),
 });
 const uploadSingle = upload.single('file');
 

@@ -1,6 +1,7 @@
 export * from './body';
 export * from './credentials';
 export * from './crypto';
+export * from './deletion';
 export * from './domains';
 export * from './persist';
 export * from './protection';

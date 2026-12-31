@@ -9,6 +9,9 @@ const mockBlockResponse = {
 };
 
 jest.mock('@librechat/api', () => ({
+  formLimits: jest.requireActual('@librechat/api').formLimits,
+  ErrorController: jest.requireActual('@librechat/api').ErrorController,
+  MAX_FORM_FIELDS: jest.requireActual('@librechat/api').MAX_FORM_FIELDS,
   createPlaybackHandler: jest.requireActual('@librechat/api').createPlaybackHandler,
   OpenIDReauthRequiredError: jest.requireActual('@librechat/api').OpenIDReauthRequiredError,
   inspectContent: jest.fn(),
@@ -30,6 +33,8 @@ jest.mock('~/cache', () => ({
 
 const {
   inspectContent,
+  ErrorController,
+  MAX_FORM_FIELDS,
   OpenIDReauthRequiredError,
   extractStoredMessageContent,
   contentFilterBlockResponse,
@@ -46,12 +51,30 @@ const createApp = (config, user) => {
     next();
   });
   app.use(router);
+  app.use(ErrorController);
   return app;
 };
 
 describe('manual TTS content filtering', () => {
   beforeEach(() => {
     inspectContent.mockReturnValue(null);
+  });
+
+  it('refuses a form with too many fields before calling the TTS provider', async () => {
+    const send = (count) =>
+      Array.from({ length: count }).reduce(
+        (form, _, index) => form.field(`field${index}`, 'value'),
+        request(createApp({})).post('/manual'),
+      );
+    textToSpeech.mockClear();
+
+    const refused = await send(MAX_FORM_FIELDS + 1);
+    expect(refused.status).toBe(400);
+    expect(refused.body).toEqual({ message: 'Too many form fields' });
+    expect(textToSpeech).not.toHaveBeenCalled();
+
+    expect((await send(MAX_FORM_FIELDS)).status).toBe(200);
+    textToSpeech.mockClear();
   });
 
   it('blocks configured message content before calling the TTS provider', async () => {
