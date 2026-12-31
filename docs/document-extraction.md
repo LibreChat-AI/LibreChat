@@ -39,6 +39,10 @@ fileConfig:
     deadlineMs: 95000
     # false: process pictures inside LibreChat, and only documents in the service.
     pictures: true
+    # How long a picture waits for a service that is starting again. 0: not at all.
+    pictureWaitMs: 15000
+    # The longest wait for a picture that holds up something else, for example a sign-in.
+    pictureQuickMs: 10000
 ```
 
 The Compose files create the token on the first start. LibreChat gets the token, and the service only
@@ -89,7 +93,7 @@ chart.
 With Compose, LibreChat starts and runs without it and logs a warning. It does not fall back to opening
 files itself.
 
-- **Pictures** wait up to 15 seconds for a service that is starting again. After that an upload, a profile
+- **Pictures** wait up to 15 seconds (`pictureWaitMs`) for a service that is starting again. After that an upload, a profile
   picture or an agent picture is refused with the request to try again. A picture that a tool has just
   made is kept as the tool delivered it, unless it needs the label for generated pictures. Signing in
   does not wait.

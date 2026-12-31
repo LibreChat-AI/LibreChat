@@ -830,6 +830,10 @@ export const extractionServiceSchema = z
     deadlineMs: z.number().int().min(1_000).max(600_000).default(95_000),
     /** Whether the service also works on pictures. With `false` the LibreChat server does. */
     pictures: z.boolean().default(true),
+    /** How long a picture waits for a service that is starting again. With `0` it does not wait. */
+    pictureWaitMs: z.number().int().min(0).max(120_000).default(15_000),
+    /** The longest wait for a picture that holds up something else, for example a sign-in. */
+    pictureQuickMs: z.number().int().min(1_000).max(120_000).default(10_000),
   })
   .strict();
 

@@ -12,8 +12,16 @@ export const OLD_SERVICE =
   'The extraction service is too old for pictures, so they are processed inside the LibreChat ' +
   `server. Its version ${PICTURES_SINCE} and later ones can do it.`;
 
+export interface PictureService {
+  client: ExtractionClient;
+  /** How long a picture waits for a service that is starting again. */
+  waitMs: number;
+  /** How long the only attempt may take where nobody should wait for the picture. */
+  quickMs: number;
+}
+
 let service: ExtractionClient | undefined;
-let pictures: ExtractionClient | undefined;
+let pictures: PictureService | undefined;
 let resolved = false;
 
 /**
@@ -28,7 +36,7 @@ export function setDocumentService(config?: ExtractionServiceConfig): void {
   const url = config?.url || process.env.EXTRACTION_URL?.trim();
   const tokenFile = config?.tokenFile || process.env.EXTRACTION_TOKEN_FILE?.trim();
   let next: ExtractionClient | undefined;
-  let takesPictures = false;
+  let nextPictures: PictureService | undefined;
   if (config || url) {
     const parsed = extractionServiceSchema.safeParse({
       ...config,
@@ -39,10 +47,13 @@ export function setDocumentService(config?: ExtractionServiceConfig): void {
       throw new Error('Set EXTRACTION_URL to an address such as http://extraction:8000');
     }
     next = createExtractionClient(parsed.data);
-    takesPictures = parsed.data.pictures;
+    const { pictures: takesPictures, pictureWaitMs, pictureQuickMs } = parsed.data;
+    if (takesPictures) {
+      nextPictures = { client: next, waitMs: pictureWaitMs, quickMs: pictureQuickMs };
+    }
   }
   service = next;
-  pictures = takesPictures ? next : undefined;
+  pictures = nextPictures;
   resolved = true;
 }
 
@@ -55,7 +66,7 @@ export function getDocumentService(): ExtractionClient | undefined {
 }
 
 /** The service that works on pictures, or nothing when this process does. */
-export function getPictureService(): ExtractionClient | undefined {
+export function getPictureService(): PictureService | undefined {
   if (!resolved) {
     setDocumentService();
   }

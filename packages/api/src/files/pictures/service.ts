@@ -8,11 +8,7 @@ import { getPictureService, OLD_SERVICE } from '../documents/service';
 import { resolveImageMimeType, sniffImageMimeType } from '../mime';
 import { isKeepable } from './steps';
 
-/** How long a picture waits for a service that is starting again. */
-const OUTAGE_MS = 15_000;
 const PAUSE_MS = 500;
-/** How long an attempt may take where nobody should wait for the picture. */
-const QUICK_MS = 10_000;
 /** How long the answer of a service that is too old holds. */
 const REFUSAL_MS = 60_000;
 
@@ -66,14 +62,17 @@ function isAsDescribed({ buffer, facts }: Picture, job: PictureJob): boolean {
   return !found || !isKeepable(found.replace('image/', ''));
 }
 
-/** Whether to ask again, after a pause, once the service failed. */
-function canWait({ outage: kind }: ExtractionError, wasCut: boolean): boolean {
+/**
+ * Notes a failure of the service and says how long this picture has waited already. A picture whose
+ * attempts are far apart counts from its own first failure, `failedAt`.
+ */
+function noteOutage(failedAt: number, waitMs: number): number {
   const now = Date.now();
-  if (!outage || now - outage.seen > OUTAGE_MS) {
+  if (!outage || now - outage.seen > waitMs) {
     outage = { since: now, seen: now };
   }
   outage.seen = now;
-  return (kind === 'away' || (kind === 'cut' && !wasCut)) && now - outage.since < OUTAGE_MS;
+  return now - Math.min(outage.since, failedAt);
 }
 
 /**
@@ -89,11 +88,13 @@ export async function runElsewhere(
   job: PictureJob,
   { wait = true, overlay }: PictureOptions & { overlay?: Buffer } = {},
 ): Promise<Picture | undefined> {
-  const client = getPictureService();
-  if (!client) {
+  const service = getPictureService();
+  if (!service) {
     return undefined;
   }
-  const signal = wait ? undefined : AbortSignal.timeout(QUICK_MS);
+  const { client, waitMs, quickMs } = service;
+  const signal = wait ? undefined : AbortSignal.timeout(quickMs);
+  let failedAt: number | undefined;
   let wasCut = false;
   for (;;) {
     try {
@@ -120,16 +121,23 @@ export async function runElsewhere(
       if (error.code === 'BUSY') {
         throw new PictureServiceError('BUSY');
       }
+      /* The time for the only attempt is over, which says nothing about the picture. */
+      if (signal?.aborted) {
+        throw new PictureServiceError('UNAVAILABLE');
+      }
       if (error.code !== 'UNAVAILABLE') {
         throw new InvalidImageError(error.code);
       }
       /* Another version may come back. */
       offers.delete(client);
-      if (!canWait(error, wasCut) || !wait) {
+      const isCut = error.outage === 'cut';
+      failedAt ??= Date.now();
+      const waited = noteOutage(failedAt, waitMs);
+      if (!wait || waited >= waitMs || !error.outage || (isCut && wasCut)) {
         logOutage(error);
         throw new PictureServiceError('UNAVAILABLE');
       }
-      wasCut ||= error.outage === 'cut';
+      wasCut ||= isCut;
       await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
     }
   }

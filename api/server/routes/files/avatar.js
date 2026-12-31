@@ -4,8 +4,8 @@ const { logger } = require('@librechat/data-schemas');
 const {
   inspectContent,
   toClientImageURL,
+  pictureFailure,
   removeStagedUpload,
-  pictureServiceFailure,
   deleteReplacedAvatar,
   extractFileContent,
   hasActiveFileFieldPolicy,
@@ -75,7 +75,7 @@ router.post('/', async (req, res) => {
   } catch (error) {
     const message = 'An error occurred while uploading the profile picture';
     logger.error(message, error);
-    const { status, body } = pictureServiceFailure(error) ?? { status: 500, body: { message } };
+    const { status, body } = pictureFailure(error, { status: 500, body: { message } });
     res.status(status).json(body);
   } finally {
     try {

@@ -71,7 +71,7 @@ export {
   SpreadsheetBusyError,
   UnsupportedTextEncodingError,
   UploadRefusalError,
-  pictureServiceFailure,
+  pictureFailure,
 } from './upload/errors';
 export { decodeTextBuffer, tryDecodeTextBuffer } from './decode';
 export { SpreadsheetLimitError } from './documents/workbook';

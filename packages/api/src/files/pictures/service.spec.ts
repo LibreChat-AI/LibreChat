@@ -19,7 +19,7 @@ import {
 import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
 import { checkDocumentService, setDocumentService } from '../documents/service';
 import { changePicture, inspectPicture, verifyPicture } from './index';
-import { pictureServiceFailure } from '../upload/errors';
+import { pictureFailure } from '../upload/errors';
 import { prepareAreaInputs } from '../area/tool';
 import { prepareImageUpload } from '../format';
 import { resizeAvatar } from '../avatar';
@@ -308,6 +308,34 @@ describe('a service that is away', () => {
     expect(JSON.stringify(jest.mocked(logger.error).mock.calls)).not.toContain(TOKEN);
   });
 
+  it('is given up although every answer takes longer than the whole wait', async () => {
+    reply = (...request) => {
+      clock += 20_000;
+      return refuse(503, 'UNAVAILABLE')(...request);
+    };
+    await expect(inspectPicture(await photo())).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+    expect(pictures()).toBe(2);
+    expectNothingLocal();
+  });
+
+  it('is waited for as long as the settings say', async () => {
+    reply = refuse(503, 'UNAVAILABLE');
+    setDocumentService({ url, tokenFile, pictureWaitMs: 0 });
+    await expect(inspectPicture(await photo())).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+    expect(pictures()).toBe(1);
+
+    asked = [];
+    reply = () => undefined;
+    setDocumentService({ url, tokenFile, pictureQuickMs: 1_000 });
+    const start = performance.now();
+    await expect(
+      resizeImageBuffer(await photo(), 'high', undefined, { wait: false }),
+    ).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(pictures()).toBe(1);
+    expectNothingLocal();
+  });
+
   it.each([
     [429, 'BUSY'],
     [401, 'UNAUTHORIZED'],
@@ -324,12 +352,16 @@ describe('a service that is away', () => {
     reply = refuse(503, 'UNAVAILABLE');
     const avatar = { userId: 'user', input: await photo(), resolveProxy: () => undefined };
     const error = await resizeAvatar({ ...avatar, wait: false }).catch((e) => e);
-    expect(pictureServiceFailure(error)).toEqual({ status: 503, body: { message: UNAVAILABLE } });
+    const other = { status: 500, body: { message: 'other' } };
+    expect(pictureFailure(error, other)).toEqual({
+      status: 503,
+      body: { message: UNAVAILABLE },
+    });
     await expect(
       resizeImageBuffer(await photo(), 'high', undefined, { wait: false }),
     ).rejects.toMatchObject({ code: 'UNAVAILABLE' });
     expect(pictures()).toBe(2);
-    expect(pictureServiceFailure(new Error('other'))).toBeUndefined();
+    expect(pictureFailure(new Error('other'), other)).toBe(other);
   });
 });
 

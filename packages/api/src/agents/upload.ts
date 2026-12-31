@@ -14,9 +14,9 @@ import {
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { getAgentListAvatarRefreshKey } from './listingAvatars';
-import { pictureServiceFailure } from '~/files/upload/errors';
 import { replaceAgentAvatar } from '~/storage/replaced';
 import { isMissingStorageError } from '~/files/storage';
+import { pictureFailure } from '~/files/upload/errors';
 import { inspectContent } from '~/protection/runtime';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { removeStagedUpload } from '~/files/staging';
@@ -99,10 +99,10 @@ export function avatarForm(
       try {
         buffer = await resize({ userId: req.user.id, input });
       } catch (error) {
-        const { status, body } = pictureServiceFailure(error) ?? {
+        const { status, body } = pictureFailure(error, {
           status: 400,
           body: { error: 'Invalid image' },
-        };
+        });
         return res.status(status).json(body);
       }
       return await handler(req, res, buffer);

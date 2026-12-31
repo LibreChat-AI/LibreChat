@@ -61,13 +61,16 @@ export class PictureServiceError extends Error {
   }
 }
 
-/** The answer to a request whose picture nobody could work on, or nothing for any other error. */
-export function pictureServiceFailure(
-  error: unknown,
-): { status: number; body: { message: string } } | undefined {
+export interface PictureFailure {
+  status: number;
+  body: { message: string } | { error: string };
+}
+
+/** The answer to a request whose picture nobody could work on, and `other` for any other error. */
+export function pictureFailure(error: unknown, other: PictureFailure): PictureFailure {
   return error instanceof PictureServiceError
     ? { status: error.userErrorStatusCode, body: { message: error.message } }
-    : undefined;
+    : other;
 }
 
 /** The deployment has no Code Interpreter service to receive an upload. */
