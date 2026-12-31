@@ -25,6 +25,8 @@ export type WorkspaceLocalize = (
 export type WorkspaceMachineQuery = {
   data?: TCodeEnvironmentStatusResponse;
   isLoading: boolean;
+  isFetching?: boolean;
+  error?: unknown;
   refetch: () => void;
 };
 
