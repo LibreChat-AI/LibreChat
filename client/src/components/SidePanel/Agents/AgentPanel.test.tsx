@@ -1557,6 +1557,34 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       });
     });
 
+    it('shows localized copy for body-parser 413 rejections on update failure', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Test Agent',
+        version: 1,
+      });
+
+      mockUpdateAgent.mockRejectedValue({
+        response: {
+          status: 413,
+          data: {
+            code: 'request_too_large',
+            message: 'Request body is too large',
+          },
+        },
+      });
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith({
+          message: 'com_error_request_too_large',
+          status: 'error',
+        });
+      });
+    });
+
     it('keeps localized instructions prompt error copy ahead of raw server detail', async () => {
       const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
 

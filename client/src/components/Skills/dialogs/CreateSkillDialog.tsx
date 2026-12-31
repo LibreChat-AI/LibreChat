@@ -22,6 +22,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { skillHref } from '~/components/Skills/utils/links';
 import VariableEditor from '~/components/Variables/Editor';
 import { useCreateSkillMutation } from '~/data-provider';
+import { getBodyParserErrorKey } from '~/utils/errors';
 import { useLocalize } from '~/hooks';
 
 interface CreateSkillDialogProps {
@@ -125,7 +126,10 @@ export default function CreateSkillDialog({
         return localize('com_ui_skill_validation_error');
       };
       const data = response?.data;
-      let message = data?.message || localize('com_ui_skill_create_error');
+      const bodyErrorKey = getBodyParserErrorKey(error);
+      let message =
+        (bodyErrorKey ? localize(bodyErrorKey) : data?.message) ||
+        localize('com_ui_skill_create_error');
       if (response?.status === 409) {
         message = localize('com_ui_skill_name_exists');
       }

@@ -68,6 +68,7 @@ import { ErrorCard, PanelTransition } from '~/components/ui';
 import BackButton from '~/components/SidePanel/BackButton';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
+import { getBodyParserErrorKey } from '~/utils/errors';
 import { LoadError } from './InstructionsPromptFields';
 import { sameField } from './Version/isActiveVersion';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
@@ -106,6 +107,10 @@ function getSaveErrorToastMessage(
   const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
   if (instructionsPromptErrorCode) {
     return localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]);
+  }
+  const bodyErrorKey = getBodyParserErrorKey(err);
+  if (bodyErrorKey) {
+    return localize(bodyErrorKey);
   }
   const fallback =
     err != null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'

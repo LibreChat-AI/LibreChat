@@ -63,10 +63,49 @@ export const getResponseErrorCode = <TCode extends string>(error: unknown): TCod
 };
 
 type ApiErrorData = {
+  code?: unknown;
   error?: unknown;
   message?: unknown;
   agent_ids?: unknown;
   retryAfterSeconds?: unknown;
+};
+
+const BODY_PARSER_ERROR_KEYS: Record<string, TranslationKeys> = {
+  request_too_large: 'com_error_request_too_large',
+  too_many_parameters: 'com_error_request_too_large',
+  unsupported_charset: 'com_error_request_unsupported',
+  unsupported_encoding: 'com_error_request_unsupported',
+  request_aborted: 'com_error_request_invalid',
+  request_size_invalid: 'com_error_request_invalid',
+  request_depth_exceeded: 'com_error_request_invalid',
+  invalid_request_body: 'com_error_request_invalid',
+  request_verification_failed: 'com_error_request_invalid',
+};
+
+const getErrorResponseStatus = (error: unknown): number | undefined => {
+  const direct = getResponseStatus(error);
+  if (direct !== undefined) {
+    return direct;
+  }
+  if (error != null && typeof error === 'object' && 'response' in error) {
+    const status = (error as { response?: { status?: unknown } }).response?.status;
+    if (typeof status === 'number') {
+      return status;
+    }
+  }
+  return undefined;
+};
+
+/** Maps a server body-parser refusal code (or bare HTTP 413) to a localized translation key. */
+export const getBodyParserErrorKey = (error: unknown): TranslationKeys | undefined => {
+  const code = getNonEmptyString(getApiErrorData(error)?.code);
+  if (code != null && Object.prototype.hasOwnProperty.call(BODY_PARSER_ERROR_KEYS, code)) {
+    return BODY_PARSER_ERROR_KEYS[code];
+  }
+  if (getErrorResponseStatus(error) === 413) {
+    return 'com_error_request_too_large';
+  }
+  return undefined;
 };
 
 /**
