@@ -1,8 +1,6 @@
-import sharp from 'sharp';
 import { ImageEditErrorCode } from 'librechat-data-provider';
-import type { TImageEditShape } from 'librechat-data-provider';
 import { MAX_AREA_SOURCE_BYTES, MAX_AREA_SOURCE_PIXELS, MAX_AREA_SOURCE_SIDE } from './turn';
-import { rasterizeArea } from './draw';
+import { changePicture, inspectPicture } from '../pictures';
 
 const FORMATS: ReadonlySet<string> = new Set(['png', 'jpeg', 'webp']);
 
@@ -33,8 +31,9 @@ async function decodeAreaImage(buffer: Buffer): Promise<AreaImageResult> {
   if (buffer.length > MAX_AREA_SOURCE_BYTES) {
     return { ok: false, code: ImageEditErrorCode.imageTooLarge };
   }
-  const meta = await sharp(buffer, { limitInputPixels: false }).metadata();
-  const { format, width, height, orientation = 1, pages = 1 } = meta;
+  const { format, width, height, orientation, pages } = await inspectPicture(buffer, {
+    anySize: true,
+  });
   if (!format || !FORMATS.has(format) || !width || !height || pages > 1) {
     return { ok: false, code: ImageEditErrorCode.unsupportedImage };
   }
@@ -47,52 +46,15 @@ async function decodeAreaImage(buffer: Buffer): Promise<AreaImageResult> {
   if (orientation === 1) {
     return { ok: true, image: { buffer, width, height, format, normalize } };
   }
-  const turned = await sharp(buffer).rotate().toBuffer({ resolveWithObject: true });
+  const { buffer: upright, facts } = await changePicture(buffer, [{ upright: true }]);
   return {
     ok: true,
     image: {
-      buffer: turned.data,
-      width: turned.info.width,
-      height: turned.info.height,
+      buffer: upright,
+      width: facts.width,
+      height: facts.height,
       format,
       normalize,
     },
   };
-}
-
-/** The selected pixels of a `width` by `height` image: one byte each, 255 inside the area. */
-export async function drawArea(
-  shapes: TImageEditShape[],
-  width: number,
-  height: number,
-): Promise<Buffer> {
-  const { pixels, scale, ...size } = await rasterizeArea(shapes, width, height);
-  if (scale === 1) {
-    return pixels;
-  }
-  /* Below half, so scaling never trims the selection; it can grow by under ten source pixels. */
-  return sharp(pixels, { raw: { ...size, channels: 1 } })
-    .resize(width, height, { fit: 'fill', kernel: 'linear' })
-    .threshold(64)
-    .toColourspace('b-w')
-    .raw()
-    .toBuffer();
-}
-
-/** A PNG mask of the image's size whose selected pixels are transparent, as image APIs expect. */
-export async function drawMask(
-  shapes: TImageEditShape[],
-  width: number,
-  height: number,
-): Promise<Buffer> {
-  const raw = { width, height, channels: 1 as const };
-  const alpha = await sharp(await drawArea(shapes, width, height), { raw })
-    .negate()
-    .toColourspace('b-w')
-    .raw()
-    .toBuffer();
-  return sharp({ create: { width, height, channels: 3, background: '#000' } })
-    .joinChannel(alpha, { raw })
-    .png()
-    .toBuffer();
 }

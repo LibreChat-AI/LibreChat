@@ -46,18 +46,13 @@ const {
   processLocalAvatar,
   getLocalFileStream,
 } = require('./Local');
-const { resizeImageBuffer } = require('./images/resize');
 const { updateUser, updateFile } = require('~/models');
 
 let remoteFiles;
 const getRemoteFiles = () =>
   (remoteFiles ??= createRemoteFileDownloader({ resolveProxy: getProxyUrlForUrl }));
 
-const imageServiceDeps = {
-  resizeImageBuffer,
-  updateUser,
-  updateFile,
-};
+const imageServiceDeps = { updateUser, updateFile };
 
 const s3ImageService = new ImageService(saveBufferToS3, imageServiceDeps);
 const uploadImageToS3 = (params) => s3ImageService.uploadImage(params);

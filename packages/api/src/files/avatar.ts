@@ -1,11 +1,10 @@
-import sharp from 'sharp';
 import fetch from 'node-fetch';
 import { logger } from '@librechat/data-schemas';
 import { EImageOutputType } from 'librechat-data-provider';
 import { createSSRFSafeAgents, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
 import { sniffImageMimeType } from './mime';
-import { readImageSize } from './resize';
+import { changePicture } from './pictures';
 
 const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
 
@@ -103,23 +102,24 @@ export async function resizeAvatar({
       typeof input === 'string'
         ? await fetchAvatarBuffer(input, { headers: fetchOptions?.headers, resolveProxy })
         : input;
-    const { width, height } = await readImageSize(image);
-    const side = Math.min(width, height);
-    const square = {
-      left: Math.floor((width - side) / 2),
-      top: Math.floor((height - side) / 2),
-      width: side,
-      height: side,
-    };
-    if (sniffImageMimeType(image) === 'image/gif') {
-      return await sharp(image, { animated: true })
-        .extract(square)
-        .resize(250, 250)
-        .gif()
-        .toBuffer();
-    }
-    const squared = await sharp(image).rotate().extract(square).toBuffer();
-    return await sharp(squared).resize({ width: 150 }).toFormat(desiredFormat).toBuffer();
+    const isGif = sniffImageMimeType(image) === 'image/gif';
+    const { buffer } = await changePicture(
+      image,
+      isGif
+        ? [
+            {
+              animated: true,
+              square: true,
+              fit: { to: 'exactly', width: 250, height: 250 },
+              format: 'gif',
+            },
+          ]
+        : [
+            { upright: true, square: true },
+            { fit: { to: 'exactly', width: 150 }, format: desiredFormat },
+          ],
+    );
+    return buffer;
   } catch (error) {
     logger.error('Error uploading the avatar:', error);
     throw error;
