@@ -98,4 +98,5 @@ export type ServerRequest = Request<unknown, unknown, RequestBody> & {
     thinkingHadValue?: boolean;
     thinkingValue?: unknown;
   };
+  uiLanguage?: string;
 };

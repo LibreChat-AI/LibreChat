@@ -37,6 +37,7 @@ export interface ImagePersistenceRequest {
   headers?: {
     'accept-language'?: unknown;
   };
+  uiLanguage?: string;
 }
 
 export interface ImageStorageStrategy {

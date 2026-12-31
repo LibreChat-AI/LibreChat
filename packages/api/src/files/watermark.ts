@@ -62,9 +62,13 @@ export type ApplyImageWatermarkOptions = TImageWatermarkConfig & {
 };
 
 export function requestUiLanguage(req?: {
+  uiLanguage?: unknown;
   cookies?: { lang?: unknown };
   headers?: { 'accept-language'?: unknown };
 }): string | undefined {
+  if (typeof req?.uiLanguage === 'string' && req.uiLanguage.trim()) {
+    return req.uiLanguage;
+  }
   const cookie = req?.cookies?.lang;
   if (typeof cookie === 'string' && cookie.trim()) {
     return cookie;

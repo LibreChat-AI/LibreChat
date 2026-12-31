@@ -442,6 +442,16 @@ describe('applyImageWatermark', () => {
     expect(automaticDutch.buffer.equals(automaticEnglish.buffer)).toBe(false);
   });
 
+  it('prefers a carried UI language over cookies and Accept-Language', () => {
+    expect(
+      requestUiLanguage({
+        uiLanguage: 'nl-NL',
+        cookies: { lang: 'en' },
+        headers: { 'accept-language': 'en' },
+      }),
+    ).toBe('nl-NL');
+  });
+
   it('normalizes EXIF orientation and preserves plain EXIF metadata on JPEG and PNG', async () => {
     const exif = { IFD0: { ImageDescription: 'plain-exif-marker' } };
     const rotatedJpeg = await sharp({

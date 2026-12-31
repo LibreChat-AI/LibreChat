@@ -452,6 +452,7 @@ export type DirectImageUploadRequest = {
   fileRetentionSource?: unknown;
   user: { id?: string; tenantId?: string };
   body?: { conversationId?: string; isTemporary?: unknown };
+  uiLanguage?: string;
   config: {
     interfaceConfig?: unknown;
     paths?: unknown;
@@ -481,6 +482,7 @@ export function buildDirectImageUploadRequest(options: {
   fileStrategy?: string;
   fileStrategies?: Record<string, string>;
   imageGeneration?: ImageGenerationSetting;
+  uiLanguage?: string;
 }): DirectImageUploadRequest {
   return {
     ...options.retentionRequest,
@@ -488,6 +490,7 @@ export function buildDirectImageUploadRequest(options: {
       id: options.retentionRequest?.user?.id ?? options.userId,
       tenantId: options.retentionRequest?.user?.tenantId ?? options.tenantId,
     },
+    ...(options.uiLanguage ? { uiLanguage: options.uiLanguage } : {}),
     config: {
       ...options.retentionRequest?.config,
       fileStrategy: options.fileStrategy,
@@ -509,6 +512,7 @@ export type DirectGeneratedImageOptions<TResult = unknown> = {
   fileStrategies?: Record<string, string>;
   imageGeneration?: ImageGenerationSetting;
   retentionRequest?: ImageRetentionRequest;
+  uiLanguage?: string;
   /** Guarded bounded remote reader (enforces timeout, byte cap, redirects, and SSRF checks). */
   readRemoteFileBuffer?: RemoteFileDownloader['readRemoteFileBuffer'];
   processFileURL: (params: {
@@ -583,6 +587,7 @@ export async function saveDirectGeneratedImage<TResult = unknown>(
         fileStrategy: options.fileStrategy,
         fileStrategies: options.fileStrategies,
         imageGeneration: options.imageGeneration,
+        uiLanguage: options.uiLanguage,
       }),
       context: FileContext.image_generation,
       resize: false,

@@ -17,6 +17,7 @@ import { FIXED_APPROVAL_HEADER } from '~/schedules/resume';
 import { FIXED_STREAM_HEADER } from '~/schedules/stream';
 import { workerClaimsSchema } from '../responses/worker';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
+import { requestUiLanguage } from '~/files/watermark';
 
 /** Raised when a receiver of the previous version could no longer run the record as intended. */
 export const RUN_HANDOVER_VERSION = 1;
@@ -100,6 +101,7 @@ export interface RunHandover {
   ip?: string;
   headers: Record<string, string>;
   body: Record<string, unknown>;
+  uiLanguage?: string;
   /** Function schemas the request sanitizer holds back until the route has checked them. */
   parameters?: { index: number; value: Record<string, unknown> }[];
   ticket: string;
@@ -170,6 +172,7 @@ const handoverSchema: z.ZodType<RunHandover> = z.object({
   ip: z.string().optional(),
   headers: z.record(z.string(), z.string()),
   body: objectSchema,
+  uiLanguage: z.string().min(1).optional(),
   parameters: z
     .array(z.object({ index: z.number().int().nonnegative(), value: objectSchema }))
     .optional(),
@@ -244,6 +247,7 @@ export function createRunHandover(
   const parameters = takeParameters(req);
   const turn = isTurn(input.protocol) ? createTurnRecord(req, input.hasTokens) : undefined;
   const { readers } = input;
+  const uiLanguage = requestUiLanguage(req);
   return {
     version: versionOf({ turn, readers }),
     protocol: input.protocol,
@@ -251,6 +255,7 @@ export function createRunHandover(
     ticket: input.ticket,
     headers: pickHeaders(req.headers),
     body: isObject(req.body) ? req.body : {},
+    ...(uiLanguage ? { uiLanguage } : {}),
     ...(req.ip ? { ip: req.ip } : {}),
     ...(parameters?.length ? { parameters } : {}),
     ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn != null) }),
@@ -289,6 +294,7 @@ export function restoreRunRequest(req: RunHandoverRequest, handover: RunHandover
   req.headers = { ...handover.headers };
   req.body = body;
   req.requestId = handover.requestId;
+  if (handover.uiLanguage) req.uiLanguage = handover.uiLanguage;
   if (handover.ip) Object.defineProperty(req, 'ip', { value: handover.ip, configurable: true });
   if (caller) Object.assign(req, keyFacts.parse(caller));
   const tools: unknown[] = Array.isArray(body.tools) ? body.tools : [];
