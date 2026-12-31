@@ -2,6 +2,7 @@ import { Readable } from 'node:stream';
 import { logger } from '@librechat/data-schemas';
 import {
   extractEnvVariable,
+  resolveOpenAISTTModel,
   STT_LANGUAGE_LOCALE_REGEX,
   STT_OPENAI_RESERVED_EXTRA_PARAMS,
 } from 'librechat-data-provider';
@@ -20,7 +21,7 @@ export interface OpenAISTTSchema {
   url?: string;
   headers?: Record<string, string>;
   apiKey?: string;
-  model: string;
+  model?: string | null;
   language?: string;
   extraParams?: Record<string, STTExtraParamValue>;
 }
@@ -29,7 +30,8 @@ export interface OpenAISTTRequestData {
   file: Readable | Buffer;
   model: string;
   language?: string;
-  [key: string]: Readable | Buffer | STTExtraParamValue | undefined;
+  languages?: string[];
+  [key: string]: Readable | Buffer | string[] | STTExtraParamValue | undefined;
 }
 
 export interface OpenAISTTHeaders {
@@ -106,7 +108,7 @@ export function sanitizeSTTExtraParams(
 
   const safe: Record<string, STTExtraParamValue> = {};
   for (const [key, value] of Object.entries(extraParams)) {
-    if (!key || STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key)) {
+    if (!key || STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key.trim())) {
       continue;
     }
     if (!isValidExtraParamValue(value)) {
@@ -127,18 +129,26 @@ export function prepareOpenAISTTRequest(
   user?: Partial<RequestUser>,
   filename?: string,
 ): [string, OpenAISTTRequestData, OpenAISTTHeaders] {
+  const model = resolveOpenAISTTModel(schema);
+  if (model == null) {
+    throw new Error('Missing transcription model for custom OpenAI endpoint');
+  }
   const url = extractEnvVariable(schema?.url || '') || DEFAULT_OPENAI_STT_URL;
   const apiKey = schema?.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
 
   const data: OpenAISTTRequestData = {
     file: filename ? Object.assign(Readable.from(audio), { path: filename }) : audio,
-    model: schema.model,
+    model,
   };
 
   const effectiveLanguage = resolveSTTLanguage(language, schema?.language);
   const validLanguage = getValidatedLanguageCode(effectiveLanguage);
   if (validLanguage) {
-    data.language = validLanguage;
+    if (/^gpt-transcribe(?:-\d{4}-\d{2}-\d{2})?$/.test(model.trim())) {
+      data.languages = [validLanguage];
+    } else {
+      data.language = validLanguage;
+    }
   }
 
   const safeParams = sanitizeSTTExtraParams(schema?.extraParams);

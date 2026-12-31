@@ -4897,7 +4897,7 @@ describe('custom endpoint bearerAuth schema', () => {
   });
 });
 
-describe('speech.stt.openai language and extraParams schema', () => {
+describe('speech.stt.openai schema', () => {
   const baseOpenAI = {
     apiKey: 'sk-test',
     model: 'whisper-1',
@@ -4912,6 +4912,29 @@ describe('speech.stt.openai language and extraParams schema', () => {
         },
       },
     });
+
+  it.each([undefined, null])(
+    'rejects missing or null model %p when a custom URL is set',
+    (model) => {
+      expect(parseOpenAI({ model }).success).toBe(true);
+      expect(parseOpenAI({ model, url: '' }).success).toBe(true);
+      const result = parseOpenAI({ model, url: 'http://localhost:8000/v1/audio/transcriptions' });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['speech', 'stt', 'openai', 'model'],
+        message: expect.stringContaining('speech.stt.openai.url'),
+      });
+    },
+  );
+
+  it.each(['', '   '])('allows string model %p with or without a custom URL', (model) => {
+    expect(parseOpenAI({ model }).success).toBe(true);
+    const result = parseOpenAI({ model, url: 'http://localhost:8000/v1/audio/transcriptions' });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.openai?.model).toBe(model);
+    }
+  });
 
   it('works without optional language and extraParams fields', () => {
     const result = parseOpenAI();
@@ -4967,12 +4990,20 @@ describe('speech.stt.openai language and extraParams schema', () => {
     expect(parseOpenAI({ extraParams }).success).toBe(false);
   });
 
-  it.each(['file', 'model', 'language', 'stream', 'response_format', 'constructor', 'prototype'])(
-    'rejects reserved extraParams key %p',
-    (key) => {
-      expect(parseOpenAI({ extraParams: { [key]: 'bad', vad_filter: true } }).success).toBe(false);
-    },
-  );
+  it.each([
+    'file',
+    'model',
+    'language',
+    'languages',
+    'languages[]',
+    ' language ',
+    'stream',
+    'response_format',
+    'constructor',
+    'prototype',
+  ])('rejects reserved extraParams key %p', (key) => {
+    expect(parseOpenAI({ extraParams: { [key]: 'bad', vad_filter: true } }).success).toBe(false);
+  });
 
   it('strips __proto__ as an own key in extraParams without polluting Object.prototype', () => {
     const extraParams = JSON.parse('{"__proto__":"bad","vad_filter":true}');
