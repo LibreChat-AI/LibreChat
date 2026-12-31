@@ -16,8 +16,10 @@ import type { ToolRules } from './allow';
 import {
   getToolApprovalAuthKind,
   getToolApprovalBinding,
+  getToolApprovalExecution,
   getToolApprovalExecutionScope,
   getToolReviewAuthority,
+  withToolApprovalExecution,
 } from '~/tools/approval';
 import { pluginGrantOwner } from '~/plugins/library/ids';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -127,7 +129,7 @@ export function createPluginToolReview({
   );
   /**
    * What was found out about the calls of tools of servers, `null` for one without a sign-in to hold
-   * it to. By call, and by tool for a program, whose calls reach the tool without an id.
+   * it to. By call, and by tool for a program, whose calls reach the tool with an id of their own.
    */
   const checked = new Map<string, Consent | null>();
   const latest = new Map<string, Consent | null>();
@@ -279,7 +281,7 @@ export function createPluginToolReview({
               ? { grant, serverName: grant.serverName }
               : null;
           checked.set(callKey(executingAgentId, toolUseId, run), consent);
-          latest.set(toolName, consent);
+          latest.set(callKey(executingAgentId, toolName, run), consent);
         }
         return {};
       };
@@ -334,15 +336,14 @@ export function createPluginToolReview({
 
     guard(execution) {
       const pinned = new WeakMap<ToolApprovalInvocation, Consent>();
-      return {
-        ...execution,
+      const hold = <E extends ToolApprovalExecution>(inner: E, isProgram: boolean): E => ({
+        ...inner,
         async validateExecution(tool, invocation) {
-          await execution.validateExecution(tool, invocation);
+          await inner.validateExecution(tool, invocation);
           const { agentId, toolCallId, executionScope } = invocation;
-          const consent =
-            toolCallId === undefined
-              ? latest.get(tool.name)
-              : checked.get(callKey(agentId, toolCallId, executionScope));
+          const consent = isProgram
+            ? latest.get(callKey(agentId, tool.name, executionScope))
+            : checked.get(callKey(agentId, toolCallId, executionScope));
           if (consent) {
             pinned.set(invocation, consent);
           } else if (consent === undefined && isHeldToSignIn(agentId, tool)) {
@@ -366,9 +367,20 @@ export function createPluginToolReview({
               throw new Error(SIGN_IN_CHANGED);
             }
           }
-          await execution.validateTransport?.(serverName, oauthEpoch, invocation, checkStorage);
+          await inner.validateTransport?.(serverName, oauthEpoch, invocation, checkStorage);
         },
-      };
+      });
+      const { runProgramTool } = execution;
+      const held = hold(execution, false);
+      if (runProgramTool) {
+        /** A program's call runs in a session of its own, which is held to the sign-in as well. */
+        held.runProgramTool = (caller, input, invoke, signal) => {
+          const send = () =>
+            withToolApprovalExecution(hold(getToolApprovalExecution() ?? execution, true), invoke);
+          return runProgramTool(caller, input, send, signal);
+        };
+      }
+      return held;
     },
 
     describe(payload) {

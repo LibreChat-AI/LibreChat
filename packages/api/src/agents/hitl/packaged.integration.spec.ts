@@ -11,7 +11,9 @@ import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import type { PluginTools } from '~/agents/skills';
 import { assertToolApprovalTransportEpoch, bindToolApproval } from '~/tools/approval';
+import { createRunApprovals } from '~/agents/host/approvals';
 import { createToolExecuteHandler } from '~/agents/handlers';
+import { withRunTicket } from '~/agents/host/context';
 import { createMCPStructuredTool } from '~/mcp/tools';
 import { createRun } from '~/agents/run';
 
@@ -136,9 +138,40 @@ interface Turn {
   isKept?: boolean;
   /** The account that the connection to the server uses. The store always knows `first`. */
   account?: string;
+  /** Whether the run is in a process of its own, which asks the web process about approvals. */
+  isHosted?: boolean;
 }
 
-async function play({ agents, steps, toolApproval, canAsk = true, isKept = false, account }: Turn) {
+/** What the store answers. */
+const readGrants = (grants: ToolApprovalGrantBinding[], isKept: boolean) =>
+  grants.map(({ binding, serverName }) => ({
+    binding,
+    approved: isKept,
+    oauthEpoch: serverName ? 'first' : null,
+  }));
+
+async function play({ isHosted = false, ...turn }: Turn) {
+  if (!isHosted) {
+    return playTurn(turn);
+  }
+  const ask = jest.fn(async (_path: string, body: object) => {
+    const { grants } = JSON.parse(JSON.stringify(body));
+    return readGrants(grants, turn.isKept === true);
+  });
+  const lent = { secrets: { approvals: createRunApprovals(ask as never) } } as never;
+  const played = await withRunTicket('ticket', () => playTurn(turn), lent);
+  expect(ask).toHaveBeenCalled();
+  return played;
+}
+
+async function playTurn({
+  agents,
+  steps,
+  toolApproval,
+  canAsk = true,
+  isKept = false,
+  account,
+}: Omit<Turn, 'isHosted'>) {
   const found: (string | undefined)[] = [];
   const handler = createToolExecuteHandler({
     loadTools: async (_names, agentId) => ({
@@ -187,11 +220,7 @@ async function play({ agents, steps, toolApproval, canAsk = true, isKept = false
     conversationId: 'chat',
     toolApprovalStorage: {
       getToolApprovalGrants: async (_scope: object, grants: ToolApprovalGrantBinding[]) =>
-        grants.map(({ binding, serverName }) => ({
-          binding,
-          approved: isKept,
-          oauthEpoch: serverName ? 'first' : null,
-        })),
+        readGrants(grants, isKept),
     },
     appConfig: { ...base, endpoints: { ...base.endpoints, agents: endpoint } },
     customHandlers: { [GraphEvents.ON_TOOL_EXECUTE]: handler },
@@ -310,7 +339,10 @@ describe('a tool that a plugin brings, in a whole run', () => {
     expect(answers).toMatchObject([{ is_error: true }]);
   });
 
-  describe('and that belongs to a server with a sign-in', () => {
+  describe.each([
+    ['one process', false],
+    ['a process of its own', true],
+  ])('and that belongs to a server with a sign-in, in %s', (_form, isHosted) => {
     const subagents = { enabled: true, allowSelf: true };
     const agents = () => [
       agent('agent_main', {
@@ -330,7 +362,7 @@ describe('a tool that a plugin brings, in a whole run', () => {
       'is sent for %s only with the account it was allowed for',
       async (who, steps) => {
         wanted = REMOTE;
-        const options = { agents: agents(), isKept: true };
+        const options = { agents: agents(), isKept: true, isHosted };
         const same = await play({ ...options, steps: steps(), account: 'first' });
         expect(same.found).toHaveLength(1);
         const other = await play({ ...options, steps: steps(), account: 'second' });
@@ -339,6 +371,28 @@ describe('a tool that a plugin brings, in a whole run', () => {
         expect(said).toContain('The sign-in to this server has changed');
       },
     );
+
+    it('is refused to a program before it was allowed, also with the right account', async () => {
+      wanted = REMOTE;
+      const options = { agents: agents(), account: 'first', isHosted };
+      const turn = await play({ ...options, steps: [program()] });
+      expect(turn).toMatchObject({ found: [], asked: false });
+      expect(answers).toMatchObject([{ is_error: true }]);
+    });
+
+    it('is sent for a program of an agent that has it itself, with any account', async () => {
+      wanted = REMOTE;
+      const [bringing] = agents();
+      const own = { ...bringing, id: 'agent_own', name: 'agent_own', pluginTools: undefined };
+      const turn = await play({
+        agents: [own, bringing],
+        steps: [program(), program()],
+        isKept: true,
+        account: 'second',
+        isHosted,
+      });
+      expect(turn.found).toEqual(['agent_own']);
+    });
   });
 
   describe('where nobody can answer', () => {
