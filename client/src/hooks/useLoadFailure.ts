@@ -137,30 +137,64 @@ function useRetry(isFetching: boolean, failed: boolean, ask: () => unknown, scop
   return { isRetrying: busy, retry: run, manualRetryFailed };
 }
 
+/**
+ * Whether a previously seen failure may stay visible while `query.isError` is false.
+ * Real React Query results carry `errorUpdatedAt` (`0` on a new query key, `> 0` on a retry of
+ * the same failed key); only hand-built queries without `errorUpdatedAt` fall back to `isFetching`.
+ */
+const canHold = (query: LoadQuery, seenErrorAt: number | undefined, hasData: boolean): boolean => {
+  if (query.errorUpdatedAt !== undefined) {
+    if (hasData && query.isFetching !== true) {
+      return false;
+    }
+    return (
+      query.errorUpdatedAt > 0 &&
+      (seenErrorAt === undefined || query.errorUpdatedAt === seenErrorAt)
+    );
+  }
+  return query.isFetching === true;
+};
+
 function useObservedFailure(
   query: LoadQuery,
   active: boolean,
-  allowPrior: boolean,
+  hasData: boolean,
   scope?: string,
   queryKey?: readonly unknown[],
 ): LoadFailure | null {
   const client = useContext(defaultContext);
   /** Written only from the query itself, so a re-run of this render writes the same value. */
-  const seen = useRef<{ scope?: string; failed: boolean; error: unknown }>({
+  const seen = useRef<{
+    scope?: string;
+    failed: boolean;
+    error: unknown;
+    errorUpdatedAt?: number;
+    hasData: boolean;
+  }>({
     scope,
     failed: false,
     error: null,
+    errorUpdatedAt: undefined,
+    hasData,
   });
-  if (seen.current.scope !== scope || !active || (!query.isError && !query.isFetching)) {
-    seen.current = { scope, failed: false, error: null };
+  if (
+    seen.current.scope !== scope ||
+    !active ||
+    seen.current.hasData !== hasData ||
+    (!query.isError && !canHold(query, seen.current.errorUpdatedAt, hasData))
+  ) {
+    seen.current = { scope, failed: false, error: null, errorUpdatedAt: undefined, hasData };
   }
   if (active && query.isError === true) {
-    seen.current = { scope, failed: true, error: query.error ?? null };
+    seen.current = {
+      scope,
+      failed: true,
+      error: query.error ?? null,
+      errorUpdatedAt: query.errorUpdatedAt,
+      hasData,
+    };
   }
-  const held =
-    seen.current.failed &&
-    (query.isFetching === true || (allowPrior && (query.errorUpdatedAt ?? 0) > 0));
-  const failed = active && (query.isError === true || held);
+  const failed = active && (query.isError === true || seen.current.failed);
   const error = query.isError === true ? (query.error ?? null) : seen.current.error;
   const retry = useRetry(
     query.isFetching === true,
@@ -183,7 +217,7 @@ export default function useLoadFailure(
   queryKey?: readonly unknown[],
 ): LoadFailure | null {
   const missing = query.data === undefined || query.isPreviousData === true;
-  return useObservedFailure(query, missing, true, scope, queryKey);
+  return useObservedFailure(query, missing, false, scope, queryKey);
 }
 
 /** A refresh or a next page that failed over rows already shown, or `null`. */
@@ -193,7 +227,7 @@ export function useStaleFailure(
   queryKey?: readonly unknown[],
 ): LoadFailure | null {
   const hasData = query.data !== undefined && query.isPreviousData !== true;
-  const failure = useObservedFailure(query, hasData, false, scope, queryKey);
+  const failure = useObservedFailure(query, hasData, true, scope, queryKey);
   return failure ? { ...failure, stale: true } : null;
 }
 
@@ -203,13 +237,9 @@ export function useQueryFailure(
   scope?: string,
   queryKey?: readonly unknown[],
 ): LoadFailure | null {
-  const failure = useObservedFailure(query, true, true, scope, queryKey);
-  if (!failure) {
-    return null;
-  }
-  return query.data !== undefined && query.isPreviousData !== true
-    ? { ...failure, stale: true }
-    : failure;
+  const hasData = query.data !== undefined && query.isPreviousData !== true;
+  const failure = useObservedFailure(query, true, hasData, scope, queryKey);
+  return failure && hasData ? { ...failure, stale: true } : failure;
 }
 
 /**
@@ -245,7 +275,10 @@ export function useLoadFailures(
   scope?: string,
 ): LoadFailure | null {
   const client = useContext(defaultContext);
-  const seen = useRef<{ scope?: string; entries: Map<string, unknown> }>({
+  const seen = useRef<{
+    scope?: string;
+    entries: Map<string, { error: unknown; errorUpdatedAt?: number }>;
+  }>({
     scope,
     entries: new Map(),
   });
@@ -264,18 +297,21 @@ export function useLoadFailures(
     const query = queries[key];
     const missing = query != null && (query.data === undefined || query.isPreviousData === true);
     if (query?.isError === true && missing) {
-      seen.current.entries.set(key, query.error ?? null);
-    } else if (!query || !query.isFetching || !missing) {
-      seen.current.entries.delete(key);
+      seen.current.entries.set(key, {
+        error: query.error ?? null,
+        errorUpdatedAt: query.errorUpdatedAt,
+      });
+    } else {
+      const prev = seen.current.entries.get(key);
+      if (!query || !missing || !prev || !canHold(query, prev.errorUpdatedAt, false)) {
+        seen.current.entries.delete(key);
+      }
     }
-    if (
-      query == null ||
-      !missing ||
-      (query.isError !== true && !(seen.current.entries.has(key) && query.isFetching === true))
-    ) {
+    const held = seen.current.entries.get(key);
+    if (query == null || !missing || (query.isError !== true && !held)) {
       continue;
     }
-    const error = query.isError === true ? (query.error ?? null) : seen.current.entries.get(key);
+    const error = query.isError === true ? (query.error ?? null) : held?.error;
     errors.push(error);
     if (canRetryError(error)) {
       targets.push(query);

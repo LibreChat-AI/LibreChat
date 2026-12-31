@@ -1,6 +1,6 @@
 import React from 'react';
-import { act, renderHook } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import type { LoadQuery } from '../useLoadFailure';
 import useLoadFailure, {
   joinFailures,
@@ -314,5 +314,116 @@ describe('useLoadFailure helpers', () => {
     joined?.retry();
     expect(retry503).toHaveBeenCalledTimes(1);
     expect(retry403).not.toHaveBeenCalled();
+  });
+});
+
+describe('useLoadFailure with real QueryClient', () => {
+  const createClient = () =>
+    new QueryClient({
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      defaultOptions: { queries: { retry: false } },
+    });
+
+  it('drops the old error at once when the query key changes without a scope', async () => {
+    const client = createClient();
+    let resolveNext: ((value: string[]) => void) | undefined;
+    const fetchTerm = jest.fn((term: string) => {
+      if (term === 'alpha') {
+        return Promise.reject(httpError(503));
+      }
+      return new Promise<string[]>((resolve) => {
+        resolveNext = resolve;
+      });
+    });
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result, rerender } = renderHook(
+      ({ term }: { term: string }) => {
+        const query = useQuery(['search', term], () => fetchTerm(term), { retry: false });
+        return {
+          query,
+          load: useLoadFailure(query),
+          stale: useStaleFailure(query),
+        };
+      },
+      { wrapper, initialProps: { term: 'alpha' } },
+    );
+
+    await waitFor(() => {
+      expect(result.current.load).not.toBeNull();
+    });
+
+    rerender({ term: 'beta' });
+    await waitFor(() => {
+      expect(result.current.query.isFetching).toBe(true);
+    });
+    expect(result.current.query.errorUpdatedAt).toBe(0);
+    expect(result.current.load).toBeNull();
+    expect(result.current.stale).toBeNull();
+
+    await act(async () => {
+      resolveNext?.(['beta-item']);
+    });
+    await waitFor(() => {
+      expect(result.current.query.data).toEqual(['beta-item']);
+    });
+    expect(result.current.load).toBeNull();
+    client.clear();
+  });
+
+  it('keeps the failure visible while retrying the same query key and clears on recovery', async () => {
+    const client = createClient();
+    let calls = 0;
+    let resolveRetry: ((value: string[]) => void) | undefined;
+    const fetchAlpha = jest.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.reject(httpError(503));
+      }
+      return new Promise<string[]>((resolve) => {
+        resolveRetry = resolve;
+      });
+    });
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => {
+        const query = useQuery(['search', 'alpha'], fetchAlpha, { retry: false });
+        return {
+          query,
+          load: useLoadFailure(query),
+        };
+      },
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.load).not.toBeNull();
+    });
+
+    act(() => {
+      result.current.load?.retry();
+    });
+
+    await waitFor(() => {
+      expect(result.current.query.isFetching).toBe(true);
+    });
+    expect(result.current.query.isError).toBe(false);
+    expect(result.current.query.errorUpdatedAt).toBeGreaterThan(0);
+    expect(result.current.load).not.toBeNull();
+    expect(result.current.load?.isRetrying).toBe(true);
+
+    await act(async () => {
+      resolveRetry?.(['alpha-recovered']);
+    });
+    await waitFor(() => {
+      expect(result.current.query.data).toEqual(['alpha-recovered']);
+    });
+    expect(result.current.load).toBeNull();
+    client.clear();
   });
 });

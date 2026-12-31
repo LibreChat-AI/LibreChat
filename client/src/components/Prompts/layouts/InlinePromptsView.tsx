@@ -33,9 +33,7 @@ export default function InlinePromptsView({ workspace }: { workspace: boolean })
 
   // Shares the auth context's role query, which keeps no error of its own.
   const roleQuery = useGetRole(user?.role ?? '_', { enabled: user?.role != null });
-  const roleFailure = useLoadFailure(
-    roleQuery.isError && roleQuery.error == null ? { ...roleQuery, error: true } : roleQuery,
-  );
+  const roleFailure = useLoadFailure(roleQuery);
 
   // On a fresh page load the roles arrive after the first render; redirect only once they are known.
   const rolesLoaded = user?.role != null && roles?.[user.role] != null;
