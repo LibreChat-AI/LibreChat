@@ -179,14 +179,16 @@ const UNSEEN: Record<Unseen, string> = {
 
 /**
  * Whether events can come back to this chat. A temporary chat ends, and an API request that
- * stores nothing leaves no chat to continue.
+ * stores nothing leaves no chat to continue. The first turn of a chat is still saving it when the
+ * agent calls a tool right away.
  */
 async function isKept(deps: SubscribeToolDeps, run: SubscribeRun): Promise<boolean> {
   const { user, conversationId } = run;
   if (!conversationId || run.isKept === false) return false;
   if (run.isKept) return true;
   const chat = await deps.getConvo(user.id, conversationId);
-  return chat != null && !('isTemporary' in chat && chat.isTemporary === true);
+  if (chat == null) return run.savesChat === true;
+  return !('isTemporary' in chat && chat.isTemporary === true);
 }
 
 /**

@@ -72,7 +72,10 @@ export class AgentExecutionEnrollment {
   private readonly providerExecutionId: string;
   private readonly conversationId: string;
   private watched: boolean;
+  /** Whether it goes on after a pause, with an answer that is partly in its chat. */
+  private readonly goesOn: boolean;
   private stopWatching?: Promise<(() => void) | undefined>;
+  private continuing?: Promise<void>;
   private pausedFor?: Agents.PendingAction;
   private readonly abortController: AbortController;
   private readonly attemptController?: AbortController;
@@ -141,13 +144,14 @@ export class AgentExecutionEnrollment {
       this.attemptController == null
         ? job.abortController.signal
         : AbortSignal.any([job.abortController.signal, this.attemptController.signal]);
-    /** This one goes on after a pause. What came before it may be in another process, so pages get
-     *  only its end, and whether any of them followed it by then is not known here. */
+    /** This one goes on after a pause. Whether a page that follows it now is told of its end does
+     *  not depend on what is known here of the time before. */
     this.watched = job.metadata.writesChat === true;
+    this.goesOn = this.watched;
   }
 
-  private listen(): void {
-    this.stopWatching ??= this.manager
+  private listen(): Promise<unknown> {
+    return (this.stopWatching ??= this.manager
       .onWatched(this.runId, this.createdAt, () => {
         this.watched = true;
         this.live.release();
@@ -158,7 +162,7 @@ export class AgentExecutionEnrollment {
           getSafeErrorMetadata(error),
         );
         return undefined;
-      });
+      }));
   }
 
   private unwatch(): void {
@@ -195,7 +199,32 @@ export class AgentExecutionEnrollment {
   /** Keeps the answer for a page that opens the chat. Call before the model answers. */
   openAnswer(): void {
     this.live.open();
-    this.listen();
+    void this.listen();
+  }
+
+  /** After a pause: goes on with the answer where the pause left it, for the pages that have the
+   *  chat open and those that come. Does nothing for another run. Call before the run goes on,
+   *  which does not wait for it. */
+  continueAnswer(): void {
+    if (!this.goesOn || this.continuing) return;
+    this.live.open();
+    this.continuing = this.readBefore().catch((error) => {
+      this.live.close();
+      logger.warn(
+        '[AgentExecutionEnrollment] The answer after a pause cannot be followed:',
+        getSafeErrorMetadata(error),
+      );
+    });
+  }
+
+  private async readBefore(): Promise<void> {
+    const before = await this.manager.getResumeState(this.runId, this.createdAt, {
+      keepSlots: true,
+    });
+    this.live.seed({ content: before?.aggregatedContent ?? [], steps: before?.runSteps ?? [] });
+    /** Pages that came before the pause or in it do not come again. */
+    await this.listen();
+    if (await this.manager.hasActiveSubscriber(this.runId, this.createdAt)) this.live.release();
   }
 
   /** Tells open pages that this run writes into its chat, once the chat can show its question. */
@@ -482,7 +511,7 @@ export class AgentExecutionEnrollment {
   }
 
   private async settleInternal(error?: unknown): Promise<AgentExecutionSettlement> {
-    this.live.close();
+    if (!this.ownsSettlement || !this.pendingPause || error != null) this.live.close();
     if (!this.ownsSettlement) {
       await waitForAgentExecutionWrites(this.trailingWrites);
       return {};
@@ -642,6 +671,9 @@ export class AgentExecutionEnrollment {
   private async settlePause(actionId: string): Promise<AgentExecutionSettlement> {
     try {
       await waitForAgentExecutionWrites(this.trailingWrites);
+      /** Before the pause can be answered: the run that goes on reads it from the stream. */
+      await this.continuing;
+      await this.live.flush();
       const job = await this.manager.getJob(this.runId);
       if (
         job?.createdAt !== this.createdAt ||

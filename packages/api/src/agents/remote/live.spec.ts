@@ -15,6 +15,7 @@ function setup(limits?: { maxRunChars?: number; maxTotalChars?: number }) {
   const events: Emitted[] = [];
   const manager: jest.Mocked<LiveAnswerManager> = {
     setContentParts: jest.fn(),
+    releaseContentParts: jest.fn(),
     emitChunk: jest.fn(async (_id, event) => {
       events.push(JSON.parse(JSON.stringify(event)) as Emitted);
     }),
@@ -186,6 +187,34 @@ describe('createLiveAnswer', () => {
     live.write('on_message_delta', text(' again'));
     await flush();
     expect(manager.emitChunk).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hold up a pause when the store does not answer', async () => {
+    jest.useFakeTimers();
+    try {
+      const { manager, open } = setup();
+      manager.emitChunk.mockReturnValue(new Promise<void>(() => undefined));
+      const live = open();
+      live.write('on_message_delta', text('Hello'));
+      const flushed = live.flush();
+      await jest.advanceTimersByTimeAsync(2_000);
+      await expect(flushed).resolves.toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shows nothing after a pause when the call it paused at was not written', async () => {
+    const { events, open } = setup();
+    const live = open();
+    live.seed({ content: [{ type: 'text', text: 'Half of' }], steps: [] });
+    live.release();
+    live.write('on_run_step_completed', {
+      result: { id: 'step_2', index: 1, type: 'tool_call', tool_call: { id: 'call_1' } },
+    });
+    live.write('on_run_step', { ...messageStep, id: 'step_3', index: 2 });
+    await flush();
+    expect(events).toEqual([]);
   });
 
   it('stops when the store does not keep up, without waiting for it', () => {

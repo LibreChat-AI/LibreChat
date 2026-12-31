@@ -6,12 +6,15 @@ import { createSubagentContentFold } from '../subagentContent';
 import { omitReasoningReplayFromDelta } from '~/utils/message';
 import { mergeDeltaFrames } from '../subagentGeneration';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { withTimeout } from '~/utils/promise';
 
 /** What a kept event costs beside its text, in characters. */
 const EVENT_CHARS = 200;
 /** Pieces are joined up to this many characters. Joined strings hold on to their pieces, which take
  *  many times their text, so a joined event of this size is copied, which leaves only its text. */
 const JOINED_CHARS = 4_096;
+/** How long a pause waits for the answer so far to be written. */
+const FLUSH_MS = 2_000;
 
 type LiveFrame = Extract<
   SubagentContentFrame,
@@ -33,7 +36,17 @@ export interface LiveSource {
   hide_sequential_outputs?: boolean;
 }
 
-export type LiveAnswerManager = Pick<GenerationJobManagerClass, 'emitChunk' | 'setContentParts'>;
+/** An answer as its stream has it. */
+export interface LiveBefore {
+  /** At the positions that the run numbers its parts by, so some may be empty. */
+  content: Agents.MessageContentComplex[];
+  steps: Agents.RunStep[];
+}
+
+export type LiveAnswerManager = Pick<
+  GenerationJobManagerClass,
+  'emitChunk' | 'setContentParts' | 'releaseContentParts'
+>;
 
 /**
  * The answer of a run for a person who has its chat open. It observes the run: nothing here throws,
@@ -48,6 +61,11 @@ export interface LiveAnswer {
   write(event: string, data: unknown, source?: LiveSource): void;
   /** A page follows the run: writes what is kept, then every event as it comes. */
   release(): void;
+  /** Goes on after what the run wrote into its stream before a pause. Call before `release`. */
+  seed(before: LiveBefore): void;
+  /** For a pause: writes what is kept, also where no page follows, as the run that goes on may be in
+   *  another process. Resolves once it is written, or given up. */
+  flush(): Promise<void>;
   /** Nothing more is written. What is still kept is dropped: the stored answer replaces it. */
   close(): void;
 }
@@ -138,8 +156,10 @@ export function createLiveAnswer({
   let limits = liveAnswerConfigSchema.parse({});
   let state: 'idle' | 'keeping' | 'writing' | 'closed' = 'idle';
   let fold: ReturnType<typeof createSubagentContentFold> | undefined;
+  let isSeeded = false;
   let chars = 0;
   let busy = false;
+  let pumping = Promise.resolve();
 
   const count = (added: number): void => {
     chars += added;
@@ -157,12 +177,20 @@ export function createLiveAnswer({
       ...(error != null && getSafeErrorMetadata(error)),
     });
   };
-  const pump = async (): Promise<void> => {
-    if (busy) return;
+  /** The call a run paused at is the last thing before the pause, so without it a part is missing. */
+  const isUnknown = ({ event, data }: LiveFrame): boolean =>
+    isSeeded &&
+    event === StepEvents.ON_RUN_STEP_COMPLETED &&
+    !fold?.aggregator.stepMap.has(data.result?.id ?? '');
+  const drain = async (): Promise<void> => {
     busy = true;
     try {
       for (let entry = queue.shift(); entry && state === 'writing'; entry = queue.shift()) {
         count(-entry.chars);
+        if (isUnknown(entry.frame)) {
+          giveUp('The answer before the pause is not complete');
+          return;
+        }
         /** One synchronous step: a page that joins between the two would get the event twice. */
         fold?.apply(entry.frame);
         await manager.emitChunk(
@@ -176,6 +204,25 @@ export function createLiveAnswer({
     } finally {
       busy = false;
     }
+  };
+  const pump = (): void => {
+    if (!busy) pumping = drain();
+  };
+  const release = (): void => {
+    if (state !== 'keeping') return;
+    state = 'writing';
+    try {
+      fold ??= createSubagentContentFold();
+      manager.setContentParts(
+        runId,
+        fold.aggregator.contentParts as Agents.MessageContentComplex[],
+        createdAt,
+      );
+    } catch (error) {
+      giveUp('The answer could not be shown while it is written', error);
+      return;
+    }
+    pump();
   };
   return {
     open() {
@@ -209,26 +256,32 @@ export function createLiveAnswer({
         if (merged && entry.chars >= JOINED_CHARS) entry.frame = copy(entry.frame);
         if (merged) queue[queue.length - 1] = entry;
         else queue.push(entry);
-        if (state === 'writing') void pump();
+        if (state === 'writing') pump();
       } catch (error) {
         giveUp('An event of the answer could not be kept', error);
       }
     },
-    release() {
+    release,
+    seed({ content, steps }) {
       if (state !== 'keeping') return;
-      state = 'writing';
+      isSeeded = true;
+      fold = createSubagentContentFold();
+      const { contentParts } = fold.aggregator;
+      /** Copied, as the run before the pause may be in this process and its parts are not ours. */
+      for (const data of structuredClone(steps))
+        fold.apply({ event: StepEvents.ON_RUN_STEP, data });
+      content.forEach((part, index) => {
+        contentParts[index] = structuredClone(part) as (typeof contentParts)[number];
+      });
+    },
+    async flush() {
+      release();
       try {
-        fold = createSubagentContentFold();
-        manager.setContentParts(
-          runId,
-          fold.aggregator.contentParts as Agents.MessageContentComplex[],
-          createdAt,
-        );
+        await withTimeout(pumping, FLUSH_MS, 'The answer was not written in time');
       } catch (error) {
-        giveUp('The answer could not be shown while it is written', error);
-        return;
+        giveUp('The answer could not be written before the pause', error);
       }
-      void pump();
+      if (fold) manager.releaseContentParts(runId, createdAt);
     },
     close,
   };

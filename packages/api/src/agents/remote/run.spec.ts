@@ -69,10 +69,15 @@ function createStep(
       signal,
       isOver: async () => false,
       live: createLiveAnswer({
-        manager: { emitChunk: async () => {}, setContentParts: () => {} },
+        manager: {
+          emitChunk: async () => {},
+          setContentParts: () => {},
+          releaseContentParts: () => {},
+        },
         runId: 'run-1',
         createdAt: 1,
       }),
+      continueAnswer: () => {},
       track: (write) => {
         tracked.push(write);
         return write;
