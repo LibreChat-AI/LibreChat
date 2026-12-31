@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { isNativelyReadableText, documentParserMimeTypes } from 'librechat-data-provider';
 import type {
+  PdfGaps,
   FiltersConfig,
   EndpointFileConfig,
   TDefaultLLMDeliveryPath,
@@ -42,6 +43,7 @@ export interface UploadFallbackTextRoute {
 }
 
 interface ExtractedText {
+  readonly pdfGaps?: PdfGaps;
   readonly text?: string | null;
 }
 
@@ -130,6 +132,7 @@ function resolveFallbackWarning(reason: string, error?: unknown): UploadFallback
 }
 
 export interface UploadFallbackResult {
+  pdfGaps?: PdfGaps;
   text?: string;
   warning?: UploadFallbackWarning;
 }
@@ -209,7 +212,7 @@ export async function resolveUploadFallback({
     ) {
       return skip('extracted text matched a content policy');
     }
-    return { text };
+    return { text, ...(result?.pdfGaps && { pdfGaps: result.pdfGaps }) };
   } catch (error) {
     signal?.throwIfAborted();
     return skip('extraction failed', error);

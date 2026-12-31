@@ -4,12 +4,14 @@ import { buildUserView, findUserViewGap, useUserView, USER_VIEW } from '~/models
 import { createIndexesWithRetry, findMissingIndexes } from '~/utils/retry';
 import { listCheckpointIndexes } from '~/checkpoints/mongo';
 import { publicationRepairIndex } from './chatPublication';
+import { createResourceLockMethods } from './resourceLock';
 import { generationFenceIndex } from './generationFence';
 import { deletionJournalIndex } from './deletionJournal';
 import { runAsSystem } from '~/config/tenantContext';
 import { createEventStopModel } from './eventStop';
 import { ticketIndexes } from './responseTicket';
 import { createTriggerRuns } from './triggerRun';
+import { withStoredLease } from '~/utils/lease';
 import logger from '~/config/winston';
 
 /** Where checkpoints are kept. Undefined where they stay in memory. */
@@ -17,6 +19,9 @@ type CheckpointStorage = Pick<
   MongoCheckpointRepositoryOptions,
   'ttl' | 'checkpointCollectionName' | 'checkpointWritesCollectionName'
 >;
+
+/** Longest wait for another server that writes the view. Nothing waits for this server meanwhile. */
+const VIEW_WAIT_MS = 60_000;
 
 export interface RunStorageMethods {
   /** Builds all of it. What cannot be built is logged and does not hold back the rest. */
@@ -50,10 +55,27 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
     ];
   }
 
+  const locks = createResourceLockMethods(mongoose);
+  const lockView = <T>(work: (fence: () => Promise<void>) => Promise<T>): Promise<T> =>
+    withStoredLease(
+      locks,
+      'run-users-view',
+      work,
+      {
+        busy: () => new Error(`Another server is writing the view ${USER_VIEW}`),
+        unavailable: () => {
+          throw new Error(`The lock for the view ${USER_VIEW} is unavailable`);
+        },
+        releaseFailure: () =>
+          logger.warn(`[agent host] Could not release the lock for the view ${USER_VIEW}`),
+      },
+      { waitMs: VIEW_WAIT_MS, indexBuildWaitMs: VIEW_WAIT_MS },
+    );
+
   return {
     buildRunStorage: (checkpoints) =>
       runAsSystem(async () => {
-        await buildUserView(mongoose).catch((error: Error) => {
+        await buildUserView(mongoose, lockView).catch((error: Error) => {
           logger.error(`[agent host] The view ${USER_VIEW} was not created or updated`, error);
         });
         for (const index of list(checkpoints)) {

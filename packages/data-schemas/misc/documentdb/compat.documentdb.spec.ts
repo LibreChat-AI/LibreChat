@@ -263,6 +263,7 @@ describeLive('Amazon DocumentDB live compatibility', () => {
               model: 'probe-model',
               author: userId,
               mcpServerNames: [serverName, `unselected-${runId}`],
+              mcpServerGrants: [{ name: serverName, source: 'user', dbId: serverId.toHexString() }],
             })),
           );
           await models.AclEntry.create({

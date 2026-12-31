@@ -110,6 +110,52 @@ describe('STT OpenAI request preparation', () => {
   });
 
   describe('prepareOpenAISTTRequest', () => {
+    it.each([undefined, '', '   ', null, ' gpt-transcribe '])(
+      'defaults model %p to gpt-transcribe when url is omitted or empty',
+      (model) => {
+        const audio = Buffer.from('audio');
+        for (const url of [undefined, '', '  ']) {
+          const [, data] = prepareOpenAISTTRequest({ url, model, language: 'pl-PL' }, audio);
+          expect(data).toEqual({ file: audio, model: 'gpt-transcribe', languages: ['pl'] });
+        }
+      },
+    );
+
+    it.each(['', '   '])('preserves string model %p on a custom URL', (model) => {
+      const audio = Buffer.from('audio');
+      const [, data] = prepareOpenAISTTRequest({ ...baseSchema, model, language: 'pl-PL' }, audio);
+      expect(data).toEqual({ file: audio, model, language: 'pl' });
+    });
+
+    it.each([undefined, null])('rejects missing or null model %p on a custom URL', (model) => {
+      const audio = Buffer.from('audio');
+      expect(() => prepareOpenAISTTRequest({ ...baseSchema, model }, audio)).toThrow('model');
+    });
+
+    it.each(['gpt-transcribe', 'gpt-transcribe-2026-03-01'])(
+      'sends the client language as a list for %s and omits it for auto-detection',
+      (model) => {
+        const audio = Buffer.from('audio');
+        const schema = {
+          ...baseSchema,
+          model,
+          extraParams: { language: 'fr', languages: 'de', 'languages[]': 'es' },
+        };
+        const [, data] = prepareOpenAISTTRequest({ ...schema, language: 'pl' }, audio, 'en-US');
+        expect(data).toEqual({ file: audio, model, languages: ['en'] });
+        expect(prepareOpenAISTTRequest(schema, audio)[1]).toEqual({ file: audio, model });
+      },
+    );
+
+    it.each(['whisper-1', 'gpt-4o-transcribe', 'gpt-live-transcribe', 'vendor/gpt-transcribe'])(
+      'keeps the singular language for %s',
+      (model) => {
+        const audio = Buffer.from('audio');
+        const [, data] = prepareOpenAISTTRequest({ ...baseSchema, model }, audio, 'en-US');
+        expect(data).toEqual({ file: audio, model, language: 'en' });
+      },
+    );
+
     it('uses the default OpenAI URL when schema url is omitted', () => {
       const stream = Readable.from(Buffer.from('audio'));
       const [url, data, headers] = prepareOpenAISTTRequest(

@@ -1,4 +1,9 @@
-import type { Collection, CreateIndexesOptions, IndexSpecification } from 'mongodb';
+import type {
+  Collection,
+  IndexDescriptionInfo,
+  CreateIndexesOptions,
+  IndexSpecification,
+} from 'mongodb';
 import logger from '~/config/winston';
 
 interface RetryOptions {
@@ -144,17 +149,23 @@ export const leavesIndexes = (): boolean => checksOnly;
 /** MongoDB's code for a collection that is not there yet. */
 const NAMESPACE_NOT_FOUND = 26;
 
+/** The indexes of a collection, none where it is not there yet. */
+export async function readIndexes(
+  collection: Pick<Collection, 'listIndexes'>,
+): Promise<IndexDescriptionInfo[]> {
+  try {
+    return await collection.listIndexes().toArray();
+  } catch (error) {
+    if ((error as { code?: number }).code === NAMESPACE_NOT_FOUND) return [];
+    throw error;
+  }
+}
+
 /** The declared indexes that the database does not have, by their keys. */
 export async function findMissingIndexes(model: IndexedModel): Promise<string[]> {
   const { schema, collection, modelName } = model;
   if (!schema || !collection) throw new Error(`The indexes of ${modelName} cannot be checked`);
-  const found = await collection
-    .listIndexes()
-    .toArray()
-    .catch((error: { code?: number }) => {
-      if (error.code === NAMESPACE_NOT_FOUND) return [];
-      throw error;
-    });
+  const found = await readIndexes(collection);
   const present = new Map(found.map(({ key, unique }) => [JSON.stringify(key), unique === true]));
   return schema
     .indexes()

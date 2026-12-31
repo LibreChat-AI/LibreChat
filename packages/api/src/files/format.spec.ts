@@ -66,6 +66,28 @@ describe('prepareImageUpload', () => {
     expect(await size({ resolution: 'low' })).toEqual([512, 128]);
   });
 
+  it('caps converted and same-format filenames to 255 UTF-8 bytes while preserving prefix and extension', async () => {
+    const fileId = '12345678-1234-4321-8123-123456789abc';
+    const longInput = `${fileId}__${'中'.repeat(72)}.jpeg`;
+    const converted = await prepareImageUpload({
+      buffer: await jpeg(),
+      fileName: longInput,
+      outputType: 'webp',
+    });
+    expect(Buffer.byteLength(converted.fileName, 'utf8')).toBeLessThanOrEqual(255);
+    expect(converted.fileName.startsWith(`${fileId}__`)).toBe(true);
+    expect(converted.fileName.endsWith('.webp')).toBe(true);
+
+    const sameFormat = await prepareImageUpload({
+      buffer: await jpeg(),
+      fileName: longInput,
+      outputType: 'jpeg',
+    });
+    expect(Buffer.byteLength(sameFormat.fileName, 'utf8')).toBeLessThanOrEqual(255);
+    expect(sameFormat.fileName.startsWith(`${fileId}__`)).toBe(true);
+    expect(sameFormat.fileName.endsWith('.jpeg')).toBe(true);
+  });
+
   it('refuses bytes that are no picture and formats that browsers do not show', async () => {
     await expect(
       prepareImageUpload({ buffer: Buffer.from('invalid'), fileName: 'a.png', outputType: 'png' }),
@@ -82,6 +104,16 @@ describe('generatedImageNames', () => {
       filename: 'résumé.png',
       key: 'id-résumé.png',
     });
+  });
+
+  it('caps generated key to 255 UTF-8 bytes while preserving original filename', () => {
+    const id = '12345678-1234-4321-8123-123456789abc';
+    const original = `${'я'.repeat(110)}.png`;
+    const result = generatedImageNames(id, original, 'png');
+    expect(result.filename).toBe(original);
+    expect(Buffer.byteLength(result.key, 'utf8')).toBeLessThanOrEqual(255);
+    expect(result.key.startsWith(`${id}-`)).toBe(true);
+    expect(result.key.endsWith('.png')).toBe(true);
   });
 
   it('requires a known extension for an extensionless name', () => {

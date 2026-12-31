@@ -230,6 +230,30 @@ const host = createMessagePartsHost({ markdownExtensions: () => extensions });
 Return the same object until the additions change. A host that runs code composes the package's
 block: `CodeBlock` takes the run button as `renderRun` and what the runs printed as `output`.
 
+### Visuals
+
+A fenced block of the language `visual` is drawn as part of the reply. It holds one JSON object: a
+`kind` (`line`, `area`, `bar`, `compare`, `flow`, `timeline` or `calculator`), a `title`, a `summary`
+of one sentence, and the values of its kind:
+
+````md
+```visual
+{"v":1,"kind":"bar","title":"Costs","summary":"Hosting costs most.","unit":"$",
+ "x":["Hosting","Mail"],"series":[{"name":"2026","values":[1200,300]}]}
+```
+````
+
+`v` is the version of the format. The host needs nothing for it, and a page without a visual loads no
+code for one. A calculator's formulas are read by the package and never run as code. The series of an
+`area` overlap and are never stacked, so it does not show the parts of a whole. A number that was
+replaced by a marker such as `[PHONE_1]` leaves a gap, and the values and the table say "hidden".
+
+A block is shown in words, its sentence and a table of its values, where it cannot be drawn: when its
+version or kind is unknown, when it was cut off, or when it holds more than `VISUAL_LIMITS` allows. A
+block with nothing to read stays code. For a surface that draws no visuals, `visualsToText(markdown)`
+puts those words in place of each block, as a copied reply has them, and `visualsToSpeech(markdown)`
+puts the sentence alone.
+
 To build a renderer of your own, the pieces are exported: `markdownElements` and
 `markdownPreviewElements` (the elements, in the shape `react-markdown` takes), `MarkdownBlocks`,
 `MarkdownErrorBoundary`, the plugin lists `BASE_REMARK`, `MATH_REMARK` and `replyRemark`, and

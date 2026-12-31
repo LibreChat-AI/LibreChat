@@ -1,11 +1,14 @@
 import { useCallback, useMemo } from 'react';
 import { useToastContext } from '@librechat/client';
+import { InstructionsPromptErrorCode } from 'librechat-data-provider';
 import type { AgentState, AgentWithVersions, VersionContext, VersionRecord } from './types';
+import type { TranslationKeys } from '~/hooks';
 import {
   useGetAgentVersionsQuery,
   useRevertAgentVersionMutation,
   useGetExpandedAgentByIdQuery,
 } from '~/data-provider';
+import { getInstructionsPromptErrorCode } from '../instructionsPromptUtils';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import BackButton from '~/components/SidePanel/BackButton';
@@ -16,6 +19,15 @@ import { getResponseStatus } from '~/utils';
 import Versions from '../Page/Versions';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
+
+function getRestoreErrorKey(error: unknown): TranslationKeys {
+  if (getInstructionsPromptErrorCode(error) === InstructionsPromptErrorCode.FORBIDDEN) {
+    return 'com_ui_agent_version_restore_prompt_forbidden';
+  }
+  return getResponseStatus(error) === 413
+    ? 'com_ui_agent_version_restore_too_large'
+    : 'com_ui_agent_version_restore_error';
+}
 
 export default function VersionPanel({
   onRestoring,
@@ -55,14 +67,7 @@ export default function VersionPanel({
     },
     onError: (error) => {
       onRestoring?.(false);
-      showToast({
-        message: localize(
-          getResponseStatus(error) === 413
-            ? 'com_ui_agent_version_restore_too_large'
-            : 'com_ui_agent_version_restore_error',
-        ),
-        status: 'error',
-      });
+      showToast({ message: localize(getRestoreErrorKey(error)), status: 'error' });
     },
   });
 

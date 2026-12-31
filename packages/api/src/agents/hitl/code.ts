@@ -42,14 +42,13 @@ function addNotes(result: ToolExecuteResult, notes: Map<string, Set<string>>): T
  *
  * What a hook has to say to the model about such a call goes to it with the result of the program.
  *
- * Code cannot wait for a person, so a tool the rules would ask about is refused. `asks` says that
- * the run can put a question, and then a rule that fails refuses the call instead of passing it.
+ * Code cannot wait for a person. A rule that asks, or a permission check that fails, refuses the call.
  * Called once every rule of the run is registered: a run without any keeps its own handler.
  */
 export function applyRulesToCode(
   handlers: Record<string, EventHandler> | undefined,
   registry: HookRegistry | undefined,
-  asks: boolean,
+  denyOnHookError: boolean,
 ): Record<string, EventHandler> | undefined {
   const execute = handlers?.[GraphEvents.ON_TOOL_EXECUTE];
   if (!execute || !registry || !EVENTS.some((event) => registry.hasHookFor(event))) return handlers;
@@ -63,7 +62,7 @@ export function applyRulesToCode(
         const rules: ProgrammaticHookContext = {
           registry,
           runId: text(data.configurable?.run_id) ?? text(data.metadata?.run_id) ?? '',
-          denyOnHookError: asks,
+          denyOnHookError,
           threadId: text(data.configurable?.thread_id),
           executingAgentId: data.agentId,
           executionContext: data.executionContext,

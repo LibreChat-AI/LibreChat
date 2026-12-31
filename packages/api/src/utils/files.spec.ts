@@ -6,9 +6,12 @@ import {
   UnsupportedTextEncodingError,
 } from '~/files/upload/errors';
 import {
+  capFileName,
+  prefixFileName,
   sanitizeFilename,
   sanitizeArtifactPath,
   flattenArtifactPath,
+  replaceFileExtension,
   resolveUploadErrorMessage,
 } from './files';
 import { wrapCodeApiUploadError } from './axios';
@@ -769,5 +772,51 @@ describe('sanitizeFilename with real crypto', () => {
     const hexMatch = result.match(/-([a-f0-9]{6})\.txt$/);
     expect(hexMatch).toBeTruthy();
     expect(hexMatch![1]).toMatch(/^[a-f0-9]{6}$/);
+  });
+});
+
+describe('capFileName, prefixFileName, and replaceFileExtension', () => {
+  const uuidPrefix = '12345678-1234-4321-8123-123456789abc__';
+
+  test('leaves names within 255 UTF-8 bytes unchanged', () => {
+    const shortName = `${'a'.repeat(213)}.txt`;
+    expect(prefixFileName(uuidPrefix, shortName)).toBe(`${uuidPrefix}${shortName}`);
+    expect(capFileName(shortName)).toBe(shortName);
+    expect(replaceFileExtension('photo.png', 'webp')).toBe('photo.webp');
+  });
+
+  test.each([
+    ['Latin 218B', `${'a'.repeat(214)}.txt`],
+    ['Cyrillic 218B', `${'я'.repeat(107)}.txt`],
+    ['Chinese 220B', `${'中'.repeat(72)}.txt`],
+    ['Emoji 224B', `${'😀'.repeat(55)}.txt`],
+  ])('bounds prefixed %s filename to 255 UTF-8 bytes deterministically', (_label, name) => {
+    const first = prefixFileName(uuidPrefix, name);
+    const second = prefixFileName(uuidPrefix, name);
+    expect(first).toBe(second);
+    expect(Buffer.byteLength(first, 'utf8')).toBeLessThanOrEqual(255);
+    expect(first.startsWith(uuidPrefix)).toBe(true);
+    expect(first.endsWith('.txt')).toBe(true);
+    expect(first.length).toBeGreaterThan(uuidPrefix.length);
+  });
+
+  test('disambiguates distinct long names sharing the same prefix', () => {
+    const a = prefixFileName(uuidPrefix, `${'a'.repeat(220)}1.txt`);
+    const b = prefixFileName(uuidPrefix, `${'a'.repeat(220)}2.txt`);
+    expect(a).not.toBe(b);
+    expect(Buffer.byteLength(a, 'utf8')).toBeLessThanOrEqual(255);
+    expect(Buffer.byteLength(b, 'utf8')).toBeLessThanOrEqual(255);
+  });
+
+  test('ignores pathological extensions longer than 16 bytes when capping', () => {
+    const result = prefixFileName(uuidPrefix, `report.${'x'.repeat(220)}`);
+    expect(Buffer.byteLength(result, 'utf8')).toBeLessThanOrEqual(255);
+    expect(result.startsWith(uuidPrefix)).toBe(true);
+  });
+
+  test('replaces extension without exceeding 255 bytes', () => {
+    const result = replaceFileExtension(`${'a'.repeat(252)}.a`, 'webp');
+    expect(Buffer.byteLength(result, 'utf8')).toBeLessThanOrEqual(255);
+    expect(result.endsWith('.webp')).toBe(true);
   });
 });

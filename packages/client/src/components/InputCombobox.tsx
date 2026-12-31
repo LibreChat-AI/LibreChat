@@ -3,6 +3,7 @@ import * as Ariakit from '@ariakit/react';
 import type { OptionWithIcon } from '~/common';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn } from '~/utils';
+import './AnimatePopover.css';
 
 type ComboboxProps = {
   label?: string;
@@ -93,10 +94,7 @@ export const InputCombobox: React.FC<ComboboxProps> = ({
       <Ariakit.ComboboxPopover
         gutter={4}
         sameWidth
-        className={cn(
-          'bg-surface-primary z-50 max-h-60 w-full overflow-auto rounded-md p-1 shadow-lg',
-          'animate-in fade-in-0 zoom-in-95',
-        )}
+        className="animate-popover bg-surface-primary z-50 max-h-60 w-full overflow-auto rounded-md p-1 shadow-lg"
       >
         {options.map((option: string | OptionWithIcon, index: number) => (
           <Ariakit.ComboboxItem

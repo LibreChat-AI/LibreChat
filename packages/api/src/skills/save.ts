@@ -9,6 +9,7 @@ import { resolveRequestTenantId } from '~/middleware/tenant';
 import { getStorageMetadata } from '~/storage/metadata';
 import { withSkillUploadIntent } from './intent';
 import { reserveSkillBlob } from './reservation';
+import { prefixFileName } from '~/utils/files';
 
 interface SkillFileSaveDeps extends SkillUploadIntentDeps {
   getSkillFileByPath: (skillId: string, relativePath: string) => Promise<StoredSkillFile | null>;
@@ -97,7 +98,7 @@ async function saveSkillFile(
     }) => Promise<string>;
   };
   if (!strategy.deleteFile) throw new Error('Skill storage has no deletion strategy');
-  const fileName = `${fileId}__${filename}`;
+  const fileName = prefixFileName(`${fileId}__`, filename);
   const reservation = await reserveSkillBlob({
     source: storage.source,
     userId,

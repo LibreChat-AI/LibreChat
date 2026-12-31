@@ -1,8 +1,10 @@
+import type { DeniedProgrammaticCall, ProgrammaticHookContext } from '@librechat/agents';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
-import type { DeniedProgrammaticCall } from '@librechat/agents';
 import type { PtcToolCallEvent } from 'librechat-data-provider';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
+import { runProgramTool, withoutProgramChecks } from '~/tools/approval';
 import { observeToolExecution } from '~/telemetry/tools';
+import { isMCPTool } from '~/tools/classification';
 
 /** Whole-preview budget for one inner call's arguments. */
 const ARGS_PREVIEW_MAX_CHARS = 96;
@@ -101,8 +103,7 @@ export interface PtcTraceParams {
    * Inner tools whose *name* trips the deployment's PII policy. The event
    * carries the tool name unconditionally, so a name the `name` filter would
    * have blocked on a direct call cannot be allowed to ride the trace instead.
-   * These tools still execute — they are simply left unwrapped, so no event
-   * about them is ever emitted.
+   * These tools still run with the same approval checks and emit no events.
    */
   traceExclusions?: ReadonlySet<string>;
   emit: (event: PtcToolCallEvent) => void;
@@ -111,6 +112,7 @@ export interface PtcTraceParams {
 export interface InstrumentPtcToolMapParams extends PtcTraceParams {
   /** The tool map the PTC runner resolves inner calls against. */
   toolMap: Map<string, StructuredToolInterface>;
+  caller?: ProgrammaticHookContext;
   telemetry?: ToolExecutionIdentity;
   signal?: AbortSignal;
 }
@@ -153,18 +155,15 @@ export function traceRefusedPtcCalls({
 }
 
 /**
- * Wraps every tool the PTC sandbox can reach so each inner invocation reports
- * its lifecycle on the live stream. The runner (`executeTools` in
- * `@librechat/agents`) resolves a tool by name and calls `invoke` on it, so a
- * `Proxy` intercepting only `invoke` is enough — `name`, `schema`, `mcp` and
- * every other property the runner reads pass straight through to the real
- * tool, and nothing about execution changes.
+ * The SDK calls invoke on each tool after applying the program hooks. Preserve
+ * the caller for MCP approval even when the trace must omit this tool.
  */
 export function instrumentPtcToolMap({
   toolMap,
   toolCallId,
   runId,
   telemetry,
+  caller,
   signal,
   includePreviews = true,
   traceExclusions,
@@ -182,10 +181,8 @@ export function instrumentPtcToolMap({
 
   const instrumented = new Map<string, StructuredToolInterface>();
   for (const [name, tool] of toolMap) {
-    if (traceExclusions?.has(name)) {
-      instrumented.set(name, tool);
-      continue;
-    }
+    const mcp = isMCPTool(tool);
+    const excluded = traceExclusions?.has(name);
     instrumented.set(
       name,
       new Proxy(tool, {
@@ -195,7 +192,29 @@ export function instrumentPtcToolMap({
              *  private class state through their own getters. */
             return Reflect.get(target, property, target);
           }
-          return async (input: unknown, config?: unknown): Promise<unknown> => {
+          return async (
+            input: string | Record<string, unknown> | null | undefined,
+            config?: unknown,
+          ): Promise<unknown> => {
+            signal?.throwIfAborted();
+            const call = () => {
+              signal?.throwIfAborted();
+              return (target.invoke as (input: unknown, config?: unknown) => Promise<unknown>).call(
+                target,
+                input,
+                config,
+              );
+            };
+            const invoke = mcp
+              ? () =>
+                  runProgramTool(
+                    caller,
+                    typeof input === 'string' ? { input } : (input ?? {}),
+                    call,
+                    signal,
+                  )
+              : () => withoutProgramChecks(call);
+            if (excluded) return invoke();
             const callId = `${toolCallId}:${sequence++}`;
             const startedAt = Date.now();
             safeEmit({
@@ -207,12 +226,6 @@ export function instrumentPtcToolMap({
               ...(runId != null ? { runId } : {}),
             });
             try {
-              const invoke = () =>
-                (target.invoke as (input: unknown, config?: unknown) => Promise<unknown>).call(
-                  target,
-                  input,
-                  config,
-                );
               const result = telemetry
                 ? await observeToolExecution(
                     {

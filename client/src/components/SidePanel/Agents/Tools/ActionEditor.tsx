@@ -48,9 +48,9 @@ export default function ActionEditor({
       onDeleted?.();
       onClose();
     },
-    onError(error) {
+    onError() {
       showToast({
-        message: (error as Error).message ?? localize('com_ui_delete_action_error'),
+        message: localize('com_ui_delete_action_error'),
         status: 'error',
       });
     },

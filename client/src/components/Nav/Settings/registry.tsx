@@ -902,7 +902,8 @@ export const registry: SettingEntry[] = [
     tab: ACCOUNT,
     section: 'security',
     labelKey: 'com_ui_settings_label_2fa',
-    show: (ctx) => ctx.isTwoFactorPolicyProvider,
+    /** An outside account cannot turn it on, but one that has it on is asked and can turn it off. */
+    show: (ctx) => ctx.isTwoFactorPolicyProvider || ctx.twoFactorEnabled,
     Component: EnableTwoFactorItem,
   },
   {
@@ -910,7 +911,7 @@ export const registry: SettingEntry[] = [
     tab: ACCOUNT,
     section: 'security',
     labelKey: 'com_ui_settings_label_backup_codes',
-    show: (ctx) => ctx.isTwoFactorPolicyProvider && ctx.twoFactorEnabled,
+    show: (ctx) => ctx.twoFactorEnabled,
     Component: BackupCodesItem,
   },
   {

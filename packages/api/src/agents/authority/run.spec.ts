@@ -196,6 +196,11 @@ it('lets a granted tool run in the background, and a held schedule start nothing
   });
   expect(await foreground.hook(input('query_mcp_warehouse', false), signal)).toEqual({});
 
+  for (const toolInput of [null, undefined]) {
+    const call = { ...input('web_search', false), toolInput: toolInput as never };
+    expect(await foreground.hook(call, signal)).toMatchObject({ decision: 'deny' });
+  }
+
   // No grant where one is required: nothing may be started in the background.
   const unenrolled = (required: boolean) => {
     f.snapshot.enrollment = null;

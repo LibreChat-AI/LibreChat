@@ -9,6 +9,7 @@ import type { ProviderImage } from './credentials';
 import { prepareGeneratedImage, prepareUploadedImageBuffer } from './resize';
 import { getGeneratedFileDeliveryFields } from './upload/routing';
 import { withStoredUploadCleanup } from './orphan';
+import { prefixFileName } from '~/utils/files';
 import { generatedImageNames } from './format';
 
 export interface ImagePersistenceUser {
@@ -232,7 +233,7 @@ export async function uploadImageBuffer<TFile = unknown>(
   ));
 
   const resolvedFileId = file_id ?? '';
-  const storageFileName = `${resolvedFileId}-${filename}`;
+  const storageFileName = prefixFileName(`${resolvedFileId}-`, filename ?? '');
   const deliveryMimeType = type || (filename ? inferMimeType(filename, '') : '');
 
   return persistStoredImage({

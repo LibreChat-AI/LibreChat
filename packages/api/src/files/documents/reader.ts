@@ -44,7 +44,7 @@ export async function parseDocument({
   if (!client) {
     return parseInProcess(params);
   }
-  const read = async ({ path, mimetype }: DocumentFile): Promise<string> => {
+  const read = async ({ path, mimetype }: DocumentFile) => {
     /* As in `./crud`: a type may come in capitals or with parameters. */
     const type = mimetype.split(';', 1)[0].trim().toLowerCase();
     try {

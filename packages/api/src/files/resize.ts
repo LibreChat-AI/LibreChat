@@ -1,3 +1,4 @@
+import path from 'path';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { logger } from '@librechat/data-schemas';
@@ -639,7 +640,7 @@ export async function writeGeneratedImageFile(options: {
       toolName: options.toolName,
     },
   );
-  const tempPath = `${options.filepath}.${process.pid}.${randomUUID()}.tmp`;
+  const tempPath = path.join(path.dirname(options.filepath), `.${process.pid}.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(tempPath, outputBuffer);
     await fs.rename(tempPath, options.filepath);

@@ -51,6 +51,8 @@ export interface MongoConnectorConfig<TConn extends MongoConnectionLike = MongoC
   uri: string | undefined;
   env?: NodeJS.ProcessEnv;
   cacheHost?: { mongoose?: MongoConnectionCache<TConn> };
+  /** Looks after the indexes where Mongoose switched its own builds off by itself. */
+  prepareIndexes?: () => Promise<unknown>;
 }
 
 /**
@@ -146,26 +148,30 @@ export function buildMongoConnectionOptions(
 }
 
 /**
- * Secondary reads can implicitly disable both Mongoose defaults. Passing true
- * to connect instead is rejected. DocumentDB needs even empty collections to
- * exist before a transaction touches them, including retention-only updates.
+ * Secondary reads make Mongoose switch off both of its defaults, and passing true to connect
+ * instead is rejected. Collections and indexes are created on the primary whatever the read
+ * preference is, so both are looked after here unless the operator turned them off.
+ *
+ * DocumentDB needs even empty collections to exist before a transaction touches them, including
+ * retention-only updates, so those are awaited. Indexes are only built where a collection is still
+ * empty: on a filled one a build can take long and block it, so the operator chooses the time.
  */
-async function prepareCollections(connection: MongoConnectionLike, opts: MongoConnectionOptions) {
-  if (connection.config?.autoIndex === false && opts.autoIndex === undefined) {
-    logger.warn(
-      '[connectDb] Mongoose disabled automatic indexing. Check readPreference and verify schema indexes on the primary before serving traffic.',
+async function prepareModels(
+  connection: MongoConnectionLike,
+  opts: MongoConnectionOptions,
+  prepareIndexes?: () => Promise<unknown>,
+) {
+  if (connection.config?.autoCreate === false && opts.autoCreate === undefined) {
+    // Model.createCollection handles existing collections and concurrent creation.
+    await Promise.all(
+      Object.values(connection.models ?? {})
+        .filter((model) => model.schema.options.autoCreate == null)
+        .map((model) => model.createCollection()),
     );
   }
-  if (connection.config?.autoCreate !== false || opts.autoCreate !== undefined) {
-    return;
+  if (connection.config?.autoIndex === false && opts.autoIndex === undefined) {
+    await prepareIndexes?.();
   }
-
-  // Model.createCollection handles existing collections and concurrent creation.
-  await Promise.all(
-    Object.values(connection.models ?? {})
-      .filter((model) => model.schema.options.autoCreate == null)
-      .map((model) => model.createCollection()),
-  );
 }
 
 function attachConnectionListeners(connection: MongoConnectionLike): void {
@@ -201,6 +207,7 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
   uri,
   env,
   cacheHost,
+  prepareIndexes,
 }: MongoConnectorConfig<TConn>): (
   extra?: Pick<MongoConnectionOptions, 'monitorCommands'>,
 ) => Promise<TConn> {
@@ -235,7 +242,7 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
       const pending = mongoose
         .connect(address, opts)
         .then(async ({ connection }) => {
-          await prepareCollections(connection, opts);
+          await prepareModels(connection, opts, prepareIndexes);
           return connection;
         })
         .catch((err) => {

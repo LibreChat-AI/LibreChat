@@ -14,6 +14,7 @@ import { blockFilteredSkillFile } from './protection';
 import { resolveSkillFilePathParam } from './path';
 import { withSkillUploadIntent } from './intent';
 import { reserveSkillBlob } from './reservation';
+import { prefixFileName } from '~/utils/files';
 
 /** Metadata required for replacement and cleanup, independent of a database document. */
 export interface StoredSkillFile {
@@ -109,7 +110,7 @@ export function createSkillUploadHandler(
       const tenantId = resolveRequestTenantId(req);
       const storage = deps.resolveStorage(req, { isImage: file.mimetype.startsWith('image/') });
       const fileId = randomUUID();
-      const fileName = `${fileId}__${file.originalname}`;
+      const fileName = prefixFileName(`${fileId}__`, file.originalname);
       const strategy = deps.getStrategyFunctions(storage.source) as Partial<StrategyFunctions> & {
         getFileURL?: (params: {
           userId: string;

@@ -162,9 +162,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
         hideOnEscape={handleEscape}
         className="popover-ui z-[125] w-[min(19.0625rem,90vw)] md:w-[min(15.25rem,90vw)]"
         style={{
-          transformOrigin: collapsed
-            ? `${railSide === 'right' ? 'left' : 'right'} bottom`
-            : 'bottom',
           translate: collapsed ? `${railSide === 'right' ? 4 : -4}px 0` : '0 -4px',
         }}
       >

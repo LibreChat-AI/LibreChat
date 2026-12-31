@@ -211,6 +211,7 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   temp_file_id?: string;
   bytes: number;
   text?: string;
+  pdfGaps?: TFile['pdfGaps'];
   /**
    * Format of the `text` field — `'html'` when the backend produced
    * a sanitized full-document HTML preview (e.g. office types via

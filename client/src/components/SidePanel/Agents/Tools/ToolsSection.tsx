@@ -122,9 +122,9 @@ export default function ToolsSection({ agentId }: Props) {
         status: 'success',
       });
     },
-    onError: (error) => {
+    onError: () => {
       showToast({
-        message: (error as Error).message || localize('com_ui_delete_action_error'),
+        message: localize('com_ui_delete_action_error'),
         status: 'error',
       });
     },

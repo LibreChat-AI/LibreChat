@@ -30,6 +30,7 @@ import {
   disposeCodeApiUploadSource,
   isCodeApiPayloadTooLargeError,
   withCodeApiUploadRecovery,
+  capFileName,
 } from '~/utils';
 import {
   digestCodeUpload,
@@ -727,7 +728,7 @@ export function createProvisionService({
      * still streaming into uploadVectors. */
     const tmpPath = path.join(
       os.tmpdir(),
-      `provision-${file.file_id}-${randomUUID()}${path.extname(file.filename)}`,
+      capFileName(`provision-${file.file_id}-${randomUUID()}${path.extname(file.filename)}`),
     );
 
     try {

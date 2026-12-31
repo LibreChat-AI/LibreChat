@@ -57,6 +57,7 @@ import { dispatchFileDeletion } from '~/files/dispatch';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getInlineImageType } from '~/files/mime';
+import { prefixFileName } from '~/utils/files';
 import { initializeS3 } from '~/cdn/s3';
 import { deleteRagFile } from '~/files';
 import { s3Config } from './s3Config';
@@ -855,7 +856,7 @@ export async function uploadFileToS3({
     const inputFilePath = file.path;
     const userId = req.user.id;
     const resolvedTenantId = tenantId ?? req.user.tenantId ?? null;
-    const fileName = `${file_id}__${file.originalname}`;
+    const fileName = prefixFileName(`${file_id}__`, file.originalname);
     const key = getS3Key({
       basePath,
       userId,

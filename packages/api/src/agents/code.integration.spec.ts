@@ -1,6 +1,6 @@
+import { z } from 'zod';
 import { createServer } from 'http';
 import { AppService } from '@librechat/data-schemas';
-import { tool } from '@librechat/agents/langchain/tools';
 import { agentsEndpointSchema } from 'librechat-data-provider';
 import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
 import {
@@ -8,6 +8,7 @@ import {
   GraphEvents,
   HookRegistry,
   createBashProgrammaticToolCallingTool,
+  createProgrammaticToolCallingTool,
 } from '@librechat/agents';
 import type { PreToolUseHookOutput, PostToolUseHookOutput } from '@librechat/agents';
 import type { PluginGuardFailure, PtcToolCallEvent } from 'librechat-data-provider';
@@ -16,11 +17,20 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import type { PluginHookExecutionRequest } from '~/agents/hooks/runtime';
+import {
+  assertToolApprovalTransportEpoch,
+  bindToolApproval,
+  getToolApprovalTransportCallId,
+  withProgramChecks,
+} from '~/tools/approval';
+import { buildToolApprovalPayload } from './hitl/__fixtures__/approval';
 import { registerToolApprovalHook } from '~/agents/hitl/hooks';
+import { captureRunToolApprovalBindings } from './hitl/modes';
 import { createGuardFailureRule } from '~/agents/hooks/guard';
 import { registerPluginHooks } from '~/agents/hooks/runtime';
 import { setPluginHookSource } from '~/agents/hooks/source';
 import { createToolExecuteHandler } from './handlers';
+import { createMCPStructuredTool } from '~/mcp/tools';
 import * as codeRules from '~/agents/hitl/code';
 import { createRun } from './run';
 
@@ -42,8 +52,10 @@ let base: AppConfig;
 let answers: ToolResult[] = [];
 /** The agents that ran the tools of a turn, in order. */
 let executed: (string | undefined)[] = [];
+let innerIds: string[];
+let innerInput: { id: string } | null | undefined;
 
-/** Stands in for the Code API: every program calls one tool and then ends. */
+/** Stands in for the Code API: each program requests one batch of calls and then ends. */
 beforeAll(async () => {
   base = await AppService({ config: {} });
   api = createServer((request, response) => {
@@ -62,7 +74,7 @@ beforeAll(async () => {
           status: 'tool_call_required',
           continuation_token: 'next',
           session_id: 's',
-          tool_calls: [{ id: 'inner-1', name: INNER, input: { id: 'note-1' } }],
+          tool_calls: innerIds.map((id) => ({ id, name: INNER, input: innerInput })),
         }),
       );
     });
@@ -78,6 +90,8 @@ let late: string[] = [];
 
 beforeEach(() => {
   answers = [];
+  innerIds = ['inner-1'];
+  innerInput = { id: 'note-1' };
   executed = [];
   late = [];
   let told: HookRegistry | undefined;
@@ -116,7 +130,7 @@ const callable = {
 };
 
 /** An agent whose code may call `remove_note`. */
-const agent = (id: string) => ({
+const agent = (id: string, program: string) => ({
   id,
   name: id,
   provider: 'openAI',
@@ -126,11 +140,11 @@ const agent = (id: string) => ({
   toolContextMap: {},
   toolDefinitions: [
     {
-      name: Constants.BASH_PROGRAMMATIC_TOOL_CALLING,
+      name: program,
       description: 'Runs code',
       parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] },
     },
-    callable,
+    bindToolApproval({ ...callable, serverName: 'notes' }, 'source', INNER, 'note-tool'),
   ],
   toolRegistry: new Map([[INNER, callable]]),
   maxContextTokens: 100_000,
@@ -148,7 +162,10 @@ const runCode = {
 
 interface Turn {
   toolApproval?: Record<string, unknown>;
-  inSubagent?: boolean;
+  inSubagent?: boolean | 'nested';
+  parallel?: boolean;
+  mode?: 'chat' | 'always' | 'allow' | 'ask';
+  approved?: (agentId: string) => boolean;
   /** Whether the run can put a question to a person. */
   hitlCapable?: boolean;
   call?: typeof callDirectly | typeof runCode;
@@ -158,24 +175,55 @@ interface Turn {
 async function playTurn({
   toolApproval,
   inSubagent = false,
+  parallel = false,
   hitlCapable = false,
   call: first = runCode,
+  mode,
+  approved = (id) => id === (inSubagent ? CHILD : AGENT),
 }: Turn = {}) {
   const removed: string[] = [];
-  const inner = tool(
-    async ({ id }: { id: string }) => {
-      removed.push(id);
-      return `removed ${id}`;
-    },
-    { name: INNER, description: 'Removes a note', schema },
+  const received: unknown[] = [];
+  const program =
+    first.name === Constants.PROGRAMMATIC_TOOL_CALLING
+      ? createProgrammaticToolCallingTool({ baseUrl })
+      : createBashProgrammaticToolCallingTool({ baseUrl });
+  const calls: (string | undefined)[] = [];
+  let release!: () => void;
+  const programStarted = new Promise<void>((resolve) => (release = resolve));
+  const inputSchema = innerInput == null ? z.any() : schema;
+  const structured = bindToolApproval(
+    createMCPStructuredTool(
+      async (input) => {
+        if (parallel && getToolApprovalTransportCallId() === callDirectly.id) {
+          await programStarted;
+          await assertToolApprovalTransportEpoch('notes', null, true);
+        } else {
+          release();
+        }
+        received.push(input);
+        const id = (input as { id?: string } | null)?.id ?? 'default';
+        calls.push(getToolApprovalTransportCallId());
+        removed.push(id);
+        return `removed ${id}`;
+      },
+      { name: INNER, description: 'Removes a note', schema: inputSchema },
+    ),
+    'source',
+    INNER,
+    'note-tool',
   );
+  const inner = Object.assign(structured, { mcp: true, schema: inputSchema });
+  const source = (id: string) => ({
+    ...agent(id, program.name),
+    tool_options: mode && { [INNER]: { approval_mode: mode, approval_revision: 'v1' } },
+  });
   const trace: PtcToolCallEvent[] = [];
   const handler = createToolExecuteHandler({
     emitPtcProgress: (event) => trace.push(event),
     loadTools: async (_names, agentId) => {
       executed.push(agentId);
       return {
-        loadedTools: [createBashProgrammaticToolCallingTool({ baseUrl }), inner],
+        loadedTools: [program, inner],
         configurable: {
           toolRegistry: new Map([[INNER, callable]]),
         },
@@ -185,8 +233,25 @@ async function playTurn({
   const agents =
     toolApproval && agentsEndpointSchema.parse({ toolApproval, checkpointer: { type: 'memory' } });
   const messages = [new HumanMessage('Tidy up.')];
+  const children = {
+    subagents: { enabled: true, allowSelf: false, agent_ids: [CHILD] },
+    subagentAgentConfigs: [source(CHILD)],
+  };
   const run = await createRun({
     runId: 'run-code',
+    user: { id: 'user' },
+    conversationId: 'thread-code',
+    toolApprovalStorage: {
+      getToolApprovalGrants: async (
+        _scope: object,
+        grants: { binding: string; agentId: string }[],
+      ) =>
+        grants.map(({ binding, agentId }) => ({
+          binding,
+          approved: approved(agentId),
+          oauthEpoch: null,
+        })),
+    },
     messages,
     signal: new AbortController().signal,
     streaming: false,
@@ -195,11 +260,23 @@ async function playTurn({
     customHandlers: { [GraphEvents.ON_TOOL_EXECUTE]: handler },
     agents: [
       {
-        ...agent(AGENT),
-        ...(inSubagent && {
-          subagents: { enabled: true, allowSelf: false, agent_ids: [CHILD] },
-          subagentAgentConfigs: [agent(CHILD)],
-        }),
+        ...source(AGENT),
+        ...(inSubagent === 'nested'
+          ? {
+              subagents: { enabled: true, allowSelf: false, agent_ids: ['middle'] },
+              lazySubagentConfigs: [
+                {
+                  id: 'middle',
+                  configId: 'parent',
+                  resolve: async () => ({
+                    ...source('middle'),
+                    subagents: { enabled: true, allowSelf: false, agent_ids: ['branch'] },
+                    subagentAgentConfigs: [{ ...source('branch'), ...children }],
+                  }),
+                },
+              ],
+            }
+          : inSubagent && children),
       },
     ],
   } as never);
@@ -212,13 +289,18 @@ async function playTurn({
     args: { description: 'Tidy up.', subagent_type: CHILD },
   };
   const steps = inSubagent ? [task, first] : [first];
+  if (inSubagent === 'nested')
+    steps.unshift(
+      { ...task, id: 'parent', args: { ...task.args, subagent_type: 'middle' } },
+      { ...task, id: 'branch', args: { ...task.args, subagent_type: 'branch' } },
+    );
   const read: string[] = [];
   const model = {
     invoke: async (prompt: BaseMessage[]) => {
       read.push(prompt.map(({ content }) => JSON.stringify(content)).join('\n'));
       const call = steps.shift();
       return call
-        ? new AIMessageChunk({ content: '', tool_calls: [call] })
+        ? new AIMessageChunk({ content: '', tool_calls: parallel ? [callDirectly, call] : [call] })
         : new AIMessageChunk('Done.');
     },
   } as never;
@@ -228,7 +310,7 @@ async function playTurn({
     { messages },
     { configurable: { thread_id: 'thread-code' }, version: 'v2' },
   );
-  return { removed, trace, asked: run.getInterrupt() != null, read };
+  return { run, received, removed, calls, trace, asked: run.getInterrupt() != null, read };
 }
 
 /** A plugin whose guard answers by the arguments it is told. */
@@ -321,7 +403,7 @@ function followNotes(answer: PostToolUseHookOutput = {}) {
 }
 
 /** A plugin whose guard gives this answer about `remove_note`. */
-function guardNotes(answer: PreToolUseHookOutput) {
+function guardNotes(answer: PreToolUseHookOutput | Error) {
   const seen = jest.fn();
   setPluginHookSource({
     hasHooks: () => true,
@@ -331,6 +413,7 @@ function guardNotes(answer: PreToolUseHookOutput) {
           async (input) => {
             if (input.toolName !== INNER) return {};
             seen(input);
+            if (answer instanceof Error) throw answer;
             return answer;
           },
         ],
@@ -342,6 +425,135 @@ function guardNotes(answer: PreToolUseHookOutput) {
 }
 
 describe('a tool called from code', () => {
+  const approval = { enabled: true, mode: 'bypass', agentModes: true };
+
+  it('keeps a direct call active while a program uses the same ID', async () => {
+    innerIds = [callDirectly.id];
+    const { removed } = await playTurn({ mode: 'chat', toolApproval: approval, parallel: true });
+    expect(removed).toEqual(['note-1', 'note-1']);
+  });
+
+  it('gives a run started during a program check its own foreground approvals', async () => {
+    const { removed } = await withProgramChecks(undefined, () =>
+      playTurn({ call: callDirectly, mode: 'allow', toolApproval: approval }),
+    );
+    expect(removed).toEqual(['note-1']);
+  });
+
+  it.each(['allow', 'deny', 'ask'])(
+    'applies the %s rule to a loaded descendant of a lazily resolved agent',
+    async (rule) => {
+      const { removed, trace } = await playTurn({
+        mode: 'always',
+        toolApproval: { ...approval, [rule]: [INNER] },
+        inSubagent: 'nested',
+      });
+      expect(executed).toEqual([CHILD]);
+      expect(removed).toEqual(rule === 'allow' ? ['note-1'] : []);
+      if (rule !== 'allow') {
+        expect(trace).toContainEqual(expect.objectContaining({ name: INNER, refused: true }));
+      }
+    },
+  );
+
+  it.each([null, undefined])('runs an approved zero-argument tool with %s input', async (value) => {
+    innerInput = value;
+    const inputs: unknown[] = [];
+    const unregister = registerToolApprovalHook(
+      () =>
+        ({ toolInput }) => {
+          inputs.push(toolInput);
+          return {};
+        },
+      { matcher: INNER },
+    );
+    try {
+      const { received } = await playTurn({
+        mode: 'always',
+        toolApproval: approval,
+        hitlCapable: true,
+      });
+      expect(received).toEqual([value]);
+      expect(inputs).toEqual([{}]);
+      expect(answers).toMatchObject([{ is_error: false, result: 'removed default' }]);
+    } finally {
+      unregister();
+    }
+  });
+
+  it('requires a successful permission check in an unattended program', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    guardNotes(new Error('check failed'));
+    const { removed } = await playTurn({ mode: 'allow', toolApproval: approval });
+    expect(removed).toEqual([]);
+  });
+
+  it.each([
+    [Constants.BASH_PROGRAMMATIC_TOOL_CALLING, 'chat', false],
+    [Constants.PROGRAMMATIC_TOOL_CALLING, 'always', true],
+    [Constants.BASH_PROGRAMMATIC_TOOL_CALLING, 'allow', false],
+  ] as const)(
+    'runs an approved MCP tool via %s with %s approval',
+    async (name, mode, inSubagent) => {
+      const { calls } = await playTurn({
+        mode,
+        inSubagent,
+        call: { ...runCode, name },
+        hitlCapable: true,
+        toolApproval: approval,
+      });
+      expect(answers).toMatchObject([{ is_error: false, result: 'removed note-1' }]);
+      expect(calls).toEqual([expect.any(String)]);
+    },
+  );
+
+  it.each(['deny', 'ask'])('honors a named %s rule for a remembered MCP tool', async (rule) => {
+    const { removed, trace } = await playTurn({
+      mode: 'chat',
+      hitlCapable: true,
+      toolApproval: { ...approval, [rule]: [INNER] },
+    });
+    expect(removed).toEqual([]);
+    expect(trace).toContainEqual(expect.objectContaining({ name: INNER, refused: true }));
+    expect(answers).toMatchObject([{ is_error: true }]);
+  });
+
+  it('checks identical program calls separately after a hook rewrites the input', async () => {
+    innerIds = ['first', 'second'];
+    guardNotes({ updatedInput: { id: 'note-2' } });
+    const { removed, calls } = await playTurn({
+      mode: 'chat',
+      hitlCapable: true,
+      toolApproval: approval,
+    });
+    expect(removed).toEqual(['note-2', 'note-2']);
+    expect(calls).toEqual([expect.any(String), expect.any(String)]);
+    expect(calls[0]).not.toBe(calls[1]);
+  });
+
+  it.each(['refused', 'revoked'])(
+    'keeps %s grants out of program execution and foreground reviews',
+    async (outcome) => {
+      let granted = outcome === 'revoked';
+      const { removed, run } = await playTurn({
+        mode: 'always',
+        hitlCapable: true,
+        toolApproval: approval,
+        approved: () => {
+          const previous = granted;
+          granted = false;
+          return previous;
+        },
+      });
+      expect(removed).toEqual([]);
+      expect(answers).toMatchObject([{ is_error: true }]);
+      const payload = buildToolApprovalPayload([
+        { name: INNER, tool_call_id: innerIds[0], arguments: {} },
+      ]);
+      expect(captureRunToolApprovalBindings(run, payload)).toEqual({});
+    },
+  );
+
   it('runs where nobody has made rules', async () => {
     expect(await runTurn()).toEqual(['note-1']);
     expect(answers).toMatchObject([{ is_error: false, result: 'removed note-1' }]);
