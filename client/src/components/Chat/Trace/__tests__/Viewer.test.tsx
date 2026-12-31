@@ -1116,4 +1116,53 @@ describe('Trace Viewer', () => {
       ).toBeInTheDocument();
     });
   });
+
+  it('supports keyboard Retry with refresh hint after failure, clears on conversation change, and omits Retry on 404', async () => {
+    jest
+      .spyOn(dataService, 'getConversationTraceRecords')
+      .mockRejectedValueOnce(axiosError(504, 'timeout'))
+      .mockRejectedValueOnce(axiosError(504, 'timeout'))
+      .mockResolvedValueOnce({ records });
+    const { rerender, client, onClose } = renderViewer();
+
+    const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
+    retry.focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Try refreshing the page'),
+    );
+    const retryAgain = await screen.findByRole('button', { name: 'com_ui_retry' });
+    expect(retryAgain).toHaveFocus();
+
+    await userEvent.keyboard('{Enter}');
+    expect(await recordRow('llm')).toBeInTheDocument();
+
+    jest
+      .spyOn(dataService, 'getConversationTraceRecords')
+      .mockRejectedValueOnce(axiosError(404, 'not_found'));
+    rerender(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Viewer conversationId="convo-2" onClose={onClose} />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_trace_error_not_found');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  });
+
+  it('shows the error card with Retry when a refresh fails over a cached empty trace', async () => {
+    jest
+      .spyOn(dataService, 'getConversationTraceRecords')
+      .mockResolvedValueOnce({ records: [] })
+      .mockRejectedValueOnce(axiosError(504, 'timeout'));
+    renderViewer();
+
+    expect(await screen.findByText('com_ui_trace_empty_title')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_trace_refresh' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_trace_error_timeout');
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_trace_empty_title')).not.toBeInTheDocument();
+  });
 });

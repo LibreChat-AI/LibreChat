@@ -77,7 +77,7 @@ it('names the tools that a live page may call, with what is hidden in a name', a
 it('says so when they cannot be loaded', async () => {
   loaded.mockRejectedValue(new Error('down'));
   open(true);
-  expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded');
+  expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load what it reads");
 });
 
 it('asks for nothing when the page has no live data, or while that is off', () => {

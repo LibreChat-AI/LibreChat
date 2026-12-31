@@ -5,6 +5,7 @@ import {
   Button,
   CustomIcon,
   Dropdown,
+  ErrorCard,
   Input,
   Label,
   labelVariants,
@@ -26,13 +27,13 @@ import {
   useUpdateLangfusePromptSyncMutation,
   useSyncLangfusePromptsMutation,
 } from '~/data-provider';
+import useLoadFailure, { retryAction } from '~/hooks/useLoadFailure';
 import { getMCPStatusColor } from '~/components/MCP/mcpServerUtils';
 import ConnectionTile from '~/components/Channels/ConnectionTile';
 import LangfusePromptsDialog from './LangfusePromptsDialog';
 import useNotify from '~/components/Channels/useNotify';
 import Row from '~/components/Nav/Settings/Row';
 import { getPromptErrorMessage } from '~/utils';
-import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 type ConnectionTestState = 'idle' | 'unverified' | 'checking' | 'connected' | 'failed';
@@ -145,13 +146,9 @@ export default function LangfuseConnection({
   // `langfuse` config capability that gates this dialog, so an admin can see the
   // connection without being able to run the sync.
   const canManagePrompts = startupConfig?.langfusePromptManageAccess === true;
-  const {
-    data: status,
-    isLoading: isConnectionLoading,
-    isError: isConnectionError,
-    isFetching: isConnectionFetching,
-    refetch: refetchConnection,
-  } = useGetLangfuseConnectionQuery();
+  const connectionQuery = useGetLangfuseConnectionQuery();
+  const { data: status, isLoading: isConnectionLoading } = connectionQuery;
+  const connectionFailure = useLoadFailure(connectionQuery);
   const updateMutation = useUpdateLangfuseConnectionMutation();
   const testMutation = useTestLangfuseConnectionMutation();
   const promptSyncMutation = useUpdateLangfusePromptSyncMutation();
@@ -394,7 +391,11 @@ export default function LangfuseConnection({
     });
   };
 
-  if ((isConnectionLoading || status != null) && connectionStatus == null) {
+  if (
+    (isConnectionLoading || status != null) &&
+    connectionStatus == null &&
+    connectionFailure == null
+  ) {
     return (
       <>
         {renderHeader?.('checking')}
@@ -418,28 +419,14 @@ export default function LangfuseConnection({
     );
   }
 
-  if (isConnectionError && connectionStatus == null) {
+  if (connectionFailure != null && connectionStatus == null) {
     return (
       <>
         {renderHeader?.('failed')}
         <ErrorCard
           message={localize('com_ui_langfuse_load_error')}
-          actions={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetchConnection()}
-              disabled={isConnectionFetching}
-              aria-busy={isConnectionFetching}
-            >
-              <span className="inline-grid place-items-center">
-                <span className={isConnectionFetching ? 'opacity-0' : undefined}>
-                  {localize('com_ui_retry')}
-                </span>
-                {isConnectionFetching && <Spinner className="absolute size-4" aria-hidden="true" />}
-              </span>
-            </Button>
-          }
+          manualRetryFailed={connectionFailure.manualRetryFailed}
+          action={retryAction(connectionFailure, localize('com_ui_retry'))}
         />
       </>
     );

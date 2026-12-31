@@ -1,10 +1,11 @@
 import { memo, useEffect, useRef } from 'react';
 import { isAxiosError } from 'axios';
 import { Eye, Pause, X } from 'lucide-react';
-import { disabledInkClasses } from '@librechat/client';
+import { ErrorCard, disabledInkClasses } from '@librechat/client';
 import { Constants, Permissions, PermissionTypes } from 'librechat-data-provider';
 import { watchPauses } from '~/components/SidePanel/Agents/Events/labels';
 import { useEventWatches, useStopWatch } from '~/data-provider/Events';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { setupErrorCode } from '~/components/Events/errors';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { cn } from '~/utils';
@@ -35,6 +36,8 @@ function Watching({
   const routed = id != null && id !== Constants.NEW_CONVO;
   const list = useEventWatches(id, allowed && routed);
   const { data: watches, refetch } = list;
+  const rawFailure = useQueryFailure(list, id);
+  const loadFailure = rawFailure != null && !notFound(rawFailure.error) ? rawFailure : null;
   const stop = useStopWatch(id);
 
   /* A turn is what starts or stops a watch, so the list is read again when one ends. */
@@ -43,37 +46,33 @@ function Watching({
     const finished = running.current && !isSubmitting;
     running.current = isSubmitting;
     if (finished && allowed && routed) {
-      void refetch();
+      void refetch({ cancelRefetch: false });
     }
   }, [isSubmitting, allowed, routed, refetch]);
 
-  if (!allowed || !routed || setupErrorCode(list.error) === 'AGENT_EVENTS_NOT_SUPPORTED') {
+  if (
+    !allowed ||
+    !routed ||
+    setupErrorCode(list.error) === 'AGENT_EVENTS_NOT_SUPPORTED' ||
+    setupErrorCode(loadFailure?.error) === 'AGENT_EVENTS_NOT_SUPPORTED'
+  ) {
     return null;
   }
   /* A conversation that follows pull requests must not look like one that follows none when
      the list fails: the owner could not see or stop them. Loading and empty stay silent. */
-  if (list.isError && watches == null && !notFound(list.error)) {
+  if (watches == null || watches.length === 0) {
+    if (loadFailure == null) {
+      return null;
+    }
     return (
-      <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pb-2 text-xs xl:max-w-4xl">
-        <p role="alert" className="text-text-destructive">
-          {localize('com_ui_events_watches_error')}
-        </p>
-        <button
-          type="button"
-          onClick={() => void refetch()}
-          disabled={list.isFetching}
-          className={cn(
-            'text-text-primary hover:bg-surface-hover focus-visible:ring-focus-control rounded-md px-2 py-0.5 underline focus-visible:ring-2 focus-visible:outline-none disabled:opacity-50',
-            disabledInkClasses,
-          )}
-        >
-          {localize('com_ui_retry')}
-        </button>
+      <div className="mx-auto w-full max-w-3xl px-4 pb-2 xl:max-w-4xl">
+        <ErrorCard
+          message={localize('com_ui_events_watches_error')}
+          manualRetryFailed={loadFailure.manualRetryFailed}
+          action={retryAction(loadFailure, localize('com_ui_retry'))}
+        />
       </div>
     );
-  }
-  if (watches == null || watches.length === 0) {
-    return null;
   }
 
   return (
@@ -128,6 +127,14 @@ function Watching({
           );
         })}
       </ul>
+      {loadFailure != null && (
+        <ErrorCard
+          className="mt-2"
+          message={localize('com_ui_events_watches_error')}
+          manualRetryFailed={loadFailure.manualRetryFailed}
+          action={retryAction(loadFailure, localize('com_ui_retry'))}
+        />
+      )}
       {stop.isError && !notFound(stop.error) && (
         <p role="alert" className="text-text-destructive mt-1 text-xs">
           {localize('com_ui_events_watch_stop_error')}

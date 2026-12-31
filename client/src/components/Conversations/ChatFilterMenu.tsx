@@ -67,6 +67,7 @@ import { useGetConversationTags, useGetEndpointsQuery, useGetStartupConfig } fro
 import { useHasAccess, useLocalize, useProjectsAccess } from '~/hooks';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import MinimalIcon from '~/components/Endpoints/MinimalIcon';
+import { canRetryError } from '~/hooks/useLoadFailure';
 import { cn } from '~/utils';
 
 const itemClassName = cn(dropdownRowClasses, 'select-none data-[active-item]:bg-surface-hover');
@@ -255,6 +256,7 @@ type ListStatusProps = {
   testId: string;
   failed: boolean;
   fetching: boolean;
+  canRetry?: boolean;
   onRetry: () => void;
 };
 
@@ -270,6 +272,7 @@ const ListStatus = ({
   testId,
   failed,
   fetching,
+  canRetry = true,
   onRetry,
 }: ListStatusProps) => {
   const localize = useLocalize();
@@ -286,7 +289,7 @@ const ListStatus = ({
           {localize(loading ? loadingKey : errorKey)}
         </span>
       </Ariakit.MenuItem>
-      {failed && (
+      {failed && canRetry && (
         <Ariakit.MenuItem
           hideOnClick={false}
           disabled={fetching}
@@ -312,7 +315,7 @@ const BookmarkChoices = memo(() => {
   const localize = useLocalize();
   const tags = useAtomValue(chatFilterTagsAtom);
   const toggleTag = useSetAtom(toggleChatFilterTagAtom);
-  const { data, isError, errorUpdatedAt, isFetching, refetch } = useGetConversationTags();
+  const { data, error, isError, errorUpdatedAt, isFetching, refetch } = useGetConversationTags();
   /** A retry puts the query back to loading, so the last failure keeps this up until it answers. */
   const failed = data === undefined && (isError || errorUpdatedAt > 0);
 
@@ -325,7 +328,8 @@ const BookmarkChoices = memo(() => {
       testId="chat-filter-bookmarks-status"
       failed={true}
       fetching={isFetching}
-      onRetry={() => void refetch()}
+      canRetry={canRetryError(error)}
+      onRetry={() => void refetch({ cancelRefetch: false })}
     />
   );
 
@@ -457,6 +461,7 @@ const EndpointFacet = memo(() => {
   const toggleEndpoint = useSetAtom(toggleEndpointFilterAtom);
   const {
     data: endpointsConfig,
+    error,
     errorUpdatedAt,
     isFetching,
     isInitialLoading,
@@ -524,7 +529,8 @@ const EndpointFacet = memo(() => {
             testId="chat-filter-endpoints-status"
             failed={failed}
             fetching={isFetching}
-            onRetry={() => refetch()}
+            canRetry={canRetryError(error)}
+            onRetry={() => void refetch({ cancelRefetch: false })}
           />
         )}
         {atLimit && limit != null && <EndpointLimitNote limit={limit} />}

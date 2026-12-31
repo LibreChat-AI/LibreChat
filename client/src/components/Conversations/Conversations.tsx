@@ -7,8 +7,10 @@ import { List, CellMeasurer, CellMeasurerCache } from 'react-virtualized';
 import { Shimmer, Spinner, EmptyState, useRemScale, buttonVariants } from '@librechat/client';
 import { Archive, ChevronDown, MessageSquareDashed, MessageSquareOff, SearchX } from 'lucide-react';
 import type { TConversation } from 'librechat-data-provider';
+import type { ErrorCardAction } from '@librechat/client';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { ConversationDragItem } from './dnd';
 import {
   isStatusGroup,
@@ -41,6 +43,7 @@ import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
 import useListedConversations from '~/hooks/Conversations/listed';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ErrorCard, ListLoading } from '~/components/ui';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { groupConversations, cn } from '~/utils';
 import { facetFilterCountAtom } from './facets';
 import Convo from './Convo';
@@ -72,6 +75,8 @@ interface ConversationsProps {
   hasNextPage?: boolean;
   /** Whether the initial conversations request failed without usable rows. */
   isError?: boolean;
+  /** Shared load or next-page failure from the query owner. */
+  failure?: LoadFailure | null;
   /** Re-run the conversations request from the error state. */
   onRetry?: () => void;
   /** The sidebar's single scroll viewport: the list is windowed by it rather than
@@ -254,6 +259,7 @@ const Conversations: FC<ConversationsProps> = ({
   chatsHeaderTrailing,
   hasNextPage = false,
   isError = false,
+  failure,
   onRetry,
   scrollViewport,
   scrollContent,
@@ -653,10 +659,9 @@ const Conversations: FC<ConversationsProps> = ({
   );
   const isListError =
     isChatsExpanded &&
-    isError &&
-    !isLoading &&
-    !isSearchLoading &&
-    filteredConversations.length === 0;
+    filteredConversations.length === 0 &&
+    (failure != null || (isError && !isLoading && !isSearchLoading));
+  const hasStaleFailure = isChatsExpanded && failure != null && filteredConversations.length > 0;
 
   /** A list that came back empty is a dead end the user has to be able to leave: say why
    *  it is empty and offer the way back. A drained page can still contain only pinned rows,
@@ -718,9 +723,38 @@ const Conversations: FC<ConversationsProps> = ({
         tabIndex={-1}
         containerRole="rowgroup"
       />
+      {hasStaleFailure && failure != null && (
+        <div className="px-3 pt-2">
+          <ErrorCard
+            inline
+            message={localize('com_ui_chats_load_error')}
+            manualRetryFailed={failure.manualRetryFailed}
+            action={retryAction(failure, localize('com_ui_retry'))}
+          />
+        </div>
+      )}
     </div>
   );
-  if (isSearchLoading || isEmptyWordingPending) {
+  if (isListError) {
+    let listRetryAction: ErrorCardAction | undefined = onRetry
+      ? { label: localize('com_ui_retry'), onClick: onRetry }
+      : undefined;
+    if (failure != null) {
+      listRetryAction = retryAction(failure, localize('com_ui_retry'));
+    }
+    body = (
+      <div className="flex flex-1 items-center justify-center" data-testid="convo-list-error">
+        <div className="w-full px-3">
+          <ErrorCard
+            className="w-full"
+            message={localize('com_ui_chats_load_error')}
+            manualRetryFailed={failure?.manualRetryFailed}
+            action={listRetryAction}
+          />
+        </div>
+      </div>
+    );
+  } else if (isSearchLoading || isEmptyWordingPending) {
     body = (
       <div
         className="text-text-primary flex flex-1 items-center justify-center"
@@ -729,20 +763,6 @@ const Conversations: FC<ConversationsProps> = ({
       >
         <Spinner className="m-0" />
         <Shimmer className="ms-2">{localize('com_ui_loading')}</Shimmer>
-      </div>
-    );
-  } else if (isListError) {
-    body = (
-      <div
-        className="flex flex-1 items-center justify-center"
-        data-testid="convo-list-error"
-        role="alert"
-      >
-        <ErrorCard
-          className="w-full"
-          message={localize('com_ui_chats_load_error')}
-          action={onRetry ? { label: localize('com_ui_retry'), onClick: onRetry } : undefined}
-        />
       </div>
     );
   } else if (isEmpty) {

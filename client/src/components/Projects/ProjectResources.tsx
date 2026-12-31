@@ -18,10 +18,10 @@ import {
 } from 'lucide-react';
 import {
   EmptyState,
-  Alert,
   cn,
   Button,
   Chip,
+  ErrorCard,
   DropdownPopup,
   FileUpload,
   InfoHoverCard,
@@ -66,12 +66,14 @@ import FilePreviewDialog, {
   getDisplayType,
 } from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { useAgentCapabilities, useGetAgentsConfig, useHasAccess, useLocalize } from '~/hooks';
-import { OverflowTooltip, Refresh, ScrollSentinel, useRefresh } from '~/components/ui';
 import { CatalogContent } from '~/components/Chat/Input/Composer/Catalog';
 import { NotificationSeverity, type LocalizeFunction } from '~/common';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
+import { OverflowTooltip, ScrollSentinel } from '~/components/ui';
 import FileGrid from '~/components/Chat/Input/Composer/Files';
 import { getResponseErrorCode } from '~/utils/errors';
 import ProjectFileDialog from './ProjectFileDialog';
+import LoadError from '~/components/ui/LoadError';
 import { formatProjectCount } from './format';
 import { FilesSkeleton } from './Skeletons';
 import { formatFileSize } from '~/utils';
@@ -250,21 +252,9 @@ export default function ProjectResources({
   const pendingUploadIdsRef = useRef(new Set<string>());
   const optimisticAttachedIdsRef = useRef(new Set<string>());
   const [optimisticAttachedIds, setOptimisticAttachedIds] = useState<string[]>([]);
-  const {
-    data: projectFiles,
-    isLoading,
-    isFetching,
-    isError,
-    refetch,
-  } = useProjectFilesQuery(project._id);
-  const filesRetry = useRefresh(
-    {
-      isError,
-      isFetching,
-      refetch: () => void refetch(),
-    },
-    project._id,
-  );
+  const filesQuery = useProjectFilesQuery(project._id);
+  const { data: projectFiles, isLoading } = filesQuery;
+  const filesFailure = useQueryFailure(filesQuery, project._id);
   const listedCount = projectFiles?.length;
   const [tracked, setTracked] = useState({ projectId: project._id, count: listedCount });
   const [announcement, setAnnouncement] = useState('');
@@ -290,6 +280,7 @@ export default function ProjectResources({
   const {
     data: availableFilesData,
     isLoading: isFilesLoading,
+    isFetching: isFilesFetching,
     isFetchingNextPage,
     isError: isFilesError,
     hasNextPage,
@@ -309,7 +300,7 @@ export default function ProjectResources({
   }
   const loadNextPage = () => {
     const requestKey = pageQueryKey;
-    void fetchNextPage().then((result) =>
+    return fetchNextPage({ cancelRefetch: false }).then((result) => {
       setFailedPageKeys((previous) => {
         if (result.isError === previous.has(requestKey)) {
           return previous;
@@ -321,9 +312,16 @@ export default function ProjectResources({
           next.delete(requestKey);
         }
         return next;
-      }),
-    );
+      });
+      return result;
+    });
   };
+  const pickerQuery = {
+    ...availableFilesQuery,
+    refetch: (options: { cancelRefetch: boolean }) =>
+      nextPageFailed ? loadNextPage() : refetchFiles(options),
+  };
+  const pickerFailure = useQueryFailure(pickerQuery, pageQueryKey);
   const uploadFile = useUploadFileMutation();
   const addFile = useAddProjectFileMutation();
   const removeFile = useRemoveProjectFileMutation();
@@ -363,17 +361,17 @@ export default function ProjectResources({
       !isFilesError &&
       availableFiles.length === 0 &&
       hasNextPage &&
-      !isFetchingNextPage
+      !isFilesFetching
     ) {
-      void fetchNextPage();
+      void fetchNextPage({ cancelRefetch: false });
     }
   }, [
     availableFiles.length,
     fetchNextPage,
     hasNextPage,
     isFilesError,
+    isFilesFetching,
     isFilesLoading,
-    isFetchingNextPage,
     isPickerOpen,
   ]);
   useEffect(() => {
@@ -634,217 +632,204 @@ export default function ProjectResources({
           {localize('com_ui_project_file_limit', { count: projectFileLimit })}
         </p>
       )}
-      {filesRetry.failed && (
-        <Alert
-          variant="error"
-          icon={false}
-          role="alert"
-          className="flex items-center justify-between"
-        >
-          <span>{localize('com_ui_project_files_error')}</span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={filesRetry.busy}
-            aria-busy={filesRetry.busy || undefined}
-            onClick={filesRetry.run}
-          >
-            <Refresh spinning={filesRetry.busy} />
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+      {filesFailure != null && (
+        <ErrorCard
+          message={localize('com_ui_project_files_error')}
+          manualRetryFailed={filesFailure.manualRetryFailed}
+          action={retryAction(filesFailure, localize('com_ui_retry'))}
+        />
       )}
-      {!filesRetry.failed && isLoading && <FilesSkeleton />}
-      {!filesRetry.failed && !isLoading && (
-        <>
-          <div className="sr-only" role="status" aria-live="polite">
-            {announcement}
-          </div>
-          {!uploading.length && !projectFiles?.length ? (
-            <EmptyState icon={Folder} title={localize('com_ui_none_yet')} />
-          ) : (
-            <div
-              className="flex min-w-0 flex-col gap-1"
-              role="list"
-              aria-label={localize('com_ui_project_files')}
-            >
-              {uploading.map((item) => {
-                const typeLabel = getDisplayType(localize, item.file.type, item.filename);
-                const sizeLabel =
-                  typeof item.file.size === 'number' ? formatFileSize(item.file.size) : null;
-                const meta = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
-                return (
-                  <div
-                    key={item.id}
-                    role="listitem"
-                    aria-describedby={item.errorMessage ? `${item.id}-error` : undefined}
-                    className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2"
-                  >
-                    {item.status === 'processing' ? (
-                      <FileKindIcon
-                        mimeType={item.file.type}
-                        filename={item.filename}
-                        className="text-text-secondary size-4 shrink-0"
-                      />
-                    ) : (
-                      <FilePlus2
-                        className="text-text-destructive size-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <span dir="auto" className="text-text-primary block truncate text-sm">
-                        {item.filename}
-                      </span>
-                      {meta ? (
-                        <span className="text-text-secondary block truncate text-xs tabular-nums">
-                          {meta}
-                        </span>
-                      ) : null}
-                    </div>
-                    <Chip
-                      tone={item.status === 'processing' ? 'neutral' : 'error'}
-                      size="sm"
-                      shape="round"
+      {filesFailure == null && isLoading && <FilesSkeleton />}
+      {!isLoading &&
+        (filesFailure == null || Boolean(uploading.length || projectFiles?.length)) && (
+          <>
+            <div className="sr-only" role="status" aria-live="polite">
+              {announcement}
+            </div>
+            {!uploading.length && !projectFiles?.length ? (
+              <EmptyState icon={Folder} title={localize('com_ui_none_yet')} />
+            ) : (
+              <div
+                className="flex min-w-0 flex-col gap-1"
+                role="list"
+                aria-label={localize('com_ui_project_files')}
+              >
+                {uploading.map((item) => {
+                  const typeLabel = getDisplayType(localize, item.file.type, item.filename);
+                  const sizeLabel =
+                    typeof item.file.size === 'number' ? formatFileSize(item.file.size) : null;
+                  const meta = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
+                  return (
+                    <div
+                      key={item.id}
+                      role="listitem"
+                      aria-describedby={item.errorMessage ? `${item.id}-error` : undefined}
+                      className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2"
                     >
-                      {item.status === 'processing'
-                        ? localize('com_ui_project_file_processing')
-                        : localize('com_ui_project_file_failed')}
-                    </Chip>
-                    {item.errorMessage && (
-                      <p
-                        id={`${item.id}-error`}
-                        role="alert"
-                        className="text-text-destructive basis-full text-xs"
+                      {item.status === 'processing' ? (
+                        <FileKindIcon
+                          mimeType={item.file.type}
+                          filename={item.filename}
+                          className="text-text-secondary size-4 shrink-0"
+                        />
+                      ) : (
+                        <FilePlus2
+                          className="text-text-destructive size-4 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <span dir="auto" className="text-text-primary block truncate text-sm">
+                          {item.filename}
+                        </span>
+                        {meta ? (
+                          <span className="text-text-secondary block truncate text-xs tabular-nums">
+                            {meta}
+                          </span>
+                        ) : null}
+                      </div>
+                      <Chip
+                        tone={item.status === 'processing' ? 'neutral' : 'error'}
+                        size="sm"
+                        shape="round"
                       >
-                        {item.errorMessage}
-                      </p>
-                    )}
-                    {item.status === 'failed' && (
-                      <div className="flex basis-full items-center justify-end gap-1">
-                        {item.refused !== true && (
+                        {item.status === 'processing'
+                          ? localize('com_ui_project_file_processing')
+                          : localize('com_ui_project_file_failed')}
+                      </Chip>
+                      {item.errorMessage && (
+                        <p
+                          id={`${item.id}-error`}
+                          role="alert"
+                          className="text-text-destructive basis-full text-xs"
+                        >
+                          {item.errorMessage}
+                        </p>
+                      )}
+                      {item.status === 'failed' && (
+                        <div className="flex basis-full items-center justify-end gap-1">
+                          {item.refused !== true && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={!item.fileId && !canUploadFromDevice}
+                              onClick={() => retryUpload(item)}
+                            >
+                              {localize('com_ui_retry')}
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="ghost"
-                            size="sm"
-                            disabled={!item.fileId && !canUploadFromDevice}
-                            onClick={() => retryUpload(item)}
+                            size="icon"
+                            className="size-8 shrink-0"
+                            aria-label={localize('com_ui_project_dismiss_upload', {
+                              name: item.filename,
+                            })}
+                            onClick={() => dismissUpload(item.id)}
                           >
-                            {localize('com_ui_retry')}
+                            <X className="size-4" aria-hidden="true" />
                           </Button>
-                        )}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="size-8 shrink-0"
-                          aria-label={localize('com_ui_project_dismiss_upload', {
-                            name: item.filename,
-                          })}
-                          onClick={() => dismissUpload(item.id)}
-                        >
-                          <X className="size-4" aria-hidden="true" />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-              {projectFiles?.map((file) => {
-                const displayName = file.filename || localize('com_files_unnamed');
-                const typeLabel = getDisplayType(localize, file.type, file.filename);
-                const sizeLabel =
-                  typeof file.bytes === 'number' ? formatFileSize(file.bytes) : null;
-                const adder = file.addedBy
-                  ? localize('com_ui_project_file_added_by', { name: file.addedBy })
-                  : null;
-                const meta = [typeLabel, sizeLabel, adder].filter(Boolean).join(' · ');
-                return (
-                  <div
-                    key={file.file_id}
-                    role="listitem"
-                    className="flex min-w-0 items-center gap-3 rounded-lg px-2 py-1.5"
-                  >
-                    <FileKindIcon
-                      mimeType={file.type}
-                      filename={file.filename}
-                      className="text-text-secondary size-4 shrink-0"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <OverflowTooltip
-                        description={displayName}
-                        side="top"
-                        render={
-                          <span
-                            data-overflow-target=""
-                            dir="auto"
-                            className="text-text-primary block truncate text-start text-sm font-normal"
-                          >
-                            {displayName}
-                          </span>
-                        }
-                      />
-                      {meta ? (
-                        <span className="text-text-secondary block truncate text-start text-xs tabular-nums">
-                          {meta}
-                        </span>
-                      ) : null}
-                    </span>
-                    {file.availability !== 'ready' && (
-                      <Chip tone="error" size="sm" shape="round">
-                        {localize('com_ui_project_file_unavailable')}
-                      </Chip>
-                    )}
-                    <div className="flex shrink-0 items-center">
-                      {file.availability === 'ready' && (
-                        <TooltipAnchor
-                          description={localize('com_ui_preview')}
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={localize('com_ui_composer_preview_file', {
-                                0: displayName,
-                              })}
-                              onClick={(event) => {
-                                fileTriggerRef.current = event.currentTarget;
-                                setSelection({ file, action: 'preview' });
-                              }}
-                            >
-                              <Eye className="size-4" aria-hidden="true" />
-                            </Button>
-                          }
-                        />
-                      )}
-                      {canEdit && (
-                        <TooltipAnchor
-                          description={localize('com_ui_delete')}
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={localize('com_ui_delete_var', { 0: displayName })}
-                              onClick={(event) => {
-                                fileTriggerRef.current = event.currentTarget;
-                                setSelection({ file, action: 'remove' });
-                              }}
-                            >
-                              <Trash className="size-4" aria-hidden="true" />
-                            </Button>
-                          }
-                        />
+                        </div>
                       )}
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </>
-      )}
+                  );
+                })}
+                {projectFiles?.map((file) => {
+                  const displayName = file.filename || localize('com_files_unnamed');
+                  const typeLabel = getDisplayType(localize, file.type, file.filename);
+                  const sizeLabel =
+                    typeof file.bytes === 'number' ? formatFileSize(file.bytes) : null;
+                  const adder = file.addedBy
+                    ? localize('com_ui_project_file_added_by', { name: file.addedBy })
+                    : null;
+                  const meta = [typeLabel, sizeLabel, adder].filter(Boolean).join(' · ');
+                  return (
+                    <div
+                      key={file.file_id}
+                      role="listitem"
+                      className="flex min-w-0 items-center gap-3 rounded-lg px-2 py-1.5"
+                    >
+                      <FileKindIcon
+                        mimeType={file.type}
+                        filename={file.filename}
+                        className="text-text-secondary size-4 shrink-0"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <OverflowTooltip
+                          description={displayName}
+                          side="top"
+                          render={
+                            <span
+                              data-overflow-target=""
+                              dir="auto"
+                              className="text-text-primary block truncate text-start text-sm font-normal"
+                            >
+                              {displayName}
+                            </span>
+                          }
+                        />
+                        {meta ? (
+                          <span className="text-text-secondary block truncate text-start text-xs tabular-nums">
+                            {meta}
+                          </span>
+                        ) : null}
+                      </span>
+                      {file.availability !== 'ready' && (
+                        <Chip tone="error" size="sm" shape="round">
+                          {localize('com_ui_project_file_unavailable')}
+                        </Chip>
+                      )}
+                      <div className="flex shrink-0 items-center">
+                        {file.availability === 'ready' && (
+                          <TooltipAnchor
+                            description={localize('com_ui_preview')}
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={localize('com_ui_composer_preview_file', {
+                                  0: displayName,
+                                })}
+                                onClick={(event) => {
+                                  fileTriggerRef.current = event.currentTarget;
+                                  setSelection({ file, action: 'preview' });
+                                }}
+                              >
+                                <Eye className="size-4" aria-hidden="true" />
+                              </Button>
+                            }
+                          />
+                        )}
+                        {canEdit && (
+                          <TooltipAnchor
+                            description={localize('com_ui_delete')}
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={localize('com_ui_delete_var', { 0: displayName })}
+                                onClick={(event) => {
+                                  fileTriggerRef.current = event.currentTarget;
+                                  setSelection({ file, action: 'remove' });
+                                }}
+                              >
+                                <Trash className="size-4" aria-hidden="true" />
+                              </Button>
+                            }
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
 
       {selection?.action === 'preview' && activeFile?.availability === 'ready' && (
         <FilePreviewDialog
@@ -898,7 +883,8 @@ export default function ProjectResources({
                 /* A further page can still hold a match for the current search. */
                 isLoading: isFilesLoading || isFetchingNextPage,
                 isError: isFilesError,
-                refetch: () => void refetchFiles(),
+                refetch: () => refetchFiles({ cancelRefetch: false }),
+                failure: availableFiles.length === 0 ? pickerFailure : null,
               }}
               disabled={addFile.isLoading || !hasFileCapacity}
               emptyText={
@@ -909,31 +895,22 @@ export default function ProjectResources({
             />
             {/* A later page that fails keeps the loaded cards; the grid only shows
                 its own retry while nothing has loaded. */}
-            {isFilesError && availableFiles.length > 0 && (
-              <Alert
-                variant="error"
-                icon={false}
-                role="alert"
-                className="mt-3 flex items-center justify-between"
-              >
-                <span>{localize('com_ui_project_files_error')}</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isFetchingNextPage}
-                  onClick={() => (nextPageFailed ? loadNextPage() : void refetchFiles())}
-                >
-                  {localize('com_ui_retry')}
-                </Button>
-              </Alert>
+            {pickerFailure != null && availableFiles.length > 0 && (
+              <LoadError
+                beside
+                className="mt-3"
+                title={localize('com_ui_project_files_error')}
+                failure={pickerFailure}
+              />
             )}
             {!isFilesLoading && (
               <ScrollSentinel
                 hasMore={hasNextPage === true}
                 loading={isFetchingNextPage}
-                disabled={isFilesError || nextPageFailed}
-                onReach={loadNextPage}
+                disabled={
+                  isFilesError || nextPageFailed || pickerFailure != null || isFilesFetching
+                }
+                onReach={() => void loadNextPage()}
               />
             )}
           </CatalogContent>

@@ -8,6 +8,7 @@ import {
   Switch,
   Spinner,
   Skeleton,
+  ErrorCard,
   Separator,
   ControlCombobox,
   useToastContext,
@@ -25,7 +26,7 @@ import {
   useAssignConversationToProjectMutation,
 } from '~/data-provider';
 import { getResponseErrorCode, getResponseStatus } from '~/utils/errors';
-import { ErrorCard, Refresh, useRefresh } from '~/components/ui';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { listedProjects } from '~/data-provider/Projects/lists';
 import { useLocalize, useProjectsAccess } from '~/hooks';
 import { formatProjectAddedDate } from './format';
@@ -58,23 +59,16 @@ function Picker({
 }) {
   const localize = useLocalize();
   const query = useProjectsInfiniteQuery({ sortBy: 'name', sortDirection: 'asc', limit: 100 });
-  const { data, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
-  const retry = useRefresh(query);
+  const { data, isLoading, hasNextPage, isFetching, fetchNextPage } = query;
+  const failure = useQueryFailure(query);
   const projects = listedProjects(data);
-  if (retry.failed && projects.length === 0) {
+  if (failure != null && projects.length === 0) {
     return (
       <ErrorCard
+        inline
         message={localize('com_ui_projects_load_error')}
-        action={{
-          label: (
-            <>
-              <Refresh spinning={retry.busy} />
-              {localize('com_ui_retry')}
-            </>
-          ),
-          onClick: retry.run,
-          disabled: retry.busy,
-        }}
+        manualRetryFailed={failure.manualRetryFailed}
+        action={retryAction(failure, localize('com_ui_retry'))}
       />
     );
   }
@@ -96,13 +90,21 @@ function Picker({
         ariaLabel={localize('com_ui_project')}
         selectPlaceholder={localize('com_ui_select_project')}
       />
-      {hasNextPage && (
+      {failure != null && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_projects_load_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
+      )}
+      {hasNextPage && failure == null && (
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          disabled={isFetchingNextPage}
-          onClick={() => void fetchNextPage()}
+          disabled={isFetching}
+          onClick={() => void fetchNextPage({ cancelRefetch: false })}
         >
           {localize('com_ui_load_more')}
         </Button>
@@ -169,7 +171,7 @@ export default function ShareChat({
   const { showToast } = useToastContext();
   const { canShareChats } = useProjectsAccess();
   const query = useProjectChatStatusQuery(conversationId, { targetMessageId });
-  const retry = useRefresh(query, conversationId);
+  const statusFailure = useQueryFailure(query, `${conversationId}:${targetMessageId ?? ''}`);
   const assign = useAssignConversationToProjectMutation();
   const share = useShareProjectChatMutation();
   const stop = useStopProjectChatMutation();
@@ -216,23 +218,19 @@ export default function ShareChat({
   if (status == null) {
     /** Without the right to share, only a chat that is shared has something to show here, and one
      *  the server does not know has nothing. */
-    if (!canShareChats || (retry.failed && getResponseStatus(query.error) === 404)) {
+    if (
+      !canShareChats ||
+      (statusFailure != null && getResponseStatus(statusFailure.error) === 404)
+    ) {
       return null;
     }
     return frame(
-      retry.failed ? (
+      statusFailure != null ? (
         <ErrorCard
+          inline
           message={localize('com_ui_project_chat_load_error')}
-          action={{
-            label: (
-              <>
-                <Refresh spinning={retry.busy} />
-                {localize('com_ui_retry')}
-              </>
-            ),
-            onClick: retry.run,
-            disabled: retry.busy,
-          }}
+          manualRetryFailed={statusFailure.manualRetryFailed}
+          action={retryAction(statusFailure, localize('com_ui_retry'))}
         />
       ) : (
         <div role="status" aria-label={localize('com_ui_loading')} className="space-y-2">
@@ -336,6 +334,14 @@ export default function ShareChat({
             aria-labelledby={`${id}-files-label`}
           />
         </div>
+      )}
+      {statusFailure != null && (
+        <ErrorCard
+          inline
+          message={localize('com_ui_project_chat_load_error')}
+          manualRetryFailed={statusFailure.manualRetryFailed}
+          action={retryAction(statusFailure, localize('com_ui_retry'))}
+        />
       )}
       {failure !== '' && <Alert variant="error">{failure}</Alert>}
       <div className="flex flex-wrap justify-end gap-2">

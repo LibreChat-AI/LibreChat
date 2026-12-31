@@ -5,6 +5,7 @@ import { Download, KeyRound, Link2, Plus } from 'lucide-react';
 import {
   Alert,
   Button,
+  ErrorCard,
   Switch,
   Spinner,
   OGDialog,
@@ -30,6 +31,7 @@ import {
 } from './Accounts';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useEventSetupMutations, useEventSetupConnections } from '~/data-provider/Events';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { Blank, Line, Part } from '~/components/Nav/Settings/Place';
 import { useIntegrationsQuery } from '~/data-provider/Integrations';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
@@ -125,6 +127,9 @@ export default function Detail({
   /** Signing in to GitHub, where the deployment offers it: for pull requests, and for events
    *  where the caller may add token connections. */
   const integrations = useIntegrationsQuery(github);
+  const scope = `${provider}:${open}`;
+  const integrationsFailure = useQueryFailure(integrations, scope);
+  const listFailure = useQueryFailure(list, scope);
   const githubProvider = integrations.data?.providers.find((one) => one.provider === 'github');
   const features =
     githubProvider?.features.filter((one) => one === 'pulls' || (one === 'events' && addable)) ??
@@ -314,8 +319,8 @@ export default function Detail({
     !chosen?.disconnecting &&
     lookups &&
     list.data != null &&
-    !list.isError &&
-    !integrations.isError &&
+    listFailure == null &&
+    integrationsFailure == null &&
     integrations.data != null &&
     (!pull || (status.data != null && !status.isError));
   let account: ComponentProps<typeof Follow>['state']['account'] = 'none';
@@ -376,7 +381,10 @@ export default function Detail({
           {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
           {signIn.error != null && <Alert variant="error">{localize(signIn.error)}</Alert>}
           {words.account != null &&
-            (legacy || accounts.length > 0 || signsIn || (github && integrations.isError)) && (
+            (legacy ||
+              accounts.length > 0 ||
+              signsIn ||
+              (github && integrationsFailure != null)) && (
               <Part
                 id={`${id}-accounts`}
                 title={localize(
@@ -404,11 +412,12 @@ export default function Detail({
                   ) : undefined
                 }
               >
-                {github && integrations.isError && (
-                  <Unread
-                    text={localize('com_ui_integrations_accounts_error')}
-                    busy={integrations.isFetching}
-                    onRetry={() => void integrations.refetch()}
+                {github && integrationsFailure != null && (
+                  <ErrorCard
+                    inline
+                    message={localize('com_ui_integrations_accounts_error')}
+                    manualRetryFailed={integrationsFailure.manualRetryFailed}
+                    action={retryAction(integrationsFailure, localize('com_ui_retry'))}
                   />
                 )}
                 {legacy && <ConnectedAccounts compact connectedOnly={pullsHere} />}
@@ -460,19 +469,19 @@ export default function Detail({
             )}
           {access != null &&
             words.shared != null &&
-            (shared.length > 0 || app || addable || list.isError) && (
+            (shared.length > 0 || app || addable || listFailure != null) && (
               <Part
                 id={`${id}-shared`}
                 title={localize(words.shared.title)}
                 about={localize(words.shared.about)}
                 action={addShared}
               >
-                {list.isError && (
-                  <Unread
-                    square
-                    text={localize('com_ui_events_connections_error')}
-                    busy={list.isFetching}
-                    onRetry={() => void list.refetch()}
+                {listFailure != null && (
+                  <ErrorCard
+                    inline
+                    message={localize('com_ui_events_connections_error')}
+                    manualRetryFailed={listFailure.manualRetryFailed}
+                    action={retryAction(listFailure, localize('com_ui_retry'))}
                   />
                 )}
                 {shared.length > 0 && (
@@ -576,37 +585,5 @@ export default function Detail({
         )}
       </OGDialogContent>
     </OGDialog>
-  );
-}
-
-/** A list that could not be read: nothing is claimed about it, and it can be read again. */
-function Unread({
-  text,
-  busy,
-  square,
-  onRetry,
-}: {
-  text: string;
-  busy: boolean;
-  square?: boolean;
-  onRetry: () => void;
-}) {
-  const localize = useLocalize();
-  return (
-    <Line live muted picture={<Blank square={square} />} name={text}>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-disabled={busy}
-        aria-busy={busy}
-        onClick={() => {
-          if (!busy) onRetry();
-        }}
-      >
-        {busy && <Spinner className="size-4" aria-hidden="true" />}
-        {localize('com_ui_retry')}
-      </Button>
-    </Line>
   );
 }

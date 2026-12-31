@@ -2,7 +2,14 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { PanelRight, Square, X } from 'lucide-react';
 import { getToolDisplayLabel, isDocumentId } from '@librechat/chat';
-import { EmptyState, Button, IconButton, TooltipAnchor, useFocusTrap } from '@librechat/client';
+import {
+  Button,
+  ErrorCard,
+  EmptyState,
+  IconButton,
+  TooltipAnchor,
+  useFocusTrap,
+} from '@librechat/client';
 import {
   resolveChildAgent,
   activeSubagentPanel,
@@ -18,6 +25,7 @@ import type { TaskRow } from '../BackgroundTasks/rows';
 import type { SessionFilesView } from './useFiles';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { visitTaskTarget } from '../BackgroundTasks/jump';
+import { retryAction } from '~/hooks/useLoadFailure';
 import { useForegroundIdentity } from './foreground';
 import Section from '../BackgroundTasks/Section';
 import { sessionWorkspaceSlot } from './state';
@@ -352,16 +360,19 @@ export default function SessionRail({
             {localize('com_ui_background_tasks_incomplete')}
           </p>
         )}
-        {view.loadFailed && (
-          <div role="alert" className="text-status-error px-2 text-sm">
-            <p>{localize('com_ui_background_tasks_load_failed')}</p>
-            <button
-              type="button"
-              className="text-text-primary focus-visible:ring-focus-control mt-1 rounded underline focus-visible:ring-2 focus-visible:outline-none"
-              onClick={() => void view.retry()}
-            >
-              {localize('com_ui_retry')}
-            </button>
+        {view.loadFailure && (
+          <div className="px-2">
+            <ErrorCard
+              inline
+              message={localize('com_ui_background_tasks_load_failed')}
+              manualRetryFailed={view.loadFailure.manualRetryFailed}
+              action={retryAction(view.loadFailure, localize('com_ui_retry'))}
+            />
+            {!view.incomplete && (
+              <p className="text-text-secondary mt-1 text-xs">
+                {localize('com_ui_background_tasks_load_failed_hint')}
+              </p>
+            )}
           </div>
         )}
         {view.stopFailed && (

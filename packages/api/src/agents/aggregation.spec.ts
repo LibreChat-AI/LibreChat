@@ -6,7 +6,7 @@ import type { SubagentBuffer } from './aggregation';
 import {
   stampSkillId,
   locateToolInputs,
-  collectSubagents,
+  collectFinished,
   attachSubagentContent,
   feedSubagentAggregator,
   restoreSubagentContent,
@@ -207,14 +207,14 @@ describe('attachSubagentContent', () => {
   });
 });
 
-describe('collectSubagents', () => {
+describe('collectFinished', () => {
   const done = (id: string, extra: object, name: string = Constants.SUBAGENT) =>
     ({
       type: ContentTypes.TOOL_CALL,
       tool_call: { id, name, args: '{}', progress: 1, ...extra },
     }) as unknown as TMessageContentParts;
 
-  it('returns the finished calls of subagents with their activity, and changes nothing', () => {
+  it('returns the text and the finished calls in order, and changes nothing', () => {
     const content = [
       undefined,
       text('First'),
@@ -222,6 +222,8 @@ describe('collectSubagents', () => {
       done('open', {}),
       done('outer', { args: { description: 'Look' }, output: 'child answer' }),
       done('quiet', { output: '' }),
+      text(''),
+      text('Second'),
       done('broken', { output: 'Error processing tool: gone' }),
     ];
     const buffers = new Map([
@@ -230,8 +232,28 @@ describe('collectSubagents', () => {
     ]);
     const before = structuredClone([content, [...buffers]]);
 
-    const [outer, ...rest] = collectSubagents(content, buffers);
+    const parts = collectFinished(content, buffers);
 
+    const finished = (id: string, output: string, extra: object = {}) => ({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id,
+        output,
+        args: '{}',
+        name: Constants.SUBAGENT,
+        runStepStatus: 'completed',
+        ...extra,
+      },
+    });
+    const outer = parts.flatMap((part) => (part.type === 'tool_call' ? [part.tool_call] : []))[1];
+    expect(parts).toEqual([
+      text('First'),
+      finished('tool', 'result', { name: 'calculator' }),
+      { type: ContentTypes.TOOL_CALL, tool_call: outer },
+      finished('quiet', ''),
+      text('Second'),
+      finished('broken', 'Error processing tool: gone', { runStepStatus: 'failed' }),
+    ]);
     expect(outer).toEqual({
       id: 'outer',
       name: Constants.SUBAGENT,
@@ -243,11 +265,6 @@ describe('collectSubagents', () => {
     });
     expect(callOf(outer.subagent_content?.[0]).subagent_content).toEqual([
       text('grandchild answer'),
-    ]);
-    const plain = { name: Constants.SUBAGENT, args: '{}' };
-    expect(rest).toEqual([
-      { ...plain, id: 'quiet', output: '', runStepStatus: 'completed' },
-      { ...plain, id: 'broken', output: 'Error processing tool: gone', runStepStatus: 'failed' },
     ]);
     expect([content, [...buffers]]).toEqual(before);
   });

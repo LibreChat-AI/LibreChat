@@ -3,13 +3,21 @@ import copy from 'copy-to-clipboard';
 import { Copy, Check } from 'lucide';
 import { Link } from 'react-router-dom';
 import { X, MessageSquare } from 'lucide-react';
-import { EmptyState, Button, Spinner, MorphIcon, buttonVariants } from '@librechat/client';
+import {
+  Button,
+  Spinner,
+  ErrorCard,
+  MorphIcon,
+  EmptyState,
+  buttonVariants,
+} from '@librechat/client';
 import type { TTraceContent, TTraceRecordDetail } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { RecordPresentation, ToolCallView } from './present';
 import type { TranslationKeys } from '~/hooks';
 import type { TraceNode } from './model';
 import StackedToolIcons from '~/components/Chat/Messages/Content/ToolOutput/StackedToolIcons';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useConversationTraceRecordQuery } from '~/data-provider';
 import { useTraceFormat, recordDurationText } from './format';
 import { formatCost, formatTokens } from '~/utils/tokens';
@@ -88,12 +96,28 @@ function RecordContent({
 }) {
   const localize = useLocalize();
   const [raw, setRaw] = useState(false);
-  const { data, isLoading, isError, refetch } = useConversationTraceRecordQuery(
+  const recordQuery = useConversationTraceRecordQuery(
     { conversationId, recordId, messageId, sourceId },
     true,
   );
+  const { data, isLoading } = recordQuery;
+  const scope = `${conversationId}:${recordId}:${messageId}:${sourceId ?? ''}`;
+  const failure = useQueryFailure(recordQuery, scope);
 
-  if (isLoading) {
+  if (failure != null && !data) {
+    return (
+      <>
+        {placeholder}
+        <ErrorCard
+          inline
+          message={localize('com_ui_trace_content_error')}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
+        />
+      </>
+    );
+  }
+  if (isLoading || !data) {
     return (
       <>
         {placeholder}
@@ -104,25 +128,34 @@ function RecordContent({
       </>
     );
   }
-  if (isError || !data) {
+  const staleBanner = failure != null && (
+    <ErrorCard
+      inline
+      message={localize('com_ui_trace_content_error')}
+      manualRetryFailed={failure.manualRetryFailed}
+      action={retryAction(failure, localize('com_ui_retry'))}
+    />
+  );
+  if (!data.contentAvailable) {
     return (
-      <div className="text-text-secondary flex flex-col items-start gap-2 text-sm">
-        <p>{localize('com_ui_trace_content_error')}</p>
-        <Button size="sm" variant="outline" onClick={() => refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
+      <div className="flex flex-col gap-2">
+        {staleBanner}
+        <p className="text-text-secondary text-sm">{localize('com_ui_trace_content_hidden')}</p>
       </div>
     );
   }
-  if (!data.contentAvailable) {
-    return <p className="text-text-secondary text-sm">{localize('com_ui_trace_content_hidden')}</p>;
-  }
   if (!data.input && !data.output && !data.metadata) {
-    return <EmptyState icon={MessageSquare} title={localize('com_ui_trace_content_empty')} />;
+    return (
+      <div className="flex flex-col gap-2">
+        {staleBanner}
+        <EmptyState icon={MessageSquare} title={localize('com_ui_trace_content_empty')} />
+      </div>
+    );
   }
   const readable = data.prompt != null || data.reply != null;
   return (
     <div className="flex flex-col gap-3">
+      {staleBanner}
       {data.reply == null && placeholder}
       {readable && (
         <Button

@@ -118,13 +118,11 @@ async function send(page: Page) {
   return start;
 }
 
-/** The composer names a refused or deleted agent beside Retry and keeps the next send held. */
+/** The composer names a refused or deleted agent without offering Retry and keeps the next send held. */
 async function expectComposerHolds(page: Page, copy: string) {
-  const composer = page
-    .getByRole('alert')
-    .filter({ hasText: copy })
-    .filter({ has: page.getByRole('button', { name: 'Retry' }) });
+  const composer = page.locator('form').getByRole('alert').filter({ hasText: copy });
   await expect(composer).toBeVisible({ timeout: 30000 });
+  await expect(composer.getByRole('button', { name: 'Retry' })).toHaveCount(0);
   const input = page.getByRole('textbox', { name: 'Message input' });
   await expect(input).toHaveAttribute('placeholder', SELECT_ANOTHER);
   await input.fill('hello again');
@@ -141,10 +139,10 @@ async function expectNoId(page: Page, agentId: string) {
   await expect(page).not.toHaveTitle(new RegExp(agentId));
 }
 
-/** Once the refusal refetches the agent, the composer's alert, with its Retry, can sit in the
- *  messages view beside the turn's card, so the card is the alert without one. */
+/** Once the refusal refetches the agent, the composer's alert can sit in the
+ *  messages view beside the turn's card; the turn card carries aria-live="assertive". */
 async function expectTurnSays(page: Page, copy: string, detail: string) {
-  const turn = messagesView(page).getByRole('alert').filter({ hasNotText: 'Retry' });
+  const turn = messagesView(page).locator('[role="alert"][aria-live="assertive"]');
   await expect(turn).toContainText(copy, { timeout: 30000 });
   await expect(page.getByText(PROVIDER_FAILURE)).toHaveCount(0);
   await expect(page.getByText(detail, { exact: true })).toHaveCount(0);
@@ -238,7 +236,7 @@ test.describe('deleted agent', () => {
       await page.reload();
       await expectComposerHolds(page, AGENT_GONE);
       await expectNoId(page, agent.id);
-      await expect(page.getByText('Unable to load this chat’s model or agent.')).toHaveCount(0);
+      await expect(page.getByText("Couldn't load this chat's model or agent")).toHaveCount(0);
     } finally {
       await deleteAgent(page, agent);
     }

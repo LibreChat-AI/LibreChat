@@ -6,6 +6,7 @@ import { pendingManualSkillsByConvoId } from '@librechat/chat/react';
 import { Brain, Globe, Layers, Settings, X, FolderSearch, SquareChevronRight } from 'lucide-react';
 import {
   AuthType,
+  QueryKeys,
   Permissions,
   ArtifactModes,
   PermissionBits,
@@ -32,6 +33,7 @@ import {
   getMCPStatusLabelKey,
 } from '~/components/MCP/mcpServerUtils';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
+import { canRetryError, useQueryFailure } from '~/hooks/useLoadFailure';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
@@ -87,10 +89,18 @@ export interface PaletteEntry {
   status?: PaletteEntryView['status'];
 }
 
+const ALL_SKILLS_QUERY_KEY = [QueryKeys.skills, 'infinite', '', '', 50] as const;
+
 /** Accumulates skill pages so client-side search covers the full catalog. */
 function useAllSkills(enabled: boolean, openRevision: number) {
-  const { data, isError, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
-    useSkillsInfiniteQuery({ limit: 50 }, { enabled });
+  const query = useSkillsInfiniteQuery({ limit: 50 }, { enabled });
+  const { data, isError, fetchNextPage, hasNextPage, isFetching, refetch } = query;
+  const queryFailure = useQueryFailure(
+    query,
+    enabled ? 'skills' : 'disabled',
+    ALL_SKILLS_QUERY_KEY,
+  );
+  const skillsFailure = enabled ? queryFailure : null;
 
   /* Circuit breaker: once any page request fails, stop auto-fetching so a
      transient API error does not turn into an unbounded retry loop. A later
@@ -113,7 +123,7 @@ function useAllSkills(enabled: boolean, openRevision: number) {
     previousOpenRevisionRef.current = openRevision;
     if (enabled && isError) {
       blockedRef.current = false;
-      void refetch();
+      void refetch({ cancelRefetch: false });
     }
   }, [enabled, isError, openRevision, refetch]);
 
@@ -121,10 +131,10 @@ function useAllSkills(enabled: boolean, openRevision: number) {
     if (blockedRef.current || isError || !enabled) {
       return;
     }
-    if (hasNextPage && !isFetchingNextPage) {
-      fetchNextPage();
+    if (hasNextPage && !isFetching) {
+      void fetchNextPage({ cancelRefetch: false });
     }
-  }, [enabled, hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
+  }, [enabled, hasNextPage, isFetching, isError, fetchNextPage]);
 
   const skills = useMemo(() => {
     if (!data?.pages) {
@@ -138,7 +148,12 @@ function useAllSkills(enabled: boolean, openRevision: number) {
     }
     return all;
   }, [data?.pages]);
-  return { skills, retrySkills: enabled && isError ? refetch : undefined };
+  return {
+    skills,
+    skillsFailure,
+    retrySkills:
+      skillsFailure != null && canRetryError(skillsFailure.error) ? skillsFailure.retry : undefined,
+  };
 }
 
 export default function usePaletteEntries({
@@ -239,7 +254,11 @@ export default function usePaletteEntries({
   /* A saved agent whose scope admits no skill renders no skill rows, so the
      catalog is not paged in for it. */
   const skillsListable = enabled && canUseSkills && skillsEnabled;
-  const { skills: allSkills, retrySkills } = useAllSkills(
+  const {
+    skills: allSkills,
+    retrySkills,
+    skillsFailure,
+  } = useAllSkills(
     skillsListable && catalogEnabled && agentSkillIds?.length !== 0,
     catalogOpenRevision,
   );
@@ -624,5 +643,5 @@ export default function usePaletteEntries({
     fileSearchEnabled,
     user?.id,
   ]);
-  return { entries, retrySkills };
+  return { entries, retrySkills, skillsFailure };
 }

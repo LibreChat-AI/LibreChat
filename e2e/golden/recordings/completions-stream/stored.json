@@ -318,6 +318,16 @@
         },
         "content": [
           {
+            "tool_call": {
+              "args": "{\"value\":\"one\"}",
+              "id": "call_golden_101_1",
+              "name": "echo_mcp_plain",
+              "output": "plain echo one",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
+          {
             "text": "Done",
             "type": "text"
           }

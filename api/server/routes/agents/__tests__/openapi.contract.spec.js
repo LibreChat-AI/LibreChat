@@ -537,9 +537,68 @@ describe('Agents OpenAPI actual HTTP contract', () => {
       .set('Content-Type', 'application/json')
       .send(JSON.stringify({ content: 'x'.repeat(3 * 1024 * 1024 + 1) }));
 
-    expect(response.status).toBe(500);
-    expect(response.text).toBe('An unknown error occurred.');
+    expect(response.status).toBe(413);
+    expect(response.body).toEqual({
+      code: 'request_too_large',
+      message: 'Request body is too large',
+    });
     expectResponseToMatchSpec(spec, 'updateSkillFile', response);
+  });
+
+  it('documents and validates pre-route request body errors across JSON operations', async () => {
+    const unsupportedCharset = await request(app)
+      .post('/api/agents/v1/agents')
+      .set('Content-Type', 'application/json; charset=latin1')
+      .send('{"name":"latin1"}');
+    const unsupportedEncoding = await request(app)
+      .post('/api/agents/v1/agents')
+      .set('Content-Type', 'application/json')
+      .set('Content-Encoding', 'unsupported-codec')
+      .send('{"name":"encoded"}');
+
+    expect(unsupportedCharset.status).toBe(415);
+    expect(unsupportedCharset.body).toEqual({
+      code: 'unsupported_charset',
+      message: 'Unsupported charset',
+    });
+    expect(unsupportedEncoding.status).toBe(415);
+    expect(unsupportedEncoding.body).toEqual({
+      code: 'unsupported_encoding',
+      message: 'Unsupported content encoding',
+    });
+    expectResponseToMatchSpec(spec, 'createAgent', unsupportedCharset);
+    expectResponseToMatchSpec(spec, 'createAgent', unsupportedEncoding);
+
+    const jsonOperations = [];
+    for (const pathItem of Object.values(spec.paths)) {
+      for (const operation of Object.values(pathItem)) {
+        if (operation.requestBody?.content?.['application/json']) {
+          jsonOperations.push(operation);
+        }
+      }
+    }
+    expect(jsonOperations.length).toBeGreaterThan(1);
+    const jsonHeaders = { 'content-type': 'application/json; charset=utf-8' };
+    for (const operation of jsonOperations) {
+      expectResponseToMatchSpec(spec, operation.operationId, {
+        status: 400,
+        headers: jsonHeaders,
+        body: {
+          code: 'request_size_invalid',
+          message: 'Request size did not match content length',
+        },
+      });
+      expectResponseToMatchSpec(spec, operation.operationId, {
+        status: 413,
+        headers: jsonHeaders,
+        body: { code: 'request_too_large', message: 'Request body is too large' },
+      });
+      expectResponseToMatchSpec(spec, operation.operationId, {
+        status: 415,
+        headers: jsonHeaders,
+        body: { code: 'unsupported_encoding', message: 'Unsupported content encoding' },
+      });
+    }
   });
 
   it('documents the final error controller string response with its actual text/html type', async () => {

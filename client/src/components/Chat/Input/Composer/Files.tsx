@@ -1,18 +1,21 @@
 import { memo, useRef, useMemo, useState, useEffect } from 'react';
 import { Eye, Search } from 'lucide-react';
 import { getPreviewKind } from '@librechat/chat';
-import { apiBaseUrl, resolveSandboxFilename } from 'librechat-data-provider';
 import { FilePreview, getFileType, DialogImage } from '@librechat/chat/components';
+import { QueryKeys, apiBaseUrl, resolveSandboxFilename } from 'librechat-data-provider';
 import { EmptyState, Button, IconButton, Spinner, useToastContext } from '@librechat/client';
 import type { TFile, FileCatalogView } from 'librechat-data-provider';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { TranslationKeys } from '~/hooks';
 import FilePreviewDialog, {
   formatBytes,
   getDisplayType,
 } from '~/components/Chat/Messages/Content/FilePreviewDialog';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useFileCatalog, useFilePreviewBlob } from '~/data-provider';
 import { useLocalize, useOnline, useAuthContext } from '~/hooks';
 import { toAbsoluteFilePath, triggerDownload } from '~/utils';
+import LoadError from '~/components/ui/LoadError';
 
 export type FileView = FileCatalogView;
 
@@ -138,36 +141,28 @@ const FileCard = memo(function FileCard({ file, onAttach, onPreview, disabled }:
  *  load, or nothing matches the search and view. */
 function FileStatus({
   loading,
-  failed,
-  onRetry,
+  failure,
   text,
 }: {
   loading: boolean;
-  failed: boolean;
-  onRetry: () => void;
+  failure: LoadFailure | null;
   text?: string;
 }) {
   const localize = useLocalize();
   const online = useOnline();
+  if (failure != null) {
+    return (
+      <LoadError
+        title={localize(online ? 'com_files_load_error' : 'com_ui_error_offline')}
+        failure={failure}
+      />
+    );
+  }
   if (loading) {
     return (
       <div role="status" className="text-text-secondary flex items-center justify-center py-16">
         <Spinner size={24} />
         <span className="sr-only">{localize('com_ui_loading')}</span>
-      </div>
-    );
-  }
-  if (failed) {
-    return (
-      <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
-        <p role="alert" className="text-text-secondary text-sm">
-          {localize(online ? 'com_ui_error_connection' : 'com_ui_error_offline')}
-        </p>
-        {/* The files query does not refetch on mount, focus or reconnect, so
-            reopening the dialog would not recover without this. */}
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-          {localize('com_ui_retry')}
-        </Button>
       </div>
     );
   }
@@ -184,7 +179,9 @@ export interface FileGridSource {
   files: TFile[];
   isLoading: boolean;
   isError: boolean;
-  refetch: () => void;
+  refetch: () => unknown;
+  failure?: LoadFailure | null;
+  staleFailure?: LoadFailure | null;
 }
 
 interface FileGridProps {
@@ -207,7 +204,26 @@ export default function FileGrid({
   emptyText,
 }: FileGridProps) {
   const localize = useLocalize();
-  const library = useFileCatalog({ search: query, view }, source == null);
+  const online = useOnline();
+  const filter = useMemo(() => ({ search: query, view }), [query, view]);
+  const scope = `${query}\u0000${view}`;
+  const catalogKey = useMemo(() => [QueryKeys.fileCatalog, filter] as const, [filter]);
+  const library = useFileCatalog(filter, source == null);
+  const libraryLoadFailure = useLoadFailure(library, scope, catalogKey);
+  const libraryStaleFailure = useStaleFailure(library, scope, catalogKey);
+  const sourceFallback = useLoadFailure(
+    {
+      data: source && source.files.length > 0 ? source.files : undefined,
+      isError: source != null && source.failure === undefined && source.isError,
+      refetch: source?.refetch,
+    },
+    scope,
+  );
+  let loadFailure = libraryLoadFailure;
+  if (source != null) {
+    loadFailure = source.failure !== undefined ? source.failure : sourceFallback;
+  }
+  const staleFailure = source != null ? (source.staleFailure ?? null) : libraryStaleFailure;
   const files = useMemo(
     () => source?.files ?? library.data?.pages.flatMap((page) => page.files) ?? NO_FILES,
     [source?.files, library.data],
@@ -233,8 +249,6 @@ export default function FileGrid({
     return () => observer.disconnect();
   }, [source, hasNextPage, isFetching, libraryError, fetchNextPage]);
   const isLoading = source?.isLoading ?? library.isLoading;
-  const isError = source?.isError ?? library.isError;
-  const refetch = source?.refetch ?? library.refetch;
   const [previewing, setPreviewing] = useState<TFile | null>(null);
   /** The Preview button that opened the viewer, where focus returns on close. */
   const previewTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -330,8 +344,7 @@ export default function FileGrid({
       {visible.length === 0 ? (
         <FileStatus
           loading={isLoading}
-          failed={isError && files.length === 0}
-          onRetry={() => void refetch()}
+          failure={files.length === 0 ? (loadFailure ?? staleFailure) : null}
           text={emptyText}
         />
       ) : (
@@ -356,14 +369,22 @@ export default function FileGrid({
               </li>
             ))}
           </ul>
-          {source == null && hasNextPage && (
+          {staleFailure != null && (
+            <LoadError
+              beside
+              className="mt-3"
+              title={localize(online ? 'com_files_load_error' : 'com_ui_error_offline')}
+              failure={staleFailure}
+            />
+          )}
+          {source == null && hasNextPage && staleFailure == null && (
             <Button
               ref={more}
               variant="outline"
               disabled={isFetching}
               onClick={() => void fetchNextPage({ cancelRefetch: false })}
             >
-              {localize(libraryError ? 'com_ui_retry' : 'com_ui_load_more')}
+              {localize('com_ui_load_more')}
             </Button>
           )}
         </>

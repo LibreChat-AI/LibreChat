@@ -6,7 +6,7 @@ import type { PluginNote } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { ChatMessage, ChatCompletionResponse, ToolCall, ServerToolResult } from './types';
 import type { ConversationWriteContext } from '~/conversations/save';
-import type { FinishedSubagent } from '../aggregation';
+import type { FinishedCall, FinishedPart } from '../aggregation';
 import type { FindKeyAnswer } from '~/apiKeys/chats';
 import type { UsageRecord } from '../meter';
 import { requireResponseStorageWrite } from '../responses/foreground';
@@ -77,7 +77,7 @@ type Part =
   | {
       type: 'tool_call';
       tool_call: { id: string; name: string; args: string; output?: string } & Partial<
-        Pick<FinishedSubagent, 'runStepStatus' | 'subagentIdentity' | 'subagent_content'>
+        Pick<FinishedCall, 'runStepStatus' | 'subagentIdentity' | 'subagent_content'>
       >;
     };
 interface MessageRow {
@@ -205,7 +205,7 @@ function safeInput(message: ChatMessage): {
       content.push(nativeCall(call.id, call.function.name, call.function.arguments));
   return { content, shape, refusals };
 }
-function visibleText(parts: Part[]): string {
+function visibleText(parts: readonly Part[]): string {
   return parts
     .flatMap((part) => (part.type === 'text' && typeof part.text === 'string' ? [part.text] : []))
     .join('');
@@ -244,26 +244,29 @@ function readInputs(messages: StoredChatInput[]) {
 }
 
 /** The parts of an answer. A caller who asked for the tool results reads back exactly those it was
- *  sent, so a subagent then only adds its steps to its own result. Without them, its call is kept
- *  for the conversation alone. How a call ended is for the conversation too, which shows a call
- *  that does not say so as cancelled. */
+ *  sent, so a subagent then only adds its steps to its own result. Without them, the finished calls
+ *  are kept for the conversation alone, where they happened. How a call ended is for the
+ *  conversation too, which shows a call that does not say so as cancelled. */
 function readAnswer(
   { content, reasoning, tool_calls, tool_results }: AnswerMessage,
-  subagents: readonly FinishedSubagent[] = [],
+  finished: readonly FinishedPart[] = [],
 ): Part[] {
   const parts: Part[] = [];
+  const calls = finished.flatMap((part) => (part.type === 'tool_call' ? [part] : []));
+  /** The caller reads the text back from here, so it has to be the text that was sent. */
+  const isWhole = !tool_results && visibleText(finished) === (content ?? '');
   if (reasoning) parts.push({ type: 'think', think: reasoning });
-  if (!tool_results)
-    for (const subagent of subagents) parts.push({ type: 'tool_call', tool_call: subagent });
-  if (content !== null) parts.push({ type: 'text', text: content });
+  if (isWhole) parts.push(...finished);
+  else if (!tool_results) parts.push(...calls);
+  if (content !== null && !isWhole) parts.push({ type: 'text', text: content });
   for (const call of tool_calls ?? [])
     parts.push(nativeCall(call.id, call.function.name, call.function.arguments));
   for (const { call_id: id, name, arguments: args, output } of tool_results ?? []) {
-    const subagent = subagents.find((call) => call.id === id && call.name === name);
+    const subagent = calls.find(({ tool_call: call }) => call.id === id && call.name === name);
     const runStepStatus = isFailedToolOutput(output) ? 'failed' : 'completed';
     parts.push({
       type: 'tool_call',
-      tool_call: { ...subagent, id, name, args, output, runStepStatus },
+      tool_call: { ...subagent?.tool_call, id, name, args, output, runStepStatus },
     });
   }
   return parts;
@@ -282,8 +285,9 @@ export interface StoredChat {
     signal?: AbortSignal;
     /** The context and the cost of the run. */
     record?: UsageRecord;
-    /** The finished calls of the run's subagents. The answer sent to the caller lacks their steps. */
-    subagents?: FinishedSubagent[];
+    /** What the run wrote and which calls it finished. The answer sent to the caller lacks the calls,
+     *  unless it asked for them, and always what subagents did. */
+    finished?: FinishedPart[];
   }): Promise<void>;
 }
 
@@ -423,7 +427,7 @@ export function createStoredChat({
         throw error;
       }
     },
-    async answer({ messages, response, signal, record, subagents }) {
+    async answer({ messages, response, signal, record, finished }) {
       if (unsettled) {
         const stored = await unsettled.settle().catch(() => {
           throw new ChatStorageError();
@@ -445,7 +449,7 @@ export function createStoredChat({
             isUserSubmitted: false,
             sender: 'Assistant',
             text: assistant.content ?? '',
-            content: readAnswer(assistant, subagents),
+            content: readAnswer(assistant, finished),
             ...(record && { metadata: record }),
           },
           (reservation) => ({

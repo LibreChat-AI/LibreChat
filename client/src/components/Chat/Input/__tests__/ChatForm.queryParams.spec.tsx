@@ -355,15 +355,19 @@ afterEach(() => {
 
 describe('ChatForm target failure', () => {
   it.each([
-    ['denied', 'You do not have access to this agent.'],
-    ['missing', 'This agent is no longer available.'],
-    ['failed', 'Unable to load this chat’s model or agent.'],
-  ] as const)('states a %s agent in the composer alert beside Retry', (failure, copy) => {
+    ['denied', 'You do not have access to this agent.', false],
+    ['missing', 'This agent is no longer available.', false],
+    ['failed', "Couldn't load this chat's model or agent", true],
+  ] as const)('states a %s agent in the composer alert', (failure, copy, canRetry) => {
     mountComposer(agentConversation, { targetReady: false, failure, query: '' });
 
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent(copy);
-    expect(within(alert).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    if (canRetry) {
+      expect(within(alert).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    } else {
+      expect(within(alert).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    }
   });
 });
 

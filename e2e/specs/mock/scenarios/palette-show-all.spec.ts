@@ -288,9 +288,10 @@ test.describe('composer palette show all', () => {
       contentType: 'image/png',
     });
     failed = false;
-    await dialog.getByRole('button', { name: label }).click();
+    await expect(dialog.getByRole('alert')).toContainText("Couldn't load skills");
+    await dialog.getByRole('button', { name: 'Retry' }).click();
     await expect(dialog.getByRole('button', { name: /^second-page\b/ })).toBeVisible();
-    await expect(dialog.getByRole('button', { name: label })).toHaveCount(0);
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
   });
 
   test('matches the composer bounds beside an expanded sidebar @scenario:palette-matches-composer-bounds', async ({

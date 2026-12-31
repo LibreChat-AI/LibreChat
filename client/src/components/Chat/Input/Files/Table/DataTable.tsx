@@ -26,8 +26,10 @@ import type {
 import type { RowSelectionState, SortingState, Updater } from '@tanstack/react-table';
 import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 import type { CaptureAttachments } from '~/hooks/Files/useDraftUndo';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { RowToggleHandler } from './Columns';
 import { useDeleteFailure, useDeleteFilesFromTable } from '~/hooks/Files';
+import LoadError from '~/components/ui/LoadError';
 import { useColumns } from './Columns';
 import { Controls } from './Controls';
 import { useLocalize } from '~/hooks';
@@ -88,6 +90,7 @@ const FilesGrid = memo(function FilesGrid({
   isFetching,
   isFetchingNextPage,
   isError,
+  failure,
   onFetchNextPage,
   onRetry,
   pagesLoaded,
@@ -112,6 +115,7 @@ const FilesGrid = memo(function FilesGrid({
   isFetching: boolean;
   isFetchingNextPage: boolean;
   isError: boolean;
+  failure?: LoadFailure | null;
   onFetchNextPage: () => void;
   onRetry: () => void;
   pagesLoaded: number;
@@ -275,9 +279,16 @@ const FilesGrid = memo(function FilesGrid({
     }
   }
 
+  let activeFailure: LoadFailure | null = null;
+  if (failure !== undefined) {
+    activeFailure = failure;
+  } else if (isError) {
+    activeFailure = { error: null, isRetrying: isFetching, retry: onRetry };
+  }
   const headerRef = useRef<HTMLTableSectionElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
-  const showTableContent = !(isLoading && rows.length === 0) && !(isError && rows.length === 0);
+  const showTableContent =
+    !(isLoading && rows.length === 0) && !(activeFailure != null && rows.length === 0);
 
   useLayoutEffect(() => {
     const node = showTableContent ? headerRef.current : null;
@@ -298,15 +309,8 @@ const FilesGrid = memo(function FilesGrid({
     return () => observer.disconnect();
   }, [showTableContent]);
 
-  if (isError && rows.length === 0) {
-    return (
-      <Alert variant="error">
-        {localize('com_files_load_error')}{' '}
-        <Button variant="outline" onClick={onRetry}>
-          {localize('com_ui_retry')}
-        </Button>
-      </Alert>
-    );
+  if (activeFailure != null && rows.length === 0) {
+    return <LoadError title={localize('com_files_load_error')} failure={activeFailure} />;
   }
 
   return (
@@ -441,21 +445,20 @@ const FilesGrid = memo(function FilesGrid({
             <span role="status" aria-live="polite" className="sr-only">
               {pagesLoaded > 1 && localize('com_files_loaded', { count: rows.length })}
             </span>
-            {isError && rows.length > 0 && (
+            {activeFailure != null && rows.length > 0 && (
               <div className="p-2">
-                <Alert variant="error">{localize('com_files_load_error')}</Alert>
+                <LoadError
+                  beside
+                  title={localize('com_files_load_error')}
+                  failure={activeFailure}
+                />
               </div>
             )}
-            {(hasNextPage || (isError && rows.length > 0)) && (
+            {hasNextPage && activeFailure == null && (
               <div className="flex justify-center py-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={isFetching}
-                  onClick={isError ? onRetry : onFetchNextPage}
-                >
+                <Button variant="outline" size="sm" disabled={isFetching} onClick={onFetchNextPage}>
                   {isFetchingNextPage && <Spinner className="me-2 size-3.5" />}
-                  {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
+                  {localize('com_ui_load_more')}
                 </Button>
               </div>
             )}
@@ -485,6 +488,7 @@ export default function DataTable({
   isFetching,
   isFetchingNextPage,
   isError,
+  failure,
   onFetchNextPage,
   onRetry,
   pagesLoaded,
@@ -509,6 +513,7 @@ export default function DataTable({
   isFetching: boolean;
   isFetchingNextPage: boolean;
   isError: boolean;
+  failure?: LoadFailure | null;
   onFetchNextPage: () => void;
   onRetry: () => void;
   pagesLoaded: number;
@@ -728,6 +733,7 @@ export default function DataTable({
         isFetching={isFetching}
         isFetchingNextPage={isFetchingNextPage}
         isError={isError}
+        failure={failure}
         onFetchNextPage={onFetchNextPage}
         onRetry={onRetry}
         pagesLoaded={pagesLoaded}

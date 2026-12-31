@@ -10,6 +10,8 @@ export interface Review {
   url: string;
   actionId: string;
   pendingAction?: ResponseReviewView['pendingAction'];
+  /** The subagent whose tools ask. A server of an older release does not say. */
+  askingAgent?: string;
   pendingDecision?: ResponseReviewView['pendingDecision'];
 }
 export interface BackgroundResponse {

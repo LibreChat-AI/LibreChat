@@ -1,12 +1,14 @@
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { CircleStop } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { QueryKeys } from 'librechat-data-provider';
 import {
   Button,
   Spinner,
   OGDialog,
   Skeleton,
+  ErrorCard,
   IconButton,
   SectionIcons,
   TooltipAnchor,
@@ -21,10 +23,11 @@ import {
 } from '@librechat/client';
 import type { TChatProject, TProjectChatListItem } from 'librechat-data-provider';
 import { projectRights, useProjectChatsQuery, useStopProjectChatMutation } from '~/data-provider';
-import { ErrorCard, OverflowTooltip, Refresh, useRefresh } from '~/components/ui';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useLocalize, useProjectsAccess } from '~/hooks';
 import { isPlainClick, projectChatPath } from './links';
+import { OverflowTooltip } from '~/components/ui';
 import { formatProjectAddedDate } from './format';
 
 function StopDialog({
@@ -103,14 +106,15 @@ export default function SharedChats({
   const { i18n } = useTranslation();
   const { canShareChats } = useProjectsAccess();
   const query = useProjectChatsQuery(project._id);
-  const retry = useRefresh(query, project._id);
+  const chatsKey = useMemo(() => [QueryKeys.projectChats, project._id] as const, [project._id]);
+  const failure = useQueryFailure(query, project._id, chatsKey);
   const [stopping, setStopping] = useState<TProjectChatListItem | null>(null);
-  const { chats, isPending, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { chats, isPending, hasNextPage, isFetching, isFetchingNextPage, fetchNextPage } = query;
 
   const { canDelete: isOwner } = projectRights(project);
   const hasMembers = project.owner != null || (project.sharedWith ?? 0) > 0;
   const isEmpty = chats.length === 0;
-  if (isEmpty && !retry.failed && !(hasMembers && (isPending || canShareChats))) {
+  if (isEmpty && failure == null && !(hasMembers && (isPending || canShareChats))) {
     return null;
   }
 
@@ -119,12 +123,12 @@ export default function SharedChats({
       <h2 id={`${id}-heading`} className={labelVariants({ variant: 'section' })}>
         {localize('com_ui_project_chats_shared')}
       </h2>
-      {isEmpty && isPending && !retry.failed && (
+      {isEmpty && isPending && failure == null && (
         <div role="status" aria-label={localize('com_ui_loading')} className="py-2">
           <Skeleton className="h-3.5 w-56 rounded" />
         </div>
       )}
-      {isEmpty && !isPending && !retry.failed && (
+      {isEmpty && !isPending && failure == null && (
         <p className="text-text-secondary text-sm">{localize('com_ui_project_chats_empty')}</p>
       )}
       {!isEmpty && (
@@ -204,13 +208,13 @@ export default function SharedChats({
               );
             })}
           </ul>
-          {hasNextPage && !retry.failed && (
+          {hasNextPage && failure == null && (
             <Button
               type="button"
               size="sm"
               variant="ghost"
-              disabled={isFetchingNextPage}
-              onClick={() => void fetchNextPage()}
+              disabled={isFetching}
+              onClick={() => void fetchNextPage({ cancelRefetch: false })}
             >
               {isFetchingNextPage && <Spinner className="size-4" />}
               {localize('com_ui_load_more')}
@@ -218,20 +222,11 @@ export default function SharedChats({
           )}
         </div>
       )}
-      {retry.failed && (
+      {failure != null && (
         <ErrorCard
           message={localize('com_ui_project_chats_error')}
-          action={{
-            label: (
-              <>
-                <Refresh spinning={retry.busy} />
-                {localize('com_ui_retry')}
-              </>
-            ),
-            onClick: retry.run,
-            disabled: retry.busy,
-            'aria-busy': retry.busy,
-          }}
+          manualRetryFailed={failure.manualRetryFailed}
+          action={retryAction(failure, localize('com_ui_retry'))}
         />
       )}
       {stopping && (

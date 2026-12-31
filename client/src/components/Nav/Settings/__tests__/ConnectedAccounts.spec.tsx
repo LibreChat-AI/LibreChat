@@ -622,7 +622,7 @@ describe('ConnectedAccounts', () => {
     renderRow();
 
     const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_pr_account_status_error');
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_pr_account_status_error');
 
     mockGetConnection.mockResolvedValueOnce(connection(true));
     await userEvent.click(retry);
@@ -642,15 +642,15 @@ describe('ConnectedAccounts', () => {
     await client.refetchQueries([QueryKeys.pullRequestConnection]);
 
     await waitFor(() =>
-      expect(screen.getByRole('status')).toHaveTextContent('com_ui_pr_account_status_error'),
+      expect(screen.getByRole('alert')).toHaveTextContent('com_ui_pr_account_status_error'),
     );
     expect(
       screen.getByRole('button', { name: /com_ui_pr_account_disconnect_aria/ }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
   });
 
-  it('keeps the retry button named while a failed refresh is retried', async () => {
+  it('keeps the retry button mounted while a failed refresh is retried', async () => {
     mockGetConnection.mockResolvedValueOnce(connection(false));
     const { client } = renderRow();
     await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ });
@@ -664,10 +664,39 @@ describe('ConnectedAccounts', () => {
     await userEvent.click(retry);
 
     await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'true'));
-    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBe(retry);
+    expect(screen.getByRole('button', { name: 'Retrying' })).toBe(retry);
     answer(connection(false));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    const connect = await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ });
+    await waitFor(() => expect(connect).toHaveFocus());
+  });
+
+  it('shows refresh hint after a failed retry, recovers via keyboard, and omits Retry on 403/404', async () => {
+    mockGetConnection
+      .mockRejectedValueOnce(new Error('500'))
+      .mockRejectedValueOnce(new Error('500 again'))
+      .mockResolvedValueOnce(connection(true));
+    const { unmount } = renderRow();
+
+    const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Try refreshing the page');
+    retry.focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Try refreshing the page'),
+    );
+    await waitFor(() => expect(retry).toHaveAttribute('aria-busy', 'false'), { timeout: 2500 });
+    retry.focus();
+    await userEvent.keyboard('{Enter}');
     expect(
-      await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ }),
+      await screen.findByRole('button', { name: /com_ui_pr_account_disconnect_aria/ }),
     ).toBeInTheDocument();
+    unmount();
+
+    mockGetConnection.mockRejectedValueOnce({ isAxiosError: true, response: { status: 403 } });
+    renderRow();
+    const forbidden = await screen.findByRole('alert');
+    expect(forbidden).toHaveTextContent('com_ui_pr_account_status_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 });

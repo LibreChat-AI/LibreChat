@@ -11,6 +11,7 @@ import {
   isArtifactBlocked,
   usePublishArtifactMutation,
 } from '~/data-provider/Exhibits';
+import { getResponseStatus } from '~/utils/errors';
 import { toStored, touchedBy } from './text';
 import { useDraft } from './drafts';
 
@@ -112,6 +113,9 @@ export function useSave(
       }
       if (found?.code === 'file_too_large' || found?.code === 'version_too_large') {
         return { kind: 'version_large' };
+      }
+      if (getResponseStatus(error) === 413) {
+        return { kind: 'request_large' };
       }
       if (isArtifactBlocked(error)) {
         return { kind: 'blocked' };

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Provider } from 'jotai';
 import { isAxiosError } from 'axios';
-import { Button } from '@librechat/client';
+import { Button, ErrorCard } from '@librechat/client';
 import { buildApprovalPreviews } from '@librechat/chat';
 import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
 import {
@@ -183,7 +183,7 @@ function Decision({ review, userId, tenantId, refresh, pending = false }: Review
           {localize(expired ? 'com_ui_approval_expired' : 'com_ui_response_review_disabled')}
         </p>
       )}
-      {failure && <p role="alert">{localize(FAILURES[failure])}</p>}
+      {failure && <ErrorCard message={localize(FAILURES[failure])} />}
       {saved && (
         <>
           <p>{localize('com_ui_response_review_saved')}</p>

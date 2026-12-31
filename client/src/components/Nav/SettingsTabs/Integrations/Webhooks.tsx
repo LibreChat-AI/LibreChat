@@ -5,6 +5,7 @@ import { CopyButton } from '@librechat/chat/components';
 import { CONNECTION_NAME_MAX_LENGTH, MutationKeys } from 'librechat-data-provider';
 import {
   EmptyState,
+  ErrorCard,
   Chip,
   Alert,
   Input,
@@ -20,10 +21,10 @@ import type { EventSetupAccess, EventSource, EventSourceSecret } from 'librechat
 import type { RefObject } from 'react';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useEventSources, useEventSourceMutations } from '~/data-provider/Events';
+import { retryAction, useQueryFailure } from '~/hooks/useLoadFailure';
 import { setupErrorLabel } from '~/components/Events/errors';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import Share, { Owner } from '~/components/Events/Share';
-import { ErrorCard } from '~/components/ui';
 import Confirm from './Confirm';
 import { cn } from '~/utils';
 
@@ -50,6 +51,7 @@ export default function Webhooks({
   const localize = useLocalize();
   const id = useId();
   const list = useEventSources(open);
+  const listFailure = useQueryFailure(list, String(open));
   const mutations = useEventSourceMutations();
   const cache = useQueryClient().getMutationCache();
   const [query, setQuery] = useState('');
@@ -108,21 +110,18 @@ export default function Webhooks({
                 resultCount={shown.length}
               />
             )}
-            {list.isLoading && (
+            {list.isLoading && listFailure == null && (
               <div role="status" className="space-y-2">
                 <span className="sr-only">{localize('com_ui_events_sources_loading')}</span>
                 <Skeleton className="h-9 w-full rounded-lg" />
                 <Skeleton className="h-11 w-full rounded-lg" />
               </div>
             )}
-            {list.isError && (
+            {listFailure != null && (
               <ErrorCard
                 message={localize('com_ui_events_sources_error')}
-                action={{
-                  label: localize('com_ui_retry'),
-                  disabled: list.isFetching,
-                  onClick: () => void list.refetch(),
-                }}
+                manualRetryFailed={listFailure.manualRetryFailed}
+                action={retryAction(listFailure, localize('com_ui_retry'))}
               />
             )}
             {list.data != null && sources.length === 0 && (

@@ -112,7 +112,11 @@ const inboundFiles = createChannelInboundFileService({
   findFileById: db.findFileById,
 });
 const runs = createChannelRunHandlers({
-  interactive: { readInteractiveReview, submitInteractiveReview },
+  interactive: {
+    readInteractiveReview,
+    submitInteractiveReview,
+    getAgentName: db.getAgentName,
+  },
   responseCredential: responseCredentials.provision,
   retireCredential: responseCredentials.retire,
   artifacts,

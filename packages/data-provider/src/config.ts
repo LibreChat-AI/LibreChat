@@ -2573,6 +2573,8 @@ export const liveAnswerConfigSchema = z.object({
   maxRunChars: z.number().int().min(0).max(67_108_864).default(1_048_576),
   /** For all runs of one server process together. */
   maxTotalChars: z.number().int().min(0).max(1_073_741_824).default(67_108_864),
+  /** How long a pause waits for the answer so far to be written, for the pages that go on with it. */
+  pauseWriteMs: z.number().int().min(1).max(60_000).default(2_000),
 });
 
 export type TLiveAnswerConfig = z.infer<typeof liveAnswerConfigSchema>;

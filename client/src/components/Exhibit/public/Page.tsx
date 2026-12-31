@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import axios from 'axios';
 import { useParams } from 'react-router-dom';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { dataService } from 'librechat-data-provider';
 import { Button, PortalProvider, Spinner } from '@librechat/client';
 import type { Follow } from '../follow';
+import useLoadFailure, { canRetryError } from '~/hooks/useLoadFailure';
 import { usePublicArtifactQuery } from '~/data-provider/Exhibits';
 import { useGetStartupConfig } from '~/data-provider';
+import LoadError from '~/components/ui/LoadError';
 import useLocalize from '~/hooks/useLocalize';
 import Frame from '../Frame';
 
@@ -73,7 +74,8 @@ export default function PublicPage() {
   usePrivatePage(localize('com_ui_exhibit_public_title'));
 
   const app = config?.appTitle || 'LibreChat';
-  const { data, error, refetch } = shown;
+  const { data, refetch } = shown;
+  const failure = useLoadFailure(shown, linkId);
   const renew = useCallback(async () => (await refetch()).data?.url, [refetch]);
   const slots = useMemo(
     () => ({ open: (ticket: string) => dataService.openPublicEmbed(linkId, ticket) }),
@@ -91,7 +93,7 @@ export default function PublicPage() {
   );
   const isEnded = ended === linkId;
 
-  if (shown.isLoading) {
+  if (shown.isLoading && !failure) {
     return (
       <main className="bg-surface-primary flex h-dvh items-center justify-center">
         <Spinner aria-label={localize('com_ui_loading')} />
@@ -100,20 +102,20 @@ export default function PublicPage() {
   }
 
   if (!data || isEnded) {
-    const isGone = isEnded || (axios.isAxiosError(error) && error.response?.status === 404);
+    const isGone = isEnded || !failure || !canRetryError(failure.error);
+    if (isGone) {
+      return (
+        <main className="bg-surface-primary text-text-primary flex h-dvh flex-col items-center justify-center gap-4 p-6 text-center">
+          {/* Said aloud when it replaces what somebody was looking at. */}
+          <div role={isEnded ? 'alert' : undefined}>
+            <h1 className="text-lg font-semibold">{localize('com_ui_exhibit_public_gone')}</h1>
+          </div>
+        </main>
+      );
+    }
     return (
-      <main className="bg-surface-primary text-text-primary flex h-dvh flex-col items-center justify-center gap-4 p-6 text-center">
-        {/* Said aloud when it replaces what somebody was looking at. */}
-        <div role={isEnded ? 'alert' : undefined}>
-          <h1 className="text-lg font-semibold">
-            {localize(isGone ? 'com_ui_exhibit_public_gone' : 'com_ui_exhibit_public_failed')}
-          </h1>
-        </div>
-        {!isGone && (
-          <Button variant="outline" onClick={() => void refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        )}
+      <main className="bg-surface-primary text-text-primary flex h-dvh flex-col">
+        <LoadError title={localize('com_ui_exhibit_public_failed')} failure={failure} />
       </main>
     );
   }

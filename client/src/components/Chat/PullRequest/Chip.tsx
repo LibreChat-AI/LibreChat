@@ -2,6 +2,7 @@ import { memo } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useConversationPullRequestQuery } from '~/data-provider';
 import { TONE_DOT_CLASS, presentPullRequest } from './status';
+import { useStaleFailure } from '~/hooks/useLoadFailure';
 import { summarizePullRequest } from './summary';
 import PullRequestPanel from './Panel';
 import { useLocalize } from '~/hooks';
@@ -24,8 +25,9 @@ function PullRequestChip({ conversationId }: { conversationId: string }) {
     hideTimeout: 150,
   });
   const open = Ariakit.useStoreState(hovercard, 'open');
-  const { data, isError, refetch } = useConversationPullRequestQuery(conversationId);
-  const pullRequest = data?.pullRequest;
+  const query = useConversationPullRequestQuery(conversationId);
+  const failure = useStaleFailure(query, conversationId);
+  const pullRequest = query.data?.pullRequest;
 
   if (pullRequest == null) return null;
 
@@ -52,12 +54,7 @@ function PullRequestChip({ conversationId }: { conversationId: string }) {
           </Ariakit.Button>
         }
       />
-      <PullRequestPanel
-        store={hovercard}
-        pullRequest={pullRequest}
-        refreshFailed={isError}
-        onRetry={() => void refetch()}
-      />
+      <PullRequestPanel store={hovercard} pullRequest={pullRequest} failure={failure} />
     </Ariakit.HovercardProvider>
   );
 }

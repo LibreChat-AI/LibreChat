@@ -361,3 +361,62 @@ it.each([null, 'second'])(
     }
   },
 );
+
+it('omits Retry on HTTP 403 and keeps loaded trash rows visible when a later page fails', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const list = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }));
+  try {
+    const view = render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_files_load_error');
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    view.unmount();
+  } finally {
+    list.mockRestore();
+    client.clear();
+  }
+
+  const pagedClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const pagedList = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockResolvedValueOnce({
+      files: [
+        {
+          file_id: 't1',
+          filename: 'kept.txt',
+          bytes: 12,
+          type: 'text/plain',
+          trashedAt: '2026-12-01T00:00:00.000Z',
+          purgeAfter: '2027-01-01T00:00:00.000Z',
+        },
+      ],
+      nextCursor: 'page-2',
+    })
+    .mockRejectedValueOnce(new Error('page-2-down'))
+    .mockResolvedValueOnce({ files: [], nextCursor: null });
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={pagedClient}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(await screen.findByText('kept.txt')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_files_load_error');
+    expect(screen.getByText('kept.txt')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(pagedList.mock.calls).toEqual([[undefined], ['page-2'], ['page-2']]);
+  } finally {
+    pagedList.mockRestore();
+    pagedClient.clear();
+  }
+});
