@@ -20,7 +20,7 @@ import { isModelOnlyArtifact } from '~/agents/tools';
 import { fitResolution } from './resolution';
 
 const IMAGE_DECODE_ERROR_PATTERN =
-  /unsupported image format|corrupt header|corrupt|bad dimensions|premature end|bad seek|pixel limit|(?:png|jpeg|jpg|webp|gif|svg|heif|tiff|avif)load|vipsjpeg|invalid image|input buffer/i;
+  /unsupported image format|corrupt header|corrupt|bad dimensions|premature end|bad seek|pixel limit|(?:png|jpeg|jpg|webp|gif|svg|heif|tiff|avif)load|vipsjpeg|vipspng|invalid image|input buffer/i;
 
 /** Whether a sharp failure reflects unreadable or corrupt image bytes rather than a server fault. */
 export function isImageDecodeError(error: unknown): boolean {

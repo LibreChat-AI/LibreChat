@@ -9,6 +9,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { sanitizeFilename } from '~/utils/files';
 import { isImageDecodeError } from './resize';
 import { sniffImageMimeType } from './mime';
+import { stripMetadata } from './metadata';
 
 /** Carries what the chat needs to keep a copy of a picture that an agent looked at. */
 export const VIEWED_PICTURE_ARTIFACT_KEY = '__librechat_viewed_picture';
@@ -48,14 +49,13 @@ function refuse(code: PictureProblem): PreparedPictureResult {
   return { ok: false, error: { code } };
 }
 
-/** Whether the bytes can go to every provider and into the chat as they are. */
-function isPlain(input: Buffer, type: string, facts: PictureFacts, longest: number): boolean {
+/** Whether the picture can go to every provider and into the chat without being encoded anew. */
+function isPlain(type: string, facts: PictureFacts, longest: number): boolean {
   return (
     type === `image/${facts.format}` &&
     (facts.format === 'png' || facts.format === 'jpeg') &&
     facts.orientation === 1 &&
     facts.pages === 1 &&
-    input.length <= MAX_COPY_BYTES &&
     Math.max(facts.width, facts.height) <= longest
   );
 }
@@ -84,9 +84,12 @@ async function prepare(input: Buffer, longest: number): Promise<PreparedPictureR
   }
   try {
     const facts = await inspectPicture(input);
-    const copy = isPlain(input, type, facts, longest)
-      ? await verifyPicture(input)
-      : await shrink(input, format, longest);
+    /* A copy carries no metadata. What is encoded anew has none, the rest is copied without it. */
+    const plain = isPlain(type, facts, longest) ? stripMetadata(input, format) : null;
+    const copy =
+      plain && plain.length <= MAX_COPY_BYTES
+        ? await verifyPicture(plain)
+        : await shrink(input, format, longest);
     if (!copy) {
       return refuse('damaged');
     }
