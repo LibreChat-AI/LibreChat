@@ -119,7 +119,7 @@ export function useCopyMessageToClipboard({
     variant,
   ]);
 
-  /** The results of a task are drawn without resources and visuals, so they are copied as shown. */
+  /** A task's results are drawn without resources, so their markers are copied as shown. */
   const typed = variant === 'lite' || isCreatedByUser === true;
   return useCopyToClipboard({ ...source, isCreatedByUser: typed, richText });
 }
