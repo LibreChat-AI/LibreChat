@@ -295,17 +295,17 @@ export function recordModelTruncation(
   const ending = getModelCallEnding(output);
   const thinking = ending === 'exhausted' ? readThinkingShare(output?.usage_metadata) : undefined;
   sink.calls = { ...sink.calls, [node]: ending };
-  sink.thinking = { ...sink.thinking, [node]: thinking };
+  if (thinking || sink.thinking) sink.thinking = { ...sink.thinking, [node]: thinking };
 }
 
 /**
  * Settles a finished run's output truncation into its response, returning the fields the response
- * row persists. An agent whose latest call wrote no answer text adds an error part carrying only
- * the code for why (`output_budget_exhausted`, or a Gemini stop such as a malformed tool call),
- * with the tokens that went into thinking when one agent alone ran out, one per distinct code, after the reasoning already in `contentParts`. Otherwise an answer cut off
- * mid-way finishes as `length`, which offers Continue. A continued row finishes as `stop` in every
- * other case, so a finish reason stored by the segment it continues does not survive the
- * continuation.
+ * row persists. An agent whose latest call wrote no answer text adds an error part with the code
+ * for why (`output_budget_exhausted`, or a Gemini stop such as a malformed tool call), one per
+ * distinct code, after the reasoning already in `contentParts`. When one agent alone ran out, the
+ * part also says what went into thinking. Otherwise an answer cut off mid-way finishes as
+ * `length`, which offers Continue. A continued row finishes as `stop` in every other case, so a
+ * finish reason stored by the segment it continues does not survive the continuation.
  */
 export function settleOutputTruncation(
   sink: OutputTruncationSink | null | undefined,

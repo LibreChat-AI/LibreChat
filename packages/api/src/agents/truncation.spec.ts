@@ -332,6 +332,18 @@ describe('settleOutputTruncation', () => {
     expect(settle('agent=a', 'agent=b')).toEqual([{ type }]);
   });
 
+  it('forgets the numbers of an earlier call of the same agent', () => {
+    const langgraph_node = 'agent=a';
+    const sink: OutputTruncationSink = {
+      thinking: { [langgraph_node]: { reasoningTokens: 5, outputTokens: 5 } },
+    };
+    const output = { content: '', response_metadata: { finishReason: 'MAX_TOKENS' } };
+    recordModelTruncation(sink, output, { langgraph_node });
+    const parts: TruncationContentPart[] = [];
+    settleOutputTruncation(sink, parts);
+    expect(parts).toEqual([{ type: 'error', error: code }]);
+  });
+
   it('prefers the notice over Continue when parallel agents end both ways', () => {
     const parts: TruncationContentPart[] = [think];
     expect(
