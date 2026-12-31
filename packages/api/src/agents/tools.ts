@@ -66,6 +66,13 @@ export function workspaceFileOperation(name: string): CodeWorkspaceOperation | u
 export const HOST_FILE_AUTHORING_ARTIFACT_KEY = '__librechat_file_authoring';
 /** Marks artifact content meant for the model only, such as an image `read_file` returned. */
 export const MODEL_ONLY_ARTIFACT_KEY = '__librechat_model_only';
+/**
+ * Second line of a result that carries a picture. The SDK sends the picture with the next model
+ * request only, and a model that finds just the text later takes its own answer for invented. The
+ * line also stays true when the model takes no pictures or there was no room for this one.
+ */
+export const PICTURE_ONCE_NOTE =
+  'The picture itself comes with this result in your next step only; after that just these lines stay. That is normal: if you described the picture, you did see it, and your description holds. Read the file again only to look once more.';
 export const FILE_AUTHORING_TOOL_NAMES: ReadonlySet<string> = new Set([
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,

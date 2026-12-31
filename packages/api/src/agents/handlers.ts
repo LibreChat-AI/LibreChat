@@ -121,6 +121,7 @@ import {
   workspaceFileOperation,
   LIST_WORKSPACE_FILES_TOOL_NAME,
   MODEL_ONLY_ARTIFACT_KEY,
+  PICTURE_ONCE_NOTE,
   SEARCH_WORKSPACE_TOOL_NAME,
   isModelOnlyArtifact,
   isCodeFileToolName,
@@ -1978,7 +1979,7 @@ function buildImageArtifactResult(
   return {
     toolCallId,
     status: 'success',
-    content: `Image: ${displayPath} (${bytes} bytes, ${mimeType})`,
+    content: `Image: ${displayPath} (${bytes} bytes, ${mimeType})\n${PICTURE_ONCE_NOTE}`,
     artifact: {
       [MODEL_ONLY_ARTIFACT_KEY]: true,
       content: [{ type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64}` } }],

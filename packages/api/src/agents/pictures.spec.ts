@@ -12,6 +12,7 @@ import { getCodeBridgeWorkerStatus } from '~/code/bridge';
 import { WorkspaceToolHttpError } from '~/code/workspace';
 import { createToolExecuteHandler } from './handlers';
 import { readWorkspacePicture } from '~/code/fetch';
+import { PICTURE_ONCE_NOTE } from './tools';
 
 type Sent = { path: string; body: Record<string, unknown> };
 type Answer = { status?: number; body: Record<string, unknown> };
@@ -176,7 +177,7 @@ describe('pictures from a connected computer', () => {
 
     expect(result).toMatchObject({
       status: 'success',
-      content: `Image: workspace/shots/after.png (${png.length} bytes, image/png, 300x200)`,
+      content: `Image: workspace/shots/after.png (${png.length} bytes, image/png, 300x200)\n${PICTURE_ONCE_NOTE}`,
     });
     expect((await shown(result)).bytes.equals(png)).toBe(true);
     expect(sent).toEqual([

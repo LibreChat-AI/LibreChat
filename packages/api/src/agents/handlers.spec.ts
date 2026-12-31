@@ -44,7 +44,7 @@ import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/c
 import { asTurn } from '~/agents/chat/turn.helper';
 import { createCodeApiUploadRegistry } from '~/utils';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
-import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
+import { PICTURE_ONCE_NOTE, MODEL_ONLY_ARTIFACT_KEY } from './tools';
 import { noteSkillUsed, resolveSkillLearningRun } from '~/skills/learning';
 import { SteerToolInterrupt } from './steering/tools';
 import type { MCPSignInCall, MCPSignInResult, MCPSignInRunner } from '~/mcp/signin';
@@ -11104,6 +11104,7 @@ describe('createToolExecuteHandler', () => {
       ]);
 
       expect(result.status).toBe('success');
+      expect(result.content).toContain(PICTURE_ONCE_NOTE);
       expect(result.artifact).toMatchObject({
         [MODEL_ONLY_ARTIFACT_KEY]: true,
         content: [

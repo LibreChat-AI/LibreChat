@@ -85,6 +85,15 @@ describe('ReadFileCall', () => {
     expect(screen.getByText('Viewed after.png')).toBeInTheDocument();
   });
 
+  it('keeps what the model is told about the picture out of the step', async () => {
+    const line = 'Image: workspace/shots/after.png (1385 bytes, image/png, 300x200)';
+    step(`${line}\nOnly for the model.`);
+    fireEvent.click(screen.getByText('Viewed after.png'));
+
+    expect(await screen.findByText(line)).toBeInTheDocument();
+    expect(screen.queryByText(/Only for the model/)).not.toBeInTheDocument();
+  });
+
   it('says that anything else was read, whatever its name', () => {
     step('1 | version https://git-lfs.github.com/spec/v1');
     expect(screen.getByText('Read after.png')).toBeInTheDocument();

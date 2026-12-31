@@ -2,9 +2,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import type { PictureFacts, PicturePass, PictureSize } from './pictures';
+import { PICTURE_ONCE_NOTE, MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import { changePicture, inspectPicture, verifyPicture } from './pictures';
 import { InvalidImageError, PictureServiceError } from './upload/errors';
-import { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { sanitizeFilename } from '~/utils/files';
 import { isImageDecodeError } from './resize';
@@ -179,7 +179,7 @@ export function buildPictureResult(
   };
   const url = `data:${mimeType};base64,${buffer.toString('base64')}`;
   return {
-    content: describe(filePath, picture),
+    content: `${describe(filePath, picture)}\n${PICTURE_ONCE_NOTE}`,
     artifact: {
       [MODEL_ONLY_ARTIFACT_KEY]: true,
       [VIEWED_PICTURE_ARTIFACT_KEY]: viewed,
