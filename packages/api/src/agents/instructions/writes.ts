@@ -19,6 +19,9 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 
 export type InstructionsPromptWriteOperation = 'create' | 'update';
 
+/** A stored agent or version, whose link is never the restricted stub of a response. */
+type InstructionsPromptCarrier = { instructionsPrompt?: AgentInstructionsPrompt | null };
+
 /**
  * Returned whenever the role, ACL, or prompt-store lookup backing a write check throws
  * unexpectedly (never for a recognized content-policy rejection, which `validateLinkWrite`
@@ -39,9 +42,8 @@ const VALIDATION_FAILED_ERROR = buildInstructionsPromptError(
  * when the write may proceed; the caller only needs to map a non-null result to its
  * HTTP response.
  *
- * Covers `'create'` and `'update'` only. A duplicate or revert carries its source
- * link (the duplicated agent's, or a version snapshot's) as-is and never calls this
- * function; Agent EDIT is the only authority either needs.
+ * Covers `'create'` and `'update'` only. A duplicate and a revert bring a stored link along
+ * instead of a new one: see `omitInaccessibleLink` and `checkInstructionsPromptRestore`.
  *
  * Every branch runs inside one try/catch: an unexpected throw from the role, ACL, or
  * prompt-store lookups behind `validateLinkWrite` is logged here with
@@ -98,6 +100,82 @@ export async function checkInstructionsPromptWrite({
     );
     return VALIDATION_FAILED_ERROR;
   }
+}
+
+type CarriedLinkInput = {
+  access: Pick<InstructionsPromptAccess, 'canCarryLink'>;
+  user: InstructionsPromptAccessUser;
+  logger: InstructionsPromptAccessLogger;
+  req?: InstructionsPromptAccessRequest;
+};
+
+async function readCarriedLink({
+  access,
+  logger,
+  ...input
+}: CarriedLinkInput & {
+  previous: AgentInstructionsPrompt | null | undefined;
+  next: AgentInstructionsPrompt | null | undefined;
+}): Promise<boolean | InstructionsPromptLinkErrorResponse> {
+  try {
+    return await access.canCarryLink(input);
+  } catch (error) {
+    logger.error(
+      '[readCarriedLink] Failed to check a stored instructions-prompt link',
+      getSafeErrorMetadata(error),
+    );
+    return VALIDATION_FAILED_ERROR;
+  }
+}
+
+/**
+ * A restored version needs the same prompt rights as linking its prompt directly, unless the
+ * agent already has that link. Returns `null` when the restore may proceed.
+ */
+export async function checkInstructionsPromptRestore({
+  current,
+  version,
+  ...input
+}: CarriedLinkInput & {
+  current: InstructionsPromptCarrier;
+  version: InstructionsPromptCarrier;
+}): Promise<InstructionsPromptLinkErrorResponse | null> {
+  const allowed = await readCarriedLink({
+    ...input,
+    previous: current.instructionsPrompt,
+    next: version.instructionsPrompt,
+  });
+  if (typeof allowed !== 'boolean') {
+    return allowed;
+  }
+  return allowed ? null : buildInstructionsPromptError(403, InstructionsPromptErrorCode.FORBIDDEN);
+}
+
+/**
+ * A copy belongs to whoever makes it, so it keeps the linked prompt only if that person has the
+ * rights to link it. Otherwise the link is taken out and `omitted` says so, for the response.
+ */
+export async function omitInaccessibleLink<T extends InstructionsPromptCarrier>({
+  data,
+  ...input
+}: CarriedLinkInput & { data: T }): Promise<
+  | { ok: true; data: T; omitted: boolean }
+  | { ok: false; error: InstructionsPromptLinkErrorResponse }
+> {
+  const allowed = await readCarriedLink({
+    ...input,
+    previous: null,
+    next: data.instructionsPrompt,
+  });
+  if (typeof allowed !== 'boolean') {
+    return { ok: false, error: allowed };
+  }
+  if (allowed) {
+    return { ok: true, data, omitted: false };
+  }
+  const copy = { ...data };
+  delete copy.instructionsPrompt;
+  return { ok: true, data: copy, omitted: true };
 }
 
 /**
@@ -194,7 +272,7 @@ export type InstructionsContentScanOperation = 'create' | 'update' | 'duplicate'
  *
  * - `'create'` and `'duplicate'`: there is no stored link to remove, so `previous`
  *   is always `undefined` and `effective` is `data.instructionsPrompt` as submitted
- *   (copied verbatim from the source agent on a duplicate). No fallback applies.
+ *   (on a duplicate, what `omitInaccessibleLink` left). No fallback applies.
  * - `'update'`: `previous` is `existing.instructionsPrompt`; `effective` is
  *   `nextLink` when the payload carries the field at all (including an explicit
  *   `null` removal), otherwise `previous`. `fallbackInstructions` is
