@@ -744,10 +744,10 @@ describe('CodeWorkspaceMenu', () => {
       <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
     );
     expect(
-      screen.getByText('Machine 0 · Repository 0 · com_ui_code_checkout_source'),
+      screen.getByText('Machine 0, Repository 0, com_ui_code_checkout_source'),
     ).toBeInTheDocument();
     expect(
-      screen.getByText('Machine 1 · Repository 1 · com_ui_code_checkout_isolated'),
+      screen.getByText('Machine 1, Repository 1, com_ui_code_checkout_isolated'),
     ).toBeInTheDocument();
   });
 
@@ -955,7 +955,7 @@ describe('CodeWorkspaceMenu', () => {
     await userEvent.tab();
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip).toHaveTextContent('com_ui_code_workspace_locked_recovery');
-    expect(tooltip).toHaveTextContent('Personal VM · Project A · com_ui_code_checkout_isolated');
+    expect(tooltip).toHaveTextContent('Personal VM, Project A, com_ui_code_checkout_isolated');
   });
 
   test('keeps requirements in a disabled transition tooltip', async () => {
@@ -1020,7 +1020,7 @@ describe('CodeWorkspaceMenu', () => {
     renderMenu(
       <CodeWorkspaceMenu setConversation={jest.fn()} workspace={graph} disabled={false} />,
     );
-    const summary = 'Reviewer VM · Review · com_ui_code_checkout_isolated';
+    const summary = 'Reviewer VM, Review, com_ui_code_checkout_isolated';
     expect(screen.getByText(summary).parentElement).toHaveClass('sr-only');
     await userEvent.click(screen.getByTestId('code-workspace'));
     const detail = within(screen.getByRole('menu')).getByText(summary);
