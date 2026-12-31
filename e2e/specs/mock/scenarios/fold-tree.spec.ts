@@ -284,24 +284,22 @@ test.describe('tool fold tree (pointer)', () => {
     await expect(traceOf(rail)).toHaveCSS('opacity', '0');
   });
 
-  test('a row in a nested fold lights every level into its own branch @scenario:nested-fold-row-lights-each-level', async ({
+  test('a row in a phase fold lights its branch directly on the phase rail @scenario:nested-fold-row-lights-each-level', async ({
     page,
   }) => {
     await openConversation(page, PHASE_CONTENT);
     const phaseHeader = messagesView(page).getByRole('button', { name: 'Investigated the build' });
     await phaseHeader.click();
     await expect(phaseHeader).toHaveAttribute('aria-expanded', 'true');
-    const phaseRail = messagesView(page)
-      .getByTestId('activity-phase-panel')
-      .locator('> div > [data-testid="fold-rail"]');
-    const groupHeader = messagesView(page).getByRole('button', { name: /^Ran the test suite/ });
-    const panel = await openGroup(page, /^Ran the test suite/);
-    const groupRail = railOf(panel);
-    const row = rowsOf(panel).first();
+    const phasePanel = messagesView(page).getByTestId('activity-phase-panel');
+    const phaseRail = phasePanel.locator('> div > [data-testid="fold-rail"]');
+    await expect(
+      messagesView(page).getByRole('button', { name: /^Ran the test suite/ }),
+    ).toHaveCount(0);
+    const row = rowsOf(phasePanel).nth(3);
     await row.hover();
-    await expectRouteEndsAt(groupRail, row);
-    /** The phase lights its branch into the group's header, which leads on into the row. */
-    await expectRouteEndsAt(phaseRail, groupHeader);
+    /** Flattened batches sit directly on the phase rail, so the phase lights its branch into the row. */
+    await expectRouteEndsAt(phaseRail, row);
   });
 
   test('moving between rows travels the tree, never cutting across it @scenario:lit-route-travels-tree-between-rows', async ({

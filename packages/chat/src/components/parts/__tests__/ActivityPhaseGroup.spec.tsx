@@ -545,9 +545,7 @@ describe('ActivityPhaseGroup failure fast path', () => {
         <div />
       </ActivityPhaseGroup>,
     );
-    expect(screen.getByRole('button', { name: `${LABEL}, 1 empty` })).toHaveTextContent(
-      '· 1 empty',
-    );
+    expect(screen.getByRole('button', { name: `${LABEL}, 1 empty` })).toHaveTextContent('1 empty');
     expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
   });
 
@@ -567,7 +565,7 @@ describe('ActivityPhaseGroup failure fast path', () => {
       </ActivityPhaseGroup>,
     );
     expect(screen.getByRole('button', { name: `${LABEL}, 1 not run` })).toHaveTextContent(
-      '· 1 not run',
+      '1 not run',
     );
     expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
   });
@@ -593,7 +591,7 @@ describe('ActivityPhaseGroup failure fast path', () => {
       );
       expect(
         screen.getByRole('button', { name: `${LABEL}, ${count} cancelled, 1 empty` }),
-      ).toHaveTextContent(`· ${count} cancelled· 1 empty`);
+      ).toHaveTextContent(`${count} cancelled, 1 empty`);
     },
   );
 

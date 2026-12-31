@@ -2,15 +2,14 @@ import { ChevronDown } from 'lucide-react';
 import { Button, cn } from '@librechat/client';
 import type { ReactElement, ReactNode, Ref } from 'react';
 import type { RailHover } from '../rail';
+import { FOLD_ARROW, NAV_CLEARANCE } from '../rows';
 import { FailedRevealPill } from '../reveal';
-import { NAV_CLEARANCE } from '../rows';
 import PhaseLabel from '../PhaseLabel';
 import { RailGlyph } from '../rail';
 
 export type ToolGroupHeaderProps = {
   label: string;
   detail: string;
-  waiting?: boolean;
   /** Stays whole when a long `detail` is cut. */
   note?: string;
   /** Says that some results need a look. */
@@ -31,7 +30,6 @@ export type ToolGroupHeaderProps = {
 export default function ToolGroupHeader({
   label,
   detail,
-  waiting,
   note,
   doubt,
   ariaLabel,
@@ -49,7 +47,7 @@ export default function ToolGroupHeader({
   return (
     <div
       className={cn(
-        'relative items-center gap-2 pe-6',
+        'relative items-center gap-2 pe-6 max-md:flex-wrap max-md:gap-y-1',
         NAV_CLEARANCE.edge,
         hidden ? 'hidden' : 'flex',
       )}
@@ -59,7 +57,8 @@ export default function ToolGroupHeader({
       <Button
         type="button"
         variant="fold-header"
-        className="min-w-0 flex-1"
+        shape="default"
+        className="group/disclosure min-w-0 flex-1"
         onClick={onToggle}
         aria-expanded={expanded}
         aria-label={ariaLabel}
@@ -86,24 +85,22 @@ export default function ToolGroupHeader({
           </span>
           {detail && (
             <span
-              className={cn(
-                'text-text-secondary max-w-2/5 min-w-0 truncate text-xs font-normal',
-                (waiting || noted) && 'max-md:hidden',
-              )}
+              className="text-text-secondary max-w-2/5 min-w-0 truncate text-xs font-normal max-md:hidden"
               title={detail}
             >
-              · {detail}
+              {detail}
             </span>
           )}
           {note && (
             <span className="text-text-secondary shrink-0 text-start text-xs font-normal max-md:shrink">
-              · {note}
+              {note}
             </span>
           )}
           {doubt && <span className="shrink-0 text-xs">{doubt}</span>}
         </span>
         <ChevronDown
           className={cn(
+            FOLD_ARROW,
             'text-text-secondary absolute end-0 size-4 shrink-0 transition-transform duration-200 ease-out',
             expanded && 'rotate-180',
           )}

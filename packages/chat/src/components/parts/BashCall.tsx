@@ -137,6 +137,7 @@ export default function BashCall({
   const intent = useToolCallIntent(args);
   const { showCode, toggleCode, expandStyle, expandRef, phase, hasOutput, bare, rowRef } =
     useToolCallState({
+      toolCallId,
       initialProgress,
       isSubmitting,
       output,
@@ -178,6 +179,7 @@ export default function BashCall({
    *  it runs. It persists as the settled label too (completion is a UI state,
    *  not a tense change); the generic texts are the no-intent fallback. */
   const inProgressText = (() => {
+    if (phase === 'waiting') return intent ?? localize('com_ui_command');
     if (intent != null) {
       return intent;
     }
@@ -234,7 +236,7 @@ export default function BashCall({
             }
             hasInput={!!command || hasOutput}
             isExpanded={showCode}
-            verdict={verdict}
+            verdict={verdict && localize('com_ui_failed_subject', { 0: verdict })}
           />
         </div>
       )}

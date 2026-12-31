@@ -303,6 +303,8 @@ export async function openDisclosures(page: Page, count: number): Promise<void> 
     }
     await waitForRows(page, count);
   }
+  /** The last click can leave the pointer over a pane that opened under it, on one page alone. */
+  await page.mouse.move(0, 0);
 }
 
 export function describe(difference: Difference): string {

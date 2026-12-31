@@ -125,7 +125,7 @@ test.describe('activity fold', () => {
     await expect(peek).toBeHidden();
     const failedRow = messagesView(page)
       .locator('[data-testid="tool-call"]')
-      .filter({ hasText: /· failed/ });
+      .filter({ hasText: /Failed/ });
     await expect(failedRow).toBeVisible();
     await expect(failedRow).not.toContainText('Failed:');
     const failedId = await failedRow.getAttribute('data-tool-call-id');
@@ -148,10 +148,14 @@ test.describe('activity fold', () => {
     await expect(header).toHaveClass(/text-text-primary/);
     const rail = messagesView(page).getByTestId('activity-phase-panel').locator('> div').first();
     await expect(rail).toHaveClass(/ps-6/);
-    /** Only the group holding the failure opened; its sibling groups stay
-     *  folded under the phase. The slow echo shares that batch. */
-    expect(await messagesView(page).locator('[data-testid="tool-call"]').count()).toBe(2);
-    await expect(messagesView(page).getByTestId('tool-call-group-panel')).toHaveCount(3);
+    /** Groups inside a phase flatten to one level, so every batch sits directly on the phase rail. */
+    await expect(messagesView(page).getByTestId('tool-call')).toHaveCount(4);
+    await expect(
+      messagesView(page)
+        .getByTestId('activity-phase-panel')
+        .getByTestId('tool-call-group-panel')
+        .locator('[data-fold-panel]'),
+    ).toHaveCount(0);
 
     /** The failure action remains available when the header closes. */
     await header.click();
@@ -162,31 +166,18 @@ test.describe('activity fold', () => {
     await expect(panel).toContainText(/error/i);
     await shot(page, 'revealed-by-pill');
 
-    /** Each open fold's rail lights up under the pointer, swaps ITS header's
-     *  glyph for a collapse knob, and collapses only that fold. */
+    /** The open fold's rail lights up under the pointer, swaps its header's
+     *  glyph for a collapse knob, and collapses the fold. */
     const knobs = messagesView(page).getByTestId('fold-rail-knob');
     const phaseRail = messagesView(page)
       .getByTestId('activity-phase-panel')
       .locator('> div > [data-testid="fold-rail"]');
-    const groupPanel = messagesView(page)
-      .getByTestId('tool-call-group-panel')
-      .filter({ has: page.getByTestId('tool-call').filter({ hasText: /· failed/ }) });
-    const groupRail = groupPanel.locator('> div > [data-testid="fold-rail"]');
-    const groupHeader = groupPanel.locator('xpath=preceding-sibling::div[1]').getByRole('button');
-    await expect(groupRail.locator('svg')).toBeVisible();
     await expect(phaseRail.locator('svg')).toBeVisible();
     await expect(knobs).toHaveCount(0);
-    await groupRail.hover();
-    await expect(knobs).toHaveCount(1);
-    await expect(groupHeader.getByTestId('fold-rail-knob')).toBeVisible();
-    await shot(page, 'group-rail-hover');
     await phaseRail.hover();
     await expect(knobs).toHaveCount(1);
     await expect(header.getByTestId('fold-rail-knob')).toBeVisible();
     await shot(page, 'phase-rail-hover');
-    await groupRail.click();
-    await expect(groupHeader).toHaveAttribute('aria-expanded', 'false');
-    await expect(header).toHaveAttribute('aria-expanded', 'true');
     await phaseRail.click();
     await expect(header).toHaveAttribute('aria-expanded', 'false');
     await expect(knobs).toHaveCount(0);
@@ -232,28 +223,27 @@ test.describe('activity fold', () => {
     await header.click();
     await expect(header).toHaveAttribute('aria-expanded', 'true');
     await shot(page, 'clean-open');
-    /** Groups inside a settled phase start collapsed; the phase summary speaks for them. */
-    const group = messagesView(page).getByTestId('tool-call-group-panel').first();
-    const groupHeader = group.locator('xpath=preceding-sibling::div[1]//button').first();
-    await groupHeader.click();
-    await expect(group.locator('[data-tool-call-output-id]').first()).toBeVisible();
-    await shot(page, 'clean-open-group');
+    /** Calls inside a settled phase sit directly on the phase rail with no second fold level. */
+    await expect(
+      messagesView(page)
+        .getByTestId('activity-phase-panel')
+        .getByTestId('tool-call-group-panel')
+        .locator('[data-fold-panel]'),
+    ).toHaveCount(0);
+    const rows = messagesView(page).getByRole('button', { name: /remember_fact/ });
+    await expect(rows).toHaveCount(2);
+    await rows.first().click();
+    await expect(messagesView(page).locator('[data-tool-call-output-id]').first()).toBeVisible();
+    await shot(page, 'clean-open-call');
 
     const phaseRail = messagesView(page)
       .getByTestId('activity-phase-panel')
       .locator('> div > [data-testid="fold-rail"]');
-    const groupRail = group.locator('> div > [data-testid="fold-rail"]');
     const phaseLabel = header.getByText(PHASE_LABEL, { exact: true });
     const beforeHover = await settledBox(phaseLabel);
     await phaseRail.hover();
     await expect(header.getByTestId('fold-rail-knob')).toBeVisible();
     expect(await phaseLabel.boundingBox()).toEqual(beforeHover);
-
-    const groupLabel = groupHeader.locator('[role="status"]');
-    const beforeGroupHover = await settledBox(groupLabel);
-    await groupRail.hover();
-    await expect(groupHeader.getByTestId('fold-rail-knob')).toBeVisible();
-    expect(await groupLabel.boundingBox()).toEqual(beforeGroupHover);
 
     /** Keep room below the historical fold so collapse cannot clamp away an overlap. */
     const phaseCard = messagesView(page).getByTestId('activity-phase-card');
@@ -262,27 +252,11 @@ test.describe('activity fold', () => {
       spacer.style.height = '1200px';
       card.after(spacer);
     });
-    await group.locator('> div > div').evaluate((rows) => {
-      (rows as HTMLElement).style.paddingBottom = '1200px';
-    });
-    await groupRail.click({ position: { x: 12, y: 900 } });
-    await expect(groupHeader).toHaveAttribute('aria-expanded', 'false');
-    await expect(header).toHaveAttribute('aria-expanded', 'true');
-    await expect
-      .poll(async () => {
-        const phaseBox = await header.boundingBox();
-        const groupBox = await groupHeader.boundingBox();
-        return phaseBox != null && groupBox != null && groupBox.y >= phaseBox.y + phaseBox.height;
-      })
-      .toBe(true);
     const isPointerAccessible = (button: typeof header) =>
       button.evaluate((element) => {
         const box = element.getBoundingClientRect();
         return element.contains(document.elementFromPoint(box.left + 12, box.top + box.height / 2));
       });
-    await expect(groupHeader).toBeInViewport();
-    await expect.poll(() => isPointerAccessible(groupHeader)).toBe(true);
-    await shot(page, 'nested-rail-revealed');
 
     await phaseRail.locator('..').evaluate((rows) => {
       (rows as HTMLElement).style.paddingBottom = '1200px';

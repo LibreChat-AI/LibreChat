@@ -764,18 +764,13 @@ test.describe('fold rail hover-scoped observers (desktop pointer)', () => {
     );
     expect(idleStats.ancestorCallbacks).toBe(0);
 
-    /* Open nested group inside last phase and hover a nested row: activates full ancestor topology. */
-    const nestedGroupHeader = lastPhasePanel.getByRole('button', { name: /^Verified stage 4/ });
-    await nestedGroupHeader.click();
-    await expect(nestedGroupHeader).toHaveAttribute('aria-expanded', 'true');
-    const nestedPanel = lastPhasePanel.getByTestId('tool-call-group-panel').last();
-    const nestedRail = nestedPanel.locator('> div > [data-testid="fold-rail"]');
-    const nestedRow = nestedPanel.getByRole('button', { name: /^Ran / }).first();
-    await nestedRow.hover();
+    /* Flattened batches sit directly on the phase rail; hovering a row activates ancestor topology. */
+    const phaseRows = lastPhasePanel.getByRole('button', { name: /^Ran / });
+    const lastRow = phaseRows.last();
+    await lastRow.hover();
 
     const centersBefore = (await phaseRail.getAttribute('data-centers')) ?? '';
     const lastBranchIndex = String(centersBefore.split(',').length - 1);
-    await expect(nestedRail).toHaveAttribute('data-fold-lit', '0');
     await expect(phaseRail).toHaveAttribute('data-fold-lit', lastBranchIndex);
     const phasePathBefore = await phaseRail.getByTestId('fold-rail-path').getAttribute('d');
     expect(phasePathBefore).toBeTruthy();
@@ -789,17 +784,15 @@ test.describe('fold rail hover-scoped observers (desktop pointer)', () => {
 
     /* Leaving clears lit rails and disconnects ancestor observers. */
     await page.mouse.move(5, 5);
-    await expect(nestedRail).not.toHaveAttribute('data-fold-lit');
     await expect(phaseRail).not.toHaveAttribute('data-fold-lit');
 
     /* Re-entering after an un-hovered fold change reads fresh geometry cleanly. */
-    const firstGroupHeader = lastPhasePanel.getByRole('button', { name: /^Read stage 4/ });
-    await firstGroupHeader.evaluate((el) => (el as HTMLElement).click());
-    await expect(firstGroupHeader).toHaveAttribute('aria-expanded', 'true');
+    const firstRow = phaseRows.first();
+    await firstRow.evaluate((el) => (el as HTMLElement).click());
+    await expect(firstRow).toHaveAttribute('aria-expanded', 'true');
     await expect(phaseRail).not.toHaveAttribute('data-fold-lit');
     await expect.poll(() => phaseRail.getAttribute('data-centers')).not.toBe(centersBefore);
-    await nestedRow.hover();
-    await expect(nestedRail).toHaveAttribute('data-fold-lit', '0');
+    await lastRow.hover();
     await expect(phaseRail).toHaveAttribute('data-fold-lit', lastBranchIndex);
     await expect
       .poll(() => phaseRail.getByTestId('fold-rail-path').getAttribute('d'))

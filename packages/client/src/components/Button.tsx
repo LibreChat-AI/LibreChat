@@ -569,7 +569,8 @@ const buttonVariantRecipe = cva(
 const buttonVariants: (props?: ButtonVariantOptions) => string = (props) => {
   if (props?.variant === 'fold-header') {
     return cn(
-      'text-text-secondary hover:text-text-secondary focus-visible:ring-focus-subtle inline-flex h-auto items-center justify-start gap-2 rounded-none bg-transparent p-0 py-1 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-offset-0 focus-visible:outline-none',
+      'text-text-secondary hover:text-text-secondary focus-visible:ring-focus-subtle inline-flex h-auto items-center justify-start gap-2 bg-transparent p-0 py-1 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-offset-0 focus-visible:outline-none',
+      props.shape === 'default' ? 'rounded-lg' : 'rounded-none',
       props.class,
       props.className,
     );

@@ -329,12 +329,10 @@ describe('panels a person opened or closed', () => {
     rerender(<Turn message={message} />);
     settle();
     expect(phase()).toHaveAttribute('aria-expanded', 'true');
-    expect(header()).toHaveAttribute('aria-expanded', 'true');
 
     rerender(<Turn message={summarized(message)} live={false} messageId="saved" />);
     settle();
     expect(phase()).toHaveAttribute('aria-expanded', 'true');
-    expect(header()).toHaveAttribute('aria-expanded', 'true');
     expect(toggle('first')).toHaveAttribute('aria-expanded', 'true');
     expect(toggle('first')).toHaveFocus();
   });
@@ -357,22 +355,19 @@ describe('panels a person opened or closed', () => {
   });
 
   it('stays closed when closed by hand', () => {
-    let message = running();
+    let message = pause(running(), 2);
     const { rerender } = render(<Turn message={message} />);
-    fireEvent.click(phase());
     fireEvent.click(header());
-
-    message = pause(message, 2);
-    rerender(<Turn message={message} />);
     expect(header()).toHaveAttribute('aria-expanded', 'false');
 
     message = finish(message, 2, 'the third result');
+    rerender(<Turn message={message} />);
+    settle();
+    expect(phase()).toHaveAttribute('aria-expanded', 'false');
+
     rerender(<Turn message={summarized(message)} live={false} messageId="saved" />);
     settle();
-    if (phase().getAttribute('aria-expanded') !== 'true') {
-      fireEvent.click(phase());
-    }
-    expect(header()).toHaveAttribute('aria-expanded', 'false');
+    expect(phase()).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('keeps an opened thought open when the reply takes its saved id', () => {

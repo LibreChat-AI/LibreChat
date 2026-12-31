@@ -56,12 +56,14 @@ import MemoryArtifacts, { hasMemoryArtifacts } from './parts/MemoryArtifacts';
 import { hasParallelLanes, parallelLaneGroups } from '../core/lanes';
 import { getPartKeyIndex, isEmptyTextPart } from '../core/content';
 import { advanceRenderIdentity } from '../core/parts/identity';
+import { RecoveredContext } from '../react/parts/disclosure';
 import { AppSuppressionContext } from '../react/parts/apps';
 import ActivityPhaseGroup from './parts/ActivityPhaseGroup';
 import { sameItems, sameMap, sameSet } from '../core/same';
 import { hasPendingApprovalInPart } from '../core/pending';
 import { ResourceContext } from '../react/parts/resources';
 import { AGENT_STYLE_TOOLS } from '../core/parts/routing';
+import { recoveredCalls } from '../core/parts/recovered';
 import { HiddenAttachmentsContext } from './parts/media';
 import { withoutQuietGuide } from '../core/parts/guide';
 import { blocksLiveFold } from './parts/phase/activity';
@@ -1465,6 +1467,10 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
     }),
     [messageId, conversationId, isSubmitting, isLatestMessage],
   );
+  const recovered = useMemo(() => {
+    const ids = recoveredCalls(props.content ?? []);
+    return ids.size ? ids : NO_RECOVERY;
+  }, [props.content]);
   const memory = useReplyMemory(messageId, conversationId, isLatestMessage === true, props.content);
   const keys = useRef<Map<number, string>>(new Map());
   keys.current = useMemo(
@@ -1600,45 +1606,55 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
     [renderResource, messageId, conversationId, ownResources],
   );
   return (
-    <NestedContentContext.Provider value={nested}>
-      <ReplyContext.Provider value={reply}>
-        <MessageContext.Provider value={messageContext}>
-          <MediaContext.Provider value={media}>
-            <ResourceContext.Provider value={resourceScope}>
-              <ReasoningDisclosureContext.Provider value={memory.reasoning}>
-                <ToolDisclosureContext.Provider value={memory.tools}>
-                  {!props.edit &&
-                    renderSources != null &&
-                    hasParallelLanes(props.content, props.laneGroups) && (
-                      <SearchContext.Provider value={{ searchResults: props.searchResults }}>
-                        {renderSources({ messageId, conversationId: conversationId || undefined })}
-                      </SearchContext.Provider>
-                    )}
-                  <SubagentAttachmentsContext.Provider value={nestedAttachments}>
-                    {appContent ?? (
-                      <AppSuppressionContext.Provider key="body-0" value={suppressedAppAttachments}>
-                        <SoleToolContext.Provider value={undefined}>
-                          <ContentPartsBody
-                            {...props}
-                            mediaScope={appRenderScope}
-                            resumeAuthors={props.resumeAuthors ?? resumeAuthors}
-                            toolCallStepOwnersById={owners}
-                          />
-                        </SoleToolContext.Provider>
-                      </AppSuppressionContext.Provider>
-                    )}
-                  </SubagentAttachmentsContext.Provider>
-                  {!props.edit &&
-                    !props.isCreatedByUser &&
-                    !props.isSubmitting &&
-                    isLatestMessage === true &&
-                    renderAfter?.({ content: props.content, messageId })}
-                </ToolDisclosureContext.Provider>
-              </ReasoningDisclosureContext.Provider>
-            </ResourceContext.Provider>
-          </MediaContext.Provider>
-        </MessageContext.Provider>
-      </ReplyContext.Provider>
-    </NestedContentContext.Provider>
+    <RecoveredContext.Provider value={recovered}>
+      <NestedContentContext.Provider value={nested}>
+        <ReplyContext.Provider value={reply}>
+          <MessageContext.Provider value={messageContext}>
+            <MediaContext.Provider value={media}>
+              <ResourceContext.Provider value={resourceScope}>
+                <ReasoningDisclosureContext.Provider value={memory.reasoning}>
+                  <ToolDisclosureContext.Provider value={memory.tools}>
+                    {!props.edit &&
+                      renderSources != null &&
+                      hasParallelLanes(props.content, props.laneGroups) && (
+                        <SearchContext.Provider value={{ searchResults: props.searchResults }}>
+                          {renderSources({
+                            messageId,
+                            conversationId: conversationId || undefined,
+                          })}
+                        </SearchContext.Provider>
+                      )}
+                    <SubagentAttachmentsContext.Provider value={nestedAttachments}>
+                      {appContent ?? (
+                        <AppSuppressionContext.Provider
+                          key="body-0"
+                          value={suppressedAppAttachments}
+                        >
+                          <SoleToolContext.Provider value={undefined}>
+                            <ContentPartsBody
+                              {...props}
+                              mediaScope={appRenderScope}
+                              resumeAuthors={props.resumeAuthors ?? resumeAuthors}
+                              toolCallStepOwnersById={owners}
+                            />
+                          </SoleToolContext.Provider>
+                        </AppSuppressionContext.Provider>
+                      )}
+                    </SubagentAttachmentsContext.Provider>
+                    {!props.edit &&
+                      !props.isCreatedByUser &&
+                      !props.isSubmitting &&
+                      isLatestMessage === true &&
+                      renderAfter?.({ content: props.content, messageId })}
+                  </ToolDisclosureContext.Provider>
+                </ReasoningDisclosureContext.Provider>
+              </ResourceContext.Provider>
+            </MediaContext.Provider>
+          </MessageContext.Provider>
+        </ReplyContext.Provider>
+      </NestedContentContext.Provider>
+    </RecoveredContext.Provider>
   );
 });
+
+const NO_RECOVERY: ReadonlySet<string> = new Set();

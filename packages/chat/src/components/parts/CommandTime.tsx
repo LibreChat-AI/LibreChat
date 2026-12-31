@@ -14,6 +14,11 @@ export function useCommandClock(phase: ToolCallPhase, durationMs?: number): numb
   const started = useRef(phase === 'running' ? Date.now() : null);
   const [elapsed, setElapsed] = useState<number | null>(null);
   useEffect(() => {
+    if (phase === 'waiting') {
+      started.current = null;
+      setElapsed(null);
+      return;
+    }
     if (phase !== 'running') {
       if (started.current != null) setElapsed(Math.max(0, Date.now() - started.current));
       return;
@@ -24,6 +29,7 @@ export function useCommandClock(phase: ToolCallPhase, durationMs?: number): numb
     const timer = setInterval(tick, 100);
     return () => clearInterval(timer);
   }, [phase]);
+  if (phase === 'waiting') return null;
   const ms = phase === 'running' ? elapsed : (durationMs ?? elapsed);
   return ms == null || !Number.isFinite(ms) || ms < 0 ? null : ms;
 }

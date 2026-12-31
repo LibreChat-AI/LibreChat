@@ -76,6 +76,7 @@ type RowComponent = typeof Message;
 const partsHost = {
   useAgent: () => undefined,
   useUser: () => undefined,
+  usePaneConversationId: () => conversation.conversationId,
   useUserTextPreferences: () => ({
     usernameDisplay: false,
     enableUserMsgMarkdown: false,
