@@ -22,6 +22,8 @@ const clip = (value: string, limit: number): string => {
     : value;
 };
 const filled = (cell: string): string => cell || '–';
+/** Over the labels, which have no name of their own. Slack wants a character in every cell. */
+const NO_NAME = '\u00A0';
 const special = /[\\`*_~[\]<>#|]/g;
 const escape = (value: string): string => value.replace(special, '\\$&');
 
@@ -64,7 +66,7 @@ function tableOf(visual: Visual, { head, rows }: VisualText, title: string): obj
     default:
       return {
         ...table,
-        columns: head ? ['Name', ...head.slice(1).map(filled)] : ['Name', 'Value'],
+        columns: [NO_NAME, ...(head ? head.slice(1).map(filled) : ['Value'])],
         rows: rows.map((row) => row.map(filled)),
       };
   }
@@ -135,11 +137,19 @@ export function splitVisuals(value: string): (string | DataComponent)[] {
   const parts: (string | DataComponent)[] = [];
   let text = '';
   let from = 0;
+  const blocks = fromMarkdown(value).children;
+  /** Where the links of an answer lead can stand at its end. Each message has to know it. */
+  const targets = blocks
+    .filter(({ type }) => type === 'definition')
+    .map(({ position }) => value.slice(position?.start.offset, position?.end.offset))
+    .join('\n');
   const flush = () => {
-    if (text.trim()) parts.push(text.trim());
+    const written = text.replace(/^(?:[ \t]*\n)+/, '').trimEnd();
     text = '';
+    if (fromMarkdown(written).children.every(({ type }) => type === 'definition')) return;
+    parts.push(targets && written.includes('[') ? `${written}\n\n${targets}` : written);
   };
-  for (const node of fromMarkdown(value).children) {
+  for (const node of blocks) {
     const components: DataComponent[] = [];
     for (const { value: source, position } of visualsIn(node)) {
       const start = position?.start.offset;

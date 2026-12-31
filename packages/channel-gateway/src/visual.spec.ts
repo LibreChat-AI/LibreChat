@@ -58,7 +58,7 @@ describe('splitVisuals', () => {
     ],
   ])('makes a table of a chart with %s', (_name, change, value) => {
     const parts = splitVisuals(fence({ ...bar, ...change }));
-    expect(table(parts)).toMatchObject({ title: 'Costs', columns: ['Name', '2026'] });
+    expect(table(parts)).toMatchObject({ title: 'Costs', columns: ['\u00A0', '2026'] });
     expect(JSON.stringify(table(parts))).toContain(JSON.stringify(value));
   });
 
@@ -80,7 +80,7 @@ describe('splitVisuals', () => {
       {
         type: 'table',
         title: 'Hosting',
-        columns: ['Name', 'Shared', 'Managed (recommended)'],
+        columns: ['\u00A0', 'Shared', 'Managed (recommended)'],
         rows: [['Backups', 'no', 'Daily']],
       },
     ]);
@@ -114,7 +114,7 @@ describe('splitVisuals', () => {
       {
         type: 'table',
         title: 'Savings',
-        columns: ['Name', 'Value'],
+        columns: ['\u00A0', 'Value'],
         rows: [
           ['Per month', '$50'],
           ['Per year', '$600'],
@@ -148,6 +148,23 @@ describe('splitVisuals', () => {
       '- One\n\n  Hosting costs most.\n- Two',
       expect.objectContaining({ type: 'chart' }),
     ]);
+  });
+
+  it('gives every message the targets of its links', () => {
+    const parts = splitVisuals(
+      `See [the bill][1].\n\n${fence(bar)}\n\nAnd [mail][2].\n\n[1]: https://a.example\n[2]: https://b.example`,
+    );
+    const targets = '[1]: https://a.example\n[2]: https://b.example';
+    expect(parts[0]).toBe(`See [the bill][1].\n\nHosting costs most.\n\n${targets}`);
+    expect(parts[2]).toContain('And [mail][2].');
+    expect(splitVisuals(`[The bill][1]\n\n${fence(bar)}\n\n[1]: https://a.example`)).toEqual([
+      '[The bill][1]\n\nHosting costs most.\n\n[1]: https://a.example',
+      expect.objectContaining({ type: 'chart' }),
+    ]);
+  });
+
+  it('keeps the first spaces of code that follows', () => {
+    expect(splitVisuals(`${fence(bar)}\n\n    npm start`)[2]).toBe('    npm start');
   });
 
   it('shows what a newer version says in words', () => {
