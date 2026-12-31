@@ -16,8 +16,12 @@ const graph = 'https://graph.microsoft.com';
 const sharePointId = '00000003-0000-0ff1-ce00-000000000000';
 const pickerScopes = new Set(['AllSites.Read', 'MyFiles.Read']);
 const downloadScopes = new Set(['Files.Read', 'Files.Read.All', 'Sites.Read.All']);
-const readOnlyScope = /^[A-Za-z][A-Za-z0-9]*\.(?:Read|Read\.All|ReadBasic\.All)$/;
-const elevatedScope = /(?:Write|Manage|FullControl)/i;
+const resourcePart = /^(?:[A-Z]|[a-z][A-Z])[A-Za-z0-9]*$/;
+const resourceSegment = /^[A-Z][A-Za-z0-9]*$/;
+const readOnlyAction = new Set(['Read', 'ReadBasic']);
+const readOnlyQualifier = new Set(['All', 'Shared']);
+const elevatedScope =
+  /(?:Write|Manage(?!ment|d)|FullControl|Send|Create|Delete|Update(?!s)|Invite|Execute|AccessAsUser|Selected)/i;
 const itemId = /^[A-Za-z0-9_!.-]{1,512}$/;
 const sharePointHost = /^[a-z0-9-]+\.sharepoint\.com$/i;
 const downloadHost = /^(?:[a-z0-9-]+\.sharepoint\.com|[a-z0-9-]+\.files\.1drv\.com)$/i;
@@ -93,7 +97,18 @@ function pickerPolicy(options: Options) {
 }
 
 function isReadOnlyScope(scope: string): boolean {
-  return readOnlyScope.test(scope) && !elevatedScope.test(scope);
+  if (elevatedScope.test(scope)) {
+    return false;
+  }
+  const [resource, action, qualifier, ...extra] = scope.split('.');
+  if (extra.length > 0 || !resource || !readOnlyAction.has(action)) {
+    return false;
+  }
+  if (qualifier !== undefined && !readOnlyQualifier.has(qualifier)) {
+    return false;
+  }
+  const [first, ...rest] = resource.split('-');
+  return resourcePart.test(first) && rest.every((part) => resourceSegment.test(part));
 }
 
 function checkPickerToken(
