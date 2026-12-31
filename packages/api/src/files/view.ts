@@ -76,14 +76,7 @@ async function shrink(input: Buffer, format: 'png' | 'jpeg', longest: number) {
     : copy;
 }
 
-/**
- * Makes the one copy of a picture that both the model and the chat get. Its type is read from its
- * bytes, never from a file name. An animation is shown by its first picture.
- */
-export async function preparePicture(
-  input: Buffer,
-  longest: number,
-): Promise<PreparedPictureResult> {
+async function prepare(input: Buffer, longest: number): Promise<PreparedPictureResult> {
   const type = sniffImageMimeType(input);
   const format = type && COPY_FORMATS.get(type);
   if (!type || !format) {
@@ -116,6 +109,32 @@ export async function preparePicture(
     }
     logger.error('[preparePicture] Preparing a picture failed', getSafeErrorMetadata(error));
     return refuse('unavailable');
+  }
+}
+
+/**
+ * Makes the one copy of a picture that both the model and the chat get. Its type is read from its
+ * bytes, never from a file name. An animation is shown by its first picture. A run that was stopped
+ * does not wait for work on a picture that nobody will see.
+ */
+export async function preparePicture(
+  input: Buffer,
+  longest: number,
+  signal?: AbortSignal,
+): Promise<PreparedPictureResult> {
+  if (!signal) {
+    return prepare(input, longest);
+  }
+  signal.throwIfAborted();
+  let stop = (): void => undefined;
+  const stopped = new Promise<never>((_resolve, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+  });
+  try {
+    return await Promise.race([prepare(input, longest), stopped]);
+  } finally {
+    signal.removeEventListener('abort', stop);
   }
 }
 

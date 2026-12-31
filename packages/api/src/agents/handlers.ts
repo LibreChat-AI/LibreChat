@@ -2146,7 +2146,7 @@ async function handleSandboxImageRead(
     );
   }
   const limits = resolvePictureLimits(codeExecutionContext?.codeEnvironmentConfigSchema);
-  const picture = await preparePicture(buffer, limits.maxDimension);
+  const picture = await preparePicture(buffer, limits.maxDimension, signal);
   if (!picture.ok) {
     return picture.error.code === 'not_a_picture'
       ? binaryHint()
@@ -2169,7 +2169,7 @@ const LATE_PICTURE_CODES: ReadonlySet<string> = new Set([
 async function handleWorkspacePictureRead(
   tc: ToolCallRequest,
   filePath: string,
-  options: ToolExecuteOptions,
+  readWorkspacePicture: NonNullable<ToolExecuteOptions['readWorkspacePicture']>,
   req: ServerRequest | undefined,
   codeExecutionContext: CodeExecutionContext,
   workspaceId: string,
@@ -2180,16 +2180,6 @@ async function handleWorkspacePictureRead(
   if (filtered != null) {
     return filtered;
   }
-  const { readWorkspacePicture } = options;
-  if (
-    !readWorkspacePicture ||
-    codeExecutionContext.codeWorkspace?.readFileFeatures?.includes('image') !== true
-  ) {
-    return errorResult(
-      tc,
-      `The LibreChat program on the connected computer cannot send pictures yet, so "${displayPath}" cannot be shown. It has to be updated first.`,
-    );
-  }
   const limits = resolvePictureLimits(codeExecutionContext.codeEnvironmentConfigSchema);
   try {
     const bytes = await readWorkspacePicture({
@@ -2197,7 +2187,7 @@ async function handleWorkspacePictureRead(
       file_path: filePath,
       max_bytes: limits.maxBytes,
     });
-    const picture = await preparePicture(bytes, limits.maxDimension);
+    const picture = await preparePicture(bytes, limits.maxDimension, signal);
     return picture.ok
       ? {
           toolCallId: tc.id,
@@ -2428,17 +2418,31 @@ async function handleWorkspaceFileRead(
   if (filteredName != null) {
     return filteredName;
   }
-  const readPicture = (): Promise<ToolExecuteResult | null> =>
-    handleWorkspacePictureRead(
-      tc,
-      filePath,
-      options,
-      req,
-      codeExecutionContext,
-      workspaceId,
-      signal,
-    );
+  const readWorkspacePicture = codeExecutionContext.codeWorkspace?.readFileFeatures?.includes(
+    'image',
+  )
+    ? options.readWorkspacePicture
+    : undefined;
+  const readPicture = async (): Promise<ToolExecuteResult | null> =>
+    readWorkspacePicture
+      ? handleWorkspacePictureRead(
+          tc,
+          filePath,
+          readWorkspacePicture,
+          req,
+          codeExecutionContext,
+          workspaceId,
+          signal,
+        )
+      : null;
   const isNamedPicture = IMAGE_EXTENSIONS.has(lowercaseExtension(filePath));
+  /** An older worker reads every file as text, and a file with this name can be text. */
+  const lacksPictures = isNamedPicture && !readWorkspacePicture;
+  const updateFirst = (): ToolExecuteResult =>
+    errorResult(
+      tc,
+      `The LibreChat program on the connected computer cannot send pictures yet, so "workspace/${filePath}" cannot be shown. It has to be updated first.`,
+    );
   if (isNamedPicture) {
     const picture = await readPicture();
     if (picture != null) return picture;
@@ -2467,9 +2471,11 @@ async function handleWorkspaceFileRead(
     if (filtered != null) {
       return filtered;
     }
+    if (lacksPictures && (looksBinary(result.content) || result.content.includes('\uFFFD'))) {
+      return updateFirst();
+    }
     if (looksBinary(result.content)) {
-      const canSend = codeExecutionContext.codeWorkspace?.readFileFeatures?.includes('image');
-      const picture = canSend && !isNamedPicture ? await readPicture() : null;
+      const picture = isNamedPicture ? null : await readPicture();
       return (
         picture ??
         errorResult(tc, `"${filePath}" appears to be a binary file and cannot be read as text.`)
@@ -2486,6 +2492,7 @@ async function handleWorkspaceFileRead(
     );
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
+      if (lacksPictures && error.upstreamCode === 'READ_LIMIT_EXCEEDED') return updateFirst();
       throw explainWorkspacePathRejection(error, 'read', `workspace/${filePath}`);
     }
     if (signal?.aborted === true && isAbortError(error)) throw error;

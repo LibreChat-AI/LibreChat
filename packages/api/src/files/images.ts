@@ -313,7 +313,10 @@ export async function saveBase64Image<TFile = unknown>(
    * `file.type` is handed to providers verbatim as `media_type` (Anthropic), `inlineData.mimeType`
    * (Google), and the `data:` prefix (OpenAI). */
   const type = image.type ?? declaredType;
-  const { filename, key } = generatedImageNames(file_id, _filename, deps.getExtension(type));
+  const names = generatedImageNames(file_id, _filename, deps.getExtension(type));
+  const { filename } = names;
+  /** A finished copy can be stored again under its id, by another name but in the same place. */
+  const key = size ? `${file_id}${path.extname(filename)}` : names.key;
   const source = deps.getFileStrategy(appConfig, { isImage: true });
   const { saveBuffer } = deps.getStrategyFunctions(source);
 

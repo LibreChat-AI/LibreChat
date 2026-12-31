@@ -588,10 +588,12 @@ const ContentPartsBody = memo(function ContentPartsBody({
     const rows: ReactElement[] = [];
     /** Pictures of consecutive steps share one line, so that before and after are side by side. */
     const viewed: TAttachment[] = [];
+    let viewedKey = '';
     for (const part of parts) {
       const row = part == null ? undefined : fileRows.get(part);
       if (row == null || row.files.length === 0) continue;
       if (row.files.every(isViewedPicture)) {
+        viewedKey ||= `viewed-${row.key}`;
         viewed.push(...row.files);
         continue;
       }
@@ -602,7 +604,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
       );
     }
     if (viewed.length > 0) {
-      rows.push(<ViewedPictures key="viewed-pictures" pictures={viewed} />);
+      rows.push(<ViewedPictures key={viewedKey} pictures={viewed} />);
     }
     return rows;
   };

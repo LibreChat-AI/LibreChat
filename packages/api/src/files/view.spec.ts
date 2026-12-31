@@ -144,8 +144,12 @@ describe('a picture that an agent looked at', () => {
   it('keeps its record when the answer goes on after a pause, and gets its own in the next answer', async () => {
     const place = store();
     const bytes = await png('#445566');
-    for (const answer of [answering(place), answering(place), answering(place, 'answer-2')]) {
-      await answer.read(bytes, 'call-1');
+    for (const [answer, name] of [
+      [answering(place), 'workspace/after.png'],
+      [answering(place), 'workspace/copy.png'],
+      [answering(place, 'answer-2'), 'workspace/after.png'],
+    ] as const) {
+      await answer.read(bytes, 'call-1', name);
       await Promise.all(answer.artifactPromises);
     }
 
@@ -182,6 +186,19 @@ describe('a picture that an agent looked at', () => {
 
 describe('preparePicture', () => {
   afterEach(() => jest.restoreAllMocks());
+
+  it('does not wait for the work on a picture when the run is stopped', async () => {
+    const input = await png('#000000');
+    const stop = new AbortController();
+    jest.spyOn(pictures, 'inspectPicture').mockImplementation(() => {
+      stop.abort();
+      return new Promise(() => undefined);
+    });
+
+    await expect(preparePicture(input, 2000, stop.signal)).rejects.toBe(stop.signal.reason);
+    await expect(preparePicture(input, 2000, stop.signal)).rejects.toBe(stop.signal.reason);
+    expect(pictures.inspectPicture).toHaveBeenCalledTimes(1);
+  });
 
   it('says when nobody can look at the picture now', async () => {
     jest.spyOn(pictures, 'inspectPicture').mockRejectedValue(new PictureServiceError('BUSY'));

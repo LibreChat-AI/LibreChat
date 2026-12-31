@@ -9,6 +9,7 @@ import type { Server } from 'node:http';
 import type { CodeExecutionContext } from './execution';
 import type { ToolExecuteOptions } from './handlers';
 import { getCodeBridgeWorkerStatus } from '~/code/bridge';
+import { WorkspaceToolHttpError } from '~/code/workspace';
 import { createToolExecuteHandler } from './handlers';
 import { readWorkspacePicture } from '~/code/fetch';
 
@@ -261,8 +262,24 @@ describe('pictures from a connected computer', () => {
 });
 
 describe('when a picture cannot be shown', () => {
-  it('an older program on the computer is named, and nothing is asked of it', async () => {
-    const result = await read('workspace/a.png', { workspace: { readFileFeatures: undefined } });
+  it.each<[string, ToolExecuteOptions['readWorkspaceFile']]>([
+    ['a PNG as text', text('\uFFFDPNG\r\n\u001a\n\0\0\0\rIHDR')],
+    ['a picture as text without a zero byte', text('\uFFFD\uFFFD\uFFFD')],
+    [
+      'that the file is too large',
+      jest
+        .fn()
+        .mockRejectedValue(
+          new WorkspaceToolHttpError(
+            'rejected',
+            422,
+            JSON.stringify({ code: 'READ_LIMIT_EXCEEDED', error: 'too large' }),
+          ),
+        ),
+    ],
+  ])('an older program is named when it answers with %s', async (_label, readWorkspaceFile) => {
+    const workspace = { readFileFeatures: undefined };
+    const result = await read('workspace/a.png', { workspace, readWorkspaceFile });
 
     expect(result.status).toBe('error');
     expect(result.errorMessage).toContain('cannot send pictures yet');
@@ -358,13 +375,17 @@ describe('when a picture cannot be shown', () => {
 });
 
 describe('the content decides, not the name', () => {
-  it('text with the name of a picture is read as text', async () => {
+  it.each([
+    ['a worker that knows pictures', undefined, 1],
+    ['an older worker', { readFileFeatures: undefined }, 0],
+  ])('text with the name of a picture is read as text with %s', async (_l, workspace, requests) => {
     answer = () => refuse('NOT_AN_IMAGE');
     const readWorkspaceFile = text('version https://git-lfs.github.com/spec/v1');
-    const result = await read('workspace/logo.png', { readWorkspaceFile });
+    const result = await read('workspace/logo.png', { workspace, readWorkspaceFile });
 
     expect(result).toMatchObject({ status: 'success' });
     expect(result.content).toContain('git-lfs');
+    expect(sent).toHaveLength(requests);
   });
 
   it('a picture with another name is shown', async () => {
