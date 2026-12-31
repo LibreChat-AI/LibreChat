@@ -561,7 +561,13 @@ const processImageFile = async ({ req, res, metadata, returnFile = false, sseStr
   const result = await withStoredUploadCleanup(storedCleanup, () =>
     createOwnedFile(fileInfo, true),
   );
-  sendUploadSuccess(res, sseStream, 'File uploaded and processed successfully', result);
+  sendUploadSuccess(
+    res,
+    sseStream,
+    'File uploaded and processed successfully',
+    result,
+    process.env,
+  );
 };
 
 /**
@@ -832,6 +838,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
             sseStream,
             'Agent file uploaded and processed successfully',
             result,
+            process.env,
           ),
         store: (validated) => storeTextFile(validated, pdfGaps),
       });
@@ -1182,6 +1189,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     sseStream,
     'Agent file uploaded and processed successfully',
     result,
+    process.env,
     fallback.warning,
   );
 };

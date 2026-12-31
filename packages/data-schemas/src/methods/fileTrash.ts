@@ -138,8 +138,8 @@ type CleanupGraceSummary = { count: number; earliestAt?: Date; latestAt?: Date }
 interface FileTrashMethods {
   listAgentFiles(ids: string[], scope: Scope): Promise<AgentFileEntry[]>;
   isTrashedFilePath(userId: string, paths: string[]): Promise<boolean>;
-  /** Takes local paths, and full URLs for images kept in remote storage. */
-  isTrashedImagePath(userId: string, paths: string[]): Promise<boolean>;
+  /** Takes local paths, full URLs for remote images, and optional remote storage keys. */
+  isTrashedImagePath(userId: string, paths: string[], storageKeys?: string[]): Promise<boolean>;
   hasOtherImageReference(userId: string, path: string, fileId: string): Promise<boolean>;
   /** Search uploads without an answer count as finished when they started before `settledBefore`. */
   trashFile(target: Target, now: Date, purgeAfter: Date, settledBefore?: Date): Promise<boolean>;
@@ -211,12 +211,14 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   // Query and fragment decorate an image URL without identifying different bytes.
   function physicalPaths(userId: string, paths: string[], remote = false) {
-    const prefix = `/images/${userId}/`;
+    const prefixes = remote
+      ? [`/images/${userId}/`, `/uploads/${userId}/`]
+      : [`/images/${userId}/`];
     const clean = [...new Set(paths.map((path) => path.split(/[?#]/, 1)[0]))];
     return clean
       .filter((path) => {
-        const index = path.lastIndexOf(prefix);
-        const name = index < 0 ? '' : path.slice(index + prefix.length);
+        const prefix = prefixes.find((candidate) => path.lastIndexOf(candidate) >= 0);
+        const name = prefix ? path.slice(path.lastIndexOf(prefix) + prefix.length) : '';
         return (
           (remote ? /^https?:\/\//.test(path) : path.startsWith('/')) &&
           name !== '' &&
@@ -228,7 +230,27 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       .map((path) => new RegExp(`^${escapeRegExp(path)}(?:[?#]|$)`));
   }
 
-  async function isTrashedImagePath(userId: string, paths: string[]) {
+  const isSafeKeySegment = (value: string) =>
+    value !== '' && value !== '.' && value !== '..' && !/[/\\\0]/.test(value);
+
+  function trashedStorageKeys(userId: string, storageKeys?: string[]) {
+    const prefixes = [`images/${userId}/`, `uploads/${userId}/`];
+    return [...new Set(storageKeys ?? [])].filter((key) => {
+      let rest = key;
+      if (rest.startsWith('t/')) {
+        const slash = rest.indexOf('/', 2);
+        if (slash < 0 || !isSafeKeySegment(rest.slice(2, slash))) {
+          return false;
+        }
+        rest = rest.slice(slash + 1);
+      }
+      const prefix = prefixes.find((candidate) => rest.startsWith(candidate));
+      return prefix != null && isSafeKeySegment(rest.slice(prefix.length));
+    });
+  }
+
+  async function isTrashedImagePath(userId: string, paths: string[], storageKeys?: string[]) {
+    const keyMatchers = trashedStorageKeys(userId, storageKeys);
     return (
       (await files().exists({
         user: userId,
@@ -239,6 +261,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             source: { $nin: ['local', null] },
             filepath: { $in: physicalPaths(userId, paths, true) },
           },
+          ...(keyMatchers.length > 0
+            ? [{ source: { $nin: ['local', null] }, storageKey: { $in: keyMatchers } }]
+            : []),
         ],
       })) != null
     );

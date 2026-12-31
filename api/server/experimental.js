@@ -86,7 +86,7 @@ const {
   getAgentCheckpointer,
   configureProxyTrust,
   publicPageHeaders,
-  createAzureReplacer,
+  createImageReplacer,
   installSocksProxySupport,
   createExpiryReasonWriter,
 } = require('@librechat/api');
@@ -523,7 +523,7 @@ if (cluster.isMaster) {
 
     app.disable('x-powered-by');
     configureProxyTrust(app, { trustProxy: TRUST_PROXY, logger });
-    app.set('json replacer', createAzureReplacer(process.env));
+    app.set('json replacer', createImageReplacer(process.env));
 
     /* Registered ahead of every route so health checks carry the headers too. */
     const securityHeaders = createSecurityHeaders();

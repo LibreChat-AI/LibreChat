@@ -190,6 +190,7 @@ export interface StoredBlobFile {
   user: string;
   tenantId?: string;
   filepath: string;
+  storageKey?: string;
 }
 
 export interface IMongoFile extends Omit<Document, 'model'> {

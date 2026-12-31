@@ -171,7 +171,7 @@ jest.mock('@librechat/api', () => {
       source: finding.source,
       field: finding.field,
     })),
-    sendUploadSuccess: jest.fn((res, sseStream, message, result, warning) => {
+    sendUploadSuccess: jest.fn((res, sseStream, message, result, _env, warning) => {
       const payload = warning ? { message, ...result, warning } : { message, ...result };
       if (sseStream) {
         sseStream.sendData(payload);
