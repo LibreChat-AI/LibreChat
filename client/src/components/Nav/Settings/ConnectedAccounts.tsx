@@ -159,10 +159,22 @@ export default function ConnectedAccounts({
       if (result.isError) {
         keepFocus.current = false;
       }
-      /** After React has applied the answer: focus left on nothing goes to the panel. */
+      /** After React has applied the answer: move focus left behind by the unmounted Retry button. */
       setTimeout(() => {
-        if (groupRef.current == null && focusLost(fallback)) {
-          fallback?.focus();
+        if (groupRef.current == null) {
+          keepFocus.current = false;
+          if (focusLost(fallback)) {
+            fallback?.focus();
+          }
+          return;
+        }
+        if (!keepFocus.current) {
+          return;
+        }
+        keepFocus.current = false;
+        const target = actionRef.current?.isConnected ? actionRef.current : fallback;
+        if (target != null && focusLost(target)) {
+          target.focus();
         }
       }, 0);
       return result;

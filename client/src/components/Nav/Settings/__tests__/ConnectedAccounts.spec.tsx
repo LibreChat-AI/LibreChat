@@ -667,9 +667,8 @@ describe('ConnectedAccounts', () => {
     expect(screen.getByRole('button', { name: 'Retrying' })).toBe(retry);
     answer(connection(false));
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
-    expect(
-      await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ }),
-    ).toBeInTheDocument();
+    const connect = await screen.findByRole('button', { name: /com_ui_pr_account_connect_aria/ });
+    await waitFor(() => expect(connect).toHaveFocus());
   });
 
   it('shows refresh hint after a failed retry, recovers via keyboard, and omits Retry on 403/404', async () => {
